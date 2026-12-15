@@ -1,18 +1,18 @@
 # Design and iteration notes
 
-This is a native port of `../assistant1`, not a Python subprocess wrapper. One Cargo package contains a reusable library and a thin CLI/TUI binary. `src/agent.rs` owns one turn, `session.rs` owns history and checkpoints, `transport.rs` owns the connection, and `src/ui/` owns terminal state. Split these into separate crates only if independent consumers require different build or release boundaries.
+This is a native port of `assistant1`, not a Python subprocess wrapper. One Cargo package contains a reusable library and a thin CLI/TUI binary. `src/agent.rs` owns one turn, `session.rs` owns history and checkpoints, `transport.rs` owns the connection, and `src/ui/` owns terminal state. Split these into separate crates only if independent consumers require different build or release boundaries.
 
 ## 1. Turn engine and the design mistakes to avoid
 
 - Use one Tokio runtime, not a thread per core or per request. A turn has one owner. The UI polls input, a throttled refresh timer and the turn concurrently. Only the recallable FIFO needs a short synchronous lock. No queue lock spans an await. Workspace scans, diffs and atomic transcript serialization run on the blocking pool.
-- Give the model one `bash` tool. Execute calls in order, even when a response contains several calls. Keep the call IDs. Redirect both output streams to a file, bound the preview, and use `process-wrap` for process groups or Windows jobs. Cancel the turn before restoring the terminal.
+- Give the model one `bash` tool. Execute calls in order, even when a response contains several calls. Keep the call IDs. Redirect both output streams to a file, bound the preview, and use `process-wrap` to stop the command and its descendants together. Cancel the turn before restoring the terminal.
 - Use `store:false` and encrypted reasoning for local memory. Strip output IDs and discard unencrypted reasoning before replay. Merge external transcript edits with new tool results. A rejected edit can roll back once on 400/422. Repair unfinished calls on interruption or resume. Keep the UI journal independent of editable context.
 - In `api` mode send deltas with `previous_response_id`. Only persist the last tool-free boundary. On interrupt, discard partial server state. A mode change validates credentials first and creates a different directory. Reset also creates a fresh directory. Session headers belong to the current request or socket, not to the shared HTTP pool.
 - Login uses browser PKCE, state, nonce and issuer/audience/expiry checks on the ID token received directly over TLS. A file lock serializes token rotation. This is not a full OIDC verifier. No repository config can set credential routing or MCP servers. Snapshot discovery does not execute Git. Explicit Git diff disables fsmonitor, external diff and text conversion.
 
 ### ChatGPT refresh (assistant1 design mistake 18)
 
-Resolve the bearer before every request, including tool continuations and model discovery. The HTTP/2 client pools connections, not credentials. Refresh within five minutes of expiry. Acquire `auth.lock` before reading the current tokens, and keep it through atomic replacement. A peer may already have replaced a rejected bearer. In that case reuse its replacement. On Windows, retry temporary file-sharing errors without repeating the exchange.
+Resolve the bearer before every request, including tool continuations and model discovery. The HTTP/2 client pools connections, not credentials. Refresh within five minutes of expiry. Acquire `auth.lock` before reading the current tokens, and keep it through atomic replacement. A peer may already have replaced a rejected bearer. In that case reuse its replacement. If replacement fails temporarily, retry the file operation without repeating the token exchange.
 
 For plan requests, attempt transcript repair first on HTTP 400/422. A 401, empty 400 or authentication-related 400 permits one forced refresh per turn. Model discovery has its own single retry. Validation errors do not spend the refresh budget. The retry repeats only the model request, not tool execution. `auth_refresh` events identify the reason without recording credentials.
 

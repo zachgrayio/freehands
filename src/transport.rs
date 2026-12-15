@@ -1,7 +1,7 @@
 //! Responses transport. Only one steer may be outstanding per lane: failures before
 //! acceptance have no submission ID, so pipelining them would make recovery ambiguous.
 use crate::{
-    agent::{Control, Event},
+    agent::{Control, Event, Limit},
     auth::Settings,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -32,6 +32,7 @@ pub(crate) struct Transport {
     pub committed_steer: bool,
     pub refresh_reason: Option<&'static str>,
     pub ttft: Option<f32>,
+    pub streamed_text: bool,
 }
 struct Steer {
     text: String,
@@ -44,11 +45,18 @@ pub struct Segment {
     pub before: Option<String>,
 }
 
-fn delta(e: &Value, c: &Control, start: std::time::Instant, ttft: &mut Option<f32>) {
+fn delta(
+    e: &Value,
+    c: &Control,
+    start: std::time::Instant,
+    ttft: &mut Option<f32>,
+    streamed: &mut bool,
+) {
     let Some(d) = e["delta"].as_str() else { return };
     ttft.get_or_insert_with(|| start.elapsed().as_secs_f32());
     match e["type"].as_str() {
         Some("response.output_text.delta" | "response.refusal.delta") => {
+            *streamed = true;
             c.emit(Event::Text(d.into()))
         }
         Some("response.reasoning_summary_text.delta") => c.emit(Event::Thinking(d.into())),
@@ -80,6 +88,7 @@ impl Transport {
         self.committed_steer = false;
         self.refresh_reason = None;
         self.ttft = None;
+        self.streamed_text = false;
         let start = std::time::Instant::now();
         let url = settings.endpoint(&settings.base, "responses");
         let session = body["prompt_cache_key"]
@@ -121,7 +130,7 @@ impl Transport {
                     break;
                 }
                 let mut e: Value = serde_json::from_str(&data)?;
-                delta(&e, c, start, &mut self.ttft);
+                delta(&e, c, start, &mut self.ttft, &mut self.streamed_text);
                 match e["type"].as_str() {
                     Some("response.completed") => {
                         return Ok(vec![Segment {
@@ -129,7 +138,8 @@ impl Transport {
                             before: None,
                         }]);
                     }
-                    Some("error" | "response.failed" | "response.incomplete") => {
+                    Some("response.incomplete") => return Err(incomplete(&e)),
+                    Some("error" | "response.failed") => {
                         bail!("Response failed: {}", failure(&e))
                     }
                     _ => (),
@@ -192,7 +202,7 @@ impl Transport {
                     continue;
                 }
             };
-            delta(&e, c, start, &mut self.ttft);
+            delta(&e, c, start, &mut self.ttft, &mut self.streamed_text);
             match e["type"].as_str() {
                 Some("response.created") => {
                     if let Some(s) = self.steer.take() {
@@ -249,13 +259,11 @@ impl Transport {
                     break;
                 }
                 Some("response.completed" | "response.incomplete") => {
-                    if e["type"] == "response.incomplete" {
-                        ensure!(
-                            e["response"]["incomplete_details"]["reason"] == "steered"
-                                && self.pending(),
-                            "Incomplete response: {}",
-                            failure(&e)
-                        )
+                    if e["type"] == "response.incomplete"
+                        && !(e["response"]["incomplete_details"]["reason"] == "steered"
+                            && self.pending())
+                    {
+                        return Err(incomplete(&e));
                     }
                     segments.push(Segment {
                         response: e["response"].take(),
@@ -275,6 +283,13 @@ impl Transport {
         }
         self.socket = Some((ws, Instant::now()));
         Ok(segments)
+    }
+}
+fn incomplete(e: &Value) -> anyhow::Error {
+    match e["response"]["incomplete_details"]["reason"].as_str() {
+        Some("max_output_tokens") => Limit::OutputTokens.into(),
+        Some("content_filter") => Limit::Filtered.into(),
+        _ => anyhow::anyhow!("Incomplete response: {}", failure(e)),
     }
 }
 fn failure(e: &Value) -> &str {

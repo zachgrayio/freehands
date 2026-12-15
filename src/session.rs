@@ -290,7 +290,7 @@ impl Session {
         self.append("journal", json!({"ts":now(),"role":role,"text":text}))
             .await
     }
-    async fn append(&self, name: &str, v: Value) -> Result<()> {
+    pub(crate) async fn append(&self, name: &str, v: Value) -> Result<()> {
         let mut f = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)

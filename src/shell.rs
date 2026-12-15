@@ -16,6 +16,9 @@ pub struct Args {
 /// The model always sees a single Bash tool. A runner controls where commands
 /// execute and which transcript path is visible in that environment.
 pub trait Runner {
+    fn instructions(&self) -> &str {
+        ""
+    }
     fn transcript(&self, session: &Path) -> PathBuf {
         session.join("transcript.json")
     }
@@ -77,6 +80,17 @@ async fn run(
     path: &Path,
     cancel: &CancellationToken,
 ) -> Result<(String, i32)> {
+    run_with_env(args, cwd, dir, path, cancel, &[]).await
+}
+
+pub(crate) async fn run_with_env(
+    args: &Args,
+    cwd: &Path,
+    dir: &Path,
+    path: &Path,
+    cancel: &CancellationToken,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<(String, i32)> {
     let secs = args.timeout_s.unwrap_or(120);
     ensure!((1..=86400).contains(&secs), "Invalid timeout");
     let file = tokio::fs::File::create(path).await?.into_std().await;
@@ -86,7 +100,9 @@ async fn run(
             .arg(&args.command)
             .current_dir(cwd)
             .env_remove("OPENAI_API_KEY")
+            .env_remove(crate::acp::servers::BRIDGE)
             .env("ASSISTANT_SESSION", dir)
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(file)
             .stderr(err);

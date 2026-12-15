@@ -59,6 +59,8 @@ struct Options {
 enum Action {
     /// Start the interactive terminal (default).
     Tui,
+    /// Serve Agent Client Protocol v1 over stdio (unsandboxed).
+    Acp,
     /// Sign in with ChatGPT using the browser or revoke a saved login.
     Login {
         #[arg(long)]
@@ -110,7 +112,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Action::Mcp { command } => mcp::run(&s.home, command).await,
-        Action::Tui => {
+        action @ (Action::Tui | Action::Acp) => {
             let mut s = s;
             let cfg = config(&s.home)?;
             let model = o
@@ -136,6 +138,13 @@ async fn main() -> Result<()> {
                 .unwrap_or(272000)
                 .max(1);
             s.context_window = window;
+            if matches!(action, Action::Acp) {
+                anyhow::ensure!(
+                    !o.latest && o.resume.is_none(),
+                    "Use session/load to resume over ACP"
+                );
+                return freehand::acp::serve(s, o.memory, model, effort).await;
+            }
             let prefix = if o.latest {
                 Some("")
             } else {

@@ -469,7 +469,7 @@ impl super::Ui {
                     self.feed.phase = clean(&t).chars().take(100).collect()
                 }
             }
-            Event::Text(t) => {
+            Event::Text(t) | Event::UnstreamedText(t) => {
                 self.feed.waiting = None;
                 self.feed.bytes += t.len();
                 self.feed.phase = "Writing".into();
@@ -480,7 +480,7 @@ impl super::Ui {
                 self.feed.phase = clean(&t);
                 self.feed.waiting = None
             }
-            Event::Line(t) => {
+            Event::Line(t) | Event::Retry(t) => {
                 self.feed.flush();
                 self.feed.tool(&t)
             }

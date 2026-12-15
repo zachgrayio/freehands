@@ -17,9 +17,15 @@ use tokio_util::sync::CancellationToken;
 
 pub enum Event {
     Text(String),
+    /// Completed output for a response that supplied no text deltas.
+    UnstreamedText(String),
     Thinking(String),
-    Usage { context: u64, cost: Option<f64> },
+    Usage {
+        context: u64,
+        cost: Option<f64>,
+    },
     Line(String),
+    Retry(String),
     Waiting,
     Tool(String),
 }
@@ -32,19 +38,27 @@ struct Inbox {
 pub struct Control {
     inbox: Arc<Inbox>,
     pub cancel: CancellationToken,
-    tx: mpsc::UnboundedSender<Event>,
+    emit: Arc<dyn Fn(Event) + Send + Sync>,
 }
 impl Control {
     pub fn new() -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (
-            Self {
-                tx,
-                inbox: Arc::default(),
-                cancel: CancellationToken::new(),
-            },
+            Self::observed(CancellationToken::new(), move |event| {
+                let _ = tx.send(event);
+            }),
             rx,
         )
+    }
+    pub(crate) fn observed(
+        cancel: CancellationToken,
+        emit: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            emit: Arc::new(emit),
+            inbox: Arc::default(),
+            cancel,
+        }
     }
     pub fn enqueue(&self, s: String) {
         self.inbox.queue.lock().unwrap().push_back(s);
@@ -72,12 +86,36 @@ impl Control {
         }
     }
     pub(crate) fn emit(&self, e: Event) {
-        let _ = self.tx.send(e);
+        (self.emit)(e);
     }
 }
 
+// These interruptions require the same transcript repair as any other error,
+// but a protocol frontend can report their specific stop reasons.
+#[derive(Debug)]
+pub(crate) enum Limit {
+    OutputTokens,
+    Filtered,
+    Steps,
+}
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OutputTokens => "Model reached its output token limit",
+            Self::Filtered => "Response stopped by the provider's content filter",
+            Self::Steps => "Reached 100 model steps",
+        })
+    }
+}
+impl std::error::Error for Limit {}
+
+pub(crate) enum Outcome {
+    Answer,
+    Refusal,
+}
+
 pub struct Agent<R = shell::Local> {
-    runner: R,
+    pub(crate) runner: R,
     pub session: Session,
     pub settings: Settings,
     transport: Transport,
@@ -124,6 +162,7 @@ impl<R: shell::Runner> Agent<R> {
                 self.runner.transcript(&s.dir).display()
             ));
         }
+        instructions.push_str(self.runner.instructions());
         body["instructions"] = json!(instructions);
         body["model"] = json!(m.model);
         body["reasoning"] = json!({"effort":m.effort,"summary":"auto"});
@@ -251,7 +290,7 @@ impl<R: shell::Runner> Agent<R> {
                 self.session
                     .log("auth_refresh", json!({"reason":reason}))
                     .await?;
-                c.emit(Event::Line(
+                c.emit(Event::Retry(
                     "Retrying with refreshed ChatGPT credentials.".into(),
                 ));
             } else if credentials.rotated || changed {
@@ -289,7 +328,7 @@ impl<R: shell::Runner> Agent<R> {
                     match (status, self.transport.refresh_reason) {
                         (Some(400 | 422), _) if self.session.rollback() => {
                             let note = "Rejected transcript edit. Restored prior context.";
-                            c.emit(Event::Line(note.into()));
+                            c.emit(Event::Retry(note.into()));
                             self.session.push(message("developer", note));
                             self.session.log("transcript_recover", json!({})).await?;
                             self.session.save().await?
@@ -340,12 +379,25 @@ impl<R: shell::Runner> Agent<R> {
             start.elapsed().as_secs_f32()
         );
         s.log("tool_call",json!({"command":args.command,"exit_code":code,"output_file":path,"duration_s":start.elapsed().as_secs_f32()})).await?;
-        s.journal("tool", &summary).await?;
+        s.append(
+            "journal",
+            json!({"ts":crate::now(), "role":"tool", "text":summary,
+            "exit":code, "output":out}),
+        )
+        .await?;
         c.emit(Event::Line(summary));
         Ok(out)
     }
     pub async fn turn(&mut self, text: &str, c: &Control) -> Result<()> {
-        let r = self.run(text, c).await;
+        self.turn_with_images(text, &[], c).await.map(|_| ())
+    }
+    pub(crate) async fn turn_with_images(
+        &mut self,
+        text: &str,
+        images: &[String],
+        c: &Control,
+    ) -> Result<Outcome> {
+        let r = self.run(text, images, c).await;
         if let Err(e) = &r {
             self.transport.abort(c);
             self.session.interrupt();
@@ -363,12 +415,24 @@ impl<R: shell::Runner> Agent<R> {
         }
         Ok(())
     }
-    async fn run(&mut self, text: &str, c: &Control) -> Result<()> {
+    async fn run(&mut self, text: &str, images: &[String], c: &Control) -> Result<Outcome> {
         let started = Instant::now();
         self.edits(c).await?;
         self.session.begin(&self.context);
-        self.session.push(message("user", text));
-        self.session.journal("user", text).await?;
+        let mut input = message("user", text);
+        for url in images {
+            input["content"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"input_image", "image_url":url}));
+        }
+        self.session.push(input);
+        self.session
+            .append(
+                "journal",
+                json!({"ts":crate::now(),"role":"user","text":text,"images":images}),
+            )
+            .await?;
         self.session.save().await?;
         let mut empty_count = 0;
         let mut refreshed = false;
@@ -378,6 +442,7 @@ impl<R: shell::Runner> Agent<R> {
             let n = segments.len();
             let mut calls = vec![];
             let mut retry_empty = false;
+            let mut outcome = Outcome::Answer;
             for (i, segment) in segments.into_iter().enumerate() {
                 let s = &mut self.session;
                 if let Some(ref text) = segment.before {
@@ -405,6 +470,12 @@ impl<R: shell::Runner> Agent<R> {
                                 .filter(|t| !t.trim().is_empty())
                             {
                                 answered = true;
+                                if p["refusal"].is_string() {
+                                    outcome = Outcome::Refusal;
+                                }
+                                if !self.transport.streamed_text {
+                                    c.emit(Event::UnstreamedText(text.to_owned()));
+                                }
                                 s.journal("assistant", text).await?
                             }
                         }
@@ -456,7 +527,7 @@ impl<R: shell::Runner> Agent<R> {
                     empty_count < 3,
                     "No final answer in 3 consecutive responses"
                 );
-                c.emit(Event::Line(
+                c.emit(Event::Retry(
                     "Empty reply. Requesting the answer again.".into(),
                 ));
                 continue;
@@ -464,7 +535,7 @@ impl<R: shell::Runner> Agent<R> {
             empty_count = 0;
             if calls.is_empty() {
                 ensure!(!self.transport.pending(), "Pending steer without tools");
-                return Ok(());
+                return Ok(outcome);
             }
             for (i, v) in calls.iter().enumerate() {
                 ensure!(!c.cancel.is_cancelled(), "Interrupted");
@@ -497,6 +568,6 @@ impl<R: shell::Runner> Agent<R> {
             }
             self.session.save().await?;
         }
-        bail!("Reached 100 model steps")
+        Err(Limit::Steps.into())
     }
 }

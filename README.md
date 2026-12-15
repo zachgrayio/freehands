@@ -6,7 +6,7 @@ A Rust coding assistant for the OpenAI Responses API. Run it from the directory 
 
 ## Start
 
-Install stable Rust and Bash (Git for Windows on Windows). Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
+Install stable Rust and make sure Bash is available on your `PATH`. Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
 
 ```sh
 # Choose one route:
@@ -20,6 +20,7 @@ cargo run --locked -- -c                     # latest saved session in this dire
 cargo run --locked -- --resume ID_PREFIX
 cargo run --locked -- doctor                 # live /models request, not a model call
 cargo run --locked -- login --logout
+cargo run --locked -- acp                    # start the editor agent
 ```
 
 Freehand reads `.env` then `.env.local` in the user data directory (`~/.freehand` by default), then in the current directory if it is this source checkout or a previously trusted project. Restart after trusting another project to load its files. CLI flags and exported variables take priority. Supported file entries: `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`, `OPENAI_CONTEXT_WINDOW`. The loader does not export these values or let a file redirect the API endpoint. Keep dotenv files private and out of Git. Bash can still read files in the workspace.
@@ -44,6 +45,10 @@ Use `--model` / `OPENAI_MODEL`, `--effort` / `OPENAI_REASONING_EFFORT`, and `--c
 - `/diff` shows the last turn's changes, or changes since the first prompt in this UI if the last turn made none. `/diff all` uses that baseline. `/diff git` explicitly requests the Git diff. Snapshots cover small UTF-8 files, including new files, and respect ignore rules. They include edits from other processes. They skip files over 512 KiB and stop around 64 MiB or 30,000 files. Resume starts a new snapshot baseline.
 - User context: `~/.freehand/AGENTS.md`, `~/.agents/skills`, `~/.freehand/skills`, `~/.freehand/commands/*.md`. Trusted projects also contribute ancestor `AGENTS.md` and `CLAUDE.md`, skills under `.agents`, `.freehand` and `.assistant1`, and prompt commands under `.freehand` and `.assistant1`. Commands substitute `$ARGUMENTS`. Manual skills stay out of automatic discovery. `/trust on|off` starts a fresh session. A prior transcript can still contain previously trusted content.
 
+## Editor integration
+
+Editors that support Agent Client Protocol v1 can launch `freehand acp`. The [editor guide](docs/acp.md) covers JetBrains setup, session replay, cancellation and editor MCP servers. **ACP does not add command approvals or sandboxing.**
+
 ## MCP
 
 ```sh
@@ -55,7 +60,7 @@ freehand mcp call local example '{"arg":1}'
 freehand mcp remove local
 ```
 
-Only the user config supplies `mcp_servers`. Server specs accept `command`, `args`, `env` or `url`, `headers`. Use `${NAME}` in values to reference environment variables at runtime. Only configure trusted servers. The model invokes MCP through Bash, not through additional Responses tools. The CLI prints JSON and saves binary content under unique local names.
+The user config supplies global `mcp_servers`. ACP clients can also supply session-only bindings. Server specs accept `command`, `args`, `env` or `url`, `headers`. Global settings expand `${NAME}` from the environment. Freehand treats editor-supplied values literally. Only configure trusted servers. The model invokes MCP through Bash, not through additional Responses tools. The CLI prints JSON and saves binary content under unique local names.
 
 ## Data and validation
 
@@ -73,7 +78,7 @@ Tests use temporary directories, local Bash and loopback servers. They do not us
 
 In `self` mode, the model can prune `transcript.json` itself. With the defaults below, the agent also attempts a summary above 255,616 tokens for a 272,000-token window. A provider overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool.
 
-Add this section to `~/.freehand/config.json` for new sessions:
+To change the defaults for future sessions, set `compaction` in your Freehand `config.json`:
 
 ```json
 {"compaction":{"enabled":false,"threshold_tokens":null,"reserve_tokens":16384,"keep_recent_tokens":20000}}
