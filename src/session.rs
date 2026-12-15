@@ -1,4 +1,8 @@
-use crate::{atomic, lock, now};
+use crate::{
+    atomic,
+    compaction::{self, Plan, Policy},
+    lock, now,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +47,8 @@ pub struct Meta {
     pub cost: f64,
     #[serde(default)]
     pub cost_unknown: bool,
+    #[serde(default)]
+    pub compaction: Policy,
     // Only a completed, tool-free boundary can be resumed after a crash.
     clean: Option<String>,
 }
@@ -120,6 +126,8 @@ struct Transcript {
     saved: Arc<Vec<Value>>,
     saved_len: usize,
     fallback: Option<Vec<Value>>,
+    // Invalidate whenever the append-only prefix is rewritten.
+    checkpoint: Option<(String, usize, u64)>,
 }
 impl Transcript {
     fn push(&mut self, item: Value) {
@@ -155,10 +163,12 @@ impl Transcript {
         self.fallback
             .get_or_insert_with(|| self.items.as_ref().clone());
         edit.extend_from_slice(&self.items[self.saved_len..]);
+        self.checkpoint = None;
         self.items = Arc::new(edit);
     }
     fn rollback(&mut self) -> bool {
         if let Some(v) = self.fallback.take() {
+            self.checkpoint = None;
             self.items = Arc::new(v);
             true
         } else {
@@ -227,6 +237,7 @@ impl Session {
                 context: 0,
                 cost: 0.,
                 cost_unknown: false,
+                compaction: Policy::load(&crate::config(home)?)?,
                 clean: None,
             }
         };
@@ -324,7 +335,55 @@ impl Session {
             for v in output {
                 self.push(v.clone())
             }
+            self.transcript.checkpoint = (self.meta.context > 0).then(|| {
+                (
+                    self.meta.model.clone(),
+                    self.transcript.items.len(),
+                    self.meta.context,
+                )
+            });
         }
+    }
+    pub(crate) fn context_size(&self) -> u64 {
+        let t = &self.transcript;
+        if let Some((model, len, count)) = &t.checkpoint
+            && self.meta.model == *model
+        {
+            return count.saturating_add(compaction::tokens(&t.items[*len..]));
+        }
+        compaction::tokens(&t.items)
+    }
+    pub(crate) async fn plan(&self, keep: u64, window: u64) -> Result<Option<Plan>> {
+        let snapshot = self.transcript.items.clone();
+        Ok(tokio::task::spawn_blocking(move || Plan::build(&snapshot, keep, window)).await?)
+    }
+    pub(crate) async fn commit_summary(
+        &mut self,
+        plan: Plan,
+        notes: Vec<String>,
+    ) -> Result<PathBuf> {
+        let snapshot = self.transcript.items.clone();
+        let dir = self.dir.clone();
+        let (archive, new) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let new = plan.finish(&snapshot, &notes)?;
+            let path = dir.join("transcript.json");
+            let archive = dir.join(format!("outputs/compaction-{}.json", Uuid::new_v4()));
+            fs::copy(path, &archive)?;
+            ensure!(
+                read_items(&archive)? == *snapshot,
+                "Transcript changed during compaction"
+            );
+            Ok((archive, new))
+        })
+        .await??;
+        ensure!(
+            self.edits().await?.is_none(),
+            "Transcript changed during archive"
+        );
+        self.transcript.adopt(new);
+        self.meta.context = self.context_size();
+        self.save().await?;
+        Ok(archive)
     }
     pub fn interrupt(&mut self) {
         if self.meta.mode == Mode::Api {
@@ -385,5 +444,61 @@ impl Session {
         t.saved = t.items.clone();
         t.saved_len = t.items.len();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+    fn local(home: &Path) -> Session {
+        Session::open(home, home, Mode::Local, "model".into(), "low".into(), None).unwrap()
+    }
+    #[tokio::test]
+    async fn usage_tracks_appends_but_not_edits_or_model_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = local(dir.path());
+        s.push(message("user", "input"));
+        s.meta
+            .account(&json!({"input_tokens":90000,"output_tokens":10000}));
+        s.accept("id", &[message("assistant", "done")], true);
+        assert_eq!(s.context_size(), 100000);
+        s.push(message("user", "next"));
+        assert!(s.context_size() > 100000);
+        s.save().await.unwrap();
+        s.meta.model = "other".into();
+        assert!(s.context_size() < 1000);
+        s.meta.model = "model".into();
+        atomic(
+            &s.dir.join("transcript.json"),
+            &json!([message("user", "edited")]),
+        )
+        .unwrap();
+        s.edits().await.unwrap();
+        assert!(s.context_size() < 1000);
+    }
+    #[tokio::test]
+    async fn config_pinned_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        atomic(
+            &path,
+            &json!({"compaction":{"enabled":true,"reserve_tokens":123}}),
+        )
+        .unwrap();
+        let mut s = local(dir.path());
+        s.save().await.unwrap();
+        drop(s);
+        fs::remove_file(path).unwrap();
+        let resumed = Session::open(
+            dir.path(),
+            dir.path(),
+            Mode::Local,
+            "".into(),
+            "".into(),
+            Some(""),
+        )
+        .unwrap();
+        assert!(resumed.meta.compaction.enabled);
+        assert_eq!(resumed.meta.compaction.reserve_tokens, 123);
     }
 }

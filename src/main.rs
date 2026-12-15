@@ -111,6 +111,7 @@ async fn main() -> Result<()> {
         }
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         Action::Tui => {
+            let mut s = s;
             let cfg = config(&s.home)?;
             let model = o
                 .model
@@ -134,6 +135,7 @@ async fn main() -> Result<()> {
                 .or(cfg["context_window"].as_u64())
                 .unwrap_or(272000)
                 .max(1);
+            s.context_window = window;
             let prefix = if o.latest {
                 Some("")
             } else {

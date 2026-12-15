@@ -18,7 +18,7 @@ Run `cargo test --locked` locally. The Rust suite uses temporary files, Bash and
 ## Next local cases (no provider account needed)
 
 - [ ] `retry`, `upstream_faults`, `transport`, `failures`, `steering`: test early EOF, malformed events, 429/5xx budgets, output-limit continuation, delayed/lost steer acknowledgements and HTTP fallback. Do not blindly replay a paid request or a side effect on ambiguous disconnect. The current empty-answer retry applies to completed responses only.
-- [ ] `runtime`, `context_window`, `compaction`, `image_recovery`, `inputs`: per-submission step limits, edit size estimates, image file detection and validation, rejected image removal, compaction and context recovery. A transcript image item is not an attachment pipeline.
+- [ ] `runtime`, `context_window`, `image_recovery`, `inputs`: per-submission step limits, image-aware size estimates, image file detection and validation, rejected image removal. A transcript image item is not an attachment pipeline.
 - [ ] `trust`, `hardening`, `windows_compat`, `worktree_files`: exercise real Git worktrees, ignored-but-tracked files, fsmonitor isolation, Windows Bash override, child environment and descendant cleanup across platforms. The Rust index uses ignore rules, not the Git index.
 - [ ] `model_efforts`, `model_metadata`, `meter`, `pricing_display`: model-specific constraints, gateway aliases, price tables and context display across terminal widths.
 - [ ] `interactive`, `terminal*`, `tui*`, `fullscreen`, `queue_withdrawal`: headless screen and PTY flows for busy input, keyboard shortcuts, resize, quit during a tool, duplicate queued messages and terminal restoration. Test persisted history independently from the mutable transcript.

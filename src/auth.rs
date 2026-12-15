@@ -26,6 +26,7 @@ pub struct Settings {
     pub auth: Auth,
     pub key: Option<String>,
     pub http: Client,
+    pub context_window: u64,
     #[cfg(test)]
     test_origin: Option<String>,
 }
@@ -114,6 +115,7 @@ impl Settings {
             base,
             auth,
             key: key.filter(|s| !s.is_empty()),
+            context_window: 272_000,
             http,
             #[cfg(test)]
             test_origin: None,

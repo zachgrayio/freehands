@@ -1,5 +1,6 @@
 use crate::{
     auth::Settings,
+    compaction,
     session::{Mode, Session, message, tool_output},
     shell,
     transport::{Segment, Transport},
@@ -138,7 +139,94 @@ impl<R: shell::Runner> Agent<R> {
         }]);
         body
     }
+    async fn summarize(&mut self, c: &Control, prompt: &str) -> Result<String> {
+        let credentials = self.settings.credentials(Mode::Local, None).await?;
+        let meta = &self.session.meta;
+        let body = json!({"model":meta.model,"reasoning":{"effort":meta.effort},
+            "input":[message("user",prompt)],"instructions":compaction::INSTRUCTIONS,
+            "tools":[],"store":false,"prompt_cache_key":meta.id});
+        // Never deliver summary deltas to the UI or let a steer target this request.
+        let (quiet, _) = Control::new();
+        let start = Instant::now();
+        let mut segments = tokio::select! {
+            biased;
+            _=c.cancel.cancelled()=>bail!("Interrupted"),
+            r=self.transport.request(&self.settings,credentials.plan,&credentials.token,body,&quiet)=>r?,
+        };
+        ensure!(segments.len() == 1, "Unexpected summary response count");
+        let response = segments.pop().unwrap().response;
+        let m = &mut self.session.meta;
+        let before = m.cost;
+        let context = m.context;
+        m.account(&response["usage"]);
+        m.context = context;
+        let cost = m.cost - before;
+        self.session.log("compaction_usage",json!({"model":self.session.meta.model,"usage":response["usage"],"cost_usd":cost,"duration_s":start.elapsed().as_secs_f32()})).await?;
+        compaction::notes(&response)
+    }
+    async fn compact(&mut self, c: &Control, forced: bool) -> Result<bool> {
+        let m = &self.session.meta;
+        if m.mode != Mode::Local || self.transport.pending() {
+            return Ok(false);
+        }
+        let window = self.settings.context_window;
+        let (limit, keep) = m.compaction.budgets(&m.model, window);
+        let size = self.session.context_size();
+        if !forced && limit.is_none_or(|n| size <= n) {
+            return Ok(false);
+        }
+        let reason = if forced {
+            "overflow"
+        } else if m.compaction.enabled {
+            "threshold"
+        } else {
+            "fallback"
+        };
+        let Some(plan) = self.session.plan(keep, window).await? else {
+            return Ok(false);
+        };
+        c.emit(Event::Line(format!("Compacting older context ({reason})…")));
+        self.session
+            .log(
+                "compaction_start",
+                json!({"reason":reason,"tokens_before":size}),
+            )
+            .await?;
+        let result = async {
+            let mut notes = Vec::with_capacity(plan.prompts.len());
+            for prompt in &plan.prompts {
+                notes.push(self.summarize(c, prompt).await?);
+            }
+            ensure!(!c.cancel.is_cancelled(), "Interrupted");
+            self.session.commit_summary(plan, notes).await
+        }
+        .await;
+        match result {
+            Ok(archive) => {
+                let after = self.session.meta.context;
+                self.session.log("compaction",json!({"archive":archive,"reason":reason,"tokens_before":size,"estimated_tokens_after":after})).await?;
+                c.emit(Event::Line(format!(
+                    "Compacted context to ~{after} tokens."
+                )));
+                Ok(true)
+            }
+            Err(e) => {
+                self.edits(c).await?;
+                self.session
+                    .log(
+                        "compaction_failed",
+                        json!({"reason":reason,"error":e.to_string()}),
+                    )
+                    .await?;
+                ensure!(!c.cancel.is_cancelled(), "Interrupted");
+                c.emit(Event::Line(format!("Context not compacted: {e}")));
+                Ok(false)
+            }
+        }
+    }
     async fn request(&mut self, c: &Control, refreshed: &mut bool) -> Result<Vec<Segment>> {
+        self.compact(c, false).await?;
+        let mut recovered = false;
         let mode = self.session.meta.mode;
         let mut retry: Option<(String, &'static str)> = None;
         loop {
@@ -179,6 +267,16 @@ impl<R: shell::Runner> Agent<R> {
                         .log("api_error", json!({"status":status,"error":e.to_string()}))
                         .await?;
                     if self.transport.pending() {
+                        return Err(e);
+                    }
+                    if compaction::overflow(status, &e.to_string()) {
+                        if !recovered
+                            && !self.transport.committed_steer
+                            && self.compact(c, true).await?
+                        {
+                            recovered = true;
+                            continue;
+                        }
                         return Err(e);
                     }
                     match (status, self.transport.refresh_reason) {

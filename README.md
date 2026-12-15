@@ -33,7 +33,7 @@ With both credentials configured, use `/mode api` for API-key WebSockets and `/m
 
 `--auth auto` prefers an available ChatGPT login only for local memory on the default OpenAI endpoint. `--memory api` selects the key, not the plan. An explicit `--auth chatgpt` rejects incompatible settings. A custom `OPENAI_BASE_URL` must support Responses WebSockets for model calls. Do not point it at an endpoint you do not trust with your API key and conversations.
 
-Use `--model` / `OPENAI_MODEL`, `--effort` / `OPENAI_REASONING_EFFORT`, and `--context-window` / `OPENAI_CONTEXT_WINDOW` to override `openai_model`, `reasoning_effort`, and `context_window` in `~/.freehand/config.json`. The defaults follow the Python project. Choose an available model for your account. The context window scales the meter, not the API's token limit. `--home` or `FREEHAND_HOME` changes the data directory. This port does not reuse Python credentials or sessions.
+Use `--model` / `OPENAI_MODEL`, `--effort` / `OPENAI_REASONING_EFFORT`, and `--context-window` / `OPENAI_CONTEXT_WINDOW` to override `openai_model`, `reasoning_effort`, and `context_window` in `~/.freehand/config.json`. The defaults follow the Python project. Choose an available model for your account. The context window sets the meter and compaction budget, not the provider limit. `--home` or `FREEHAND_HOME` changes the data directory. This port does not reuse Python credentials or sessions.
 
 ## Terminal
 
@@ -68,3 +68,17 @@ cargo test --locked
 ```
 
 Tests use temporary directories, local Bash and loopback servers. They do not use provider credentials. See [design notes](DESIGN.md) for transport decisions, remaining gaps and [the Harbor evaluation](EVAL_RESULTS.md).
+
+## Local context safety
+
+In `self` mode, the model can prune `transcript.json` itself. With the defaults below, the agent also attempts a summary above 255,616 tokens for a 272,000-token window. A provider overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool. Server-managed `api` memory is unchanged.
+
+Add this section to `~/.freehand/config.json` for new sessions:
+
+```json
+{"compaction":{"enabled":false,"threshold_tokens":null,"reserve_tokens":16384,"keep_recent_tokens":20000}}
+```
+
+`enabled` controls earlier rolling summaries only. Set it to `true` with a positive `threshold_tokens` to start sooner. `model_overrides` can override the three budgets by `openai/<model>`. Sessions retain their policy on resume.
+
+Summaries use the current model and incur usage, recorded in `events.jsonl` and included in totals. The session keeps the original in `outputs/compaction-*.json` and retains the UI journal. Summaries are lossy. An indivisible exchange or a failed summary can still leave too much context to send.

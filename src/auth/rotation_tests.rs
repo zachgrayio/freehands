@@ -246,3 +246,30 @@ async fn model_picker_uses_the_same_rotation_policy() -> Result<()> {
     assert_eq!(f.log.lock().unwrap().refreshes, ["refresh-0"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn compaction_on_gateway_overflow_does_not_rotate_or_drain_queue() -> Result<()> {
+    let mut fixture = Fixture::new(vec![(
+        400,
+        r#"{"error":{"code":"context_length_exceeded","message":"input too large"}}"#,
+    )])
+    .await?;
+    let s = &mut fixture.agent.session;
+    s.meta.compaction.keep_recent_tokens = 1;
+    s.begin("workspace");
+    s.push(crate::session::message(
+        "user",
+        &"previous request".repeat(300),
+    ));
+    let (c, _) = Control::new();
+    c.enqueue("later".to_owned());
+    fixture.agent.turn("latest", &c).await?;
+    let history = fixture.log.lock().unwrap();
+    assert!(history.refreshes.is_empty());
+    assert_eq!(history.inputs.len(), 3);
+    assert!(history.inputs[1].to_string().contains("previous request"));
+    assert!(!history.inputs[1].to_string().contains("latest"));
+    assert!(history.inputs[2].to_string().contains("latest"));
+    assert_eq!(c.queued(), ["later"]);
+    Ok(())
+}

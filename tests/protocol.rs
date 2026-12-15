@@ -351,3 +351,235 @@ async fn rejected_transcript_edit_is_rolled_back_without_running_tool_again() {
         "once"
     );
 }
+
+mod compaction {
+    use super::*;
+    use freehand::agent::Event;
+    use freehand::session::message;
+    use std::fs;
+
+    async fn seeded() -> (tempfile::TempDir, TcpListener, Agent) {
+        let (temp, listener, mut agent) = setup(Mode::Local).await;
+        agent.session.meta.compaction.keep_recent_tokens = 1;
+        agent.session.begin("pinned workspace");
+        agent
+            .session
+            .push(message("user", &"old history ".repeat(500)));
+        agent.session.push(message("assistant", "completed"));
+        (temp, listener, agent)
+    }
+    async fn connect(l: &TcpListener) -> Socket {
+        accept_async(l.accept().await.unwrap().0).await.unwrap()
+    }
+    #[tokio::test]
+    async fn fallback_isolated_accounted_archived_and_resumable() {
+        let (temp, l, mut a) = seeded().await;
+        a.settings.context_window = 17000;
+        let (c, mut events) = Control::new();
+        c.enqueue("not for the summary".into());
+        let server = tokio::spawn(async move {
+            let mut ws = connect(&l).await;
+            let summary = recv(&mut ws).await;
+            assert_eq!(summary["store"], false);
+            assert_eq!(summary["tools"], json!([]));
+            assert_eq!(summary["model"], "model");
+            assert!(summary["previous_response_id"].is_null());
+            assert!(summary.to_string().contains("old history"));
+            assert!(!summary.to_string().contains("current request"));
+            send(
+                &mut ws,
+                json!({"type":"response.created","response":{"id":"summary"}}),
+            )
+            .await;
+            send(
+                &mut ws,
+                json!({"type":"response.output_text.delta","delta":"hidden"}),
+            )
+            .await;
+            assert!(timeout(Duration::from_millis(60), ws.next()).await.is_err());
+            send(&mut ws, done("summary", say("handoff"))).await;
+            let request = recv(&mut ws).await;
+            assert_eq!(
+                request["input"][0],
+                message("developer", "pinned workspace")
+            );
+            assert!(request["input"][1].to_string().contains("handoff"));
+            assert_eq!(request["input"][2], message("user", "current request"));
+            assert!(!request.to_string().contains("old history"));
+            send(&mut ws, done("answer", say("done"))).await;
+        });
+        a.turn("current request", &c).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(c.queued(), ["not for the summary"]);
+        while let Ok(e) = events.try_recv() {
+            assert!(!matches!(e, Event::Text(_)));
+        }
+        assert_eq!(a.session.meta.input, 16);
+        assert_eq!(a.session.meta.context, 13);
+        let dir = &a.session.dir;
+        let log = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        assert!(log.contains("compaction_usage") && log.contains("fallback"));
+        let archive = fs::read_dir(dir.join("outputs"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let raw = fs::read_to_string(archive).unwrap();
+        assert!(raw.contains("current request") && raw.contains("old history"));
+        let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+        assert!(journal.contains("current request") && !journal.contains("handoff"));
+        drop(a);
+        let s = Session::open(
+            &temp.path().join("home"),
+            temp.path(),
+            Mode::Local,
+            "".into(),
+            "".into(),
+            Some(""),
+        )
+        .unwrap();
+        assert_eq!(s.meta.compaction.keep_recent_tokens, 1);
+        assert!(s.input().to_string().contains("handoff"));
+    }
+    #[tokio::test]
+    async fn overflow_after_tool_retries_only_request() {
+        let (temp, l, mut a) = seeded().await;
+        let server = tokio::spawn(async move {
+            let mut ws = connect(&l).await;
+            recv(&mut ws).await;
+            send(&mut ws, done("tool", tool())).await;
+            assert!(
+                recv(&mut ws)
+                    .await
+                    .to_string()
+                    .contains("function_call_output")
+            );
+            send(&mut ws,json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"too large"}}})).await;
+            let mut ws = connect(&l).await;
+            for id in ["summary", "task"] {
+                assert_eq!(recv(&mut ws).await["tools"], json!([]));
+                send(&mut ws, done(id, say("notes"))).await;
+            }
+            let retry = recv(&mut ws).await;
+            assert!(retry.to_string().contains("function_call_output"));
+            assert!(!retry.to_string().contains("old history"));
+            send(&mut ws, done("answer", say("done"))).await;
+        });
+        timeout(
+            Duration::from_secs(10),
+            a.turn("current request", &Control::new().0),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            fs::read_to_string(temp.path().join("marker"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+    #[tokio::test]
+    async fn second_overflow_surfaces_instead_of_rolling_back() {
+        let (_temp, l, mut a) = seeded().await;
+        let server = tokio::spawn(async move {
+            let mut ws = connect(&l).await;
+            let error = json!({"type":"error","status":400,"code":"context_length_exceeded"});
+            recv(&mut ws).await;
+            send(&mut ws, error.clone()).await;
+            let mut ws = connect(&l).await;
+            recv(&mut ws).await;
+            send(&mut ws, done("summary", say("notes"))).await;
+            recv(&mut ws).await;
+            send(&mut ws, error).await;
+        });
+        let err = timeout(Duration::from_secs(5), a.turn("latest", &Control::new().0))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.to_string().contains("context_length_exceeded"));
+        server.await.unwrap();
+        assert!(a.session.input().to_string().contains("notes"));
+    }
+    #[tokio::test]
+    async fn external_edits_win_over_slow_summary() {
+        let (_temp, l, mut a) = seeded().await;
+        a.settings.context_window = 17000;
+        let path = a.session.dir.join("transcript.json");
+        let server = tokio::spawn(async move {
+            let mut ws = connect(&l).await;
+            recv(&mut ws).await;
+            fs::write(
+                path,
+                json!({"items":[message("user","external edit")]}).to_string(),
+            )
+            .unwrap();
+            send(&mut ws, done("summary", say("stale"))).await;
+            let request = recv(&mut ws).await.to_string();
+            assert!(request.contains("external edit") && !request.contains("stale"));
+            send(&mut ws, done("answer", say("done"))).await;
+        });
+        a.turn("latest", &Control::new().0).await.unwrap();
+        server.await.unwrap();
+    }
+    #[tokio::test]
+    async fn cancel_during_summary_preserves_history() {
+        let (_temp, l, mut a) = seeded().await;
+        a.settings.context_window = 17000;
+        let (c, _) = Control::new();
+        let cancel = c.cancel.clone();
+        let server = tokio::spawn(async move {
+            let mut ws = connect(&l).await;
+            assert_eq!(recv(&mut ws).await["tools"], json!([]));
+            cancel.cancel();
+            let _ = ws.next().await;
+        });
+        assert!(a.turn("latest", &c).await.is_err());
+        server.await.unwrap();
+        assert!(a.session.input().to_string().contains("old history"));
+    }
+    #[tokio::test]
+    async fn failed_summary_keeps_original_and_billed_usage() {
+        let (_temp, l, mut a) = seeded().await;
+        a.session.meta.compaction.enabled = true;
+        a.session.meta.compaction.threshold_tokens = std::num::NonZeroU64::new(20);
+        let server = tokio::spawn(async move {
+            let mut ws = connect(&l).await;
+            recv(&mut ws).await;
+            send(&mut ws, done("summary", say(""))).await;
+            assert!(recv(&mut ws).await.to_string().contains("old history"));
+            send(&mut ws, done("answer", say("done"))).await;
+        });
+        a.turn("latest", &Control::new().0).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(a.session.meta.input, 16);
+        assert!(
+            fs::read_to_string(a.session.dir.join("events.jsonl"))
+                .unwrap()
+                .contains("compaction_failed")
+        );
+    }
+}
+
+#[tokio::test]
+async fn compaction_never_replaces_remote_memory() {
+    let (_temp, l, mut a) = setup(Mode::Api).await;
+    a.settings.context_window = 10;
+    a.session.meta.compaction.keep_recent_tokens = 1;
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let body = recv(&mut ws).await;
+        assert_eq!(body["store"], true);
+        send(
+            &mut ws,
+            json!({"type":"error","code":"context_length_exceeded"}),
+        )
+        .await;
+    });
+    let err = a.turn("latest", &Control::new().0).await.unwrap_err();
+    assert!(err.to_string().contains("context_length_exceeded"));
+    server.await.unwrap();
+}

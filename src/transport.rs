@@ -29,6 +29,7 @@ pub(crate) struct Transport {
     socket: Option<(Socket, Instant)>,
     steer: Option<Steer>,
     pub status: Option<u16>,
+    pub committed_steer: bool,
     pub refresh_reason: Option<&'static str>,
     pub ttft: Option<f32>,
 }
@@ -76,6 +77,7 @@ impl Transport {
         c: &Control,
     ) -> Result<Vec<Segment>> {
         self.status = None;
+        self.committed_steer = false;
         self.refresh_reason = None;
         self.ttft = None;
         let start = std::time::Instant::now();
@@ -196,6 +198,7 @@ impl Transport {
                     if let Some(s) = self.steer.take() {
                         ensure!(s.accepted.is_some(), "Unacknowledged steer");
                         c.emit(Event::Line(format!("↳ {}", s.text)));
+                        self.committed_steer = true;
                         before = Some(s.text);
                     }
                     active = Some(
@@ -275,6 +278,15 @@ impl Transport {
     }
 }
 fn failure(e: &Value) -> &str {
+    for code in [
+        &e["error"]["code"],
+        &e["response"]["error"]["code"],
+        &e["code"],
+    ] {
+        if code == "context_length_exceeded" {
+            return "context_length_exceeded";
+        }
+    }
     e["error"]["message"]
         .as_str()
         .or(e["response"]["error"]["message"].as_str())

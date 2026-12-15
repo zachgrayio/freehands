@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod auth;
+pub mod compaction;
 pub mod mcp;
 pub mod session;
 pub mod shell;
