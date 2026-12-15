@@ -75,8 +75,11 @@ enum Action {
     },
 }
 
-#[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    freehand::run(start())
+}
+
+async fn start() -> Result<()> {
     let cli = Cli::parse();
     let o = cli.options;
     let home = match cli.home {
@@ -114,6 +117,7 @@ async fn main() -> Result<()> {
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         action @ (Action::Tui | Action::Acp) => {
             let mut s = s;
+            let supervisor = s.clone();
             let cfg = config(&s.home)?;
             let model = o
                 .model
@@ -143,7 +147,9 @@ async fn main() -> Result<()> {
                     !o.latest && o.resume.is_none(),
                     "Use session/load to resume over ACP"
                 );
-                return freehand::acp::serve(s, o.memory, model, effort).await;
+                let result = freehand::acp::serve(s, o.memory, model, effort).await;
+                supervisor.finish_rotations().await;
+                return result;
             }
             let prefix = if o.latest {
                 Some("")
@@ -151,7 +157,9 @@ async fn main() -> Result<()> {
                 o.resume.as_deref()
             };
             let session = Session::open(&s.home, &cwd, o.memory, model, effort, prefix)?;
-            ui::start(s, session, window, prefix.is_some()).await
+            let result = ui::start(s, session, window, prefix.is_some()).await;
+            supervisor.finish_rotations().await;
+            result
         }
     }
 }

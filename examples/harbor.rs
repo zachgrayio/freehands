@@ -9,7 +9,7 @@ use freehand::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{self, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
 };
 use tokio_util::sync::CancellationToken;
@@ -23,10 +23,26 @@ fn send(v: Value) -> Result<()> {
 fn receive() -> Result<Value> {
     let mut line = String::new();
     ensure!(
-        io::stdin().read_line(&mut line)? > 0,
+        io::stdin().lock().take(16 << 20).read_line(&mut line)? > 0,
         "Harbor closed the control pipe"
     );
+    ensure!(line.ends_with('\n'), "Oversized or incomplete Harbor frame");
     Ok(serde_json::from_str(&line)?)
+}
+// Do not tie up a runtime worker or join a stuck pipe during shutdown.
+// A timeout is terminal: this protocol has no IDs to disambiguate late replies.
+async fn bridge<T: Send + 'static>(
+    secs: u64,
+    op: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(op());
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(secs), rx)
+        .await
+        .context("Harbor deadline exceeded")?
+        .context("Harbor worker stopped")?
 }
 struct Harbor;
 impl Runner for Harbor {
@@ -39,25 +55,32 @@ impl Runner for Harbor {
         _: &Path,
         _: &Path,
         output: &Path,
-        _: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<(String, i32)> {
         let secs = args.timeout_s.unwrap_or(120);
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
         let op = json!({"op":"bash","command":args.command,"timeout":secs,"output":output.file_name().unwrap().to_string_lossy()});
-        let result = tokio::task::spawn_blocking(move || {
-            send(op)?;
-            receive()
-        })
-        .await??;
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
+            r = bridge(secs + 10, move || {send(op)?; receive()}) => r,
+        };
+        if result.is_err() {
+            cancel.cancel();
+        }
+        let result = result?;
         Ok((
             result["text"].as_str().context("Missing result")?.into(),
             result["code"].as_i64().context("Missing exit code")? as i32,
         ))
     }
 }
-#[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
-    let init = receive()?;
+fn main() -> Result<()> {
+    freehand::run(start())
+}
+
+async fn start() -> Result<()> {
+    let init = bridge(60, receive).await?;
     let mode: Mode = serde_json::from_value(init["memory_mode"].clone())?;
     let home = PathBuf::from(init["home"].as_str().context("Missing log directory")?);
     let model = init["model"]
@@ -84,7 +107,8 @@ async fn main() -> Result<()> {
         effort.into(),
         None,
     )?;
-    send(json!({"op":"ready","session_id":session.meta.id}))?;
+    let ready = json!({"op":"ready","session_id":session.meta.id});
+    bridge(10, move || send(ready)).await?;
     let mut agent = Agent::with_runner(
         settings,
         session,
@@ -100,5 +124,6 @@ async fn main() -> Result<()> {
             &control,
         )
         .await?;
-    send(json!({"op":"done","usage":agent.session.meta}))
+    let done = json!({"op":"done","usage":agent.session.meta});
+    bridge(10, move || send(done)).await
 }

@@ -11,7 +11,7 @@ use crossterm::event::{
 };
 use feed::Feed;
 use freehand::{
-    agent::{Agent, Control},
+    agent::{Agent, Control, Event as Update},
     auth::Settings,
     mcp,
     session::{Mode, Session},
@@ -38,6 +38,7 @@ struct Ui {
     baseline: Option<Arc<Snapshot>>,
     last: Changes,
     trusted: bool,
+    quitting: bool,
 }
 type Terminal = ratatui::DefaultTerminal;
 // Crossterm also reports pointer motion when capture is enabled. Don't redraw
@@ -78,17 +79,23 @@ async fn launch(
     use crossterm::event::{Event, KeyCode, KeyModifiers};
     crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let mut keys = EventStream::new();
-    let theme = freehand::config(&settings.home)?["theme"]
-        .as_str()
-        .and_then(|s| Theme::from_str(s, true).ok())
-        .unwrap_or_default();
-    let cwd = &session.meta.cwd;
+    let home = settings.home.clone();
+    let cwd = session.meta.cwd.clone();
+    let (theme, trust, root) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let theme = freehand::config(&home)?["theme"]
+            .as_str()
+            .and_then(|s| Theme::from_str(s, true).ok())
+            .unwrap_or_default();
+        Ok((theme, workspace::trust(&home, &cwd)?, workspace::root(&cwd)))
+    })
+    .await??;
+    let home = settings.home.clone();
+    let cwd = session.meta.cwd.clone();
     let mut prompt = Prompt::default();
-    let trusted = if let Some(t) = workspace::trust(&settings.home, cwd)? {
+    let trusted = if let Some(t) = trust {
         t
     } else {
-        let root = workspace::root(cwd);
-        let decision = loop {
+        loop {
             term.draw(|f| {
                 view::trust(
                     f,
@@ -118,16 +125,20 @@ async fn launch(
                 Some(Ok(_)) => (),
                 _ => return Ok(()),
             }
-        };
-        workspace::set_trust(&settings.home, cwd, decision)?;
-        decision
+        }
     };
-    let ctx = Context::discover(&settings.home, cwd, trusted)?;
+    let ctx = tokio::task::spawn_blocking(move || {
+        if trust.is_none() {
+            workspace::set_trust(&home, &cwd, trusted)?;
+        }
+        Context::discover(&home, &cwd, trusted)
+    })
+    .await??;
     let host = reqwest::Url::parse(&settings.base)?
         .host_str()
         .unwrap_or_default()
         .to_string();
-    let mut agent = Agent::new(settings, session, ctx.block);
+    let agent = Agent::new(settings, session, ctx.block);
     let mut ui = Ui {
         theme,
         prompt: Prompt {
@@ -139,20 +150,31 @@ async fn launch(
         trusted,
         ..Default::default()
     };
-    ui.open(&agent, resume).await?;
-    ui.run(&mut agent, &mut keys, term).await
+    ui.prompt.set("");
+    if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, term).await {
+        if ui.quitting {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    ui.run(agent, &mut keys, term).await
 }
 impl Ui {
-    fn status(&mut self, a: &Agent) -> Result<()> {
+    async fn route(a: &Agent) -> Result<(bool, String)> {
         let m = &a.session.meta;
-        self.plan = a.settings.plan(m.mode)?;
-        self.route = format!(
+        let plan = a.settings.plan_async(m.mode).await?;
+        let route = format!(
             "{} · {} · {} · {}",
             m.model,
             m.effort,
             m.mode.name(),
-            if self.plan { "ChatGPT H2" } else { "API WS" }
+            if plan { "ChatGPT H2" } else { "API WS" }
         );
+        Ok((plan, route))
+    }
+    async fn status(&mut self, a: &Agent) -> Result<()> {
+        let m = &a.session.meta;
+        (self.plan, self.route) = Self::route(a).await?;
         self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
         Ok(())
     }
@@ -162,35 +184,102 @@ impl Ui {
             .map(|v| format!("{}${v:.3}", if self.plan { "≈" } else { "" }))
             .unwrap_or_default();
     }
-    async fn open(&mut self, a: &Agent, resume: bool) -> Result<()> {
-        self.feed = Feed::default();
-        self.baseline = None;
-        self.last = Changes::default();
-        self.prompt.set("");
-        self.prompt.models.clear();
-        self.status(a)?;
-        let s = &a.session;
-        self.feed
-            .banner(&self.route, &s.meta.cwd.display().to_string(), self.trusted);
-        if resume {
-            if let Ok(raw) = tokio::fs::read_to_string(s.dir.join("journal.jsonl")).await {
-                for row in raw
-                    .lines()
-                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                {
-                    let text = row["text"].as_str().unwrap_or_default();
-                    match row["role"].as_str() {
-                        Some("assistant") => self.feed.markdown(text),
-                        Some("user") => self.feed.user(text),
-                        Some("tool") => self.feed.tool(text),
-                        _ => self.feed.line(text),
+    // Only use this for work that can be discarded. Commit config/session
+    // changes after it returns, without dropping a half-written operation.
+    async fn wait<T>(
+        &mut self,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::pin!(work);
+        let (control, _) = Control::new();
+        let start = Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        self.feed.phase = "Working".into();
+        self.feed.bytes = 0;
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                _ = tick.tick() => self.draw(term, Some((&control, start)))?,
+                event = next_event(keys) => {
+                    let input = match event {Some(Ok(e))=>self.prompt.input(e), _=>Input::Quit};
+                    match input {
+                        Input::Quit => {self.quitting = true; bail!("Interrupted")},
+                        Input::Cancel => bail!("Interrupted"),
+                        Input::Scroll(m) => self.feed.scroll(m),
+                        Input::Submit(s) => self.prompt.set(&s),
+                        _ => (),
                     }
                 }
             }
-            self.feed
-                .line(format!("Resumed · {}", s.meta.summary(self.window)))
         }
-        Ok(())
+    }
+    async fn open(
+        &mut self,
+        a: &Agent,
+        resume: bool,
+        trusted: bool,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<()> {
+        let s = &a.session;
+        let path = s.dir.join("journal.jsonl");
+        let cwd = s.meta.cwd.clone();
+        let home = a.settings.home.clone();
+        let route = Self::route(a).await?.1;
+        let stop = tokio_util::sync::CancellationToken::new();
+        let _guard = stop.clone().drop_guard();
+        let mut feed = self
+            .wait(keys, term, async move {
+                tokio::task::spawn_blocking(move || -> Result<Feed> {
+                    use std::io::{BufRead, BufReader, Read};
+                    let mut feed = Feed::default();
+                    feed.banner(&route, &cwd.display().to_string(), trusted);
+                    if resume && let Ok(file) = std::fs::File::open(path) {
+                        let mut reader = BufReader::new(file);
+                        let mut line = Vec::new();
+                        while !stop.is_cancelled() {
+                            line.clear();
+                            let n = reader
+                                .by_ref()
+                                .take((32 << 20) + 1)
+                                .read_until(b'\n', &mut line)?;
+                            if n == 0 {
+                                break;
+                            }
+                            ensure!(n <= 32 << 20, "Journal entry too large");
+                            let Ok(row) = serde_json::from_slice::<Value>(&line) else {
+                                continue;
+                            };
+                            let text = row["text"].as_str().unwrap_or_default();
+                            match row["role"].as_str() {
+                                Some("assistant") => feed.markdown(text),
+                                Some("user") => feed.user(text),
+                                Some("tool") => feed.tool(text),
+                                _ => feed.line(text),
+                            }
+                        }
+                    }
+                    Ok(feed)
+                })
+                .await?
+            })
+            .await?;
+        if trusted != self.trusted {
+            let cwd = s.meta.cwd.clone();
+            tokio::task::spawn_blocking(move || workspace::set_trust(&home, &cwd, trusted))
+                .await??;
+        }
+        if resume {
+            feed.line(format!("Resumed · {}", s.meta.summary(self.window)))
+        }
+        self.feed = feed;
+        self.trusted = trusted;
+        self.baseline = None;
+        self.last = Changes::default();
+        self.prompt.models.clear();
+        self.status(a).await
     }
     fn expand(&self, s: &str) -> Option<String> {
         let Some(raw) = s.strip_prefix('/') else {
@@ -207,17 +296,18 @@ impl Ui {
     }
     async fn run(
         &mut self,
-        a: &mut Agent,
+        mut a: Agent,
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<()> {
         let cwd = a.session.meta.cwd.clone();
-        let mut index =
-            tokio::task::spawn_blocking(move || workspace::snapshot(&cwd).into_keys().collect());
+        let stop = tokio_util::sync::CancellationToken::new();
+        let _guard = stop.clone().drop_guard();
+        let worker = stop.clone();
+        let mut index = tokio::task::spawn_blocking(move || workspace::files(&cwd, &worker));
         let mut indexing = true;
         let mut models = tokio::task::JoinSet::new();
         loop {
-            self.status(a)?;
             self.draw(term, None)?;
             let event = tokio::select! {
                 r = &mut index, if indexing => {
@@ -247,6 +337,7 @@ impl Ui {
             let Some(event) = event else { break };
             match self.prompt.input(event?) {
                 Input::Quit => break,
+                Input::Cancel => models.abort_all(),
                 Input::Scroll(movement) => self.feed.scroll(movement),
                 Input::Submit(s) if s == "/model" && self.prompt.models.is_empty() => {
                     self.feed.command(&s);
@@ -259,13 +350,17 @@ impl Ui {
                 }
                 Input::Submit(s) if !s.is_empty() => {
                     if let Some(text) = self.expand(&s) {
-                        if self.busy(a, keys, term, text).await? {
+                        stop.cancel();
+                        let quit;
+                        (a, quit) = self.busy(a, keys, term, text).await?;
+                        if quit {
                             break;
                         }
                     } else {
-                        match self.command(a, &s).await {
+                        match self.command(&mut a, &s, keys, term).await {
                             Ok(true) => break,
-                            Ok(false) => (),
+                            Ok(false) => self.status(&a).await?,
+                            Err(_) if self.quitting => break,
                             Err(e) => self.feed.line(format!("Error: {e:#}")),
                         }
                     }
@@ -273,17 +368,42 @@ impl Ui {
                 _ => (),
             }
         }
+        models.shutdown().await;
         Ok(())
+    }
+    fn batch(&mut self, events: &mut tokio::sync::mpsc::Receiver<Update>) {
+        let start = Instant::now();
+        let mut text = String::new();
+        for _ in 0..128 {
+            let Ok(event) = events.try_recv() else { break };
+            if let Update::Text(delta) = event {
+                text.push_str(&delta);
+            } else {
+                if !text.is_empty() {
+                    self.event(Update::Text(std::mem::take(&mut text)));
+                }
+                self.event(event);
+            }
+            if start.elapsed() >= Duration::from_millis(4) || text.len() >= 64 << 10 {
+                break;
+            }
+        }
+        if !text.is_empty() {
+            self.event(Update::Text(text));
+        }
     }
     async fn busy(
         &mut self,
-        a: &mut Agent,
+        mut a: Agent,
         keys: &mut EventStream,
         term: &mut Terminal,
         mut text: String,
-    ) -> Result<bool> {
+    ) -> Result<(Agent, bool)> {
         let (control, mut events) = Control::new();
+        let _guard = control.cancel.clone().drop_guard();
         let mut quit = false;
+        let mut previous = None;
+        let mut draw_error = None;
         let mut tick = tokio::time::interval(Duration::from_millis(60));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -292,63 +412,89 @@ impl Ui {
             self.feed.bytes = 0;
             self.feed.phase = "Recording workspace".into();
             let cwd = a.session.meta.cwd.clone();
-            let job = async {
+            let turn = control.clone();
+            let mut job = tokio::spawn(async move {
                 let dir = cwd.clone();
-                let before =
-                    Arc::new(tokio::task::spawn_blocking(move || workspace::snapshot(&dir)).await?);
-                let result = a.turn(&text, &control).await;
-                tokio::task::spawn_blocking(move || {
-                    let after = workspace::snapshot(&cwd);
-                    let edits = workspace::changes(&before, &after);
-                    (before, edits, after.into_keys().collect::<Vec<_>>(), result)
+                let stop = turn.cancel.clone();
+                let before = match previous.take() {
+                    Some(snapshot) => snapshot,
+                    None => Arc::new(
+                        tokio::task::spawn_blocking(move || workspace::scan(&dir, &stop)).await?,
+                    ),
+                };
+                if turn.cancel.is_cancelled() {
+                    turn.restore(text);
+                    return Ok::<_, anyhow::Error>((a, None, Err(anyhow::anyhow!("Interrupted"))));
+                }
+                let result = a.turn(&text, &turn).await;
+                let stop = turn.cancel;
+                let changes = tokio::task::spawn_blocking(move || {
+                    if stop.is_cancelled() {
+                        return None;
+                    }
+                    let after = Arc::new(workspace::scan(&cwd, &stop));
+                    let edits = workspace::compare(&before, &after, &stop);
+                    let files = after.keys().cloned().collect::<Vec<_>>();
+                    (!stop.is_cancelled()).then_some((before, after, edits, files))
                 })
-                .await
-            };
-            let (before, edits, files, result) = {
-                tokio::pin!(job);
-                loop {
-                    tokio::select! {
-                        r = &mut job => break r?,
-                        _ = tick.tick() => {
-                            while let Ok(e) = events.try_recv() { self.event(e) }
-                            self.draw(term, Some((&control, start)))?;
+                .await?;
+                Ok((a, changes, result))
+            });
+            let (agent, changes, result) = loop {
+                tokio::select! {
+                    r = &mut job => break r??,
+                    _ = tick.tick() => {
+                        self.batch(&mut events);
+                        if !quit && let Err(e) = self.draw(term, Some((&control, start))) {
+                            draw_error = Some(e);
+                            quit = true;
+                            control.cancel.cancel();
                         }
-                        e = next_event(keys), if !quit => {
-                            let input = match e {
-                                Some(Ok(e)) => self.prompt.input(e),
-                                _ => Input::Quit,
-                            };
-                            match input {
-                                Input::Quit => { quit = true; control.cancel.cancel() }
-                                Input::Cancel => control.cancel.cancel(),
-                                Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
-                                Input::Scroll(movement) => self.feed.scroll(movement),
-                                Input::Submit(s) if !s.is_empty() => if let Some(t) = self.expand(&s) {
-                                    control.enqueue(t)
-                                } else {
-                                    self.feed.line("Commands unavailable during a turn");
-                                    self.prompt.set(&s)
-                                },
-                                _ => ()
-                            }
+                    }
+                    e = next_event(keys), if !quit => {
+                        let input = match e {
+                            Some(Ok(e)) => self.prompt.input(e),
+                            _ => Input::Quit,
+                        };
+                        match input {
+                            Input::Quit => { quit = true; control.cancel.cancel() }
+                            Input::Cancel => control.cancel.cancel(),
+                            Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
+                            Input::Scroll(movement) => self.feed.scroll(movement),
+                            Input::Submit(s) if !s.is_empty() => if let Some(t) = self.expand(&s) {
+                                control.enqueue(t)
+                            } else {
+                                self.feed.line("Commands unavailable during a turn");
+                                self.prompt.set(&s)
+                            },
+                            _ => ()
                         }
                     }
                 }
             };
-            while let Ok(e) = events.try_recv() {
-                self.event(e)
+            a = agent;
+            if let Some(error) = draw_error {
+                return Err(error);
+            }
+            if quit {
+                return Ok((a, true));
+            }
+            // The sender is now idle. At most one channel capacity remains.
+            while !events.is_empty() {
+                self.batch(&mut events);
             }
             self.feed.flush();
-            self.baseline.get_or_insert(before);
-            self.prompt.files = files;
-            if !edits.summary.is_empty() {
-                self.feed.line(&edits.summary)
+            previous = None;
+            if let Some((before, after, edits, files)) = changes {
+                self.baseline.get_or_insert(before);
+                previous = Some(after);
+                self.prompt.files = files;
+                if !edits.summary.is_empty() {
+                    self.feed.line(&edits.summary)
+                }
+                self.last = edits;
             }
-            self.last = edits;
-            self.status(a)?;
-            if quit {
-                return Ok(true);
-            }
+            self.status(&a).await?;
             if result.is_err() || control.cancel.is_cancelled() {
                 self.feed.line(format!(
                     "╰─ {}",
@@ -369,9 +515,15 @@ impl Ui {
             let Some(next) = control.pop() else { break };
             text = next;
         }
-        Ok(false)
+        Ok((a, false))
     }
-    async fn command(&mut self, a: &mut Agent, s: &str) -> Result<bool> {
+    async fn command(
+        &mut self,
+        a: &mut Agent,
+        s: &str,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<bool> {
         self.feed.command(s);
         let raw = s.trim_start_matches('/');
         let (name, arg) = raw.split_once(' ').unwrap_or((raw, ""));
@@ -395,7 +547,11 @@ impl Ui {
                     return Ok(false);
                 }
                 let theme = Theme::from_str(arg, true).map_err(anyhow::Error::msg)?;
-                freehand::configure(home, |v| v["theme"] = json!(theme.name()))?;
+                let home = home.clone();
+                tokio::task::spawn_blocking(move || {
+                    freehand::configure(&home, |v| v["theme"] = json!(theme.name()))
+                })
+                .await??;
                 self.theme = theme;
                 self.feed.line(format!("Theme · {}", theme.name()));
             }
@@ -428,18 +584,29 @@ impl Ui {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
-            Slash::Mcp => self
-                .feed
-                .line(format!("MCP servers: {}", mcp::names(home)?.join(", "))),
+            Slash::Mcp => {
+                let home = home.clone();
+                let names = self
+                    .wait(keys, term, async move {
+                        tokio::task::spawn_blocking(move || mcp::names(&home)).await?
+                    })
+                    .await?;
+                self.feed.line(format!("MCP servers: {}", names.join(", ")));
+            }
             Slash::Diff => {
                 let text = if arg == "git" {
-                    workspace::git_diff(cwd).await?
+                    self.wait(keys, term, workspace::git_diff(cwd)).await?
                 } else if arg != "all" && !self.last.text.is_empty() {
                     self.last.text.clone()
                 } else if let Some(base) = self.baseline.clone() {
                     let dir = cwd.clone();
-                    tokio::task::spawn_blocking(move || {
-                        workspace::changes(&base, &workspace::snapshot(&dir)).text
+                    let stop = tokio_util::sync::CancellationToken::new();
+                    let _guard = stop.clone().drop_guard();
+                    self.wait(keys, term, async move {
+                        Ok(tokio::task::spawn_blocking(move || {
+                            workspace::compare(&base, &workspace::scan(&dir, &stop), &stop).text
+                        })
+                        .await?)
                     })
                     .await?
                 } else {
@@ -450,7 +617,15 @@ impl Ui {
             }
             Slash::Model | Slash::Effort | Slash::Mode | Slash::Resume if arg.is_empty() => {
                 if matches!(cmd, Slash::Resume) {
-                    self.prompt.sessions = freehand::session::list(home, cwd)?
+                    let (home, cwd) = (home.clone(), cwd.clone());
+                    self.prompt.sessions = self
+                        .wait(keys, term, async move {
+                            tokio::task::spawn_blocking(move || {
+                                freehand::session::list(&home, &cwd)
+                            })
+                            .await?
+                        })
+                        .await?
                         .into_iter()
                         .filter(|r| r.id != m.id)
                         .map(|r| r.id)
@@ -484,22 +659,26 @@ impl Ui {
                 let mode = if matches!(cmd, Slash::Mode) {
                     let mode = Mode::from_str(arg, false).map_err(anyhow::Error::msg)?;
                     ensure!(mode != m.mode, "Already in that mode");
-                    a.settings.token(mode, None).await?;
+                    self.wait(keys, term, a.settings.token(mode, None)).await?;
                     mode
                 } else {
                     m.mode
                 };
                 let resume = matches!(cmd, Slash::Resume);
-                let next = Session::open(
-                    home,
-                    cwd,
-                    mode,
-                    m.model.clone(),
-                    m.effort.clone(),
-                    resume.then_some(arg),
-                )?;
+                let (root, dir, model, effort) =
+                    (home.clone(), cwd.clone(), m.model.clone(), m.effort.clone());
+                let prefix = resume.then(|| arg.to_owned());
+                let next = self
+                    .wait(keys, term, async move {
+                        tokio::task::spawn_blocking(move || {
+                            Session::open(&root, &dir, mode, model, effort, prefix.as_deref())
+                        })
+                        .await?
+                    })
+                    .await?;
                 if resume {
-                    a.settings.token(next.meta.mode, None).await?;
+                    self.wait(keys, term, a.settings.token(next.meta.mode, None))
+                        .await?;
                 }
                 let trusted = if matches!(cmd, Slash::Trust) {
                     ensure!(matches!(arg, "on" | "off"), "Use /trust on|off");
@@ -507,14 +686,17 @@ impl Ui {
                 } else {
                     self.trusted
                 };
-                let context = Context::discover(home, cwd, trusted)?;
-                if trusted != self.trusted {
-                    workspace::set_trust(home, cwd, trusted)?;
-                    self.trusted = trusted;
-                }
+                let (home, cwd) = (home.clone(), cwd.clone());
+                let context = self
+                    .wait(keys, term, async move {
+                        tokio::task::spawn_blocking(move || Context::discover(&home, &cwd, trusted))
+                            .await?
+                    })
+                    .await?;
+                let agent = Agent::new(a.settings.clone(), next, context.block);
+                self.open(&agent, resume, trusted, keys, term).await?;
                 self.prompt.commands = context.commands;
-                *a = Agent::new(a.settings.clone(), next, context.block);
-                self.open(a, resume).await?;
+                *a = agent;
                 self.feed.command(s);
             }
         }

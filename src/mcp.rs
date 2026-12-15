@@ -131,15 +131,19 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
             .max_sse_event_size(10 << 20)
             .max_json_response_size(10 << 20)
             .max_error_response_size(8192);
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let http = tokio::task::spawn_blocking(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+        })
+        .await??;
         ().serve(StreamableHttpClientTransport::with_client(http, conf))
             .await?
     } else {
-        let mut cmd = tokio::process::Command::new(which::which(value(
-            spec["command"].as_str().context("Missing command")?,
-        )?)?);
+        let program = value(spec["command"].as_str().context("Missing command")?)?;
+        let path = tokio::task::spawn_blocking(move || which::which(program)).await??;
+        let mut cmd = tokio::process::Command::new(path);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
@@ -155,10 +159,13 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
                 cmd.env(k, value(v.as_str().context("Expected string value")?)?);
             }
         }
-        let (process, _) = TokioChildProcess::builder(cmd)
-            .stderr(std::process::Stdio::null())
-            .max_line_length(10 << 20)
-            .spawn()?;
+        let (process, _) = tokio::task::spawn_blocking(move || {
+            TokioChildProcess::builder(cmd)
+                .stderr(std::process::Stdio::null())
+                .max_line_length(10 << 20)
+                .spawn()
+        })
+        .await??;
         ().serve(process).await?
     })
 }
@@ -166,9 +173,31 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
 pub(crate) async fn invoke(service: &Client, cmd: &Command) -> Result<Value> {
     match cmd {
         Command::Tools { tool, .. } => {
-            let mut tools = service.list_all_tools().await?;
-            tools.retain(|t| tool.as_deref().is_none_or(|name| name == t.name));
-            Ok(serde_json::to_value(tools)?)
+            let mut tools = Vec::new();
+            let mut params = None;
+            let mut remaining = 10 << 20;
+            for _ in 0..64 {
+                let page = service.list_tools(params).await?;
+                let (values, bytes) = crate::cpu(move || -> Result<_> {
+                    let bytes = serde_json::to_vec(&page.tools)?.len();
+                    Ok((serde_json::to_value(page.tools)?, bytes))
+                })
+                .await??;
+                ensure!(bytes <= remaining, "MCP tool list too large");
+                remaining -= bytes;
+                if let Value::Array(list) = values {
+                    tools.extend(
+                        list.into_iter()
+                            .filter(|t| tool.as_ref().is_none_or(|name| t["name"] == *name)),
+                    );
+                }
+                let Some(cursor) = page.next_cursor else {
+                    return Ok(Value::Array(tools));
+                };
+                params =
+                    Some(rmcp::model::PaginatedRequestParams::default().with_cursor(Some(cursor)));
+            }
+            anyhow::bail!("Too many MCP tool pages")
         }
         Command::Call {
             tool, arguments, ..

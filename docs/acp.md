@@ -30,7 +30,7 @@ The usual CLI defaults apply. For example, `"args": ["--model", "your-model", "a
 - `session/cancel` is a notification. Wait for the original prompt's `cancelled` response before continuing. Closing stdin also stops active turns and releases session locks.
 - After disconnecting, use `session/load` with the full ID, original working directory and current `mcpServers`. Freehand replays the journal without executing commands. A session stays locked while open. There is no listing, forking, mode picker or slash command API on this frontend.
 
-The connection supports 64 open sessions, up to 64 editor MCP servers per session and newline-delimited JSON-RPC frames up to 16 MiB on input. Overloaded or blocked output can cause a disconnect; keep reading notifications while a request is pending.
+The connection supports 64 open sessions, up to 64 editor MCP servers per session and newline-delimited JSON-RPC frames up to 16 MiB on input. Keep reading notifications during requests. The writer reserves capacity for replies. Under pressure it skips intermediate tool previews and slows the producing turn. A stalled update can cancel that turn. A blocked write lasting 10 seconds or an exhausted reply queue can disconnect the editor.
 
 ## Editor MCP servers
 

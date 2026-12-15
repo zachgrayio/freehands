@@ -13,15 +13,45 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
-    time::{Duration, Instant, timeout},
+    time::{Duration, Instant, timeout, timeout_at},
 };
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Message, client::IntoClientRequest},
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
 // Conservative reuse window, not a claim about provider timeout policy.
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
+
+const WRITE: Duration = Duration::from_secs(30);
+const FIRST: Duration = Duration::from_secs(120);
+const PROGRESS: Duration = Duration::from_secs(180);
+const RESPONSE_BYTES: usize = 32 << 20;
+
+async fn decode(bytes: impl AsRef<[u8]> + Send + 'static) -> Result<Value> {
+    if bytes.as_ref().len() < 64 << 10 {
+        Ok(serde_json::from_slice(bytes.as_ref())?)
+    } else {
+        Ok(crate::cpu(move || serde_json::from_slice(bytes.as_ref())).await??)
+    }
+}
+
+fn progress(e: &Value) -> bool {
+    matches!(
+        e["type"].as_str(),
+        Some(
+            "response.created"
+                | "response.output_item.added"
+                | "response.output_item.done"
+                | "response.steer.accepted"
+                | "response.completed"
+                | "response.incomplete"
+        )
+    ) || (e["type"]
+        .as_str()
+        .is_some_and(|t| t.starts_with("response.") && t.ends_with(".delta"))
+        && e["delta"].as_str().is_some_and(|d| !d.is_empty()))
+}
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[derive(Default)]
@@ -29,11 +59,15 @@ pub(crate) struct Transport {
     socket: Option<(Socket, Instant)>,
     steer: Option<Steer>,
     pub status: Option<u16>,
-    pub committed_steer: bool,
+    // A successor is not a commit. Keep every in-flight instruction across
+    // cancellation, including earlier segments of a multi-steer request.
+    unrecorded: Vec<String>,
+    completed: std::collections::HashSet<String>,
     pub refresh_reason: Option<&'static str>,
     pub ttft: Option<f32>,
     pub streamed_text: bool,
 }
+#[derive(Clone)]
 struct Steer {
     text: String,
     parent: String,
@@ -45,7 +79,7 @@ pub struct Segment {
     pub before: Option<String>,
 }
 
-fn delta(
+async fn delta(
     e: &Value,
     c: &Control,
     start: std::time::Instant,
@@ -57,9 +91,9 @@ fn delta(
     match e["type"].as_str() {
         Some("response.output_text.delta" | "response.refusal.delta") => {
             *streamed = true;
-            c.emit(Event::Text(d.into()))
+            c.emit(Event::Text(d.into())).await
         }
-        Some("response.reasoning_summary_text.delta") => c.emit(Event::Thinking(d.into())),
+        Some("response.reasoning_summary_text.delta") => c.emit(Event::Thinking(d.into())).await,
         _ => (),
     }
 }
@@ -67,119 +101,195 @@ impl Transport {
     pub fn pending(&self) -> bool {
         self.steer.is_some()
     }
-    pub fn abort(&mut self, c: &Control) {
+    pub fn unrecorded(&self) -> bool {
+        !self.unrecorded.is_empty()
+    }
+    pub fn recorded(&mut self) {
+        self.unrecorded.clear();
+    }
+    pub async fn abort(&mut self, c: &Control) {
         self.socket = None;
         if let Some(s) = self.steer.take() {
-            c.restore(s.text);
+            self.unrecorded.push(s.text);
+        }
+        if self.unrecorded() {
+            for text in self.unrecorded.drain(..).rev() {
+                c.restore(text);
+            }
             c.emit(Event::Line(
                 "Steer outcome unknown. Check before resubmitting.".into(),
             ))
+            .await
         }
+    }
+    async fn read_http(
+        &mut self,
+        r: reqwest::Response,
+        c: &Control,
+        start: std::time::Instant,
+    ) -> Result<Vec<Segment>> {
+        ensure!(
+            r.version() == reqwest::Version::HTTP_2,
+            "ChatGPT requires HTTP/2"
+        );
+        if !r.status().is_success() {
+            let status = r.status();
+            self.status = Some(status.as_u16());
+            let bytes = timeout(WRITE, crate::auth::read_body(r, 64 << 10)).await??;
+            let body = String::from_utf8_lossy(&bytes);
+            self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
+            if self.refresh_reason.is_some() {
+                bail!("HTTP {status}: ChatGPT authentication failed")
+            }
+            bail!(
+                "HTTP {status}: {}",
+                body.chars().take(1200).collect::<String>()
+            )
+        }
+        // Enforce the byte budget upstream of SSE assembly, including
+        // comments and events that never send a terminating blank line.
+        let mut left = RESPONSE_BYTES;
+        let mut stream = r
+            .bytes_stream()
+            .map(move |chunk| -> Result<_> {
+                let bytes = chunk?;
+                left = left
+                    .checked_sub(bytes.len())
+                    .context("Model stream too large")?;
+                Ok(bytes)
+            })
+            .eventsource();
+        let mut active = None;
+        let mut deadline = Instant::now() + FIRST;
+        while let Some(event) = timeout_at(deadline, stream.next())
+            .await
+            .context("No model progress")?
+        {
+            ensure!(Instant::now() < deadline, "No model progress");
+            let data = event?.data;
+            if data == "[DONE]" {
+                break;
+            }
+            let mut e = decode(data).await?;
+            correlate(&e, &mut active)?;
+            if progress(&e) {
+                deadline = Instant::now() + PROGRESS;
+            }
+            delta(&e, c, start, &mut self.ttft, &mut self.streamed_text).await;
+            match e["type"].as_str() {
+                Some("response.completed") => {
+                    return Ok(vec![Segment {
+                        response: e["response"].take(),
+                        before: None,
+                    }]);
+                }
+                Some("response.incomplete") => return Err(incomplete(&e)),
+                Some("error" | "response.failed") => {
+                    bail!("Response failed: {}", failure(&e))
+                }
+                _ => (),
+            }
+        }
+        bail!("HTTP stream ended without response.completed")
     }
     pub async fn request(
         &mut self,
         settings: &Settings,
         plan: bool,
         token: &str,
-        mut body: Value,
+        build: impl FnOnce() -> Value + Send + 'static,
         c: &Control,
     ) -> Result<Vec<Segment>> {
         self.status = None;
-        self.committed_steer = false;
+        ensure!(!self.unrecorded(), "Unrecorded steering input");
         self.refresh_reason = None;
         self.ttft = None;
         self.streamed_text = false;
         let start = std::time::Instant::now();
         let url = settings.endpoint(&settings.base, "responses");
-        let session = body["prompt_cache_key"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        ensure!(
+            !plan || !self.pending(),
+            "Cannot switch transports mid-steer"
+        );
+        let pending = self.steer.clone();
+        let (session, body) = crate::cpu(move || -> Result<_> {
+            let mut body = build();
+            let session = body["prompt_cache_key"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if plan {
+                body["stream"] = json!(true);
+            } else {
+                body["type"] = json!("response.create");
+                body["stream_id"] = json!("main");
+                if let Some(s) = pending {
+                    s.continue_with(&mut body)?;
+                }
+            }
+            Ok((session, serde_json::to_string(&body)?))
+        })
+        .await??;
+        ensure!(!c.cancel.is_cancelled(), "Interrupted");
         if plan {
-            body["stream"] = json!(true);
-            let r = settings
-                .http
-                .post(url)
-                .version(reqwest::Version::HTTP_2)
-                .bearer_auth(token)
-                .header("session_id", session)
-                .json(&body)
-                .send()
-                .await?;
-            ensure!(
-                r.version() == reqwest::Version::HTTP_2,
-                "ChatGPT requires HTTP/2"
-            );
-            if !r.status().is_success() {
-                let status = r.status();
-                self.status = Some(status.as_u16());
-                let body = r.text().await?;
-                self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
-                if self.refresh_reason.is_some() {
-                    bail!("HTTP {status}: ChatGPT authentication failed")
-                }
-                bail!(
-                    "HTTP {status}: {}",
-                    body.chars().take(1200).collect::<String>()
-                )
-            }
-            let mut stream = r.bytes_stream().eventsource();
-            while let Some(event) = stream.next().await {
-                let data = event?.data;
-                if data == "[DONE]" {
-                    break;
-                }
-                let mut e: Value = serde_json::from_str(&data)?;
-                delta(&e, c, start, &mut self.ttft, &mut self.streamed_text);
-                match e["type"].as_str() {
-                    Some("response.completed") => {
-                        return Ok(vec![Segment {
-                            response: e["response"].take(),
-                            before: None,
-                        }]);
-                    }
-                    Some("response.incomplete") => return Err(incomplete(&e)),
-                    Some("error" | "response.failed") => {
-                        bail!("Response failed: {}", failure(&e))
-                    }
-                    _ => (),
-                }
-            }
-            bail!("HTTP stream ended without response.completed")
+            self.socket = None;
+            let r = timeout(
+                FIRST,
+                settings
+                    .http
+                    .post(url)
+                    .version(reqwest::Version::HTTP_2)
+                    .bearer_auth(token)
+                    .header("session_id", session)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body)
+                    .send(),
+            )
+            .await
+            .context("Timed out waiting for model headers")??;
+            return self.read_http(r, c, start).await;
         }
         // A long command can outlive an idle socket. Replace it *before* sending
         // anything, never replay an ambiguous request. A pending steer, however,
         // is bound to its parent on this exact connection.
-        let reusable = self
-            .socket
-            .take()
-            .filter(|(_, last)| self.pending() || last.elapsed() < IDLE_LIMIT);
+        let reusable = self.socket.take().filter(|(_, last)| {
+            self.pending() || (last.elapsed() < IDLE_LIMIT && self.completed.len() < 1024)
+        });
         let mut ws = match reusable {
             Some((ws, _)) => ws,
             None => {
+                ensure!(!self.pending(), "Lost pending steer connection");
+                self.completed.clear();
                 let mut req = url.replacen("http", "ws", 1).into_client_request()?;
                 req.headers_mut()
                     .insert("authorization", format!("Bearer {token}").parse()?);
                 req.headers_mut().insert("session_id", session.parse()?);
-                timeout(Duration::from_secs(20), connect_async(req))
-                    .await??
-                    .0
+                let config = WebSocketConfig::default()
+                    .max_message_size(Some(16 << 20))
+                    .max_frame_size(Some(16 << 20));
+                timeout(
+                    Duration::from_secs(20),
+                    connect_async_with_config(req, Some(config), false),
+                )
+                .await??
+                .0
             }
         };
-        body["type"] = json!("response.create");
-        body["stream_id"] = json!("main");
-        if let Some(s) = &self.steer {
-            s.continue_with(&mut body)?;
-        }
-        ws.send(Message::text(body.to_string())).await?;
-        let mut active = None;
-        let mut segments = vec![];
+        ensure!(!c.cancel.is_cancelled(), "Interrupted");
+        timeout(WRITE, ws.send(Message::text(body)))
+            .await
+            .context("Model submission timed out; outcome unknown")??;
+        let mut deadline = Instant::now() + FIRST;
+        let mut left = RESPONSE_BYTES;
+        let mut active: Option<String> = None;
+        let mut segments: Vec<Segment> = vec![];
         let mut before = None;
         let mut rejected = false;
         loop {
+            ensure!(Instant::now() < deadline, "No model progress");
             let frame = tokio::select! {
-                r = timeout(Duration::from_secs(180), ws.next()) => {
-                    r?.context("WebSocket closed")??
+                r = timeout_at(deadline, ws.next()) => {
+                    r.context("No model progress")?.context("WebSocket closed")??
                 }
                 text = c.next(), if active.is_some() && self.steer.is_none() && !rejected => {
                     let parent: String = active.clone().unwrap();
@@ -188,53 +298,88 @@ impl Transport {
                         input: ResponseSteerInput::Text(text.clone()),
                     });
                     self.steer = Some(Steer { text, parent, accepted: None, required: vec![] });
-                    ws.send(Message::text(serde_json::to_string(&event)?)).await?;
-                    c.emit(Event::Line("Steering…".into()));
+                    let data = crate::cpu(move || serde_json::to_string(&event)).await??;
+                    ensure!(!c.cancel.is_cancelled(), "Interrupted");
+                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")??;
+                    c.emit(Event::Line("Steering…".into())).await;
                     continue;
                 }
             };
-            let mut e: Value = match frame {
-                Message::Text(t) => serde_json::from_str(&t)?,
-                Message::Binary(b) => serde_json::from_slice(&b)?,
+            left = left
+                .checked_sub(frame.len())
+                .context("Model stream too large")?;
+            let mut e = match frame {
+                Message::Text(t) => decode(t).await?,
+                Message::Binary(b) => decode(b).await?,
                 Message::Close(_) => bail!("WebSocket closed"),
                 _ => {
-                    ws.flush().await?;
+                    timeout(WRITE, ws.flush())
+                        .await
+                        .context("WebSocket flush timed out")??;
                     continue;
                 }
             };
-            delta(&e, c, start, &mut self.ttft, &mut self.streamed_text);
+            ensure!(
+                e.get("stream_id").is_none_or(|id| id == "main"),
+                "Unexpected model stream"
+            );
+            let id = correlate(&e, &mut active)?;
+            ensure!(
+                id.is_none_or(|id| !self.completed.contains(id)),
+                "Duplicate response ID"
+            );
+            if progress(&e) {
+                deadline = Instant::now() + PROGRESS;
+            }
+            delta(&e, c, start, &mut self.ttft, &mut self.streamed_text).await;
             match e["type"].as_str() {
                 Some("response.created") => {
-                    if let Some(s) = self.steer.take() {
-                        ensure!(s.accepted.is_some(), "Unacknowledged steer");
-                        c.emit(Event::Line(format!("↳ {}", s.text)));
-                        self.committed_steer = true;
+                    ensure!(e["response"]["id"].is_string(), "Missing response ID");
+                    if let Some(s) = &self.steer {
+                        ensure!(
+                            s.accepted.is_some()
+                                && (!segments.is_empty() || !s.required.is_empty()),
+                            "Unexpected steer successor"
+                        );
+                        ensure!(
+                            e["response"]
+                                .get("previous_response_id")
+                                .is_none_or(|id| id.is_null() || id == &s.parent),
+                            "Wrong successor parent"
+                        );
+                        let s = self.steer.take().unwrap();
+                        self.unrecorded.push(s.text.clone());
+                        c.emit(Event::Line(format!("↳ {}", s.text))).await;
                         before = Some(s.text);
                     }
-                    active = Some(
-                        e["response"]["id"]
-                            .as_str()
-                            .context("Missing response ID")?
-                            .to_owned(),
-                    );
                 }
                 Some("response.steer.accepted") => {
                     let s = self.steer.as_mut().context("Unexpected acceptance")?;
                     ensure!(
-                        e["steer"]["previous_response_id"] == s.parent,
+                        s.accepted.is_none() && e["steer"]["previous_response_id"] == s.parent,
                         "Wrong steer parent"
                     );
                     s.accepted = Some(
                         e["steer"]["id"]
                             .as_str()
+                            .filter(|id| !id.is_empty())
                             .context("Missing steer ID")?
                             .to_owned(),
                     );
                 }
                 Some("response.steer.failed") => {
-                    let s = self.steer.take().context("Unexpected steer rejection")?;
+                    let s = self.steer.as_ref().context("Unexpected steer rejection")?;
+                    ensure!(
+                        e["steer"]
+                            .get("previous_response_id")
+                            .is_none_or(|id| id == &s.parent)
+                            && s.accepted.as_ref().is_none_or(|id| e["steer"]["id"] == *id),
+                        "Wrong steer rejection"
+                    );
+                    let s = self.steer.take().unwrap();
                     c.restore(s.text);
-                    c.emit(Event::Line("Steer rejected; queued for next step".into()));
+                    c.emit(Event::Line("Steer rejected; queued for next step".into()))
+                        .await;
                     rejected = true;
                     if active.is_none() && !segments.is_empty() {
                         break;
@@ -246,7 +391,9 @@ impl Transport {
                     ensure!(
                         s.accepted.as_ref() == Some(&p.steer.id)
                             && s.parent == p.steer.previous_response_id
-                            && !segments.is_empty(),
+                            && active.is_none()
+                            && !segments.is_empty()
+                            && !p.required_input.is_empty(),
                         "Unexpected pending parent"
                     );
                     for stub in p.required_input {
@@ -254,17 +401,37 @@ impl Transport {
                         let ResponseSteerRequiredInput::FunctionCallOutput(call) = stub else {
                             bail!("Unsupported tool result")
                         };
+                        let parent = &segments.last().unwrap().response;
+                        ensure!(
+                            parent["id"] == s.parent
+                                && parent["output"].as_array().is_some_and(|items| items
+                                    .iter()
+                                    .any(|v| v["type"] == "function_call"
+                                        && v["call_id"] == call.call_id))
+                                && !s.required.contains(&call.call_id),
+                            "Unexpected required tool result"
+                        );
                         s.required.push(call.call_id)
                     }
                     break;
                 }
                 Some("response.completed" | "response.incomplete") => {
+                    if let Some(s) = &self.steer {
+                        ensure!(
+                            e["response"]["id"] == s.parent && s.required.is_empty(),
+                            "Unexpected steer terminal"
+                        );
+                    }
                     if e["type"] == "response.incomplete"
                         && !(e["response"]["incomplete_details"]["reason"] == "steered"
                             && self.pending())
                     {
                         return Err(incomplete(&e));
                     }
+                    let id = e["response"]["id"]
+                        .as_str()
+                        .context("Missing response ID")?;
+                    self.completed.insert(id.to_owned());
                     segments.push(Segment {
                         response: e["response"].take(),
                         before: before.take(),
@@ -284,6 +451,29 @@ impl Transport {
         self.socket = Some((ws, Instant::now()));
         Ok(segments)
     }
+}
+fn correlate<'a>(e: &Value, active: &'a mut Option<String>) -> Result<Option<&'a str>> {
+    // Some endpoints omit created. Bind the first supplied ID, reject
+    // any subsequent change and never reuse a terminal on this socket.
+    let kind = e["type"].as_str().unwrap_or_default();
+    let created = kind == "response.created";
+    ensure!(!created || active.is_none(), "Overlapping responses");
+    for id in [e.get("response_id"), e["response"].get("id")]
+        .into_iter()
+        .flatten()
+    {
+        let id = id
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 1024)
+            .context("Invalid response ID")?;
+        ensure!(
+            active.as_deref().is_none_or(|a| a == id),
+            "Unexpected response ID"
+        );
+        active.get_or_insert_with(|| id.to_owned());
+    }
+
+    Ok(active.as_deref())
 }
 fn incomplete(e: &Value) -> anyhow::Error {
     match e["response"]["incomplete_details"]["reason"].as_str() {
@@ -366,7 +556,7 @@ mod tests {
             let body = json!({"input":input,"prompt_cache_key":"test"});
             let r = timeout(
                 Duration::from_secs(5),
-                t.request(&settings, false, "fake", body, &control),
+                t.request(&settings, false, "fake", move || body, &control),
             )
             .await??;
             assert_eq!(r[0].response["id"], input);
@@ -408,7 +598,7 @@ mod tests {
                 &s,
                 true,
                 "fake",
-                json!({"store":false,"prompt_cache_key":"id"}),
+                || json!({"store":false,"prompt_cache_key":"id"}),
                 &c,
             )
             .await

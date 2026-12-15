@@ -241,7 +241,7 @@ async fn three_empty_replies_fail_without_advancing_stored_memory() {
             if n > 0 {
                 assert_eq!(recv(&mut ws).await, first)
             }
-            send(&mut ws, done("empty", json!([]))).await;
+            send(&mut ws, done(&format!("empty-{n}"), json!([]))).await;
         }
     });
     let err = a.turn("first", &Control::new().0).await.unwrap_err();
@@ -630,4 +630,73 @@ async fn stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements()
     assert_eq!(a.session.meta.input, 264300);
     assert_eq!(a.session.meta.output, 10);
     assert!(!a.session.dir.join("transcript.json").exists());
+}
+
+#[tokio::test]
+async fn wrong_response_never_runs_tools_or_advances_history() {
+    for stale in ["previous", "unrelated"] {
+        let (dir, listener, mut a) = setup(Mode::Local).await;
+        let server = tokio::spawn(async move {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            recv(&mut ws).await;
+            send(&mut ws, done("previous", say("ok"))).await;
+            recv(&mut ws).await;
+            if stale != "previous" {
+                send(
+                    &mut ws,
+                    json!({"type":"response.created","response":{"id":"current"}}),
+                )
+                .await;
+            }
+            send(&mut ws, done(stale, tool())).await;
+        });
+        let (control, _) = Control::new();
+        a.turn("first", &control).await.unwrap();
+        assert!(a.turn("second", &control).await.is_err());
+        server.await.unwrap();
+        assert!(!dir.path().join("marker").exists());
+        assert_eq!(a.session.meta.calls, 1);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_successor_restores_input_in_order_for_review() {
+    for cancel in [false, true] {
+        let (_dir, listener, mut a) = setup(Mode::Local).await;
+        let (control, mut events) = Control::new();
+        control.enqueue("change".into());
+        let server = async {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            steer(&mut ws).await;
+            send(&mut ws, json!({"type":"response.incomplete","response":{"id":"r1","output":[],"incomplete_details":{"reason":"steered"}}})).await;
+            send(
+                &mut ws,
+                json!({"type":"response.created","response":{"id":"r2"}}),
+            )
+            .await;
+            send(
+                &mut ws,
+                json!({"type":"response.output_text.delta","delta":"partial"}),
+            )
+            .await;
+            while !matches!(events.recv().await, Some(freehand::agent::Event::Text(_))) {}
+            if cancel {
+                control.cancel.cancel();
+            } else {
+                ws.close(None).await.unwrap();
+            }
+            control.enqueue("later".into());
+        };
+        let (result, _) = timeout(Duration::from_secs(5), async {
+            tokio::join!(a.turn("first", &control), server)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        assert_eq!(control.queued(), ["change", "later"]);
+    }
 }

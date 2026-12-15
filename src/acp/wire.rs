@@ -42,11 +42,17 @@ pub(super) fn input() -> mpsc::Receiver<Frame> {
     rx
 }
 
-struct Line(Vec<u8>, #[allow(dead_code)] OwnedSemaphorePermit);
+struct Line {
+    data: Vec<u8>,
+    _bytes: OwnedSemaphorePermit,
+    _slot: Option<OwnedSemaphorePermit>,
+}
 #[derive(Clone)]
 pub(super) struct Output {
     tx: mpsc::Sender<Line>,
     budget: Arc<Semaphore>,
+    updates: Arc<Semaphore>,
+    replies: Arc<Semaphore>,
     pub closed: CancellationToken,
 }
 impl Output {
@@ -59,7 +65,7 @@ impl Output {
                 progress.send_replace(Some(Instant::now()));
                 let mut stdout = io::stdout().lock();
                 if stdout
-                    .write_all(&line.0)
+                    .write_all(&line.data)
                     .and_then(|_| stdout.flush())
                     .is_err()
                 {
@@ -82,51 +88,87 @@ impl Output {
         (
             Self {
                 tx,
-                budget: Arc::new(Semaphore::new(64 << 20)),
+                // Leave headroom for replies, so output pressure cannot keep
+                // the dispatcher from reading session/cancel notifications.
+                budget: Arc::new(Semaphore::new(60 << 20)),
+                updates: Arc::new(Semaphore::new(896)),
+                replies: Arc::new(Semaphore::new(4 << 20)),
                 closed,
             },
             monitor,
         )
     }
-    fn encode(value: Value) -> Vec<u8> {
+    pub fn encode(value: Value) -> Vec<u8> {
         let mut data = serde_json::to_vec(&value).expect("JSON value");
         data.push(b'\n');
         data
     }
-    // Synchronous event callbacks must never block a model reader. On overload
-    // close the connection rather than lose a notification or grow indefinitely.
-    pub fn push(&self, value: Value) {
+    pub fn preview(&self, value: Value) {
+        // A preview is replaceable; the terminal tool update is not.
         let data = Self::encode(value);
-        if let Ok(permit) = self
-            .budget
-            .clone()
-            .try_acquire_many_owned(data.len() as u32)
-            && self.tx.try_send(Line(data, permit)).is_ok()
+        if let Ok(slot) = self.updates.clone().try_acquire_owned()
+            && let Ok(bytes) = self
+                .budget
+                .clone()
+                .try_acquire_many_owned(data.len() as u32)
         {
-            return;
+            let _ = self.tx.try_send(Line {
+                data,
+                _bytes: bytes,
+                _slot: Some(slot),
+            });
         }
-        self.closed.cancel();
     }
     pub async fn send(&self, value: Value) -> Result<(), Error> {
-        let data = Self::encode(value);
-        if data.len() > 64 << 20 {
+        self.send_encoded(Self::encode(value)).await
+    }
+    pub async fn send_encoded(&self, data: Vec<u8>) -> Result<(), Error> {
+        if data.len() > 60 << 20 {
             return Err(Error::internal_error());
         }
+        let write = async {
+            let slot = self.updates.clone().acquire_owned().await.unwrap();
+            let bytes = self
+                .budget
+                .clone()
+                .acquire_many_owned(data.len() as u32)
+                .await
+                .unwrap();
+            self.tx
+                .send(Line {
+                    data,
+                    _bytes: bytes,
+                    _slot: Some(slot),
+                })
+                .await
+        };
         tokio::select! {
             _=self.closed.cancelled()=> Err(Error::internal_error()),
-            result=async {
-                let permit=self.budget.clone().acquire_many_owned(data.len() as u32).await.unwrap();
-                self.tx.send(Line(data,permit)).await
-            }=> result.map_err(|_|Error::internal_error()),
+            result=tokio::time::timeout(STALL,write)=> result.ok().and_then(Result::ok).ok_or_else(Error::internal_error),
         }
     }
-    pub async fn reply(&self, id: RequestId, result: Frame) {
+    pub fn reply(&self, id: RequestId, result: Frame) {
         let message = match result {
             Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
             Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}),
         };
-        if self.send(message).await.is_err() {
-            self.closed.cancel();
+        let data = Self::encode(message);
+        if let Ok(bytes) = self
+            .replies
+            .clone()
+            .try_acquire_many_owned(data.len() as u32)
+            && self
+                .tx
+                .try_send(Line {
+                    data,
+                    _bytes: bytes,
+                    _slot: None,
+                })
+                .is_ok()
+        {
+            return;
         }
+        // With no space even for replies, the peer cannot make progress.
+        self.closed.cancel();
     }
 }

@@ -93,9 +93,11 @@ pub(crate) async fn run_with_env(
 ) -> Result<(String, i32)> {
     let secs = args.timeout_s.unwrap_or(120);
     ensure!((1..=86400).contains(&secs), "Invalid timeout");
+    ensure!(!cancel.is_cancelled(), "Interrupted");
+    let executable = tokio::task::spawn_blocking(bash).await??;
     let file = tokio::fs::File::create(path).await?.into_std().await;
     let err = file.try_clone()?;
-    let mut cmd = CommandWrap::with_new(bash()?, |c| {
+    let mut cmd = CommandWrap::with_new(executable, |c| {
         c.arg(if cfg!(windows) { "-c" } else { "-lc" })
             .arg(&args.command)
             .current_dir(cwd)
@@ -111,13 +113,25 @@ pub(crate) async fn run_with_env(
     cmd.wrap(JobObject);
     #[cfg(unix)]
     cmd.wrap(ProcessGroup::leader());
-    let mut child = cmd.wrap(KillOnDrop).spawn()?;
+    let stop = cancel.clone();
+    let mut child = tokio::task::spawn_blocking(move || -> Result<_> {
+        ensure!(!stop.is_cancelled(), "Interrupted");
+        Ok(cmd.wrap(KillOnDrop).spawn()?)
+    })
+    .await??;
     let status = tokio::select! {
-        r = child.wait() => Some(r?),
+        // The wrapper waits for the entire group. A compiler cache or other
+        // background helper may outlive a successful foreground command.
+        r = child.inner_mut().wait() => Some(r?),
         _ = cancel.cancelled() => None,
         _ = tokio::time::sleep(Duration::from_secs(secs)) => None
     };
     let (code, label) = if let Some(s) = status {
+        // Keep the leader's status, but don't leave its helpers behind.
+        #[cfg(windows)]
+        drop(child); // closing the job with KillOnDrop terminates remaining members
+        #[cfg(unix)]
+        let _ = child.start_kill();
         (s.code().unwrap_or(-1), "exit")
     } else {
         child.start_kill()?;

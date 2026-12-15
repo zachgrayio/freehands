@@ -39,7 +39,7 @@ fn reserved(dir: &Path) -> Result<Names> {
     if !path.try_exists()? {
         return Ok(Names::new());
     }
-    Ok(serde_json::from_reader(std::fs::File::open(path)?)?)
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 impl Bindings {
     pub fn clients(self) -> impl Iterator<Item = mcp::Client> {

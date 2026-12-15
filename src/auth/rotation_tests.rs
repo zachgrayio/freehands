@@ -273,3 +273,55 @@ async fn compaction_on_gateway_overflow_does_not_rotate_or_drain_queue() -> Resu
     assert_eq!(c.queued(), ["later"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn cancelled_turn_does_not_wait_for_another_login() -> Result<()> {
+    let mut f = Fixture::new(vec![]).await?;
+    let _lock = crate::lock(&f.agent.settings.home.join("auth.lock"))?;
+    let (control, _) = Control::new();
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        control.cancel.cancel();
+    };
+    let (result, _) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(f.agent.turn("test", &control), cancel)
+    })
+    .await?;
+    assert!(result.unwrap_err().to_string().contains("Interrupted"));
+    assert!(f.log.lock().unwrap().bearers.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_persists_a_rotation_after_its_caller_leaves() -> Result<()> {
+    let mut f = Fixture::new(vec![]).await?;
+    f.seed(0)?;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let settings = &mut f.agent.settings;
+    settings.test_origin = Some(format!("http://{}", socket.local_addr()?));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (ready, gate) = (started.clone(), release.clone());
+    let app = Router::new().route(
+        "/api/accounts/oauth/token",
+        post(move || async move {
+            ready.notify_one();
+            gate.notified().await;
+            Json(json!({"access_token":"next","refresh_token":"replacement","expires_in":3600}))
+        }),
+    );
+    let server = tokio::spawn(axum::serve(socket, app).into_future());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = started.notified() => (),
+            _ = settings.token(Mode::Local, None) => panic!("exchange finished before release"),
+        }
+        release.notify_one();
+        settings.finish_rotations().await;
+    })
+    .await?;
+    server.abort();
+    let login: Login = serde_json::from_slice(&std::fs::read(settings.home.join("auth.json"))?)?;
+    assert_eq!(login.refresh_token, "replacement");
+    Ok(())
+}

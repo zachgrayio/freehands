@@ -8,6 +8,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 
 pub fn root(cwd: &Path) -> PathBuf {
     cwd.ancestors()
@@ -170,9 +171,11 @@ impl Context {
 
 pub type Snapshot = BTreeMap<String, String>;
 pub fn snapshot(dir: &Path) -> Snapshot {
-    let mut out = Snapshot::new();
-    let mut bytes = 0;
-    for e in ignore::WalkBuilder::new(dir)
+    scan(dir, &CancellationToken::new())
+}
+
+fn candidates(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+    ignore::WalkBuilder::new(dir)
         .hidden(false)
         .require_git(false)
         .filter_entry(|e| {
@@ -183,7 +186,32 @@ pub fn snapshot(dir: &Path) -> Snapshot {
         })
         .build()
         .flatten()
-    {
+}
+
+/// The mention menu only needs names, not a second copy of the workspace.
+pub fn files(dir: &Path, stop: &CancellationToken) -> Vec<String> {
+    let mut names: Vec<_> = candidates(dir)
+        .take_while(|_| !stop.is_cancelled())
+        .filter(|e| e.file_type().is_some_and(|f| f.is_file()))
+        .filter_map(|e| {
+            e.path()
+                .strip_prefix(dir)
+                .ok()
+                .map(|p| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+        })
+        .take(30000)
+        .collect();
+    names.sort();
+    names
+}
+
+pub fn scan(dir: &Path, stop: &CancellationToken) -> Snapshot {
+    let mut out = Snapshot::new();
+    let mut bytes = 0;
+    for e in candidates(dir) {
+        if stop.is_cancelled() {
+            break;
+        }
         if !e.file_type().is_some_and(|f| f.is_file())
             || !e.metadata().is_ok_and(|m| m.len() <= 512 * 1024)
         {
@@ -212,9 +240,15 @@ pub struct Changes {
     pub text: String,
 }
 pub fn changes(a: &Snapshot, b: &Snapshot) -> Changes {
+    compare(a, b, &CancellationToken::new())
+}
+pub fn compare(a: &Snapshot, b: &Snapshot, stop: &CancellationToken) -> Changes {
     let (mut n, mut add, mut del) = (0, 0, 0);
     let mut text = String::new();
     for path in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+        if stop.is_cancelled() {
+            break;
+        }
         let (x, y) = (a.get(path), b.get(path));
         if x == y {
             continue;
@@ -257,7 +291,18 @@ pub fn changes(a: &Snapshot, b: &Snapshot) -> Changes {
     }
 }
 pub async fn git_diff(dir: &Path) -> Result<String> {
-    let out = tokio::process::Command::new("git")
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::AsyncReadExt;
+    async fn read(stream: impl tokio::io::AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        stream.take(limit + 1).read_to_end(&mut bytes).await?;
+        ensure!(
+            bytes.len() as u64 <= limit,
+            "Git output too large; narrow the diff"
+        );
+        Ok(bytes)
+    }
+    let mut child = tokio::process::Command::new("git")
         .current_dir(dir)
         .args([
             "-c",
@@ -267,12 +312,20 @@ pub async fn git_diff(dir: &Path) -> Result<String> {
             "--no-textconv",
             "HEAD",
         ])
-        .output()
-        .await?;
-    ensure!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (out, err, status) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(read(stdout, 1 << 20), read(stderr, 16 << 10), async {
+            Ok(child.wait().await?)
+        })
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Git diff timed out"))??;
+    ensure!(status.success(), "{}", String::from_utf8_lossy(&err));
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }

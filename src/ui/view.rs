@@ -187,11 +187,11 @@ impl Ui {
                 .fg(p.muted),
             ]),
         ];
-        for q in c.queued().iter().rev().take(3).rev() {
+        for q in c.previews() {
             let label = if self.plan { "next step" } else { "steer" };
             lines.push(Line::from(vec![
                 "   ↳ ".fg(p.accent),
-                q.lines().next().unwrap_or_default().to_string().fg(p.text),
+                q.fg(p.text),
                 format!("  · {label} · ↑ recall").fg(p.muted),
             ]));
         }

@@ -130,11 +130,11 @@ async fn send(ws: &mut Ws, event: Value) {
     ws.send(Message::text(event.to_string())).await.unwrap();
 }
 async fn finish(ws: &mut Ws, text: &str) {
-    send(ws,json!({"type":"response.completed","response":{"id":"model","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}})).await;
+    send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}})).await;
 }
 async fn bash(ws: &mut Ws, command: &str) {
     let args = json!({"command":command,"description":"example"});
-    send(ws,json!({"type":"response.completed","response":{"id":"tool","output":[{"type":"function_call","name":"bash","call_id":"one","arguments":args.to_string()}]}})).await;
+    send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"function_call","name":"bash","call_id":"one","arguments":args.to_string()}]}})).await;
 }
 async fn setup() -> (tempfile::TempDir, TcpListener, Peer) {
     let root = tempfile::tempdir().unwrap();

@@ -38,24 +38,29 @@ struct Inbox {
 pub struct Control {
     inbox: Arc<Inbox>,
     pub cancel: CancellationToken,
-    emit: Arc<dyn Fn(Event) + Send + Sync>,
+    emit: Arc<dyn Fn(Event) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>,
 }
 impl Control {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<Event>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    /// Drain the bounded receiver concurrently with the turn, or drop it
+    /// immediately if the caller doesn't need progress events.
+    pub fn new() -> (Self, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel(128);
         (
             Self::observed(CancellationToken::new(), move |event| {
-                let _ = tx.send(event);
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(event).await;
+                }
             }),
             rx,
         )
     }
-    pub(crate) fn observed(
+    pub(crate) fn observed<F: Future<Output = ()> + Send + 'static>(
         cancel: CancellationToken,
-        emit: impl Fn(Event) + Send + Sync + 'static,
+        emit: impl Fn(Event) -> F + Send + Sync + 'static,
     ) -> Self {
         Self {
-            emit: Arc::new(emit),
+            emit: Arc::new(move |event| Box::pin(emit(event))),
             inbox: Arc::default(),
             cancel,
         }
@@ -73,7 +78,15 @@ impl Control {
     pub fn queued(&self) -> Vec<String> {
         self.inbox.queue.lock().unwrap().iter().cloned().collect()
     }
-    pub(crate) fn restore(&self, text: String) {
+    pub fn previews(&self) -> Vec<String> {
+        let queue = self.inbox.queue.lock().unwrap();
+        queue
+            .iter()
+            .skip(queue.len().saturating_sub(3))
+            .map(|s| s.chars().take(160).take_while(|c| *c != '\n').collect())
+            .collect()
+    }
+    pub fn restore(&self, text: String) {
         self.inbox.queue.lock().unwrap().push_front(text);
         self.inbox.ready.notify_one()
     }
@@ -85,8 +98,12 @@ impl Control {
             self.inbox.ready.notified().await
         }
     }
-    pub(crate) fn emit(&self, e: Event) {
-        (self.emit)(e);
+    pub(crate) async fn emit(&self, e: Event) {
+        tokio::select! {
+            biased;
+            _ = (self.emit)(e) => (),
+            _ = self.cancel.cancelled() => (),
+        }
     }
 }
 
@@ -139,9 +156,10 @@ impl<R: shell::Runner> Agent<R> {
             plan_digest: None,
         }
     }
-    fn body(&self) -> Value {
+    fn body(&self) -> impl FnOnce() -> Value + Send + 'static + use<R> {
         let s = &self.session;
-        let mut body = s.input();
+        let input = s.input_builder();
+        let mut body = json!({});
         let m = &s.meta;
         // Stored chaining preserves history; it does not opt in to compaction.
         if m.mode == Mode::Api
@@ -183,21 +201,42 @@ impl<R: shell::Runner> Agent<R> {
                 }
             }
         }]);
-        body
+        move || {
+            let mut request = input();
+            request
+                .as_object_mut()
+                .unwrap()
+                .append(body.as_object_mut().unwrap());
+            request
+        }
     }
-    async fn summarize(&mut self, c: &Control, prompt: &str) -> Result<String> {
-        let credentials = self.settings.credentials(Mode::Local, None).await?;
-        let meta = &self.session.meta;
-        let body = json!({"model":meta.model,"reasoning":{"effort":meta.effort},
-            "input":[message("user",prompt)],"instructions":compaction::INSTRUCTIONS,
-            "tools":[],"store":false,"prompt_cache_key":meta.id});
+    async fn credentials(
+        &self,
+        mode: Mode,
+        rejected: Option<&str>,
+        c: &Control,
+    ) -> Result<crate::auth::Credentials> {
+        tokio::select! {
+            biased;
+            _ = c.cancel.cancelled() => bail!("Interrupted"),
+            result = self.settings.credentials(mode, rejected) => result,
+        }
+    }
+    async fn summarize(&mut self, c: &Control, prompt: String) -> Result<String> {
+        let credentials = self.credentials(Mode::Local, None, c).await?;
+        let meta = self.session.meta.clone();
+        let build = move || {
+            json!({"model":meta.model,"reasoning":{"effort":meta.effort},
+            "input":[message("user",&prompt)],"instructions":compaction::INSTRUCTIONS,
+            "tools":[],"store":false,"prompt_cache_key":meta.id})
+        };
         // Never deliver summary deltas to the UI or let a steer target this request.
         let (quiet, _) = Control::new();
         let start = Instant::now();
         let mut segments = tokio::select! {
             biased;
             _=c.cancel.cancelled()=>bail!("Interrupted"),
-            r=self.transport.request(&self.settings,credentials.plan,&credentials.token,body,&quiet)=>r?,
+            r=self.transport.request(&self.settings,credentials.plan,&credentials.token,build,&quiet)=>r?,
         };
         ensure!(segments.len() == 1, "Unexpected summary response count");
         let response = segments.pop().unwrap().response;
@@ -217,7 +256,7 @@ impl<R: shell::Runner> Agent<R> {
         }
         let window = self.settings.context_window;
         let (limit, keep) = m.compaction.budgets(&m.model, window);
-        let size = self.session.context_size();
+        let size = self.session.context_size().await?;
         if !forced && limit.is_none_or(|n| size <= n) {
             return Ok(false);
         }
@@ -228,10 +267,11 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             "fallback"
         };
-        let Some(plan) = self.session.plan(keep, window).await? else {
+        let Some(mut plan) = self.session.plan(keep, window).await? else {
             return Ok(false);
         };
-        c.emit(Event::Line(format!("Compacting older context ({reason})…")));
+        c.emit(Event::Line(format!("Compacting older context ({reason})…")))
+            .await;
         self.session
             .log(
                 "compaction_start",
@@ -240,7 +280,7 @@ impl<R: shell::Runner> Agent<R> {
             .await?;
         let result = async {
             let mut notes = Vec::with_capacity(plan.prompts.len());
-            for prompt in &plan.prompts {
+            for prompt in std::mem::take(&mut plan.prompts) {
                 notes.push(self.summarize(c, prompt).await?);
             }
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
@@ -253,7 +293,8 @@ impl<R: shell::Runner> Agent<R> {
                 self.session.log("compaction",json!({"archive":archive,"reason":reason,"tokens_before":size,"estimated_tokens_after":after})).await?;
                 c.emit(Event::Line(format!(
                     "Compacted context to ~{after} tokens."
-                )));
+                )))
+                .await;
                 Ok(true)
             }
             Err(e) => {
@@ -265,7 +306,8 @@ impl<R: shell::Runner> Agent<R> {
                     )
                     .await?;
                 ensure!(!c.cancel.is_cancelled(), "Interrupted");
-                c.emit(Event::Line(format!("Context not compacted: {e}")));
+                c.emit(Event::Line(format!("Context not compacted: {e}")))
+                    .await;
                 Ok(false)
             }
         }
@@ -277,7 +319,7 @@ impl<R: shell::Runner> Agent<R> {
         let mut retry: Option<(String, &'static str)> = None;
         loop {
             let rejected = retry.as_ref().map(|(token, _)| token.as_str());
-            let credentials = self.settings.credentials(mode, rejected).await?;
+            let credentials = self.credentials(mode, rejected, c).await?;
             let plan = credentials.plan;
             let token = credentials.token;
             let current = plan.then(|| {
@@ -292,13 +334,14 @@ impl<R: shell::Runner> Agent<R> {
                     .await?;
                 c.emit(Event::Retry(
                     "Retrying with refreshed ChatGPT credentials.".into(),
-                ));
+                ))
+                .await;
             } else if credentials.rotated || changed {
                 self.session
                     .log("auth_refresh", json!({"reason":"proactive_refresh"}))
                     .await?;
             }
-            c.emit(Event::Waiting);
+            c.emit(Event::Waiting).await;
             let body = self.body();
             let result = tokio::select! {
                 biased;
@@ -312,14 +355,11 @@ impl<R: shell::Runner> Agent<R> {
                     self.session
                         .log("api_error", json!({"status":status,"error":e.to_string()}))
                         .await?;
-                    if self.transport.pending() {
+                    if self.transport.pending() || self.transport.unrecorded() {
                         return Err(e);
                     }
                     if compaction::overflow(status, &e.to_string()) {
-                        if !recovered
-                            && !self.transport.committed_steer
-                            && self.compact(c, true).await?
-                        {
+                        if !recovered && self.compact(c, true).await? {
                             recovered = true;
                             continue;
                         }
@@ -328,7 +368,7 @@ impl<R: shell::Runner> Agent<R> {
                     match (status, self.transport.refresh_reason) {
                         (Some(400 | 422), _) if self.session.rollback() => {
                             let note = "Rejected transcript edit. Restored prior context.";
-                            c.emit(Event::Retry(note.into()));
+                            c.emit(Event::Retry(note.into())).await;
                             self.session.push(message("developer", note));
                             self.session.log("transcript_recover", json!({})).await?;
                             self.session.save().await?
@@ -366,7 +406,7 @@ impl<R: shell::Runner> Agent<R> {
             .chars()
             .take(120)
             .collect();
-        c.emit(Event::Tool(title.clone()));
+        c.emit(Event::Tool(title.clone())).await;
         let start = Instant::now();
         let (out, code) = self
             .runner
@@ -385,21 +425,23 @@ impl<R: shell::Runner> Agent<R> {
             "exit":code, "output":out}),
         )
         .await?;
-        c.emit(Event::Line(summary));
+        c.emit(Event::Line(summary)).await;
         Ok(out)
     }
     pub async fn turn(&mut self, text: &str, c: &Control) -> Result<()> {
-        self.turn_with_images(text, &[], c).await.map(|_| ())
+        self.turn_with_images(text.to_owned(), Vec::new(), c)
+            .await
+            .map(|_| ())
     }
     pub(crate) async fn turn_with_images(
         &mut self,
-        text: &str,
-        images: &[String],
+        text: String,
+        images: Vec<String>,
         c: &Control,
     ) -> Result<Outcome> {
         let r = self.run(text, images, c).await;
         if let Err(e) = &r {
-            self.transport.abort(c);
+            self.transport.abort(c).await;
             self.session.interrupt();
             self.session.save().await?;
             self.session
@@ -410,34 +452,37 @@ impl<R: shell::Runner> Agent<R> {
     }
     async fn edits(&mut self, c: &Control) -> Result<()> {
         if let Some(note) = self.session.edits().await? {
-            c.emit(Event::Line(note.into()));
+            c.emit(Event::Line(note.into())).await;
             self.session.push(message("developer", note))
         }
         Ok(())
     }
-    async fn run(&mut self, text: &str, images: &[String], c: &Control) -> Result<Outcome> {
+    async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
         let started = Instant::now();
         self.edits(c).await?;
         self.session.begin(&self.context);
-        let mut input = message("user", text);
-        for url in images {
-            input["content"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"type":"input_image", "image_url":url}));
-        }
+        let (input, row) = crate::cpu(move || {
+            let mut input = message("user", &text);
+            for url in &images {
+                input["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"input_image", "image_url":url}));
+            }
+            let mut row = json!({"ts":crate::now(),"role":"user"});
+            row["text"] = Value::String(text);
+            row["images"] = Value::Array(images.into_iter().map(Value::String).collect());
+            (input, row)
+        })
+        .await?;
         self.session.push(input);
-        self.session
-            .append(
-                "journal",
-                json!({"ts":crate::now(),"role":"user","text":text,"images":images}),
-            )
-            .await?;
+        self.session.append("journal", row).await?;
         self.session.save().await?;
         let mut empty_count = 0;
         let mut refreshed = false;
         for _ in 0..100 {
             let t = Instant::now();
+            ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let segments = self.request(c, &mut refreshed).await?;
             let n = segments.len();
             let mut calls = vec![];
@@ -474,7 +519,7 @@ impl<R: shell::Runner> Agent<R> {
                                     outcome = Outcome::Refusal;
                                 }
                                 if !self.transport.streamed_text {
-                                    c.emit(Event::UnstreamedText(text.to_owned()));
+                                    c.emit(Event::UnstreamedText(text.to_owned())).await;
                                 }
                                 s.journal("assistant", text).await?
                             }
@@ -487,12 +532,14 @@ impl<R: shell::Runner> Agent<R> {
                 if compacted {
                     c.emit(Event::Line(
                         "Server compacted context. Next response will refresh usage.".into(),
-                    ));
+                    ))
+                    .await;
                 }
                 c.emit(Event::Usage {
                     context: s.meta.context,
                     cost: (!s.meta.cost_unknown).then_some(s.meta.cost),
-                });
+                })
+                .await;
                 // A successful transport is not a successful turn. Keep the same input for
                 // an empty final reply, without replaying tools or losing charged usage.
                 let last = i + 1 == n && calls.is_empty();
@@ -521,6 +568,7 @@ impl<R: shell::Runner> Agent<R> {
                 .await?;
             }
             self.session.save().await?;
+            self.transport.recorded();
             if retry_empty {
                 empty_count += 1;
                 ensure!(
@@ -529,7 +577,8 @@ impl<R: shell::Runner> Agent<R> {
                 );
                 c.emit(Event::Retry(
                     "Empty reply. Requesting the answer again.".into(),
-                ));
+                ))
+                .await;
                 continue;
             }
             empty_count = 0;
@@ -563,7 +612,7 @@ impl<R: shell::Runner> Agent<R> {
                     self.session
                         .log("steered_message", json!({"text":text}))
                         .await?;
-                    c.emit(Event::Line(format!("↳ {text}")));
+                    c.emit(Event::Line(format!("↳ {text}"))).await;
                 }
             }
             self.session.save().await?;

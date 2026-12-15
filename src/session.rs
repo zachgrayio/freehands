@@ -6,13 +6,13 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::Write;
 use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
@@ -115,8 +115,8 @@ pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
     }
     let mut rows = vec![];
     for e in fs::read_dir(dir)?.flatten() {
-        if let Ok(f) = fs::File::open(e.path().join("session.json"))
-            && let Ok(m) = serde_json::from_reader::<_, Meta>(f)
+        if let Ok(f) = fs::read(e.path().join("session.json"))
+            && let Ok(m) = serde_json::from_slice::<Meta>(&f)
             && m.cwd == cwd
             && e.file_name() == m.id.as_str()
         {
@@ -130,17 +130,16 @@ pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
 #[derive(Default)]
 struct Transcript {
     items: Arc<Vec<Value>>,
-    // Snapshot as last written, before tool outputs are appended.
-    saved: Arc<Vec<Value>>,
+    // The on-disk prefix is immutable between saves. Appending does not copy it.
     saved_len: usize,
-    fallback: Option<Vec<Value>>,
+    fallback: Option<Arc<Vec<Value>>>,
     // Invalidate whenever the append-only prefix is rewritten.
     checkpoint: Option<(String, usize, u64)>,
 }
 impl Transcript {
     fn push(&mut self, item: Value) {
         if let Some(v) = &mut self.fallback {
-            v.push(item.clone())
+            Arc::make_mut(v).push(item.clone())
         }
         Arc::make_mut(&mut self.items).push(item);
     }
@@ -165,19 +164,18 @@ impl Transcript {
         }
     }
     fn adopt(&mut self, mut edit: Vec<Value>) {
-        if edit == *self.saved {
-            return;
-        }
-        self.fallback
-            .get_or_insert_with(|| self.items.as_ref().clone());
+        let prefix = edit.len();
         edit.extend_from_slice(&self.items[self.saved_len..]);
+        self.saved_len = prefix;
+        self.fallback.get_or_insert_with(|| self.items.clone());
         self.checkpoint = None;
         self.items = Arc::new(edit);
     }
     fn rollback(&mut self) -> bool {
         if let Some(v) = self.fallback.take() {
             self.checkpoint = None;
-            self.items = Arc::new(v);
+            self.saved_len = v.len();
+            self.items = v;
             true
         } else {
             false
@@ -185,7 +183,10 @@ impl Transcript {
     }
 }
 fn read_items(path: &Path) -> Result<Vec<Value>> {
-    let mut data: Value = serde_json::from_reader(fs::File::open(path)?)?;
+    parse_items(&fs::read(path)?)
+}
+fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
+    let mut data: Value = serde_json::from_slice(bytes)?;
     if data.is_object() {
         data = data["items"].take()
     }
@@ -205,7 +206,7 @@ pub fn tool_output(id: &str, text: &str) -> Value {
 pub struct Session {
     pub dir: PathBuf,
     pub meta: Meta,
-    _lock: fs::File,
+    lock: Arc<fs::File>,
     transcript: Transcript,
     previous: Option<String>,
 }
@@ -259,18 +260,17 @@ impl Session {
         }
         let dir = home.join("sessions").join(&meta.id);
         fs::create_dir_all(dir.join("outputs"))?;
-        let _lock = lock(&dir.join("session.lock")).context("Session already in use")?;
+        let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
         let mut transcript = Transcript::default();
         if resume.is_some() && meta.mode == Mode::Local && dir.join("transcript.json").exists() {
             let path = dir.join("last_good.json");
             let items = read_items(&dir.join("transcript.json")).or_else(|_| read_items(&path))?;
             transcript.saved_len = items.len();
             transcript.items = Arc::new(items);
-            transcript.saved = transcript.items.clone();
             if let Ok(good) = read_items(&path)
                 && good != *transcript.items
             {
-                transcript.fallback = Some(good)
+                transcript.fallback = Some(Arc::new(good))
             }
             transcript.repair();
         }
@@ -278,7 +278,7 @@ impl Session {
             dir,
             previous: meta.clean.clone(),
             meta,
-            _lock,
+            lock: Arc::new(guard),
             transcript,
         })
     }
@@ -291,14 +291,20 @@ impl Session {
             .await
     }
     pub(crate) async fn append(&self, name: &str, v: Value) -> Result<()> {
-        let mut f = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(format!("{name}.jsonl")))
-            .await?;
-        f.write_all(format!("{v}\n").as_bytes()).await?;
-        f.flush().await?;
-        Ok(())
+        let path = self.dir.join(format!("{name}.jsonl"));
+        let guard = self.lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let mut data = serde_json::to_vec(&v)?;
+            data.push(b'\n');
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?
+                .write_all(&data)?;
+            Ok(())
+        })
+        .await?
     }
     pub fn push(&mut self, item: Value) {
         self.transcript.push(item)
@@ -312,32 +318,40 @@ impl Session {
         }
     }
     pub fn input(&self) -> Value {
+        self.input_builder()()
+    }
+    pub(crate) fn input_builder(&self) -> impl FnOnce() -> Value + Send + 'static + use<> {
         let api = self.meta.mode == Mode::Api;
-        let mut items = self.transcript.items.as_ref().clone();
-        if !api {
-            items.retain(|x| {
-                x["type"] != "reasoning"
-                    || x["encrypted_content"]
-                        .as_str()
-                        .is_some_and(|v| !v.is_empty())
-            });
-            for v in &mut items {
-                if matches!(
-                    v["type"].as_str(),
-                    Some("message" | "reasoning" | "function_call")
-                ) {
-                    v.as_object_mut().unwrap().remove("id");
+        let id = self.meta.id.clone();
+        let previous = self.previous.clone();
+        let snapshot = self.transcript.items.clone();
+        move || {
+            let mut items = snapshot.as_ref().clone();
+            if !api {
+                items.retain(|x| {
+                    x["type"] != "reasoning"
+                        || x["encrypted_content"]
+                            .as_str()
+                            .is_some_and(|v| !v.is_empty())
+                });
+                for v in &mut items {
+                    if matches!(
+                        v["type"].as_str(),
+                        Some("message" | "reasoning" | "function_call")
+                    ) {
+                        v.as_object_mut().unwrap().remove("id");
+                    }
                 }
             }
+            let mut body = json!({"store":api,"prompt_cache_key":id});
+            body["input"] = Value::Array(items);
+            if !api {
+                body["include"] = json!(["reasoning.encrypted_content"])
+            } else if let Some(id) = &previous {
+                body["previous_response_id"] = json!(id)
+            }
+            body
         }
-        let mut body = json!({"store":api,"prompt_cache_key":self.meta.id});
-        body["input"] = Value::Array(items);
-        if !api {
-            body["include"] = json!(["reasoning.encrypted_content"])
-        } else if let Some(id) = &self.previous {
-            body["previous_response_id"] = json!(id)
-        }
-        body
     }
     pub fn accept(&mut self, id: &str, output: &[Value], finished: bool) {
         if self.meta.mode == Mode::Api {
@@ -362,18 +376,19 @@ impl Session {
             }
         }
     }
-    pub(crate) fn context_size(&self) -> u64 {
+    pub(crate) async fn context_size(&self) -> Result<u64> {
         let t = &self.transcript;
-        if let Some((model, len, count)) = &t.checkpoint
-            && self.meta.model == *model
-        {
-            return count.saturating_add(compaction::tokens(&t.items[*len..]));
-        }
-        compaction::tokens(&t.items)
+        let (start, count) = t
+            .checkpoint
+            .as_ref()
+            .filter(|(model, _, _)| model == &self.meta.model)
+            .map_or((0, 0), |(_, len, count)| (*len, *count));
+        let items = t.items.clone();
+        crate::cpu(move || count.saturating_add(compaction::tokens(&items[start..]))).await
     }
     pub(crate) async fn plan(&self, keep: u64, window: u64) -> Result<Option<Plan>> {
         let snapshot = self.transcript.items.clone();
-        Ok(tokio::task::spawn_blocking(move || Plan::build(&snapshot, keep, window)).await?)
+        crate::cpu(move || Plan::build(&snapshot, keep, window)).await
     }
     pub(crate) async fn commit_summary(
         &mut self,
@@ -399,7 +414,7 @@ impl Session {
             "Transcript changed during archive"
         );
         self.transcript.adopt(new);
-        self.meta.context = self.context_size();
+        self.meta.context = self.context_size().await?;
         self.meta.measured = false;
         self.save().await?;
         Ok(archive)
@@ -422,16 +437,22 @@ impl Session {
             return Ok(None);
         }
         let path = self.dir.join("transcript.json");
-        if !tokio::fs::try_exists(&path).await? {
-            return Ok(None);
-        }
+        let bytes = match tokio::fs::read(path).await {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
         let t = &mut self.transcript;
-        match tokio::task::spawn_blocking(move || read_items(&path)).await? {
-            Ok(v) if v != *t.saved => {
+        let items = t.items.clone();
+        let prefix = t.saved_len;
+        match crate::cpu(move || parse_items(&bytes).map(|v| (v != items[..prefix]).then_some(v)))
+            .await?
+        {
+            Ok(Some(v)) => {
                 t.adopt(v);
                 Ok(Some("Loaded edited transcript"))
             }
-            Ok(_) => Ok(None),
+            Ok(None) => Ok(None),
             Err(_) => Ok(Some("Invalid transcript; retaining previous items")),
         }
     }
@@ -443,25 +464,38 @@ impl Session {
         let m = self.meta.clone();
         let dir = self.dir.clone();
         let t = &mut self.transcript;
-        let items = t.items.clone();
-        let good = t
-            .fallback
-            .as_ref()
-            .map(|v| Arc::new(v.clone()))
-            .unwrap_or_else(|| items.clone());
+        let encoded = if m.mode == Mode::Local {
+            let items = t.items.clone();
+            let fallback = t.fallback.clone();
+            Some(
+                crate::cpu(move || -> Result<_> {
+                    #[derive(Serialize)]
+                    struct Document<'a> {
+                        items: &'a [Value],
+                    }
+                    let encode = |items: &[Value]| serde_json::to_vec_pretty(&Document { items });
+                    let data = encode(&items)?;
+                    let good = fallback.map(|v| encode(&v)).transpose()?;
+                    Ok((data, good))
+                })
+                .await??,
+            )
+        } else {
+            None
+        };
+        // Aborting the async owner cannot abort a write already in flight.
+        // Keep exclusive access until the last rename is complete.
+        let guard = self.lock.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
-            if m.mode == Mode::Local {
-                #[derive(Serialize)]
-                struct Document<'a> {
-                    items: &'a [Value],
-                }
-                atomic(&dir.join("last_good.json"), &Document { items: &good })?;
-                atomic(&dir.join("transcript.json"), &Document { items: &items })?;
+            let _guard = guard;
+            if let Some((data, good)) = encoded {
+                let stable = good.as_deref().unwrap_or(&data);
+                crate::replace(&dir.join("last_good.json"), |f| Ok(f.write_all(stable)?))?;
+                crate::replace(&dir.join("transcript.json"), |f| Ok(f.write_all(&data)?))?;
             }
             atomic(&dir.join("session.json"), &m)
         })
         .await??;
-        t.saved = t.items.clone();
         t.saved_len = t.items.len();
         Ok(())
     }
@@ -483,12 +517,12 @@ mod compaction_tests {
         s.accept("id", &[message("assistant", "done")], true);
         assert_eq!(s.meta.context, 90000);
         let before = 90000 + compaction::tokens(&[message("assistant", "done")]);
-        assert_eq!(s.context_size(), before);
+        assert_eq!(s.context_size().await.unwrap(), before);
         s.push(message("user", "next"));
-        assert!(s.context_size() > before);
+        assert!(s.context_size().await.unwrap() > before);
         s.save().await.unwrap();
         s.meta.model = "other".into();
-        assert!(s.context_size() < 1000);
+        assert!(s.context_size().await.unwrap() < 1000);
         s.meta.model = "model".into();
         atomic(
             &s.dir.join("transcript.json"),
@@ -496,7 +530,7 @@ mod compaction_tests {
         )
         .unwrap();
         s.edits().await.unwrap();
-        assert!(s.context_size() < 1000);
+        assert!(s.context_size().await.unwrap() < 1000);
     }
     #[tokio::test]
     async fn missing_usage_does_not_move_the_measured_prefix() {
@@ -509,7 +543,10 @@ mod compaction_tests {
         s.meta.account(&Value::Null);
         s.accept("two", &[message("assistant", "reply")], true);
         assert_eq!(s.meta.context, 70000);
-        assert_eq!(s.context_size(), compaction::tokens(&s.transcript.items));
+        assert_eq!(
+            s.context_size().await.unwrap(),
+            compaction::tokens(&s.transcript.items)
+        );
     }
     #[tokio::test]
     async fn config_pinned_across_restart() {

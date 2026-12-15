@@ -74,11 +74,11 @@ pub async fn serve(
                     d.busy.remove(&sid);
                     d.ready.insert(sid,agent);
                 }
-                d.out.reply(done.id,done.result).await;
+                d.out.reply(done.id,done.result);
             }
             frame=input.recv()=>match frame {
                 None=>break,
-                Some(frame)=>d.receive(frame).await,
+                Some(frame)=>d.receive(frame),
             }
         }
     }
@@ -87,13 +87,21 @@ pub async fn serve(
         cancel.cancel();
     }
     // Let the normal interruption path reap subprocesses and repair/save history.
-    while let Some(done) = d.jobs.join_next().await {
-        if let Ok(Finished {
-            lane: Some(agent), ..
-        }) = done
-        {
-            d.ready.insert(agent.session.meta.id.clone(), agent);
+    let drain = async {
+        while let Some(done) = d.jobs.join_next().await {
+            if let Ok(Finished {
+                lane: Some(agent), ..
+            }) = done
+            {
+                d.ready.insert(agent.session.meta.id.clone(), agent);
+            }
         }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(15), drain)
+        .await
+        .is_err()
+    {
+        d.jobs.shutdown().await;
     }
     // rmcp's Drop initiates asynchronous cancellation. Give idle servers a
     // chance to finish before the runtime exits, with one shared deadline.
@@ -106,7 +114,7 @@ pub async fn serve(
     });
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), close).await;
     drop(d);
-    writer.await?;
+    tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
     Ok(())
 }
 fn params<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
@@ -116,16 +124,15 @@ fn busy() -> Error {
     Error::new(-32000, "Session already busy")
 }
 impl Dispatcher {
-    async fn receive(&mut self, frame: Frame) {
+    fn receive(&mut self, frame: Frame) {
         let mut msg = match frame {
             Ok(m) if m["jsonrpc"] == "2.0" && m["method"].is_string() => m,
             Ok(_) => {
                 return self
                     .out
-                    .reply(RequestId::Null, Err(Error::invalid_request()))
-                    .await;
+                    .reply(RequestId::Null, Err(Error::invalid_request()));
             }
-            Err(e) => return self.out.reply(RequestId::Null, Err(e)).await,
+            Err(e) => return self.out.reply(RequestId::Null, Err(e)),
         };
         let args = msg["params"].take();
         if msg.get("id").is_none() {
@@ -140,12 +147,11 @@ impl Dispatcher {
         let Ok(id) = params::<RequestId>(msg["id"].take()) else {
             return self
                 .out
-                .reply(RequestId::Null, Err(Error::invalid_request()))
-                .await;
+                .reply(RequestId::Null, Err(Error::invalid_request()));
         };
         let result = self.dispatch(id.clone(), msg["method"].as_str().unwrap(), args);
         if let Some(reply) = result.transpose() {
-            self.out.reply(id, reply).await;
+            self.out.reply(id, reply);
         }
     }
     fn dispatch(
@@ -222,7 +228,15 @@ impl Dispatcher {
                 self.busy.insert(sid.clone(), cancel.clone());
                 let updates = Updates::new(self.out.clone(), sid);
                 self.jobs.spawn(async move {
-                    let control = Control::observed(cancel, move |event| updates.event(event));
+                    let control = Control::observed(cancel.clone(), move |event| {
+                        let updates = updates.clone();
+                        let cancel = cancel.clone();
+                        async move {
+                            if updates.event(event).await.is_err() {
+                                cancel.cancel();
+                            }
+                        }
+                    });
                     let result = turn(&mut lane, request, &control).await;
                     Finished {
                         id,
@@ -283,13 +297,13 @@ async fn open(
     )))
 }
 async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) -> Frame {
-    let input = tokio::task::spawn_blocking(move || prompt::Prompt::parse(request.prompt))
+    let input = crate::cpu(move || prompt::Prompt::parse(request.prompt))
         .await
         .map_err(|_| Error::internal_error())??;
     if c.cancel.is_cancelled() {
         return Ok(json!(PromptResponse::new(StopReason::Cancelled)));
     }
-    let result = agent.turn_with_images(&input.text, &input.images, c).await;
+    let result = agent.turn_with_images(input.text, input.images, c).await;
     let reason = if c.cancel.is_cancelled() {
         StopReason::Cancelled
     } else {

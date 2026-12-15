@@ -3,9 +3,10 @@ use crate::{agent::Event, shell};
 use agent_client_protocol_schema::v1::*;
 use serde_json::{Value, json};
 use std::{io::ErrorKind, path::Path, time::Duration};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone)]
 pub(super) struct Updates {
     out: Output,
     sid: SessionId,
@@ -20,7 +21,23 @@ impl Updates {
     fn message(&self, update: SessionUpdate) -> Value {
         json!({"jsonrpc":"2.0","method":"session/update","params":SessionNotification::new(self.sid.clone(),update)})
     }
-    pub fn event(&self, event: Event) {
+    async fn tool(&self, update: Value, cancel: &CancellationToken) -> anyhow::Result<()> {
+        tokio::select! {
+            biased;
+            result = self.out.send(update) => result.map_err(|_| {
+                cancel.cancel();
+                anyhow::anyhow!("ACP output stalled")
+            }),
+            _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
+        }
+    }
+    pub async fn event(&self, event: Event) -> Result<(), Error> {
+        let size = match &event {
+            Event::Text(s) | Event::UnstreamedText(s) | Event::Thinking(s) | Event::Retry(s) => {
+                s.len()
+            }
+            _ => return Ok(()),
+        };
         let update = match event {
             Event::Text(t) | Event::UnstreamedText(t) => {
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(t.into()))
@@ -29,9 +46,16 @@ impl Updates {
             Event::Retry(t) => {
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(format!("\n[{}]\n", t).into()))
             }
-            _ => return,
+            _ => return Ok(()),
         };
-        self.out.push(self.message(update));
+        if size < 64 << 10 {
+            return self.out.send(self.message(update)).await;
+        }
+        let updates = self.clone();
+        let data = crate::cpu(move || Output::encode(updates.message(update)))
+            .await
+            .map_err(|_| Error::internal_error())?;
+        self.out.send_encoded(data).await
     }
     pub async fn replay(&self, dir: &Path) -> Result<(), Error> {
         let file = match tokio::fs::File::open(dir.join("journal.jsonl")).await {
@@ -39,61 +63,70 @@ impl Updates {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(_) => return Err(Error::internal_error()),
         };
-        let mut lines = BufReader::new(file).lines();
-        while let Some(line) = lines
-            .next_line()
-            .await
-            .map_err(|_| Error::internal_error())?
-        {
-            let Ok(row) = serde_json::from_str::<Value>(&line) else {
-                continue;
+        use futures_util::StreamExt;
+        use tokio_util::codec::{FramedRead, LinesCodec};
+        let mut lines = FramedRead::new(file, LinesCodec::new_with_max_length(32 << 20));
+        while let Some(line) = lines.next().await {
+            let line = line.map_err(|_| Error::internal_error())?;
+            let updates = self.clone();
+            let frames = if line.len() < 64 << 10 {
+                self.history(&line)
+            } else {
+                crate::cpu(move || updates.history(&line))
+                    .await
+                    .map_err(|_| Error::internal_error())?
             };
-            let text = row["text"].as_str().unwrap_or_default();
-            let update = match row["role"].as_str() {
-                Some("user") => {
-                    if let Some(images) = row["images"].as_array() {
-                        for url in images.iter().filter_map(Value::as_str) {
-                            if let Some((mime, data)) = url
-                                .strip_prefix("data:")
-                                .and_then(|s| s.split_once(";base64,"))
-                            {
-                                let image = ContentBlock::Image(ImageContent::new(data, mime));
-                                self.out
-                                    .send(self.message(SessionUpdate::UserMessageChunk(
-                                        ContentChunk::new(image),
-                                    )))
-                                    .await?;
-                            }
-                        }
-                    }
-                    if text.is_empty() {
-                        continue;
-                    }
-                    SessionUpdate::UserMessageChunk(ContentChunk::new(text.into()))
-                }
-                Some("assistant") => {
-                    SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
-                }
-                Some("tool") => {
-                    let status = if row["exit"].as_i64().unwrap_or_default() == 0 {
-                        ToolCallStatus::Completed
-                    } else {
-                        ToolCallStatus::Failed
-                    };
-                    let call = ToolCall::new(uuid::Uuid::new_v4().to_string(), text)
-                        .kind(ToolKind::Execute)
-                        .status(status);
-                    SessionUpdate::ToolCall(if let Some(output) = row["output"].as_str() {
-                        call.content(vec![output.into()])
-                    } else {
-                        call
-                    })
-                }
-                _ => continue,
-            };
-            self.out.send(self.message(update)).await?;
+            for data in frames {
+                self.out.send_encoded(data).await?;
+            }
         }
         Ok(())
+    }
+    fn history(&self, line: &str) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            return frames;
+        };
+        let mut add = |update| frames.push(Output::encode(self.message(update)));
+        let text = row["text"].as_str().unwrap_or_default();
+        let update = match row["role"].as_str() {
+            Some("user") => {
+                if let Some(images) = row["images"].as_array() {
+                    for url in images.iter().filter_map(Value::as_str) {
+                        if let Some((mime, data)) = url
+                            .strip_prefix("data:")
+                            .and_then(|s| s.split_once(";base64,"))
+                        {
+                            let image = ContentBlock::Image(ImageContent::new(data, mime));
+                            add(SessionUpdate::UserMessageChunk(ContentChunk::new(image)));
+                        }
+                    }
+                }
+                if text.is_empty() {
+                    return frames;
+                }
+                SessionUpdate::UserMessageChunk(ContentChunk::new(text.into()))
+            }
+            Some("assistant") => SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into())),
+            Some("tool") => {
+                let status = if row["exit"].as_i64().unwrap_or_default() == 0 {
+                    ToolCallStatus::Completed
+                } else {
+                    ToolCallStatus::Failed
+                };
+                let call = ToolCall::new(uuid::Uuid::new_v4().to_string(), text)
+                    .kind(ToolKind::Execute)
+                    .status(status);
+                SessionUpdate::ToolCall(if let Some(output) = row["output"].as_str() {
+                    call.content(vec![output.into()])
+                } else {
+                    call
+                })
+            }
+            _ => return frames,
+        };
+        add(update);
+        frames
     }
 }
 
@@ -124,16 +157,15 @@ impl shell::Runner for Editor {
             .status(ToolCallStatus::InProgress)
             .raw_input(json!({"command":args.command}));
         self.updates
-            .out
-            .push(self.updates.message(SessionUpdate::ToolCall(start)));
-        let update =
-            |fields| {
-                self.updates
-                    .out
-                    .push(self.updates.message(SessionUpdate::ToolCallUpdate(
-                        ToolCallUpdate::new(id.clone(), fields),
-                    )));
-            };
+            .tool(self.updates.message(SessionUpdate::ToolCall(start)), cancel)
+            .await?;
+        let update = |fields| {
+            self.updates
+                .message(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    id.clone(),
+                    fields,
+                )))
+        };
         let run = self.bindings.execute(args, cwd, session, output, cancel);
         tokio::pin!(run);
         // ACP tool content replaces the prior snapshot. Keep the on-disk file
@@ -146,7 +178,7 @@ impl shell::Runner for Editor {
                 _=tokio::time::sleep(Duration::from_millis(200)), if preview.len()<40_000=>{
                     if reader.is_none(){reader=tokio::fs::File::open(output).await.ok().map(|f|f.take(40_000));}
                     if let Some(file)=reader.as_mut() && let Ok(1..)=file.read_to_end(&mut preview).await {
-                        update(ToolCallUpdateFields::new().content(vec![String::from_utf8_lossy(&preview).into_owned().into()]));
+                        self.updates.out.preview(update(ToolCallUpdateFields::new().content(vec![String::from_utf8_lossy(&preview).into_owned().into()])));
                     }
                 }
             }
@@ -160,12 +192,13 @@ impl shell::Runner for Editor {
         } else {
             ToolCallStatus::Failed
         };
-        update(
+        let done = update(
             ToolCallUpdateFields::new()
                 .status(status)
                 .content(vec![text.into()])
                 .raw_output(json!({"exitCode":code})),
         );
+        let _ = self.updates.tool(done, cancel).await;
         result
     }
 }

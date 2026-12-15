@@ -1,4 +1,4 @@
-use crate::{atomic, lock, now, session::Mode};
+use crate::{atomic, now, session::Mode, try_lock};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{Router, extract::Query, routing::get};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -26,6 +26,7 @@ pub struct Settings {
     pub auth: Auth,
     pub key: Option<String>,
     pub http: Client,
+    rotations: tokio_util::task::TaskTracker,
     pub context_window: u64,
     #[cfg(test)]
     test_origin: Option<String>,
@@ -86,7 +87,26 @@ pub(crate) fn refresh_reason(status: u16, body: &str) -> Option<&'static str> {
     }
 }
 
+const FINITE: Duration = Duration::from_secs(30);
+
+pub(crate) async fn read_body(mut r: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = r.chunk().await? {
+        ensure!(
+            chunk.len() <= limit - bytes.len(),
+            "Response exceeds size limit"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 impl Settings {
+    /// Call after stopping all producers of new credential requests.
+    pub async fn finish_rotations(&self) {
+        self.rotations.close();
+        self.rotations.wait().await;
+    }
     pub fn new(home: PathBuf, base: String, auth: Auth, key: Option<String>) -> Result<Self> {
         let mut directory = std::fs::DirBuilder::new();
         directory.recursive(true);
@@ -117,6 +137,7 @@ impl Settings {
             key: key.filter(|s| !s.is_empty()),
             context_window: 272_000,
             http,
+            rotations: Default::default(),
             #[cfg(test)]
             test_origin: None,
         })
@@ -132,21 +153,29 @@ impl Settings {
         }
         Ok(eligible && self.auth == Auth::Auto && self.home.join("auth.json").is_file())
     }
+    pub async fn plan_async(&self, mode: Mode) -> Result<bool> {
+        if self.auth == Auth::Auto && mode == Mode::Local && self.base == BASE {
+            return Ok(tokio::fs::metadata(self.home.join("auth.json"))
+                .await
+                .is_ok_and(|m| m.is_file()));
+        }
+        self.plan(mode)
+    }
     pub(crate) fn endpoint(&self, base: &str, path: &str) -> String {
         #[cfg(test)]
         let base = self.test_origin.as_deref().unwrap_or(base);
         format!("{base}/{path}")
     }
     async fn exchange(&self, form: &[(&str, &str)]) -> Result<Token> {
-        let t: Token = self
+        let response = self
             .http
             .post(self.endpoint(ISSUER, "api/accounts/oauth/token"))
+            .timeout(FINITE)
             .form(form)
             .send()
             .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .error_for_status()?;
+        let t: Token = serde_json::from_slice(&read_body(response, 1 << 20).await?)?;
         if let Some(s) = &t.scope {
             ensure!(
                 s.split_whitespace().any(|x| x == PLAN),
@@ -157,13 +186,17 @@ impl Settings {
     }
     async fn guard(&self) -> Result<std::fs::File> {
         let path = self.home.join("auth.lock");
-        for _ in 0..300 {
-            if let Ok(f) = lock(&path) {
-                return Ok(f);
+        tokio::time::timeout(FINITE, async {
+            loop {
+                let path = path.clone();
+                if let Some(f) = tokio::task::spawn_blocking(move || try_lock(&path)).await?? {
+                    return Ok(f);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        bail!("Timed out locking login")
+        })
+        .await
+        .context("Timed out locking login")?
     }
     pub async fn token(&self, mode: Mode, rejected: Option<&str>) -> Result<String> {
         Ok(self.credentials(mode, rejected).await?.token)
@@ -173,7 +206,7 @@ impl Settings {
         mode: Mode,
         rejected: Option<&str>,
     ) -> Result<Credentials> {
-        if !self.plan(mode)? {
+        if !self.plan_async(mode).await? {
             ensure!(
                 rejected.is_none(),
                 "ChatGPT login changed during the request. Retry the turn."
@@ -201,33 +234,34 @@ impl Settings {
         // A cancelled model picker must not discard a newly rotated refresh token.
         // Once the exchange starts, keep the lock until the replacement is durable.
         let settings = self.clone();
-        tokio::spawn(async move {
-            let t = settings
-                .exchange(&[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", &login.client_id),
-                    ("refresh_token", &login.refresh_token),
-                    ("resource", BASE),
-                ])
-                .await?;
-            ensure!(!t.access_token.is_empty(), "Missing refreshed access token");
-            login.access_token = t.access_token;
-            if let Some(refresh) = t.refresh_token.filter(|value| !value.is_empty()) {
-                login.refresh_token = refresh;
-            }
-            login.expires_at = now() + t.expires_in;
-            tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                atomic(&path, &login)?;
-                Ok(Credentials {
-                    token: login.access_token,
-                    plan: true,
-                    rotated: true,
+        self.rotations
+            .spawn(async move {
+                let t = settings
+                    .exchange(&[
+                        ("grant_type", "refresh_token"),
+                        ("client_id", &login.client_id),
+                        ("refresh_token", &login.refresh_token),
+                        ("resource", BASE),
+                    ])
+                    .await?;
+                ensure!(!t.access_token.is_empty(), "Missing refreshed access token");
+                login.access_token = t.access_token;
+                if let Some(refresh) = t.refresh_token.filter(|value| !value.is_empty()) {
+                    login.refresh_token = refresh;
+                }
+                login.expires_at = now() + t.expires_in;
+                tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    atomic(&path, &login)?;
+                    Ok(Credentials {
+                        token: login.access_token,
+                        plan: true,
+                        rotated: true,
+                    })
                 })
+                .await?
             })
             .await?
-        })
-        .await?
     }
     pub async fn models(&self, mode: Mode) -> Result<Vec<String>> {
         let mut credentials = self.credentials(mode, None).await?;
@@ -236,16 +270,22 @@ impl Settings {
             let response = self
                 .http
                 .get(self.endpoint(&self.base, "models"))
+                .timeout(FINITE)
                 .bearer_auth(&credentials.token)
                 .send()
                 .await?;
             if response.status().is_success() {
-                break response.json().await?;
+                let data = read_body(response, 4 << 20).await?;
+                break crate::cpu(move || serde_json::from_slice(&data)).await??;
             }
             let status = response.status();
             if credentials.plan
                 && !retried
-                && refresh_reason(status.as_u16(), &response.text().await?).is_some()
+                && refresh_reason(
+                    status.as_u16(),
+                    &String::from_utf8_lossy(&read_body(response, 64 << 10).await?),
+                )
+                .is_some()
             {
                 credentials = self.credentials(mode, Some(&credentials.token)).await?;
                 retried = true;
@@ -270,14 +310,13 @@ impl Settings {
             .collect())
     }
     async fn revoke(&self, login: Login) -> Result<()> {
-        let discovery: Value = self
+        let response = self
             .http
             .get(format!("{ISSUER}/.well-known/openid-configuration"))
             .send()
             .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .error_for_status()?;
+        let discovery: Value = serde_json::from_slice(&read_body(response, 1 << 20).await?)?;
         let url = discovery["revocation_endpoint"]
             .as_str()
             .context("No revocation endpoint")?;
@@ -313,10 +352,15 @@ impl Settings {
             Err(e) => return Err(e.into()),
         }
         let id = Uuid::new_v4().urn().to_string();
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.home)?;
-        writeln!(tmp, "{id}")?;
-        tmp.persist(path)?;
-        Ok(id)
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = _guard;
+            let mut tmp = tempfile::NamedTempFile::new_in(home)?;
+            writeln!(tmp, "{id}")?;
+            tmp.persist(path)?;
+            Ok(id)
+        })
+        .await?
     }
 
     async fn authorize_url(
@@ -383,7 +427,10 @@ impl Settings {
             }),
         );
         println!("Open {url}");
-        let _ = webbrowser::open(url.as_str());
+        tokio::task::spawn_blocking(move || {
+            let _ = webbrowser::open(url.as_str());
+        })
+        .await?;
         let q=tokio::time::timeout(Duration::from_secs(180),async {
             tokio::select! {
                 r = axum::serve(listener,app).into_future() => {r?; bail!("Login listener stopped")},
@@ -429,15 +476,19 @@ impl Settings {
             "Unexpected login claims"
         );
         let _guard = self.guard().await?;
-        atomic(
-            &path,
-            &Login {
-                client_id,
-                access_token: t.access_token,
-                refresh_token: t.refresh_token.context("Missing refresh token")?,
-                expires_at: now() + t.expires_in,
-            },
-        )
+        tokio::task::spawn_blocking(move || {
+            let _guard = _guard;
+            atomic(
+                &path,
+                &Login {
+                    client_id,
+                    access_token: t.access_token,
+                    refresh_token: t.refresh_token.context("Missing refresh token")?,
+                    expires_at: now() + t.expires_in,
+                },
+            )
+        })
+        .await?
     }
 }
 
