@@ -5,10 +5,12 @@ use ratatui::{
 };
 use std::time::Instant;
 
-pub(super) fn trust(f: &mut Frame, p: Palette, path: &str) {
+const QUIT_HINT: &str = "Press Ctrl+C again to quit";
+
+pub(super) fn trust(f: &mut Frame, p: Palette, path: &str, armed: bool) {
     f.render_widget(Block::new().bg(p.base), f.area());
     let area = f.area().inner(Margin::new(2, 1));
-    let lines = vec![
+    let mut lines = vec![
         Line::from("Freehand   /   Folder trust".fg(p.accent).bold()),
         Line::default(),
         Line::from("Trust this folder?".fg(p.text).bold()),
@@ -27,6 +29,9 @@ pub(super) fn trust(f: &mut Frame, p: Palette, path: &str) {
         ]),
         Line::from(vec![" Esc  ".fg(p.accent).bold(), "Exit".fg(p.text)]),
     ];
+    if armed {
+        lines.push(Line::from(QUIT_HINT.fg(p.warn).bold()));
+    }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
@@ -145,6 +150,13 @@ impl Ui {
         if self.feed.is_scrolled() {
             left = Line::from("↓ Ctrl+End · latest".fg(p.accent));
         }
+        if self.prompt.quit_armed() {
+            left = Line::from(QUIT_HINT.fg(p.warn).bold());
+            if left.width() > l.width as usize {
+                f.render_widget(left, area);
+                return;
+            }
+        }
         f.render_widget(left, l);
         f.render_widget(right.right_aligned(), r);
     }
@@ -202,6 +214,7 @@ impl Ui {
                 ("↑", "Recall queued"),
                 ("PgUp/Dn", "Scroll"),
                 ("Ctrl+End", "Latest"),
+                ("Ctrl+C", "Stop / 2× quit"),
                 ("Ctrl+Q", "Quit"),
                 ("?", "Hide shortcuts"),
             ];
@@ -289,6 +302,30 @@ mod tests {
             .markdown("Found `Cargo.toml` and **src**.\n\n```rust\nfn main() {}\n```");
         ui.feed.line("╰─ ✓ Worked for 1s");
         ui
+    }
+    #[test]
+    fn quit_hint_takes_priority_even_on_narrow_terminals() {
+        let mut ui = sample();
+        ui.prompt.quit_until =
+            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(3));
+        for width in [32, 80] {
+            assert!(snapshot(&mut ui, width, 24).contains(QUIT_HINT));
+        }
+        ui.prompt.quit_until = Some(tokio::time::Instant::now());
+        assert!(!snapshot(&mut ui, 80, 24).contains(QUIT_HINT));
+    }
+    #[test]
+    fn live_usage_can_fall_while_cost_increases() {
+        let mut ui = sample();
+        ui.window = 272_000;
+        for (context, cost, expected) in [(260000, 0.1, "95%  $0.100"), (4300, 0.12, "1%  $0.120")]
+        {
+            ui.event(freehand::agent::Event::Usage {
+                context,
+                cost: Some(cost),
+            });
+            assert!(snapshot(&mut ui, 80, 24).contains(expected));
+        }
     }
     #[test]
     fn layout_fits_and_right_aligns_cost() {

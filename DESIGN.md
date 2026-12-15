@@ -37,3 +37,5 @@ The bonus work includes the pinned activity and host wait indicator, responsive 
 ## Context exhaustion (assistant1 design mistake #19)
 
 An editable history does not guarantee timely pruning. Disabling rolling summaries must not disable emergency recovery. For local memory, use reported usage plus new items until an edit or model switch invalidates the estimate. Plan cuts off the async executor and never divide a tool exchange. Use a separate, tool-free request with no live steering or queued input, but propagate cancellation. Reject stale or non-shrinking replacements. Archive before saving, and retry only the rejected request once. Do not attempt to reconstruct server-managed history.
+
+Stored response chaining is not itself an instruction to compact. Only `api` memory sends `context_management`; a WebSocket API key alone does not select this mode. Use provider input counts for the meter, never the local delta or cumulative throughput. The clean response ID and its input measurement roll back together, while billed usage remains cumulative.

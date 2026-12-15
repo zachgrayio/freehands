@@ -142,13 +142,16 @@ async fn stored_mode_sends_deltas_and_cancellation_restores_clean_id() {
         let second = recv(&mut ws).await;
         assert_eq!(second["input"].as_array().unwrap().len(), 1);
         assert_eq!(second["previous_response_id"], "clean");
-        send(&mut ws, done("partial", tool())).await;
+        let mut partial = done("partial", tool());
+        partial["response"]["usage"]["input_tokens"] = json!(9000);
+        send(&mut ws, partial).await;
         assert_eq!(recv(&mut ws).await["previous_response_id"], "partial");
         stop.cancel();
     });
     a.turn("first", &c).await.unwrap();
     assert!(a.turn("next", &c).await.is_err());
     server.await.unwrap();
+    assert_eq!(a.session.meta.context, 8);
     assert_eq!(a.session.input()["previous_response_id"], "clean");
     assert_eq!(a.session.input()["input"], json!([]));
 }
@@ -178,6 +181,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             .await
             .unwrap();
         let first = recv(&mut ws).await;
+        assert!(first.get("context_management").is_none());
         let spec = &first["tools"][0];
         assert_eq!(first["tools"].as_array().unwrap().len(), 1);
         assert_eq!(spec["name"], "bash");
@@ -415,7 +419,7 @@ mod compaction {
             assert!(!matches!(e, Event::Text(_)));
         }
         assert_eq!(a.session.meta.input, 16);
-        assert_eq!(a.session.meta.context, 13);
+        assert_eq!(a.session.meta.context, 8);
         let dir = &a.session.dir;
         let log = fs::read_to_string(dir.join("events.jsonl")).unwrap();
         assert!(log.contains("compaction_usage") && log.contains("fallback"));
@@ -582,4 +586,48 @@ async fn compaction_never_replaces_remote_memory() {
     let err = a.turn("latest", &Control::new().0).await.unwrap_err();
     assert!(err.to_string().contains("context_length_exceeded"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements() {
+    use freehand::agent::Event;
+    let (_temp, l, mut a) = setup(Mode::Api).await;
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        for (id, tokens) in [("large", 260000), ("smaller", 4300)] {
+            let body = recv(&mut ws).await;
+            assert_eq!(
+                body["context_management"],
+                json!([{"type":"compaction","compact_threshold":255616}])
+            );
+            let mut response = done(id, say("ok"));
+            response["response"]["usage"]["input_tokens"] = json!(tokens);
+            if id == "large" {
+                response["response"]["output"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, json!({"type":"compaction","encrypted_content":"opaque"}));
+            } else {
+                assert_eq!(body["previous_response_id"], "large");
+                assert_eq!(body["input"].as_array().unwrap().len(), 1);
+                assert!(!body.to_string().contains("opaque"));
+            }
+            send(&mut ws, response).await;
+        }
+    });
+    let (c, mut events) = Control::new();
+    a.turn("a", &c).await.unwrap();
+    a.turn("b", &c).await.unwrap();
+    server.await.unwrap();
+    let mut inputs = vec![];
+    while let Ok(e) = events.try_recv() {
+        if let Event::Usage { context, .. } = e {
+            inputs.push(context)
+        }
+    }
+    assert_eq!(inputs, [260000, 4300]);
+    assert_eq!(a.session.meta.context, 4300);
+    assert_eq!(a.session.meta.input, 264300);
+    assert_eq!(a.session.meta.output, 10);
+    assert!(!a.session.dir.join("transcript.json").exists());
 }

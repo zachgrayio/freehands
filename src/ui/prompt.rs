@@ -3,7 +3,8 @@ use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseEventKind};
 use ratatui::prelude::*;
 use ratatui_textarea::{TextArea, WrapMode};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
+use tokio::time::Instant;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Slash {
@@ -60,6 +61,7 @@ pub enum Input {
 pub struct Prompt {
     pub area: TextArea<'static>,
     pub help: bool,
+    pub quit_until: Option<Instant>,
     pub commands: BTreeMap<String, String>,
     pub files: Vec<String>,
     pub models: Vec<String>,
@@ -68,6 +70,20 @@ pub struct Prompt {
     pub index: usize,
 }
 impl Prompt {
+    pub fn quit_armed(&self) -> bool {
+        self.quit_until
+            .is_some_and(|deadline| Instant::now() < deadline)
+    }
+    // Idle screens have no refresh tick. Wake once to remove the hint.
+    pub async fn expire_quit(&mut self) {
+        if let Some(deadline) = self.quit_until {
+            tokio::time::sleep_until(deadline).await;
+            self.quit_until = None;
+        } else {
+            std::future::pending().await
+        }
+    }
+
     pub fn set(&mut self, text: &str) {
         self.area = TextArea::default();
         self.area.set_wrap_mode(WrapMode::WordOrGlyph);
@@ -201,7 +217,18 @@ impl Prompt {
         let empty = self.area.lines().len() == 1 && self.area.lines()[0].is_empty();
         let menu = !self.menu.is_empty();
         match k.code {
-            Key::Char('q' | 'c') if k.modifiers.contains(Mod::CONTROL) => return Input::Quit,
+            Key::Char('q') if k.modifiers.contains(Mod::CONTROL) => return Input::Quit,
+            Key::Char('c' | 'C') if k.modifiers.contains(Mod::CONTROL) => {
+                if k.kind != KeyEventKind::Press {
+                    return Input::None;
+                }
+                if self.quit_armed() {
+                    return Input::Quit;
+                }
+                self.close();
+                self.quit_until = Some(Instant::now() + Duration::from_secs(3));
+                return Input::Cancel;
+            }
             Key::Char('?') if empty => self.help = !self.help,
             Key::Esc if menu || self.help => self.close(),
             Key::Esc => return Input::Cancel,
@@ -256,6 +283,38 @@ mod tests {
     use super::*;
     fn key(code: Key) -> Event {
         Event::Key(crossterm::event::KeyEvent::new(code, Mod::NONE))
+    }
+    #[test]
+    fn interrupt_then_quit_survives_turn_cleanup() {
+        let mut p = Prompt::default();
+        p.set("/he");
+        p.suggest();
+        let ctrl = |kind| {
+            Event::Key(crossterm::event::KeyEvent::new_with_kind(
+                Key::Char('c'),
+                Mod::CONTROL,
+                kind,
+            ))
+        };
+        assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Cancel));
+        assert!(p.menu.is_empty() && p.quit_armed());
+        assert_eq!(p.area.lines(), &["/he"]);
+        p.set("restored draft");
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            assert!(matches!(p.input(ctrl(kind)), Input::None));
+        }
+        assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Quit));
+    }
+    #[tokio::test]
+    async fn expired_interrupt_rearms_instead_of_quitting() {
+        let mut p = Prompt::default();
+        let ctrl = |c| Event::Key(crossterm::event::KeyEvent::new(Key::Char(c), Mod::CONTROL));
+        p.quit_until = Some(Instant::now());
+        assert!(matches!(p.input(ctrl('c')), Input::Cancel));
+        p.quit_until = Some(Instant::now());
+        p.expire_quit().await;
+        assert!(p.quit_until.is_none());
+        assert!(matches!(p.input(ctrl('q')), Input::Quit));
     }
     #[test]
     fn inline_mention_preserves_suffix_and_unicode() {

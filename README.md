@@ -39,7 +39,7 @@ Use `--model` / `OPENAI_MODEL`, `--effort` / `OPENAI_REASONING_EFFORT`, and `--c
 
 - `/theme` opens the theme picker. Use `/theme slate` (default), [`/theme grove`](docs/grove.svg) or [`/theme paper`](docs/paper.svg) to change the palette immediately. This saves the choice in your user config. These previews use the actual terminal renderer with sample data.
 - `?` on an empty prompt shows shortcuts. `/` filters commands. `@` completes workspace paths. Use arrows, Tab or Enter. Alt+Enter inserts a newline. Scroll with the mouse wheel, trackpad or PgUp/PgDn. Ctrl+Home jumps to the start. Ctrl+End returns to the latest message and resumes auto-follow. Hold Shift to select text in terminals that support overriding mouse capture.
-- Enter during work steers or queues. Up on an empty prompt recalls the newest unsent message. Esc closes the picker first, then interrupts work and restores undelivered input. Ctrl+Q or Ctrl+C quits.
+- Enter during work steers or queues. Up on an empty prompt recalls the newest unsent message. Esc closes the picker first, then interrupts work and restores undelivered input. Ctrl+C interrupts work or closes the picker without clearing your draft. Press Ctrl+C again within three seconds to quit, or Ctrl+Q to quit immediately.
 - `/model`, `/effort`, `/thinking`, `/usage`, `/context`, `/resume`, `/reset`, `/mode self`, `/mode api`, `/trust on|off`, `/skills`, `/mcp`, `/help`, `/quit`.
 - `/diff` shows the last turn's changes, or changes since the first prompt in this UI if the last turn made none. `/diff all` uses that baseline. `/diff git` explicitly requests the Git diff. Snapshots cover small UTF-8 files, including new files, and respect ignore rules. They include edits from other processes. They skip files over 512 KiB and stop around 64 MiB or 30,000 files. Resume starts a new snapshot baseline.
 - User context: `~/.freehand/AGENTS.md`, `~/.agents/skills`, `~/.freehand/skills`, `~/.freehand/commands/*.md`. Trusted projects also contribute ancestor `AGENTS.md` and `CLAUDE.md`, skills under `.agents`, `.freehand` and `.assistant1`, and prompt commands under `.freehand` and `.assistant1`. Commands substitute `$ARGUMENTS`. Manual skills stay out of automatic discovery. `/trust on|off` starts a fresh session. A prior transcript can still contain previously trusted content.
@@ -71,7 +71,7 @@ Tests use temporary directories, local Bash and loopback servers. They do not us
 
 ## Local context safety
 
-In `self` mode, the model can prune `transcript.json` itself. With the defaults below, the agent also attempts a summary above 255,616 tokens for a 272,000-token window. A provider overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool. Server-managed `api` memory is unchanged.
+In `self` mode, the model can prune `transcript.json` itself. With the defaults below, the agent also attempts a summary above 255,616 tokens for a 272,000-token window. A provider overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool.
 
 Add this section to `~/.freehand/config.json` for new sessions:
 
@@ -82,3 +82,9 @@ Add this section to `~/.freehand/config.json` for new sessions:
 `enabled` controls earlier rolling summaries only. Set it to `true` with a positive `threshold_tokens` to start sooner. `model_overrides` can override the three budgets by `openai/<model>`. Sessions retain their policy on resume.
 
 Summaries use the current model and incur usage, recorded in `events.jsonl` and included in totals. The session keeps the original in `outputs/compaction-*.json` and retains the UI journal. Summaries are lossy. An indivisible exchange or a failed summary can still leave too much context to send.
+
+### API memory and the context meter
+
+`api` memory chains stored responses with `previous_response_id` and explicitly requests [server-side compaction](https://developers.openai.com/api/docs/guides/compaction/) via `context_management`. The same threshold policy applies (255,616 tokens by default). Only the server compacts that history. No local summary or replay of the encrypted item is needed. The model and endpoint must support this parameter. A single oversized input can still fail.
+
+The meter uses the last reported `usage.input_tokens` (including cached tokens) divided by the configured window. It is not a live measurement of remaining space. After server compaction, the smaller prompt may only show up on the next response. Cost and input/output totals accumulate independently. In `self` memory, the preflight check also estimates new items since the last measurement; after a local summary the context count is provisional until the next response.

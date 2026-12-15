@@ -148,7 +148,7 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
     }
     lines.push(Line::default());
     lines.push(Line::from(
-        "?  Shortcuts    Esc  Cancel    Ctrl+Q  Quit".fg(p.muted),
+        "?  Shortcuts    Esc  Cancel    Ctrl+C  Stop / 2× quit    Ctrl+Q  Quit".fg(p.muted),
     ));
     Text::from(lines)
 }
@@ -372,35 +372,6 @@ impl Feed {
             }
         }
     }
-    pub fn event(&mut self, e: Event) {
-        match e {
-            Event::Waiting => {
-                self.waiting = Some(Instant::now());
-                self.phase = "Thinking".into()
-            }
-            Event::Thinking(t) => {
-                self.waiting = None;
-                if self.thinking {
-                    self.phase = clean(&t).chars().take(100).collect()
-                }
-            }
-            Event::Text(t) => {
-                self.waiting = None;
-                self.bytes += t.len();
-                self.phase = "Writing".into();
-                self.delta(&t)
-            }
-            Event::Tool(t) => {
-                self.flush();
-                self.phase = clean(&t);
-                self.waiting = None
-            }
-            Event::Line(t) => {
-                self.flush();
-                self.tool(&t)
-            }
-        }
-    }
     pub fn draw(&mut self, f: &mut Frame, area: Rect, p: Palette) {
         if area.is_empty() {
             return;
@@ -482,4 +453,37 @@ fn terminal_sequences_are_not_executed() {
     f.delta(&text[2..]);
     f.flush();
     assert!(f.lines.iter().all(|l| !l.line.to_string().contains(esc)));
+}
+
+impl super::Ui {
+    pub fn event(&mut self, e: Event) {
+        match e {
+            Event::Usage { context, cost } => self.usage(context, cost),
+            Event::Waiting => {
+                self.feed.waiting = Some(Instant::now());
+                self.feed.phase = "Thinking".into()
+            }
+            Event::Thinking(t) => {
+                self.feed.waiting = None;
+                if self.feed.thinking {
+                    self.feed.phase = clean(&t).chars().take(100).collect()
+                }
+            }
+            Event::Text(t) => {
+                self.feed.waiting = None;
+                self.feed.bytes += t.len();
+                self.feed.phase = "Writing".into();
+                self.feed.delta(&t)
+            }
+            Event::Tool(t) => {
+                self.feed.flush();
+                self.feed.phase = clean(&t);
+                self.feed.waiting = None
+            }
+            Event::Line(t) => {
+                self.feed.flush();
+                self.feed.tool(&t)
+            }
+        }
+    }
 }

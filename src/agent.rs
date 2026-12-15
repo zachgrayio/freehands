@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 pub enum Event {
     Text(String),
     Thinking(String),
+    Usage { context: u64, cost: Option<f64> },
     Line(String),
     Waiting,
     Tool(String),
@@ -104,6 +105,12 @@ impl<R: shell::Runner> Agent<R> {
         let s = &self.session;
         let mut body = s.input();
         let m = &s.meta;
+        // Stored chaining preserves history; it does not opt in to compaction.
+        if m.mode == Mode::Api
+            && let (Some(limit), _) = m.compaction.budgets(&m.model, self.settings.context_window)
+        {
+            body["context_management"] = json!([{"type":"compaction","compact_threshold":limit}]);
+        }
         let mut instructions = String::from(
             "You are a coding assistant. Use bash to inspect and change the workspace. \
              The harness adds a usage report after each group of tool results. \
@@ -404,14 +411,27 @@ impl<R: shell::Runner> Agent<R> {
                     }
                 }
                 s.meta.account(&r["usage"]);
+                let compacted =
+                    s.meta.mode == Mode::Api && output.iter().any(|v| v["type"] == "compaction");
+                if compacted {
+                    c.emit(Event::Line(
+                        "Server compacted context. Next response will refresh usage.".into(),
+                    ));
+                }
+                c.emit(Event::Usage {
+                    context: s.meta.context,
+                    cost: (!s.meta.cost_unknown).then_some(s.meta.cost),
+                });
                 // A successful transport is not a successful turn. Keep the same input for
                 // an empty final reply, without replaying tools or losing charged usage.
                 let last = i + 1 == n && calls.is_empty();
                 retry_empty = last && !answered;
                 if !retry_empty {
                     s.accept(id, output, last);
-                } else if s.meta.mode == Mode::Api && (i > 0 || segment.before.is_some()) {
-                    // A committed steer belongs to this successor, not the old parent.
+                } else if s.meta.mode == Mode::Api
+                    && (compacted || i > 0 || segment.before.is_some())
+                {
+                    // Continue from the committed steer or compaction, never resend its input.
                     s.accept(id, output, false);
                     s.push(message(
                         "developer",
@@ -424,7 +444,7 @@ impl<R: shell::Runner> Agent<R> {
                         "id": id, "model": s.meta.model, "effort": s.meta.effort,
                         "mode": s.meta.mode, "tool_calls": calls.len(),
                         "ttft_s": self.transport.ttft, "duration_s": t.elapsed().as_secs_f32(),
-                        "usage": r["usage"], "cost_usd": s.meta.cost
+                        "usage": r["usage"], "cost_usd": s.meta.cost, "server_compacted":compacted
                     }),
                 )
                 .await?;

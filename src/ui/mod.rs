@@ -83,18 +83,34 @@ async fn launch(
         .and_then(|s| Theme::from_str(s, true).ok())
         .unwrap_or_default();
     let cwd = &session.meta.cwd;
+    let mut prompt = Prompt::default();
     let trusted = if let Some(t) = workspace::trust(&settings.home, cwd)? {
         t
     } else {
         let root = workspace::root(cwd);
         let decision = loop {
-            term.draw(|f| view::trust(f, theme.palette(), &root.display().to_string()))?;
-            match next_event(&mut keys).await {
+            term.draw(|f| {
+                view::trust(
+                    f,
+                    theme.palette(),
+                    &root.display().to_string(),
+                    prompt.quit_armed(),
+                )
+            })?;
+            let event = tokio::select! {
+                _ = prompt.expire_quit() => continue,
+                e = next_event(&mut keys) => e,
+            };
+            match event {
                 Some(Ok(Event::Key(k))) => match k.code {
                     KeyCode::Char('y' | 'Y') => break true,
                     KeyCode::Char('n' | 'N') => break false,
-                    KeyCode::Char('c' | 'q') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        return Ok(());
+                    KeyCode::Char('c' | 'C' | 'q')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        if matches!(prompt.input(Event::Key(k)), Input::Quit) {
+                            return Ok(());
+                        }
                     }
                     KeyCode::Esc => return Ok(()),
                     _ => (),
@@ -116,7 +132,7 @@ async fn launch(
         theme,
         prompt: Prompt {
             commands: ctx.commands,
-            ..Default::default()
+            ..prompt
         },
         host,
         window,
@@ -137,13 +153,14 @@ impl Ui {
             m.mode.name(),
             if self.plan { "ChatGPT H2" } else { "API WS" }
         );
-        self.percent = m.context * 100 / self.window;
-        self.footer = if m.cost_unknown {
-            String::new()
-        } else {
-            format!("{}${:.3}", if self.plan { "≈" } else { "" }, m.cost)
-        };
+        self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
         Ok(())
+    }
+    fn usage(&mut self, context: u64, cost: Option<f64>) {
+        self.percent = context.saturating_mul(100) / self.window.max(1);
+        self.footer = cost
+            .map(|v| format!("{}${v:.3}", if self.plan { "≈" } else { "" }))
+            .unwrap_or_default();
     }
     async fn open(&mut self, a: &Agent, resume: bool) -> Result<()> {
         self.feed = Feed::default();
@@ -224,6 +241,7 @@ impl Ui {
                     }
                     continue;
                 }
+                _ = self.prompt.expire_quit() => continue,
                 e = next_event(keys) => e,
             };
             let Some(event) = event else { break };
@@ -292,7 +310,7 @@ impl Ui {
                     tokio::select! {
                         r = &mut job => break r?,
                         _ = tick.tick() => {
-                            while let Ok(e) = events.try_recv() { self.feed.event(e) }
+                            while let Ok(e) = events.try_recv() { self.event(e) }
                             self.draw(term, Some((&control, start)))?;
                         }
                         e = next_event(keys), if !quit => {
@@ -318,7 +336,7 @@ impl Ui {
                 }
             };
             while let Ok(e) = events.try_recv() {
-                self.feed.event(e)
+                self.event(e)
             }
             self.feed.flush();
             self.baseline.get_or_insert(before);
@@ -394,7 +412,10 @@ impl Ui {
                 self.feed.line(format!("Thinking: {}", self.feed.thinking))
             }
             Slash::Context => self.feed.line(if m.mode == Mode::Api {
-                "Server-managed context".into()
+                format!(
+                    "Server-managed · last reported input: {} / {} tokens (configured window)",
+                    m.context, self.window
+                )
             } else {
                 a.session.dir.join("transcript.json").display().to_string()
             }),

@@ -44,6 +44,8 @@ pub struct Meta {
     pub cached: u64,
     pub output: u64,
     pub context: u64,
+    #[serde(skip)]
+    measured: bool,
     pub cost: f64,
     #[serde(default)]
     pub cost_unknown: bool,
@@ -51,6 +53,8 @@ pub struct Meta {
     pub compaction: Policy,
     // Only a completed, tool-free boundary can be resumed after a crash.
     clean: Option<String>,
+    #[serde(default)]
+    clean_context: Option<u64>,
 }
 impl Meta {
     pub fn account(&mut self, u: &Value) {
@@ -61,7 +65,11 @@ impl Meta {
             .min(input);
         let output = u["output_tokens"].as_u64().unwrap_or_default();
         self.calls += 1;
-        self.context = input + output;
+        // Last measured prompt, not lifetime usage or an estimate of the next prompt.
+        self.measured = u["input_tokens"].is_u64();
+        if self.measured {
+            self.context = input;
+        }
         self.input += input;
         self.cached += cached;
         self.output += output;
@@ -210,7 +218,7 @@ impl Session {
         effort: String,
         resume: Option<&str>,
     ) -> Result<Self> {
-        let meta = if let Some(prefix) = resume {
+        let mut meta = if let Some(prefix) = resume {
             let mut matches = list(home, cwd)?
                 .into_iter()
                 .filter(|m| m.id.starts_with(prefix));
@@ -235,12 +243,20 @@ impl Session {
                 cached: 0,
                 output: 0,
                 context: 0,
+                measured: false,
                 cost: 0.,
                 cost_unknown: false,
                 compaction: Policy::load(&crate::config(home)?)?,
                 clean: None,
+                clean_context: None,
             }
         };
+        if meta.mode == Mode::Api {
+            if meta.clean.is_some() {
+                meta.clean_context.get_or_insert(meta.context);
+            }
+            meta.context = meta.clean_context.unwrap_or(0);
+        }
         let dir = home.join("sessions").join(&meta.id);
         fs::create_dir_all(dir.join("outputs"))?;
         let _lock = lock(&dir.join("session.lock")).context("Session already in use")?;
@@ -327,21 +343,23 @@ impl Session {
         if self.meta.mode == Mode::Api {
             self.previous = Some(id.to_owned());
             if finished {
-                self.meta.clean = self.previous.clone()
+                self.meta.clean = self.previous.clone();
+                self.meta.clean_context = Some(self.meta.context);
             }
             self.transcript = Transcript::default();
         } else {
             self.transcript.fallback = None;
-            for v in output {
-                self.push(v.clone())
-            }
-            self.transcript.checkpoint = (self.meta.context > 0).then(|| {
+            // The provider measured the input prefix. Estimate only subsequent items.
+            self.transcript.checkpoint = (self.meta.measured && self.meta.context > 0).then(|| {
                 (
                     self.meta.model.clone(),
                     self.transcript.items.len(),
                     self.meta.context,
                 )
             });
+            for v in output {
+                self.push(v.clone())
+            }
         }
     }
     pub(crate) fn context_size(&self) -> u64 {
@@ -382,12 +400,14 @@ impl Session {
         );
         self.transcript.adopt(new);
         self.meta.context = self.context_size();
+        self.meta.measured = false;
         self.save().await?;
         Ok(archive)
     }
     pub fn interrupt(&mut self) {
         if self.meta.mode == Mode::Api {
             self.previous = self.meta.clean.clone();
+            self.meta.context = self.meta.clean_context.unwrap_or(0);
             self.transcript = Transcript::default()
         } else {
             self.transcript.repair();
@@ -461,9 +481,11 @@ mod compaction_tests {
         s.meta
             .account(&json!({"input_tokens":90000,"output_tokens":10000}));
         s.accept("id", &[message("assistant", "done")], true);
-        assert_eq!(s.context_size(), 100000);
+        assert_eq!(s.meta.context, 90000);
+        let before = 90000 + compaction::tokens(&[message("assistant", "done")]);
+        assert_eq!(s.context_size(), before);
         s.push(message("user", "next"));
-        assert!(s.context_size() > 100000);
+        assert!(s.context_size() > before);
         s.save().await.unwrap();
         s.meta.model = "other".into();
         assert!(s.context_size() < 1000);
@@ -475,6 +497,19 @@ mod compaction_tests {
         .unwrap();
         s.edits().await.unwrap();
         assert!(s.context_size() < 1000);
+    }
+    #[tokio::test]
+    async fn missing_usage_does_not_move_the_measured_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = local(dir.path());
+        s.push(message("user", "hello"));
+        s.meta.account(&json!({"input_tokens":70000}));
+        s.accept("one", &[message("assistant", "ok")], true);
+        s.push(message("user", "next"));
+        s.meta.account(&Value::Null);
+        s.accept("two", &[message("assistant", "reply")], true);
+        assert_eq!(s.meta.context, 70000);
+        assert_eq!(s.context_size(), compaction::tokens(&s.transcript.items));
     }
     #[tokio::test]
     async fn config_pinned_across_restart() {
