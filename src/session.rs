@@ -1,0 +1,379 @@
+use crate::{atomic, lock, now};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[value(name = "self")]
+    #[serde(rename = "self")]
+    Local,
+    Api,
+}
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Local => "self",
+            Self::Api => "api",
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Meta {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub mode: Mode,
+    pub model: String,
+    pub effort: String,
+    pub updated: u64,
+    pub calls: u64,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub context: u64,
+    pub cost: f64,
+    // Only a completed, tool-free boundary can be resumed after a crash.
+    clean: Option<String>,
+}
+impl Meta {
+    pub fn account(&mut self, u: &Value) {
+        let input = u["input_tokens"].as_u64().unwrap_or_default();
+        let cached = u["input_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or_default()
+            .min(input);
+        let output = u["output_tokens"].as_u64().unwrap_or_default();
+        self.calls += 1;
+        self.context = input + output;
+        self.input += input;
+        self.cached += cached;
+        self.output += output;
+        // Estimates per million tokens, not billing data. Match specific prefixes first.
+        let (a, b, c) = [
+            ("gpt-5-mini", (0.25, 0.025, 2.0)),
+            ("gpt-5-nano", (0.05, 0.005, 0.4)),
+            ("gpt-5", (1.25, 0.125, 10.0)),
+            ("gpt-4.1-mini", (0.4, 0.1, 1.6)),
+            ("gpt-4.1", (2.0, 0.5, 8.0)),
+            ("o4-mini", (1.1, 0.275, 4.4)),
+            ("o3", (2.0, 0.5, 8.0)),
+        ]
+        .into_iter()
+        .find_map(|(prefix, rate)| self.model.starts_with(prefix).then_some(rate))
+        .unwrap_or((2.5, 0.25, 15.0));
+        self.cost += ((input - cached) as f64 * a + cached as f64 * b + output as f64 * c) / 1e6;
+    }
+    pub fn summary(&self, window: u64) -> String {
+        format!(
+            "{} calls · {} · {} · memory={} · {}% context · ≈${:.3}",
+            self.calls,
+            self.model,
+            self.effort,
+            self.mode.name(),
+            100 * self.context / window.max(1),
+            self.cost
+        )
+    }
+}
+
+pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
+    let dir = home.join("sessions");
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    let mut rows = vec![];
+    for e in fs::read_dir(dir)?.flatten() {
+        if let Ok(f) = fs::File::open(e.path().join("session.json"))
+            && let Ok(m) = serde_json::from_reader::<_, Meta>(f)
+            && m.cwd == cwd
+            && e.file_name() == m.id.as_str()
+        {
+            rows.push(m)
+        }
+    }
+    rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
+    Ok(rows)
+}
+
+#[derive(Default)]
+struct Transcript {
+    items: Arc<Vec<Value>>,
+    // Snapshot as last written, before tool outputs are appended.
+    saved: Arc<Vec<Value>>,
+    saved_len: usize,
+    fallback: Option<Vec<Value>>,
+}
+impl Transcript {
+    fn push(&mut self, item: Value) {
+        if let Some(v) = &mut self.fallback {
+            v.push(item.clone())
+        }
+        Arc::make_mut(&mut self.items).push(item);
+    }
+    fn repair(&mut self) {
+        let mut open = vec![];
+        let mut answered = HashSet::new();
+        for v in self.items.iter() {
+            if let Some(id) = v["call_id"].as_str() {
+                match v["type"].as_str() {
+                    Some("function_call") => open.push(id.to_owned()),
+                    Some("function_call_output") => {
+                        answered.insert(id.to_owned());
+                    }
+                    _ => (),
+                }
+            }
+        }
+        for id in open {
+            if !answered.contains(&id) {
+                self.push(tool_output(&id, "[interrupted before completion]"))
+            }
+        }
+    }
+    fn adopt(&mut self, mut edit: Vec<Value>) {
+        if edit == *self.saved {
+            return;
+        }
+        self.fallback
+            .get_or_insert_with(|| self.items.as_ref().clone());
+        edit.extend_from_slice(&self.items[self.saved_len..]);
+        self.items = Arc::new(edit);
+    }
+    fn rollback(&mut self) -> bool {
+        if let Some(v) = self.fallback.take() {
+            self.items = Arc::new(v);
+            true
+        } else {
+            false
+        }
+    }
+}
+fn read_items(path: &Path) -> Result<Vec<Value>> {
+    let mut data: Value = serde_json::from_reader(fs::File::open(path)?)?;
+    if data.is_object() {
+        data = data["items"].take()
+    }
+    let Value::Array(items) = data else {
+        anyhow::bail!("Expected items array")
+    };
+    ensure!(items.iter().all(Value::is_object), "Expected objects");
+    Ok(items)
+}
+pub fn message(role: &str, text: &str) -> Value {
+    json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]})
+}
+pub fn tool_output(id: &str, text: &str) -> Value {
+    json!({"type":"function_call_output","call_id":id,"output":text})
+}
+
+pub struct Session {
+    pub dir: PathBuf,
+    pub meta: Meta,
+    _lock: fs::File,
+    transcript: Transcript,
+    previous: Option<String>,
+}
+impl Session {
+    pub fn open(
+        home: &Path,
+        cwd: &Path,
+        mode: Mode,
+        model: String,
+        effort: String,
+        resume: Option<&str>,
+    ) -> Result<Self> {
+        let meta = if let Some(prefix) = resume {
+            let mut matches = list(home, cwd)?
+                .into_iter()
+                .filter(|m| m.id.starts_with(prefix));
+            let m = matches
+                .next()
+                .context("No matching session in this folder")?;
+            ensure!(
+                prefix.is_empty() || matches.next().is_none(),
+                "Ambiguous session prefix"
+            );
+            m
+        } else {
+            Meta {
+                id: Uuid::new_v4().to_string(),
+                cwd: cwd.into(),
+                mode,
+                model,
+                effort,
+                updated: now(),
+                calls: 0,
+                input: 0,
+                cached: 0,
+                output: 0,
+                context: 0,
+                cost: 0.,
+                clean: None,
+            }
+        };
+        let dir = home.join("sessions").join(&meta.id);
+        fs::create_dir_all(dir.join("outputs"))?;
+        let _lock = lock(&dir.join("session.lock")).context("Session already in use")?;
+        let mut transcript = Transcript::default();
+        if resume.is_some() && meta.mode == Mode::Local && dir.join("transcript.json").exists() {
+            let path = dir.join("last_good.json");
+            let items = read_items(&dir.join("transcript.json")).or_else(|_| read_items(&path))?;
+            transcript.saved_len = items.len();
+            transcript.items = Arc::new(items);
+            transcript.saved = transcript.items.clone();
+            if let Ok(good) = read_items(&path)
+                && good != *transcript.items
+            {
+                transcript.fallback = Some(good)
+            }
+            transcript.repair();
+        }
+        Ok(Self {
+            dir,
+            previous: meta.clean.clone(),
+            meta,
+            _lock,
+            transcript,
+        })
+    }
+    pub async fn log(&self, kind: &str, data: Value) -> Result<()> {
+        self.append("events", json!({"ts":now(),"kind":kind,"data":data}))
+            .await
+    }
+    pub async fn journal(&self, role: &str, text: &str) -> Result<()> {
+        self.append("journal", json!({"ts":now(),"role":role,"text":text}))
+            .await
+    }
+    async fn append(&self, name: &str, v: Value) -> Result<()> {
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(format!("{name}.jsonl")))
+            .await?;
+        f.write_all(format!("{v}\n").as_bytes()).await?;
+        f.flush().await?;
+        Ok(())
+    }
+    pub fn push(&mut self, item: Value) {
+        self.transcript.push(item)
+    }
+    pub fn begin(&mut self, context: &str) {
+        if self.previous.is_none()
+            && self.transcript.items.is_empty()
+            && (self.meta.mode == Mode::Api || self.meta.calls == 0)
+        {
+            self.push(message("developer", context))
+        }
+    }
+    pub fn input(&self) -> Value {
+        let api = self.meta.mode == Mode::Api;
+        let mut items = self.transcript.items.as_ref().clone();
+        if !api {
+            items.retain(|x| {
+                x["type"] != "reasoning"
+                    || x["encrypted_content"]
+                        .as_str()
+                        .is_some_and(|v| !v.is_empty())
+            });
+            for v in &mut items {
+                if matches!(
+                    v["type"].as_str(),
+                    Some("message" | "reasoning" | "function_call")
+                ) {
+                    v.as_object_mut().unwrap().remove("id");
+                }
+            }
+        }
+        let mut body = json!({"store":api,"prompt_cache_key":self.meta.id});
+        body["input"] = Value::Array(items);
+        if !api {
+            body["include"] = json!(["reasoning.encrypted_content"])
+        } else if let Some(id) = &self.previous {
+            body["previous_response_id"] = json!(id)
+        }
+        body
+    }
+    pub fn accept(&mut self, id: &str, output: &[Value], finished: bool) {
+        if self.meta.mode == Mode::Api {
+            self.previous = Some(id.to_owned());
+            if finished {
+                self.meta.clean = self.previous.clone()
+            }
+            self.transcript = Transcript::default();
+        } else {
+            self.transcript.fallback = None;
+            for v in output {
+                self.push(v.clone())
+            }
+        }
+    }
+    pub fn interrupt(&mut self) {
+        if self.meta.mode == Mode::Api {
+            self.previous = self.meta.clean.clone();
+            self.transcript = Transcript::default()
+        } else {
+            self.transcript.repair();
+            self.push(message("developer", "[harness] Previous turn interrupted."))
+        }
+    }
+    pub fn rollback(&mut self) -> bool {
+        self.transcript.rollback()
+    }
+    pub async fn edits(&mut self) -> Result<Option<&'static str>> {
+        if self.meta.mode == Mode::Api {
+            return Ok(None);
+        }
+        let path = self.dir.join("transcript.json");
+        if !tokio::fs::try_exists(&path).await? {
+            return Ok(None);
+        }
+        let t = &mut self.transcript;
+        match tokio::task::spawn_blocking(move || read_items(&path)).await? {
+            Ok(v) if v != *t.saved => {
+                t.adopt(v);
+                Ok(Some("Loaded edited transcript"))
+            }
+            Ok(_) => Ok(None),
+            Err(_) => Ok(Some("Invalid transcript; retaining previous items")),
+        }
+    }
+    pub async fn save(&mut self) -> Result<()> {
+        self.meta.updated = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let m = self.meta.clone();
+        let dir = self.dir.clone();
+        let t = &mut self.transcript;
+        let items = t.items.clone();
+        let good = t
+            .fallback
+            .as_ref()
+            .map(|v| Arc::new(v.clone()))
+            .unwrap_or_else(|| items.clone());
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            if m.mode == Mode::Local {
+                #[derive(Serialize)]
+                struct Document<'a> {
+                    items: &'a [Value],
+                }
+                atomic(&dir.join("last_good.json"), &Document { items: &good })?;
+                atomic(&dir.join("transcript.json"), &Document { items: &items })?;
+            }
+            atomic(&dir.join("session.json"), &m)
+        })
+        .await??;
+        t.saved = t.items.clone();
+        t.saved_len = t.items.len();
+        Ok(())
+    }
+}

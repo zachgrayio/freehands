@@ -1,0 +1,63 @@
+# Freehand
+
+A Rust coding assistant for the OpenAI Responses API. Run it from the directory you want to work in. **Bash runs as your user, without a sandbox or a confirmation step.** Declining folder trust skips automatic project instructions and skills. It does not restrict shell access.
+
+## Start
+
+Install stable Rust and Bash (Git for Windows on Windows). Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
+
+```sh
+# Choose one route:
+cargo run --locked -- login                  # ChatGPT browser login
+# Or set OPENAI_API_KEY in the process environment for the API route.
+
+cargo run --locked --                       # terminal UI, local memory
+cargo run --locked -- --auth api             # force an API key, even if logged in
+cargo run --locked -- --memory api           # server-managed memory, API key only
+cargo run --locked -- -c                     # latest saved session in this directory
+cargo run --locked -- --resume ID_PREFIX
+cargo run --locked -- doctor                 # live /models request, not a model call
+cargo run --locked -- login --logout
+```
+
+| Credentials | Transport | Memory | Enter during generation |
+|---|---|---|---|
+| API key | Persistent Responses WebSocket | `self` or `api` | Steer the active response. A rejected steer goes to the queue. |
+| ChatGPT plan | HTTP/2 with SSE | `self` only | Queue a message for the next tool boundary or a follow-up turn. |
+
+`--auth auto` prefers an available ChatGPT login only for local memory on the default OpenAI endpoint. `--memory api` selects the key, not the plan. An explicit `--auth chatgpt` rejects incompatible settings. A custom `OPENAI_BASE_URL` must support Responses WebSockets for model calls. Do not point it at an endpoint you do not trust with your API key and conversations.
+
+Use `--model` / `OPENAI_MODEL`, `--effort` / `OPENAI_REASONING_EFFORT`, and `--context-window` / `OPENAI_CONTEXT_WINDOW` to override `openai_model`, `reasoning_effort`, and `context_window` in `~/.freehand/config.json`. The defaults follow the Python project. Choose an available model for your account. The context window scales the meter, not the API's token limit. `--home` or `FREEHAND_HOME` changes the data directory. This port does not reuse Python credentials or sessions.
+
+## Terminal
+
+- `?` on an empty prompt shows shortcuts. `/` filters commands. `@` completes workspace paths. Use arrows, Tab or Enter. Alt+Enter inserts a newline. PgUp/PgDn scroll.
+- Enter during work steers or queues. Up on an empty prompt recalls the newest unsent message. Esc closes the picker first, then interrupts work and restores undelivered input. Ctrl+Q or Ctrl+C quits.
+- `/model`, `/effort`, `/thinking`, `/usage`, `/context`, `/resume`, `/reset`, `/mode self`, `/mode api`, `/trust on|off`, `/skills`, `/mcp`, `/help`, `/quit`.
+- `/diff` shows the last turn's changes, or changes since the first prompt in this UI if the last turn made none. `/diff all` uses that baseline. `/diff git` explicitly requests the Git diff. Snapshots cover small UTF-8 files, including new files, and respect ignore rules. They include edits from other processes. They skip files over 512 KiB and stop around 64 MiB or 30,000 files. Resume starts a new snapshot baseline.
+- User context: `~/.freehand/AGENTS.md`, `~/.agents/skills`, `~/.freehand/skills`, `~/.freehand/commands/*.md`. Trusted projects also contribute ancestor `AGENTS.md` and `CLAUDE.md`, skills under `.agents`, `.freehand` and `.assistant1`, and prompt commands under `.freehand` and `.assistant1`. Commands substitute `$ARGUMENTS`. Manual skills stay out of automatic discovery. `/trust on|off` starts a fresh session. A prior transcript can still contain previously trusted content.
+
+## MCP
+
+```sh
+freehand mcp list
+freehand mcp add docs --url https://example.org/mcp
+freehand mcp add local -- my-server --stdio
+freehand mcp tools local
+freehand mcp call local example '{"arg":1}'
+freehand mcp remove local
+```
+
+Only the user config supplies `mcp_servers`. Server specs accept `command`, `args`, `env` or `url`, `headers`. Use `${NAME}` in values to reference environment variables at runtime. Only configure trusted servers. The model invokes MCP through Bash, not through additional Responses tools. The CLI prints JSON and saves binary content under unique local names.
+
+## Data and validation
+
+The user directory contains plaintext OAuth state and private session data. Protect it like credentials. Under `sessions/<id>/`, `session.json` records settings and usage, `journal.jsonl` records display history, and `events.jsonl` records tool calls and API telemetry. `outputs/` contains full command output. Self-managed sessions also have `transcript.json` and `last_good.json`. Do not publish these files. Removing `OPENAI_API_KEY` from Bash's environment **does not** stop commands from reading other secrets on disk.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+Tests use temporary directories, local Bash and loopback servers. They do not use provider credentials. See [design notes](DESIGN.md) for transport decisions, remaining gaps and the deferred evaluation plan.
