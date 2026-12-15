@@ -79,6 +79,8 @@ pub struct Agent<R = shell::Local> {
     pub session: Session,
     pub settings: Settings,
     transport: Transport,
+    // Detect rotations performed by another process without retaining the bearer.
+    plan_digest: Option<[u8; 32]>,
     pub context: String,
 }
 impl Agent {
@@ -94,6 +96,7 @@ impl<R: shell::Runner> Agent<R> {
             session,
             context,
             transport: Transport::default(),
+            plan_digest: None,
         }
     }
     fn body(&self) -> Value {
@@ -135,12 +138,32 @@ impl<R: shell::Runner> Agent<R> {
         }]);
         body
     }
-    async fn request(&mut self, c: &Control) -> Result<Vec<Segment>> {
+    async fn request(&mut self, c: &Control, refreshed: &mut bool) -> Result<Vec<Segment>> {
         let mode = self.session.meta.mode;
-        let plan = self.settings.plan(mode)?;
-        let mut token = self.settings.token(mode, None).await?;
-        let mut refreshed = false;
+        let mut retry: Option<(String, &'static str)> = None;
         loop {
+            let rejected = retry.as_ref().map(|(token, _)| token.as_str());
+            let credentials = self.settings.credentials(mode, rejected).await?;
+            let plan = credentials.plan;
+            let token = credentials.token;
+            let current = plan.then(|| {
+                use sha2::{Digest, Sha256};
+                <[u8; 32]>::from(Sha256::digest(token.as_bytes()))
+            });
+            let changed = self.plan_digest.is_some() && self.plan_digest != current && plan;
+            self.plan_digest = current;
+            if let Some((_, reason)) = retry.take() {
+                self.session
+                    .log("auth_refresh", json!({"reason":reason}))
+                    .await?;
+                c.emit(Event::Line(
+                    "Retrying with refreshed ChatGPT credentials.".into(),
+                ));
+            } else if credentials.rotated || changed {
+                self.session
+                    .log("auth_refresh", json!({"reason":"proactive_refresh"}))
+                    .await?;
+            }
             c.emit(Event::Waiting);
             let body = self.body();
             let result = tokio::select! {
@@ -158,18 +181,17 @@ impl<R: shell::Runner> Agent<R> {
                     if self.transport.pending() {
                         return Err(e);
                     }
-                    match status {
-                        Some(401) if plan && !refreshed => {
-                            token = self.settings.token(mode, Some(&token)).await?;
-                            refreshed = true;
-                            self.session.log("auth_refresh", json!({})).await?;
-                        }
-                        Some(400 | 422) if self.session.rollback() => {
+                    match (status, self.transport.refresh_reason) {
+                        (Some(400 | 422), _) if self.session.rollback() => {
                             let note = "Rejected transcript edit. Restored prior context.";
                             c.emit(Event::Line(note.into()));
                             self.session.push(message("developer", note));
                             self.session.log("transcript_recover", json!({})).await?;
                             self.session.save().await?
+                        }
+                        (_, Some(reason)) if plan && !*refreshed => {
+                            *refreshed = true;
+                            retry = Some((token, reason));
                         }
                         _ => return Err(e),
                     }
@@ -244,9 +266,10 @@ impl<R: shell::Runner> Agent<R> {
         self.session.journal("user", text).await?;
         self.session.save().await?;
         let mut empty_count = 0;
+        let mut refreshed = false;
         for _ in 0..100 {
             let t = Instant::now();
-            let segments = self.request(c).await?;
+            let segments = self.request(c, &mut refreshed).await?;
             let n = segments.len();
             let mut calls = vec![];
             let mut retry_empty = false;

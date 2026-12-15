@@ -26,6 +26,8 @@ pub struct Settings {
     pub auth: Auth,
     pub key: Option<String>,
     pub http: Client,
+    #[cfg(test)]
+    test_origin: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Login {
@@ -41,6 +43,46 @@ struct Token {
     expires_in: u64,
     id_token: Option<String>,
     scope: Option<String>,
+}
+
+const REFRESH_MARGIN_S: u64 = 300;
+
+// Resolve route and bearer together: an external login/logout can change auto mode.
+pub(crate) struct Credentials {
+    pub token: String,
+    pub plan: bool,
+    pub rotated: bool,
+}
+
+/// The plan gateway sometimes returns an empty 400 instead of a 401. A normal
+/// validation error mentioning token *limits* must not rotate credentials.
+pub(crate) fn refresh_reason(status: u16, body: &str) -> Option<&'static str> {
+    match status {
+        401 => Some("401_unauthorized"),
+        400 => {
+            let text = body.trim().to_ascii_lowercase();
+            let auth = text.is_empty()
+                || text == "null"
+                || [
+                    "authentication",
+                    "unauthorized",
+                    "invalid_token",
+                    "token_expired",
+                    "token expired",
+                    "expired token",
+                    "invalid token",
+                    "access token",
+                    "access_token",
+                    "token has expired",
+                    "token is expired",
+                    "token revoked",
+                ]
+                .iter()
+                .any(|part| text.contains(part));
+            auth.then_some("400_bad_request")
+        }
+        _ => None,
+    }
 }
 
 impl Settings {
@@ -73,6 +115,8 @@ impl Settings {
             auth,
             key: key.filter(|s| !s.is_empty()),
             http,
+            #[cfg(test)]
+            test_origin: None,
         })
     }
     pub fn plan(&self, mode: Mode) -> Result<bool> {
@@ -86,10 +130,15 @@ impl Settings {
         }
         Ok(eligible && self.auth == Auth::Auto && self.home.join("auth.json").is_file())
     }
+    pub(crate) fn endpoint(&self, base: &str, path: &str) -> String {
+        #[cfg(test)]
+        let base = self.test_origin.as_deref().unwrap_or(base);
+        format!("{base}/{path}")
+    }
     async fn exchange(&self, form: &[(&str, &str)]) -> Result<Token> {
         let t: Token = self
             .http
-            .post(format!("{ISSUER}/api/accounts/oauth/token"))
+            .post(self.endpoint(ISSUER, "api/accounts/oauth/token"))
             .form(form)
             .send()
             .await?
@@ -115,44 +164,93 @@ impl Settings {
         bail!("Timed out locking login")
     }
     pub async fn token(&self, mode: Mode, rejected: Option<&str>) -> Result<String> {
+        Ok(self.credentials(mode, rejected).await?.token)
+    }
+    pub(crate) async fn credentials(
+        &self,
+        mode: Mode,
+        rejected: Option<&str>,
+    ) -> Result<Credentials> {
         if !self.plan(mode)? {
-            return self.key.clone().context("Set OPENAI_API_KEY (required for memory=api) or run freehand login for memory=self");
+            ensure!(
+                rejected.is_none(),
+                "ChatGPT login changed during the request. Retry the turn."
+            );
+            let token=self.key.clone().context("Set OPENAI_API_KEY (required for memory=api) or run freehand login for memory=self")?;
+            return Ok(Credentials {
+                token,
+                plan: false,
+                rotated: false,
+            });
         }
-        let _guard = self.guard().await?;
+        // Read *after* acquiring the OS lock. If another process replaced the
+        // rejected bearer, use its replacement instead of rotating a second time.
+        let guard = self.guard().await?;
         let path = self.home.join("auth.json");
-        let mut l: Login =
+        let mut login: Login =
             serde_json::from_slice(&tokio::fs::read(&path).await.context("Run freehand login")?)?;
-        if l.expires_at <= now() + 300 || rejected == Some(&l.access_token) {
-            let t = self
+        if login.expires_at > now() + REFRESH_MARGIN_S && rejected != Some(&login.access_token) {
+            return Ok(Credentials {
+                token: login.access_token,
+                plan: true,
+                rotated: false,
+            });
+        }
+        // A cancelled model picker must not discard a newly rotated refresh token.
+        // Once the exchange starts, keep the lock until the replacement is durable.
+        let settings = self.clone();
+        tokio::spawn(async move {
+            let t = settings
                 .exchange(&[
                     ("grant_type", "refresh_token"),
-                    ("client_id", &l.client_id),
-                    ("refresh_token", &l.refresh_token),
+                    ("client_id", &login.client_id),
+                    ("refresh_token", &login.refresh_token),
                     ("resource", BASE),
                 ])
                 .await?;
-            l.access_token = t.access_token;
-            l.refresh_token = t.refresh_token.unwrap_or(l.refresh_token);
-            l.expires_at = now() + t.expires_in;
+            ensure!(!t.access_token.is_empty(), "Missing refreshed access token");
+            login.access_token = t.access_token;
+            if let Some(refresh) = t.refresh_token.filter(|value| !value.is_empty()) {
+                login.refresh_token = refresh;
+            }
+            login.expires_at = now() + t.expires_in;
             tokio::task::spawn_blocking(move || {
-                atomic(&path, &l)?;
-                Ok(l.access_token)
+                let _guard = guard;
+                atomic(&path, &login)?;
+                Ok(Credentials {
+                    token: login.access_token,
+                    plan: true,
+                    rotated: true,
+                })
             })
             .await?
-        } else {
-            Ok(l.access_token)
-        }
+        })
+        .await?
     }
     pub async fn models(&self, mode: Mode) -> Result<Vec<String>> {
-        let data: Value = self
-            .http
-            .get(format!("{}/models", self.base))
-            .bearer_auth(self.token(mode, None).await?)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let mut credentials = self.credentials(mode, None).await?;
+        let mut retried = false;
+        let data: Value = loop {
+            let response = self
+                .http
+                .get(self.endpoint(&self.base, "models"))
+                .bearer_auth(&credentials.token)
+                .send()
+                .await?;
+            if response.status().is_success() {
+                break response.json().await?;
+            }
+            let status = response.status();
+            if credentials.plan
+                && !retried
+                && refresh_reason(status.as_u16(), &response.text().await?).is_some()
+            {
+                credentials = self.credentials(mode, Some(&credentials.token)).await?;
+                retried = true;
+                continue;
+            }
+            bail!("Model discovery failed: HTTP {status}")
+        };
         Ok(data
             .get("data")
             .unwrap_or(&data["models"])
@@ -374,3 +472,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod rotation_tests;

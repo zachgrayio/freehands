@@ -27,7 +27,23 @@ pub fn atomic(path: &Path, data: &impl serde::Serialize) -> Result<()> {
     serde_json::to_writer_pretty(&mut tmp, data)?;
     tmp.flush()?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
+    // Windows scanners/readers can briefly deny replacement. Retry the same
+    // staged file, never the OAuth exchange that produced its contents.
+    for attempt in 1..=5 {
+        match tmp.persist(path) {
+            Ok(_) => break,
+            Err(e)
+                if cfg!(windows)
+                    && attempt < 5
+                    && (e.error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.error.raw_os_error(), Some(32 | 33))) =>
+            {
+                tmp = e.file;
+                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(())
 }
 

@@ -10,6 +10,12 @@ This is a native port of `../assistant1`, not a Python subprocess wrapper. One C
 - In `api` mode send deltas with `previous_response_id`. Only persist the last tool-free boundary. On interrupt, discard partial server state. A mode change validates credentials first and creates a different directory. Reset also creates a fresh directory. Session headers belong to the current request or socket, not to the shared HTTP pool.
 - Login uses browser PKCE, state, nonce and issuer/audience/expiry checks on the ID token received directly over TLS. A file lock serializes token rotation. This is not a full OIDC verifier. No repository config can set credential routing or MCP servers. Snapshot discovery does not execute Git. Explicit Git diff disables fsmonitor, external diff and text conversion.
 
+### ChatGPT refresh (assistant1 design mistake 18)
+
+Resolve the bearer before every request, including tool continuations and model discovery. The HTTP/2 client pools connections, not credentials. Refresh within five minutes of expiry. Acquire `auth.lock` before reading the current tokens, and keep it through atomic replacement. A peer may already have replaced a rejected bearer. In that case reuse its replacement. On Windows, retry temporary file-sharing errors without repeating the exchange.
+
+For plan requests, attempt transcript repair first on HTTP 400/422. A 401, empty 400 or authentication-related 400 permits one forced refresh per turn. Model discovery has its own single retry. Validation errors do not spend the refresh budget. The retry repeats only the model request, not tool execution. `auth_refresh` events identify the reason without recording credentials.
+
 ## 2. SDK and live input
 
 Checked Rust crates including `openai-sdk` and [`async-openai` 0.43](https://docs.rs/async-openai/0.43.0/async_openai/types/responses/websocket/index.html). The latter supplies Responses WebSocket types, including `ResponseSteerEvent` and pending input stubs. It is a community SDK. The port uses its `response-types` feature, not its high-level HTTP client. `tokio-tungstenite` handles duplex I/O. `reqwest` and `eventsource-stream` handle the plan route. The editable transcript and unknown provider fields stay in native JSON. This is Responses [WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode/), not the Realtime audio API.

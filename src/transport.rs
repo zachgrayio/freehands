@@ -29,6 +29,7 @@ pub(crate) struct Transport {
     socket: Option<(Socket, Instant)>,
     steer: Option<Steer>,
     pub status: Option<u16>,
+    pub refresh_reason: Option<&'static str>,
     pub ttft: Option<f32>,
 }
 struct Steer {
@@ -75,9 +76,10 @@ impl Transport {
         c: &Control,
     ) -> Result<Vec<Segment>> {
         self.status = None;
+        self.refresh_reason = None;
         self.ttft = None;
         let start = std::time::Instant::now();
-        let url = format!("{}/responses", settings.base);
+        let url = settings.endpoint(&settings.base, "responses");
         let session = body["prompt_cache_key"]
             .as_str()
             .unwrap_or_default()
@@ -98,11 +100,16 @@ impl Transport {
                 "ChatGPT requires HTTP/2"
             );
             if !r.status().is_success() {
-                self.status = Some(r.status().as_u16());
+                let status = r.status();
+                self.status = Some(status.as_u16());
+                let body = r.text().await?;
+                self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
+                if self.refresh_reason.is_some() {
+                    bail!("HTTP {status}: ChatGPT authentication failed")
+                }
                 bail!(
-                    "HTTP {}: {}",
-                    r.status(),
-                    r.text().await?.chars().take(1200).collect::<String>()
+                    "HTTP {status}: {}",
+                    body.chars().take(1200).collect::<String>()
                 )
             }
             let mut stream = r.bytes_stream().eventsource();
