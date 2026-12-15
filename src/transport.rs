@@ -13,17 +13,20 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
-    time::{Duration, timeout},
+    time::{Duration, Instant, timeout},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+// Conservative reuse window, not a claim about provider timeout policy.
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[derive(Default)]
 pub(crate) struct Transport {
-    socket: Option<Socket>,
+    socket: Option<(Socket, Instant)>,
     steer: Option<Steer>,
     pub status: Option<u16>,
     pub ttft: Option<f32>,
@@ -125,8 +128,15 @@ impl Transport {
             }
             bail!("HTTP stream ended without response.completed")
         }
-        let mut ws = match self.socket.take() {
-            Some(ws) => ws,
+        // A long command can outlive an idle socket. Replace it *before* sending
+        // anything, never replay an ambiguous request. A pending steer, however,
+        // is bound to its parent on this exact connection.
+        let reusable = self
+            .socket
+            .take()
+            .filter(|(_, last)| self.pending() || last.elapsed() < IDLE_LIMIT);
+        let mut ws = match reusable {
+            Some((ws, _)) => ws,
             None => {
                 let mut req = url.replacen("http", "ws", 1).into_client_request()?;
                 req.headers_mut()
@@ -253,7 +263,7 @@ impl Transport {
                 _ => (),
             }
         }
-        self.socket = Some(ws);
+        self.socket = Some((ws, Instant::now()));
         Ok(segments)
     }
 }
@@ -291,6 +301,47 @@ impl Steer {
 mod tests {
     use super::*;
     use crate::auth::Auth;
+    #[tokio::test]
+    async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let dir = tempfile::tempdir()?;
+        let settings = Settings::new(
+            dir.path().into(),
+            format!("http://{}", listener.local_addr()?),
+            Auth::Api,
+            None,
+        )?;
+        let server = tokio::spawn(async move {
+            for expected in ["first", "next"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let frame = ws.next().await.unwrap().unwrap();
+                let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(body["input"], expected);
+                ws.send(Message::text(
+                    json!({"type":"response.completed","response":{"id":expected}}).to_string(),
+                ))
+                .await
+                .unwrap();
+                ws.close(None).await.unwrap();
+            }
+        });
+        let mut t = Transport::default();
+        let (control, _) = Control::new();
+        for input in ["first", "next"] {
+            let body = json!({"input":input,"prompt_cache_key":"test"});
+            let r = timeout(
+                Duration::from_secs(5),
+                t.request(&settings, false, "fake", body, &control),
+            )
+            .await??;
+            assert_eq!(r[0].response["id"], input);
+            t.socket.as_mut().unwrap().1 -= IDLE_LIMIT;
+        }
+        server.await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
         use axum::{Json, Router, http::Version, routing::post};

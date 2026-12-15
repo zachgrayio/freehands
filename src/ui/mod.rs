@@ -1,9 +1,14 @@
+mod theme;
+use theme::Theme;
 mod feed;
 mod prompt;
 mod view;
 use anyhow::{Result, bail, ensure};
 use clap::ValueEnum;
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, EventStream};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, MouseEventKind,
+};
 use feed::Feed;
 use freehand::{
     agent::{Agent, Control},
@@ -19,7 +24,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[derive(Default)]
 struct Ui {
+    theme: Theme,
     feed: Feed,
     prompt: Prompt,
     host: String,
@@ -33,10 +40,31 @@ struct Ui {
     trusted: bool,
 }
 type Terminal = ratatui::DefaultTerminal;
+// Crossterm also reports pointer motion when capture is enabled. Don't redraw
+// the entire terminal for a mouse move, or feed it into the text editor.
+async fn next_event(keys: &mut EventStream) -> Option<std::io::Result<Event>> {
+    loop {
+        match keys.next().await {
+            Some(Ok(Event::Mouse(mouse)))
+                if !matches!(
+                    mouse.kind,
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                ) =>
+            {
+                continue;
+            }
+            event => return event,
+        }
+    }
+}
 pub async fn start(settings: Settings, session: Session, window: u64, resume: bool) -> Result<()> {
     let mut term = ratatui::init();
     let r = launch(&mut term, settings, session, window, resume).await;
-    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste
+    );
     ratatui::restore();
     r
 }
@@ -48,24 +76,20 @@ async fn launch(
     resume: bool,
 ) -> Result<()> {
     use crossterm::event::{Event, KeyCode, KeyModifiers};
-    use ratatui::widgets::{Paragraph, Wrap};
-    crossterm::execute!(std::io::stdout(), EnableBracketedPaste)?;
+    crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let mut keys = EventStream::new();
+    let theme = freehand::config(&settings.home)?["theme"]
+        .as_str()
+        .and_then(|s| Theme::from_str(s, true).ok())
+        .unwrap_or_default();
     let cwd = &session.meta.cwd;
     let trusted = if let Some(t) = workspace::trust(&settings.home, cwd)? {
         t
     } else {
-        let warning = format!(
-            "Trust {}?
-Bash is unsandboxed either way. Trust loads project instructions, skills and commands.
-[Y] trust   [N] skip repository instructions   [Esc] exit",
-            workspace::root(cwd).display()
-        );
-        term.draw(|f| {
-            f.render_widget(Paragraph::new(warning).wrap(Wrap { trim: false }), f.area())
-        })?;
+        let root = workspace::root(cwd);
         let decision = loop {
-            match keys.next().await {
+            term.draw(|f| view::trust(f, theme.palette(), &root.display().to_string()))?;
+            match next_event(&mut keys).await {
                 Some(Ok(Event::Key(k))) => match k.code {
                     KeyCode::Char('y' | 'Y') => break true,
                     KeyCode::Char('n' | 'N') => break false,
@@ -89,20 +113,15 @@ Bash is unsandboxed either way. Trust loads project instructions, skills and com
         .to_string();
     let mut agent = Agent::new(settings, session, ctx.block);
     let mut ui = Ui {
-        feed: Feed::default(),
+        theme,
         prompt: Prompt {
             commands: ctx.commands,
             ..Default::default()
         },
         host,
-        route: String::new(),
-        plan: false,
-        footer: String::new(),
-        percent: 0,
         window,
-        baseline: None,
-        last: Changes::default(),
         trusted,
+        ..Default::default()
     };
     ui.open(&agent, resume).await?;
     ui.run(&mut agent, &mut keys, term).await
@@ -113,13 +132,17 @@ impl Ui {
         self.plan = a.settings.plan(m.mode)?;
         self.route = format!(
             "{} · {} · {} · {}",
-            if self.plan { "ChatGPT H2" } else { "API WS" },
             m.model,
             m.effort,
-            m.mode.name()
+            m.mode.name(),
+            if self.plan { "ChatGPT H2" } else { "API WS" }
         );
         self.percent = m.context * 100 / self.window;
-        self.footer = format!("{}${:.3}", if self.plan { "≈" } else { "" }, m.cost);
+        self.footer = if m.cost_unknown {
+            String::new()
+        } else {
+            format!("{}${:.3}", if self.plan { "≈" } else { "" }, m.cost)
+        };
         Ok(())
     }
     async fn open(&mut self, a: &Agent, resume: bool) -> Result<()> {
@@ -130,15 +153,8 @@ impl Ui {
         self.prompt.models.clear();
         self.status(a)?;
         let s = &a.session;
-        self.feed.line(format!(
-            "Freehand · {} · {}",
-            s.meta.cwd.display(),
-            if self.trusted {
-                "trusted"
-            } else {
-                "untrusted · repo instructions skipped"
-            }
-        ));
+        self.feed
+            .banner(&self.route, &s.meta.cwd.display().to_string(), self.trusted);
         if resume {
             if let Ok(raw) = tokio::fs::read_to_string(s.dir.join("journal.jsonl")).await {
                 for row in raw
@@ -148,7 +164,8 @@ impl Ui {
                     let text = row["text"].as_str().unwrap_or_default();
                     match row["role"].as_str() {
                         Some("assistant") => self.feed.markdown(text),
-                        Some("user") => self.feed.line(format!("> {text}")),
+                        Some("user") => self.feed.user(text),
+                        Some("tool") => self.feed.tool(text),
                         _ => self.feed.line(text),
                     }
                 }
@@ -207,13 +224,14 @@ impl Ui {
                     }
                     continue;
                 }
-                e = keys.next() => e,
+                e = next_event(keys) => e,
             };
             let Some(event) = event else { break };
             match self.prompt.input(event?) {
                 Input::Quit => break,
-                Input::Scroll(up) => self.feed.scroll(up),
+                Input::Scroll(movement) => self.feed.scroll(movement),
                 Input::Submit(s) if s == "/model" && self.prompt.models.is_empty() => {
+                    self.feed.command(&s);
                     let settings = a.settings.clone();
                     let id = a.session.meta.id.clone();
                     let mode = a.session.meta.mode;
@@ -252,9 +270,8 @@ impl Ui {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let start = Instant::now();
-            self.feed.line(format!("> {text}"));
+            self.feed.user(&text);
             self.feed.bytes = 0;
-            self.feed.offset = 0;
             self.feed.phase = "Recording workspace".into();
             let cwd = a.session.meta.cwd.clone();
             let job = async {
@@ -278,7 +295,7 @@ impl Ui {
                             while let Ok(e) = events.try_recv() { self.feed.event(e) }
                             self.draw(term, Some((&control, start)))?;
                         }
-                        e = keys.next(), if !quit => {
+                        e = next_event(keys), if !quit => {
                             let input = match e {
                                 Some(Ok(e)) => self.prompt.input(e),
                                 _ => Input::Quit,
@@ -287,7 +304,7 @@ impl Ui {
                                 Input::Quit => { quit = true; control.cancel.cancel() }
                                 Input::Cancel => control.cancel.cancel(),
                                 Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
-                                Input::Scroll(up) => self.feed.scroll(up),
+                                Input::Scroll(movement) => self.feed.scroll(movement),
                                 Input::Submit(s) if !s.is_empty() => if let Some(t) = self.expand(&s) {
                                     control.enqueue(t)
                                 } else {
@@ -337,6 +354,7 @@ impl Ui {
         Ok(false)
     }
     async fn command(&mut self, a: &mut Agent, s: &str) -> Result<bool> {
+        self.feed.command(s);
         let raw = s.trim_start_matches('/');
         let (name, arg) = raw.split_once(' ').unwrap_or((raw, ""));
         let arg = arg.trim();
@@ -351,7 +369,18 @@ impl Ui {
         let cwd = &m.cwd;
         match cmd {
             Slash::Quit => return Ok(true),
-            Slash::Help => self.feed.line(format!("/{}", Slash::names().join("  /"))),
+            Slash::Help => self.feed.help(),
+            Slash::Theme => {
+                if arg.is_empty() {
+                    self.prompt.set("/theme ");
+                    self.prompt.suggest();
+                    return Ok(false);
+                }
+                let theme = Theme::from_str(arg, true).map_err(anyhow::Error::msg)?;
+                freehand::configure(home, |v| v["theme"] = json!(theme.name()))?;
+                self.theme = theme;
+                self.feed.line(format!("Theme · {}", theme.name()));
+            }
             Slash::Usage => self.feed.line(format!(
                 "{} · input {} (cached {} · {}%) · output {}",
                 m.summary(self.window),
@@ -424,6 +453,7 @@ impl Ui {
                 }
                 a.session.edits().await?;
                 a.session.save().await?;
+                self.feed.line(format!("Set {name} to {arg}"));
             }
             Slash::Trust if arg.is_empty() => self.feed.line(format!(
                 "Trusted: {} · /trust on|off starts fresh",
@@ -464,6 +494,7 @@ impl Ui {
                 self.prompt.commands = context.commands;
                 *a = Agent::new(a.settings.clone(), next, context.block);
                 self.open(a, resume).await?;
+                self.feed.command(s);
             }
         }
         Ok(false)

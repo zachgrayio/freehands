@@ -1,0 +1,36 @@
+{
+  "rust-api": {
+    "chess-best-move": {
+      "cached": 10432,
+      "calls": 7,
+      "edits": 0,
+      "error": null,
+      "input": 16885,
+      "longest_tool_s": 5.109808444976807,
+      "output": 739,
+      "passed": true,
+      "seconds": 35.379983,
+      "sync_ms": 0.98,
+      "tools": 7,
+      "verifier_missing_uv": false,
+      "websocket_closed": false
+    }
+  },
+  "rust-self": {
+    "sqlite-with-gcov": {
+      "cached": 1317,
+      "calls": 5,
+      "edits": 0,
+      "error": null,
+      "input": 5061,
+      "longest_tool_s": 18.072927474975586,
+      "output": 574,
+      "passed": true,
+      "seconds": 46.668799,
+      "sync_ms": 2658.27,
+      "tools": 4,
+      "verifier_missing_uv": false,
+      "websocket_closed": false
+    }
+  }
+}

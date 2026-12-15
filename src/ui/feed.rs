@@ -1,3 +1,5 @@
+use super::{prompt::Slash, theme::Palette};
+use clap::ValueEnum;
 use freehand::agent::Event;
 use ratatui::{
     prelude::*,
@@ -5,10 +7,222 @@ use ratatui::{
 };
 use std::time::Instant;
 
+// Parse complete blocks, not individual deltas: an escape can span frames.
+fn clean(raw: &str) -> String {
+    struct Plain(String);
+    impl vte::Perform for Plain {
+        fn print(&mut self, ch: char) {
+            self.0.push(ch)
+        }
+        fn execute(&mut self, byte: u8) {
+            if matches!(byte, 10 | 9) {
+                self.0.push(byte as char)
+            }
+        }
+    }
+    let mut text = Plain(String::with_capacity(raw.len()));
+    vte::Parser::new().advance(&mut text, raw.as_bytes());
+    text.0
+}
+
+// Keep the cached spans independent of the active theme. Color the visible
+// viewport at draw time so a theme change also updates scrollback.
+#[derive(Clone)]
+struct FlatMarkdown;
+impl tui_markdown::StyleSheet for FlatMarkdown {
+    fn heading(&self, _: u8) -> Style {
+        Style::new().bold().blue()
+    }
+    fn heading_marker(&self, _: u8) -> &str {
+        ""
+    }
+    fn code(&self) -> Style {
+        Style::new().cyan()
+    }
+    fn code_block_fence(&self) -> &str {
+        ""
+    }
+    fn link(&self) -> Style {
+        Style::new().blue().underlined()
+    }
+}
+#[derive(Clone, Copy)]
+enum Kind {
+    Body,
+    Muted,
+    Heading,
+    Help,
+    User,
+    Continuation,
+    Branch,
+    Rail,
+    Done,
+    Error,
+}
+struct Row {
+    kind: Kind,
+    line: Line<'static>,
+}
+impl Row {
+    fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'static>) {
+        let mut text = self.line.clone();
+        for span in &mut text.spans {
+            span.style.fg = span.style.fg.map(|c| match c {
+                Color::Cyan => p.code,
+                Color::Blue => p.accent,
+                Color::DarkGray => p.muted,
+                Color::Green => p.good,
+                Color::Red => p.error,
+                _ => p.text,
+            });
+        }
+        let mut style = Style::new().fg(p.text);
+        let prefix = match self.kind {
+            Kind::Help => {
+                return (
+                    Line::default(),
+                    Paragraph::new(command_sheet(width, p)).wrap(Wrap { trim: false }),
+                );
+            }
+            Kind::Heading => {
+                style = style.bold();
+                ""
+            }
+            Kind::Muted => {
+                style = style.fg(p.muted);
+                ""
+            }
+            Kind::User => " ▸ ",
+            Kind::Continuation => "   ",
+            Kind::Branch => " │─ ",
+            Kind::Rail => " │  ",
+            Kind::Done => {
+                style = style.fg(p.muted);
+                " ╰─ "
+            }
+            Kind::Error => {
+                style = style.fg(p.error);
+                " ! "
+            }
+            Kind::Body => "  ",
+        };
+        let prefix_color = if matches!(self.kind, Kind::User) {
+            p.accent
+        } else {
+            p.edge
+        };
+        (
+            Line::from(prefix.fg(prefix_color)),
+            Paragraph::new(text).style(style).wrap(Wrap { trim: false }),
+        )
+    }
+}
+
+fn command_sheet(width: u16, p: Palette) -> Text<'static> {
+    let mut lines = Vec::new();
+    let cols = if width >= 76 { 2 } else { 1 };
+    let commands = Slash::value_variants();
+    for group in
+        commands.split_inclusive(|cmd| matches!(cmd, Slash::Thinking | Slash::Trust | Slash::Quit))
+    {
+        if !lines.is_empty() {
+            lines.push(Line::default())
+        }
+        let title = match group[0] {
+            Slash::Help => "Conversation",
+            Slash::Model => "Preferences",
+            _ => "Workspace & sessions",
+        };
+        lines.push(Line::from(title.fg(p.text).bold()));
+        for pair in group.chunks(cols) {
+            let mut line = Line::default();
+            for &cmd in pair {
+                if line.width() > 0 {
+                    line.push_span(" ".repeat((width as usize / 2).saturating_sub(line.width())))
+                }
+                line.push_span(format!("  /{:<10}", cmd.name()).fg(p.accent).bold());
+                line.push_span(cmd.description().fg(p.muted));
+            }
+            lines.push(line);
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(
+        "?  Shortcuts    Esc  Cancel    Ctrl+Q  Quit".fg(p.muted),
+    ));
+    Text::from(lines)
+}
+
+pub enum Scroll {
+    Lines(isize),
+    PageUp,
+    PageDown,
+    First,
+    Latest,
+}
+
+/// Positions are screen rows, not logical lines. `None` follows new output.
+#[derive(Default)]
+struct Viewport {
+    top: Option<usize>,
+    width: u16,
+    height: usize,
+    // Cumulative wrapped row ends. The feed is append-only between resets.
+    ends: Vec<usize>,
+}
+impl Viewport {
+    fn total(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+    fn bottom(&self) -> usize {
+        self.total().saturating_sub(self.height)
+    }
+    fn scroll(&mut self, movement: Scroll) {
+        let bottom = self.bottom();
+        let top = self.top.unwrap_or(bottom);
+        let page = self.height.saturating_sub(1).max(1);
+        let next = match movement {
+            Scroll::Lines(n) => top.saturating_add_signed(n),
+            Scroll::PageUp => top.saturating_sub(page),
+            Scroll::PageDown => top.saturating_add(page),
+            Scroll::First => 0,
+            Scroll::Latest => bottom,
+        };
+        self.top = (next < bottom).then_some(next);
+    }
+    fn position(&self, top: usize) -> (usize, usize) {
+        let index = self.ends.partition_point(|&end| end <= top);
+        let start = if index == 0 { 0 } else { self.ends[index - 1] };
+        (index, top - start)
+    }
+    fn update(&mut self, lines: &[Row], area: Rect, p: Palette) {
+        let mut anchor = None;
+        if self.width != area.width {
+            anchor = self.top.map(|top| self.position(top));
+            self.ends.clear();
+            self.width = area.width;
+        }
+        self.height = area.height as usize;
+        for row in &lines[self.ends.len()..] {
+            let (prefix, body) = row.view(p, area.width);
+            let width = area.width.saturating_sub(prefix.width() as u16);
+            let count = body.line_count(width).max(1);
+            self.ends.push(self.total() + count);
+        }
+        if let Some((index, cut)) = anchor {
+            let start = if index == 0 { 0 } else { self.ends[index - 1] };
+            self.top = Some((start + cut).min(self.ends[index] - 1));
+        }
+        if self.top.is_some_and(|t| t >= self.bottom()) {
+            self.top = None
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Feed {
-    lines: Vec<Line<'static>>,
-    pub offset: usize,
+    lines: Vec<Row>,
+    viewport: Viewport,
     partial: String,
     block: String,
     fence: Option<char>,
@@ -18,26 +232,110 @@ pub struct Feed {
     pub bytes: usize,
 }
 impl Feed {
+    fn push(&mut self, kind: Kind, line: impl Into<Line<'static>>) {
+        self.lines.push(Row {
+            kind,
+            line: line.into(),
+        });
+    }
+    fn gap(&mut self) {
+        if self.lines.last().is_some_and(|row| row.line.width() > 0) {
+            self.push(Kind::Body, "")
+        }
+    }
+    pub fn banner(&mut self, route: &str, path: &str, trusted: bool) {
+        self.push(
+            Kind::Heading,
+            Line::from(vec![
+                "Freehand  ".bold(),
+                concat!("v", env!("CARGO_PKG_VERSION"))
+                    .dark_gray()
+                    .not_bold(),
+            ]),
+        );
+        self.push(Kind::Muted, route.to_string());
+        self.push(Kind::Muted, clean(path));
+        if !trusted {
+            self.push(
+                Kind::Body,
+                "Untrusted folder · skipped project instructions".dark_gray(),
+            )
+        }
+    }
+    pub fn user(&mut self, text: &str) {
+        self.viewport.top = None;
+        self.gap();
+        for (i, l) in clean(text).lines().enumerate() {
+            self.push(
+                if i == 0 {
+                    Kind::User
+                } else {
+                    Kind::Continuation
+                },
+                l.to_string(),
+            );
+        }
+    }
+    pub fn command(&mut self, text: &str) {
+        self.user(text);
+        self.gap();
+    }
+    pub fn help(&mut self) {
+        self.push(Kind::Help, "Commands");
+    }
     pub fn line(&mut self, s: impl AsRef<str>) {
-        self.lines.extend(s.as_ref().lines().map(|line| {
-            let line = line.to_string();
-            match line.chars().next() {
-                Some('>') => line.cyan().bold(),
-                Some('+') => line.green(),
-                Some('-') => line.red(),
-                Some('╰') => line.dark_gray(),
-                _ => line.white(),
+        for l in clean(s.as_ref()).lines() {
+            if let Some(end) = l.strip_prefix("╰─ ") {
+                self.push(Kind::Rail, "");
+                self.push(
+                    Kind::Done,
+                    if end.starts_with('✓') {
+                        end.to_string().green()
+                    } else {
+                        end.to_string().red()
+                    },
+                );
+            } else if l.starts_with("Error:") {
+                self.push(Kind::Error, l.to_owned())
+            } else {
+                let text = l.to_owned();
+                self.push(
+                    Kind::Body,
+                    match l.chars().next() {
+                        Some('+') => text.green(),
+                        Some('-') => text.red(),
+                        Some('@') => text.blue(),
+                        _ => text.into(),
+                    },
+                )
             }
-            .into()
-        }));
+        }
+    }
+    pub fn tool(&mut self, text: &str) {
+        self.push(Kind::Rail, "");
+        self.push(Kind::Branch, clean(text).dark_gray());
     }
     pub fn markdown(&mut self, s: &str) {
-        for l in tui_markdown::from_str(s).lines {
-            let mut line = Line::from("│ ".dark_gray()).style(l.style);
-            for span in l.spans {
-                line.push_span(Span::styled(span.content.into_owned(), span.style))
+        let raw = clean(s);
+        let md =
+            tui_markdown::from_str_with_options(&raw, &tui_markdown::Options::new(FlatMarkdown));
+        let mut first = true;
+        for l in md.lines {
+            if first && l.width() == 0 {
+                continue;
             }
-            self.lines.push(line)
+            if first {
+                self.push(Kind::Rail, "")
+            }
+            let mut line = Line::default();
+            for span in l.spans {
+                line.push_span(Span::styled(
+                    span.content.into_owned(),
+                    l.style.patch(span.style),
+                ))
+            }
+            self.push(if first { Kind::Branch } else { Kind::Rail }, line);
+            first = false;
         }
     }
     pub fn flush(&mut self) {
@@ -83,7 +381,7 @@ impl Feed {
             Event::Thinking(t) => {
                 self.waiting = None;
                 if self.thinking {
-                    self.phase = t.chars().take(100).collect()
+                    self.phase = clean(&t).chars().take(100).collect()
                 }
             }
             Event::Text(t) => {
@@ -94,61 +392,60 @@ impl Feed {
             }
             Event::Tool(t) => {
                 self.flush();
-                self.phase = t;
+                self.phase = clean(&t);
                 self.waiting = None
             }
             Event::Line(t) => {
                 self.flush();
-                self.line(format!("│ {t}"))
+                self.tool(&t)
             }
         }
     }
-    pub fn draw(&self, f: &mut Frame, area: Rect) {
-        // Only measure enough cached blocks to fill the visible page.
-        let mut height = 0;
-        let mut skip = self.offset;
-        for line in self.lines.iter().rev() {
-            if height >= area.height {
-                break;
-            }
-            let p = Paragraph::new(line.clone()).wrap(Wrap { trim: false });
-            let rows = p.line_count(area.width);
-            if skip >= rows {
-                skip -= rows;
-                continue;
-            }
-            let n = (rows - skip).min(area.height as usize - height as usize) as u16;
-            height += n;
-            skip = 0;
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, p: Palette) {
+        if area.is_empty() {
+            return;
         }
-        let mut y = area.top() + height;
-        let mut skip = self.offset;
-        for line in self.lines.iter().rev() {
-            if y <= area.top() {
+        let view = &mut self.viewport;
+        view.update(&self.lines, area, p);
+        let top = view.top.unwrap_or_else(|| view.bottom());
+        let (first, mut cut) = view.position(top);
+        let mut y = area.y;
+        for (index, row) in self.lines.iter().enumerate().skip(first) {
+            if y >= area.bottom() {
                 break;
             }
-            let p = Paragraph::new(line.clone()).wrap(Wrap { trim: false });
-            let rows = p.line_count(area.width);
-            if skip >= rows {
-                skip -= rows;
-                continue;
+            let (prefix, body) = row.view(p, area.width);
+            let kind = row.kind;
+            let height = (view.ends[index] - top - (y - area.y) as usize)
+                .min((area.bottom() - y) as usize) as u16;
+            let indent = (prefix.width() as u16).min(area.width);
+            if matches!(kind, Kind::User | Kind::Continuation) {
+                f.buffer_mut().set_style(
+                    Rect::new(area.x, y, area.width, height),
+                    Style::new().bg(p.panel),
+                );
             }
-            let visible = rows - skip;
-            let n = visible.min((y - area.top()) as usize) as u16;
-            y -= n;
+            if matches!(kind, Kind::Branch | Kind::Rail) {
+                for dy in 0..height {
+                    f.render_widget(" │".fg(p.edge), Rect::new(area.x, y + dy, indent, 1));
+                }
+            }
+            if cut == 0 {
+                f.render_widget(prefix, Rect::new(area.x, y, indent, 1))
+            }
             f.render_widget(
-                p.scroll(((visible - n as usize) as u16, 0)),
-                Rect::new(area.x, y, area.width, n),
+                body.scroll((cut as u16, 0)),
+                Rect::new(area.x + indent, y, area.width - indent, height),
             );
-            skip = 0;
+            y += height;
+            cut = 0;
         }
     }
-    pub fn scroll(&mut self, up: bool) {
-        self.offset = if up {
-            (self.offset + 6).min(self.lines.len().saturating_sub(1))
-        } else {
-            self.offset.saturating_sub(6)
-        }
+    pub fn scroll(&mut self, movement: Scroll) {
+        self.viewport.scroll(movement)
+    }
+    pub fn is_scrolled(&self) -> bool {
+        self.viewport.top.is_some()
     }
 }
 
@@ -168,4 +465,21 @@ mod tests {
         f.delta("```\n");
         assert!(f.lines.len() > n);
     }
+}
+
+#[test]
+fn terminal_sequences_are_not_executed() {
+    let esc = char::from(27);
+    let end = char::from(92);
+    let text = format!(
+        "a{esc}[2Jb{esc}]52;c;cGFzdGVk{esc}{end}c{esc}]8;;https://example.org{esc}{end}link{esc}]8;;{esc}{end}"
+    );
+    assert_eq!(clean(&text), "abclink");
+    assert_eq!(clean("one\ntwo\tthree"), "one\ntwo\tthree");
+    let mut f = Feed::default();
+    f.line(&text);
+    f.delta(&text[..2]);
+    f.delta(&text[2..]);
+    f.flush();
+    assert!(f.lines.iter().all(|l| !l.line.to_string().contains(esc)));
 }

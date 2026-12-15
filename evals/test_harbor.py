@@ -1,0 +1,71 @@
+"""Offline bridge checks. Run with the Harbor venv, not a live model or Docker."""
+import hashlib
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import Mock
+
+from evals.harbor_agent import RustAgent, TRANSCRIPT
+
+
+class Environment:
+    def __init__(self):
+        self.files = {}
+        self.commands = []
+        self.output = 'ok'
+        self.edit = None
+
+    async def upload_file(self, src, dst):
+        self.files[dst] = Path(src).read_bytes()
+
+    async def download_file(self, src, dst):
+        Path(dst).write_bytes(self.files[src])
+
+    async def exec(self, command, cwd=None, timeout_sec=None):
+        if command.startswith('test -f '):
+            return SimpleNamespace(stdout=hashlib.sha256(self.files[TRANSCRIPT]).hexdigest())
+        self.commands.append((command, cwd, timeout_sec))
+        if self.edit:
+            self.files[TRANSCRIPT] = self.edit
+        if self.output is None:
+            raise TimeoutError()
+        return SimpleNamespace(return_code=0, stdout=self.output, stderr='')
+
+
+class BridgeTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        (self.folder / 'outputs').mkdir()
+        self.env = Environment()
+        self.req = dict(command='echo hello', timeout=120, output='c1.txt')
+        self.agent = RustAgent(logs_dir=self.folder, model_name='openai/gpt-6.3-astra', logger=Mock())
+
+    async def test_self_edits_roundtrip(self):
+        local = self.folder / 'transcript.json'
+        local.write_bytes(b'{"items":[]}')
+        self.env.edit = b'{"items":[{"role":"user","content":"test"}]}'
+        result = await self.agent.bash(self.env, self.folder, self.req)
+        self.assertEqual(result['code'], 0)
+        self.assertEqual(self.env.commands, [("bash -lc 'echo hello'", '/app', 120)])
+        self.assertEqual(local.read_bytes(), self.env.edit)
+        self.assertEqual(self.agent.edits, 1)
+        await self.agent.bash(self.env, self.folder, self.req)
+        self.assertEqual(self.agent.edits, 1)
+
+    async def test_api_does_not_upload_history(self):
+        self.agent.mode = 'api'
+        self.env.output = 'head' + 'x' * 50000 + 'tail'
+        result = await self.agent.bash(self.env, self.folder, self.req)
+        self.assertIn('head', result['text'])
+        self.assertIn('tail', result['text'])
+        self.assertIn('truncated', result['text'])
+        self.assertEqual(self.env.files, {'/tmp/.assistant1/outputs/c1.txt': self.env.output.encode()})
+
+    async def test_timeout_becomes_a_tool_result(self):
+        self.agent.mode = 'api'
+        self.env.output = None
+        result = await self.agent.bash(self.env, self.folder, self.req)
+        self.assertEqual(result['code'], 124)

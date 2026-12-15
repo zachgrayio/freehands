@@ -5,7 +5,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 #[derive(serde::Deserialize)]
 pub struct Args {
@@ -13,7 +13,47 @@ pub struct Args {
     pub description: String,
     pub timeout_s: Option<u64>,
 }
+/// The model always sees a single Bash tool. A runner controls where commands
+/// execute and which transcript path is visible in that environment.
+pub trait Runner {
+    fn transcript(&self, session: &Path) -> PathBuf {
+        session.join("transcript.json")
+    }
+    fn execute(
+        &mut self,
+        args: &Args,
+        cwd: &Path,
+        session: &Path,
+        output: &Path,
+        cancel: &CancellationToken,
+    ) -> impl Future<Output = Result<(String, i32)>> + Send;
+}
+
+pub struct Local;
+impl Runner for Local {
+    async fn execute(
+        &mut self,
+        args: &Args,
+        cwd: &Path,
+        session: &Path,
+        output: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(String, i32)> {
+        run(args, cwd, session, output, cancel).await
+    }
+}
+
+fn is_wsl_stub(path: &Path) -> bool {
+    let path = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace(char::from(92), "/");
+    path.ends_with("/system32/bash.exe") || path.ends_with("/windowsapps/bash.exe")
+}
 fn bash() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("FREEHAND_BASH").filter(|v| !v.is_empty()) {
+        return Ok(path.into());
+    }
     #[cfg(windows)]
     if let Ok(git) = which::which("git")
         && let Some(root) = git.parent().and_then(Path::parent)
@@ -23,9 +63,14 @@ fn bash() -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    which::which("bash").context("Install bash or Git Bash")
+    let path = which::which("bash").context("Install bash or Git Bash")?;
+    ensure!(
+        !cfg!(windows) || !is_wsl_stub(&path),
+        "Set FREEHAND_BASH to the Git Bash executable"
+    );
+    Ok(path)
 }
-pub async fn run(
+async fn run(
     args: &Args,
     cwd: &Path,
     dir: &Path,
@@ -70,19 +115,49 @@ pub async fn run(
             },
         )
     };
-    let mut buf = vec![];
-    tokio::fs::File::open(path)
-        .await?
-        .take(160001)
-        .read_to_end(&mut buf)
-        .await?;
-    let text = String::from_utf8_lossy(&buf);
-    let mut chars = text.chars();
-    let mut out: String = chars.by_ref().take(40000).collect();
-    if chars.next().is_some() {
-        out.push_str(&format!("\n[truncated; full output: {}]", path.display()))
-    }
+    let out = preview(path, 40_000).await?;
     Ok((format!("{out}\n[{label} {code}]"), code))
+}
+
+// Keep both ends without reading an arbitrarily large file into memory.
+async fn preview(path: &Path, limit: usize) -> Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let bytes = file.metadata().await?.len();
+    let bound = limit * 4;
+    let mut buf = vec![];
+    (&mut file).take(bound as u64).read_to_end(&mut buf).await?;
+    let head = String::from_utf8_lossy(&buf);
+    let (tail, omitted) = if bytes > bound as u64 {
+        file.seek(std::io::SeekFrom::End(-((bound / 2) as i64)))
+            .await?;
+        let mut end = vec![];
+        file.take((bound / 2) as u64).read_to_end(&mut end).await?;
+        (
+            String::from_utf8_lossy(&end).into_owned(),
+            "middle".to_string(),
+        )
+    } else {
+        let count = head.chars().count();
+        if count <= limit {
+            return Ok(head.into_owned());
+        }
+        (head.to_string(), format!("{} chars", count - limit))
+    };
+    let first: String = head.chars().take(limit / 2).collect();
+    let last: String = tail
+        .chars()
+        .rev()
+        .take(limit - limit / 2)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    Ok(format!(
+        "{first}
+[{omitted} truncated; full output: {}]
+{last}",
+        path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -103,5 +178,53 @@ mod tests {
         assert_eq!(code, 124);
         assert!(text.contains("before"));
         assert!(!text.contains("after"));
+    }
+}
+
+#[test]
+fn rejects_windows_bash_stubs() {
+    for p in [
+        "C:/Windows/System32/bash.exe",
+        "C:/Users/name/WindowsApps/bash.exe",
+    ] {
+        assert!(is_wsl_stub(Path::new(p)))
+    }
+    assert!(!is_wsl_stub(Path::new("C:/Git/bin/bash.exe")));
+}
+#[tokio::test]
+async fn preview_preserves_both_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("text");
+    for n in [10, 100, 100000] {
+        let raw = "a".repeat(n) + &"b".repeat(n);
+        tokio::fs::write(&p, &raw).await.unwrap();
+        let text = preview(&p, 50).await.unwrap();
+        if n == 10 {
+            assert_eq!(text, raw)
+        } else {
+            assert!(text.starts_with(&"a".repeat(25)));
+            assert!(text.ends_with(&"b".repeat(25)));
+            if n == 100 {
+                assert!(text.contains("150 chars truncated"))
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn invalid_timeouts_never_start_a_command() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    for secs in [0, 86401] {
+        let args = Args {
+            command: "echo invalid".into(),
+            description: String::new(),
+            timeout_s: Some(secs),
+        };
+        assert!(
+            run(&args, p, p, &p.join("out"), &CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert!(!p.join("out").exists())
     }
 }

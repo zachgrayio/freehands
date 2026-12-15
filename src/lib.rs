@@ -2,7 +2,7 @@ pub mod agent;
 pub mod auth;
 pub mod mcp;
 pub mod session;
-mod shell;
+pub mod shell;
 mod transport;
 pub mod workspace;
 

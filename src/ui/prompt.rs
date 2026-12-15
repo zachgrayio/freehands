@@ -1,5 +1,6 @@
+use super::{feed::Scroll, theme::Theme};
 use clap::ValueEnum;
-use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod};
+use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseEventKind};
 use ratatui::prelude::*;
 use ratatui_textarea::{TextArea, WrapMode};
 use std::collections::BTreeMap;
@@ -7,26 +8,43 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Slash {
     Help,
-    Mode,
-    Model,
-    Effort,
-    Resume,
-    Trust,
-    Reset,
     Usage,
-    Thinking,
     Context,
     Diff,
+    Thinking,
+    Model,
+    Effort,
+    Mode,
+    Theme,
+    Trust,
     Skills,
     Mcp,
+    Resume,
+    Reset,
     Quit,
 }
 impl Slash {
-    pub fn names() -> Vec<String> {
-        Self::value_variants()
-            .iter()
-            .map(|v| v.to_possible_value().unwrap().get_name().into())
-            .collect()
+    pub fn name(self) -> String {
+        self.to_possible_value().unwrap().get_name().into()
+    }
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Help => "Show commands and keys",
+            Self::Usage => "Tokens, cache and cost",
+            Self::Context => "Find the transcript",
+            Self::Diff => "Changes · last, all, git",
+            Self::Thinking => "Toggle reasoning",
+            Self::Model => "Choose a model",
+            Self::Effort => "Set reasoning effort",
+            Self::Mode => "Memory · self or api",
+            Self::Theme => "Choose a color theme",
+            Self::Trust => "Folder trust · on / off",
+            Self::Skills => "Show skills and prompts",
+            Self::Mcp => "List MCP servers",
+            Self::Resume => "Open a saved session",
+            Self::Reset => "Start a fresh session",
+            Self::Quit => "Exit Freehand",
+        }
     }
 }
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
@@ -34,7 +52,7 @@ pub enum Input {
     Quit,
     Cancel,
     Submit(String),
-    Scroll(bool),
+    Scroll(Scroll),
     Recall,
     None,
 }
@@ -52,7 +70,7 @@ pub struct Prompt {
 impl Prompt {
     pub fn set(&mut self, text: &str) {
         self.area = TextArea::default();
-        self.area.set_wrap_mode(WrapMode::Glyph);
+        self.area.set_wrap_mode(WrapMode::WordOrGlyph);
         self.area
             .set_placeholder_text("Ask anything · / commands · @ files");
         self.area.set_cursor_line_style(Style::default());
@@ -103,13 +121,23 @@ impl Prompt {
                 .collect();
         } else if let Some(cmd) = text.strip_prefix('/') {
             let mut items = match cmd.split_once(' ') {
-                None => Slash::names()
-                    .into_iter()
-                    .chain(self.commands.keys().cloned())
+                None => Slash::value_variants()
+                    .iter()
+                    .map(|s| s.name())
+                    .chain(
+                        self.commands
+                            .keys()
+                            .filter(|name| Slash::from_str(name, false).is_err())
+                            .cloned(),
+                    )
                     .map(|s| format!("/{s}"))
                     .collect::<Vec<_>>(),
                 Some((name, _)) => {
                     let opts = match name {
+                        "theme" => Theme::value_variants()
+                            .iter()
+                            .map(|t| t.name().to_string())
+                            .collect(),
                         "mode" => vec!["self".into(), "api".into()],
                         "effort" => EFFORTS.map(String::from).to_vec(),
                         "model" => self.models.clone(),
@@ -124,13 +152,45 @@ impl Prompt {
                 }
             };
             items.retain(|s| s.starts_with(&text));
+            // /mode is a prefix of /model. Enter must submit the exact match.
+            items.sort_by_key(|item| item != &text);
             items.dedup();
             self.menu = items;
+        }
+    }
+    pub fn describe(&self, item: &str) -> &'static str {
+        let Some(name) = item.strip_prefix('/') else {
+            return "";
+        };
+        if let Some(theme) = name.strip_prefix("theme ")
+            && let Ok(theme) = Theme::from_str(theme, false)
+        {
+            return theme.description();
+        }
+        if let Ok(cmd) = Slash::from_str(name, false) {
+            return cmd.description();
+        }
+        if self.commands.contains_key(name) {
+            return "Skill or custom prompt";
+        }
+        match name {
+            "mode self" => "Editable local transcript",
+            "mode api" => "Server-managed history · API key",
+            "diff all" => "All changes since the first prompt",
+            "diff git" => "Working tree against HEAD",
+            _ => "",
         }
     }
     pub fn input(&mut self, e: Event) -> Input {
         let k = match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => k,
+            Event::Mouse(mouse) => {
+                return match mouse.kind {
+                    MouseEventKind::ScrollUp => Input::Scroll(Scroll::Lines(-3)),
+                    MouseEventKind::ScrollDown => Input::Scroll(Scroll::Lines(3)),
+                    _ => Input::None,
+                };
+            }
             Event::Paste(text) => {
                 self.area.insert_str(text);
                 self.suggest();
@@ -145,7 +205,10 @@ impl Prompt {
             Key::Char('?') if empty => self.help = !self.help,
             Key::Esc if menu || self.help => self.close(),
             Key::Esc => return Input::Cancel,
-            Key::PageUp | Key::PageDown => return Input::Scroll(k.code == Key::PageUp),
+            Key::PageUp => return Input::Scroll(Scroll::PageUp),
+            Key::PageDown => return Input::Scroll(Scroll::PageDown),
+            Key::Home if k.modifiers.contains(Mod::CONTROL) => return Input::Scroll(Scroll::First),
+            Key::End if k.modifiers.contains(Mod::CONTROL) => return Input::Scroll(Scroll::Latest),
             Key::Up if empty => return Input::Recall,
             Key::Down | Key::Up if menu => {
                 let n = self.menu.len();
@@ -207,6 +270,13 @@ mod tests {
         assert_eq!(p.menu, ["@src/main.rs"]);
         p.input(key(Key::Tab));
         assert_eq!(p.area.lines(), ["λ @src/main.rs  end"]);
+    }
+    #[test]
+    fn exact_name_wins_over_longer_prefix() {
+        let mut p = Prompt::default();
+        p.set("/mode");
+        p.suggest();
+        assert!(matches!(p.input(key(Key::Enter)),Input::Submit(s) if s=="/mode"));
     }
     #[test]
     fn escape_closes_menu_before_interrupting() {

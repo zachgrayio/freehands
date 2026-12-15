@@ -1,3 +1,4 @@
+mod dotenv;
 mod ui;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -82,11 +83,15 @@ async fn main() -> Result<()> {
             .context("No home directory")?
             .join(".freehand"),
     };
+    let cwd = std::env::current_dir()?;
+    let vars = dotenv::Dotenv::load(&home, &cwd)?;
     let s = Settings::new(
         home,
         cli.base_url,
         cli.auth,
-        std::env::var("OPENAI_API_KEY").ok(),
+        std::env::var("OPENAI_API_KEY")
+            .ok()
+            .or_else(|| vars.get("OPENAI_API_KEY")),
     )?;
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
@@ -107,18 +112,25 @@ async fn main() -> Result<()> {
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         Action::Tui => {
             let cfg = config(&s.home)?;
-            let cwd = std::env::current_dir()?;
-            let model = o.model.unwrap_or_else(|| {
-                cfg["openai_model"]
-                    .as_str()
-                    .unwrap_or("gpt-6.3-astra")
-                    .into()
-            });
+            let model = o
+                .model
+                .or_else(|| vars.get("OPENAI_MODEL"))
+                .unwrap_or_else(|| {
+                    cfg["openai_model"]
+                        .as_str()
+                        .unwrap_or("gpt-6.3-astra")
+                        .into()
+                });
             let effort = o
                 .effort
+                .or_else(|| vars.get("OPENAI_REASONING_EFFORT"))
                 .unwrap_or_else(|| cfg["reasoning_effort"].as_str().unwrap_or("medium").into());
             let window = o
                 .context_window
+                .or_else(|| {
+                    vars.get("OPENAI_CONTEXT_WINDOW")
+                        .and_then(|v| v.parse().ok())
+                })
                 .or(cfg["context_window"].as_u64())
                 .unwrap_or(272000)
                 .max(1);

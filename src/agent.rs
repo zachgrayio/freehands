@@ -74,7 +74,8 @@ impl Control {
     }
 }
 
-pub struct Agent {
+pub struct Agent<R = shell::Local> {
+    runner: R,
     pub session: Session,
     pub settings: Settings,
     transport: Transport,
@@ -82,7 +83,13 @@ pub struct Agent {
 }
 impl Agent {
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
+        Self::with_runner(settings, session, context, shell::Local)
+    }
+}
+impl<R: shell::Runner> Agent<R> {
+    pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
         Self {
+            runner,
             settings,
             session,
             context,
@@ -103,7 +110,7 @@ impl Agent {
                 " The file {} contains your context. Edit its items array to manage context. \
              The harness reads your edits after tool execution. \
              To view an image, add an input_image part to a user message.",
-                s.dir.join("transcript.json").display()
+                self.runner.transcript(&s.dir).display()
             ));
         }
         body["instructions"] = json!(instructions);
@@ -181,14 +188,28 @@ impl Agent {
             };
         let s = &self.session;
         let path = s.dir.join(format!("outputs/t{:03}_c{i}.txt", s.meta.calls));
-        c.emit(Event::Tool(args.description.clone()));
+        let title = if args.description.trim().is_empty() {
+            &args.command
+        } else {
+            &args.description
+        };
+        let title: String = title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+        c.emit(Event::Tool(title.clone()));
         let start = Instant::now();
-        let (out, code) = shell::run(&args, &s.meta.cwd, &s.dir, &path, &c.cancel)
+        let (out, code) = self
+            .runner
+            .execute(&args, &s.meta.cwd, &s.dir, &path, &c.cancel)
             .await
             .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
         let summary = format!(
             "{} · exit {code} · {:.1}s",
-            args.description,
+            title,
             start.elapsed().as_secs_f32()
         );
         s.log("tool_call",json!({"command":args.command,"exit_code":code,"output_file":path,"duration_s":start.elapsed().as_secs_f32()})).await?;
@@ -222,38 +243,60 @@ impl Agent {
         self.session.push(message("user", text));
         self.session.journal("user", text).await?;
         self.session.save().await?;
+        let mut empty_count = 0;
         for _ in 0..100 {
             let t = Instant::now();
             let segments = self.request(c).await?;
             let n = segments.len();
             let mut calls = vec![];
+            let mut retry_empty = false;
             for (i, segment) in segments.into_iter().enumerate() {
                 let s = &mut self.session;
-                if let Some(text) = segment.before {
-                    s.journal("user", &text).await?;
+                if let Some(ref text) = segment.before {
+                    s.journal("user", text).await?;
                     s.log("steered_message", json!({"text":text})).await?;
                     if s.meta.mode == Mode::Local {
-                        s.push(message("user", &text))
+                        s.push(message("user", text))
                     }
                 }
                 let r = segment.response;
                 let output = r["output"].as_array().context("Missing output")?;
                 let id = r["id"].as_str().context("Missing response ID")?;
+                let mut answered = false;
                 for v in output {
                     if v["type"] == "function_call" {
                         calls.push(v.clone())
                     } else if v["type"] == "message"
+                        && v["role"] != "user"
                         && let Some(parts) = v["content"].as_array()
                     {
                         for p in parts {
-                            if let Some(text) = p["text"].as_str().or(p["refusal"].as_str()) {
+                            if let Some(text) = p["text"]
+                                .as_str()
+                                .or(p["refusal"].as_str())
+                                .filter(|t| !t.trim().is_empty())
+                            {
+                                answered = true;
                                 s.journal("assistant", text).await?
                             }
                         }
                     }
                 }
                 s.meta.account(&r["usage"]);
-                s.accept(id, output, i + 1 == n && calls.is_empty());
+                // A successful transport is not a successful turn. Keep the same input for
+                // an empty final reply, without replaying tools or losing charged usage.
+                let last = i + 1 == n && calls.is_empty();
+                retry_empty = last && !answered;
+                if !retry_empty {
+                    s.accept(id, output, last);
+                } else if s.meta.mode == Mode::Api && (i > 0 || segment.before.is_some()) {
+                    // A committed steer belongs to this successor, not the old parent.
+                    s.accept(id, output, false);
+                    s.push(message(
+                        "developer",
+                        "Continue and provide the final answer.",
+                    ));
+                }
                 s.log(
                     "api_response",
                     json!({
@@ -266,6 +309,18 @@ impl Agent {
                 .await?;
             }
             self.session.save().await?;
+            if retry_empty {
+                empty_count += 1;
+                ensure!(
+                    empty_count < 3,
+                    "No final answer in 3 consecutive responses"
+                );
+                c.emit(Event::Line(
+                    "Empty reply. Requesting the answer again.".into(),
+                ));
+                continue;
+            }
+            empty_count = 0;
             if calls.is_empty() {
                 ensure!(!self.transport.pending(), "Pending steer without tools");
                 return Ok(());

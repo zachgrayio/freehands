@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="456" viewBox="0 0 900 456">
+<title>Freehand terminal preview: grove</title>
+<rect width="100%" height="100%" fill="#101C1A"/>
+<g font-family="Cascadia Mono,Consolas,monospace" font-size="15" xml:space="preserve">
+<rect x="18" y="19" width="27" height="19" fill="#1B302B"/>
+<text x="18" y="33" fill="#69E1BC" textLength="27" lengthAdjust="spacingAndGlyphs"> ▸ </text>
+<rect x="45" y="19" width="837" height="19" fill="#1B302B"/>
+<text x="45" y="33" fill="#E1EEE6" textLength="837" lengthAdjust="spacingAndGlyphs">/help                                                                                        </text>
+<text x="18" y="71" fill="#E1EEE6" textLength="108" lengthAdjust="spacingAndGlyphs" font-weight="bold">Conversation</text>
+<text x="18" y="90" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /help      </text>
+<text x="135" y="90" fill="#9BBAB1" textLength="198" lengthAdjust="spacingAndGlyphs">Show commands and keys</text>
+<text x="450" y="90" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /usage     </text>
+<text x="567" y="90" fill="#9BBAB1" textLength="198" lengthAdjust="spacingAndGlyphs">Tokens, cache and cost</text>
+<text x="18" y="109" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /context   </text>
+<text x="135" y="109" fill="#9BBAB1" textLength="171" lengthAdjust="spacingAndGlyphs">Find the transcript</text>
+<text x="450" y="109" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /diff      </text>
+<text x="567" y="109" fill="#9BBAB1" textLength="216" lengthAdjust="spacingAndGlyphs">Changes · last, all, git</text>
+<text x="18" y="128" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /thinking  </text>
+<text x="135" y="128" fill="#9BBAB1" textLength="144" lengthAdjust="spacingAndGlyphs">Toggle reasoning</text>
+<text x="18" y="166" fill="#E1EEE6" textLength="99" lengthAdjust="spacingAndGlyphs" font-weight="bold">Preferences</text>
+<text x="18" y="185" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /model     </text>
+<text x="135" y="185" fill="#9BBAB1" textLength="126" lengthAdjust="spacingAndGlyphs">Choose a model</text>
+<text x="450" y="185" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /effort    </text>
+<text x="567" y="185" fill="#9BBAB1" textLength="180" lengthAdjust="spacingAndGlyphs">Set reasoning effort</text>
+<text x="18" y="204" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /mode      </text>
+<text x="135" y="204" fill="#9BBAB1" textLength="180" lengthAdjust="spacingAndGlyphs">Memory · self or api</text>
+<text x="450" y="204" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /theme     </text>
+<text x="567" y="204" fill="#9BBAB1" textLength="180" lengthAdjust="spacingAndGlyphs">Choose a color theme</text>
+<text x="18" y="223" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /trust     </text>
+<text x="135" y="223" fill="#9BBAB1" textLength="207" lengthAdjust="spacingAndGlyphs">Folder trust · on / off</text>
+<text x="18" y="261" fill="#E1EEE6" textLength="180" lengthAdjust="spacingAndGlyphs" font-weight="bold">Workspace &amp; sessions</text>
+<text x="18" y="280" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /skills    </text>
+<text x="135" y="280" fill="#9BBAB1" textLength="207" lengthAdjust="spacingAndGlyphs">Show skills and prompts</text>
+<text x="450" y="280" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /mcp       </text>
+<text x="567" y="280" fill="#9BBAB1" textLength="144" lengthAdjust="spacingAndGlyphs">List MCP servers</text>
+<text x="18" y="299" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /resume    </text>
+<text x="135" y="299" fill="#9BBAB1" textLength="180" lengthAdjust="spacingAndGlyphs">Open a saved session</text>
+<text x="450" y="299" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /reset     </text>
+<text x="567" y="299" fill="#9BBAB1" textLength="189" lengthAdjust="spacingAndGlyphs">Start a fresh session</text>
+<text x="18" y="318" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /quit      </text>
+<text x="135" y="318" fill="#9BBAB1" textLength="117" lengthAdjust="spacingAndGlyphs">Exit Freehand</text>
+<text x="18" y="356" fill="#9BBAB1" textLength="387" lengthAdjust="spacingAndGlyphs">?  Shortcuts    Esc  Cancel    Ctrl+Q  Quit</text>
+<text x="18" y="375" fill="#425E56" textLength="864" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<text x="18" y="394" fill="#425E56" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="36" y="394" fill="#69E1BC" textLength="9" lengthAdjust="spacingAndGlyphs" font-weight="bold">▸</text>
+<rect x="54" y="380" width="9" height="19" fill="#69E1BC"/>
+<text x="63" y="394" fill="#9BBAB1" textLength="315" lengthAdjust="spacingAndGlyphs">Ask anything · / commands · @ files</text>
+<text x="873" y="394" fill="#425E56" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="18" y="413" fill="#425E56" textLength="864" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="27" y="432" fill="#9BBAB1" textLength="513" lengthAdjust="spacingAndGlyphs">gpt-6.3-astra · medium · self · API WS    ? for shortcuts</text>
+<text x="576" y="432" fill="#9BBAB1" textLength="72" lengthAdjust="spacingAndGlyphs">context </text>
+<text x="648" y="432" fill="#69E1BC" textLength="45" lengthAdjust="spacingAndGlyphs">━━━━━</text>
+<text x="693" y="432" fill="#425E56" textLength="72" lengthAdjust="spacingAndGlyphs">━━━━━━━━</text>
+<text x="774" y="432" fill="#69E1BC" textLength="27" lengthAdjust="spacingAndGlyphs" font-weight="bold">42%</text>
+<text x="801" y="432" fill="#94E18B" textLength="72" lengthAdjust="spacingAndGlyphs">  $0.023</text>
+</g></svg>

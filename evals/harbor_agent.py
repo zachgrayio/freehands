@@ -1,0 +1,124 @@
+"""Harbor 0.28 interface only. The Rust process owns all model calls and memory."""
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import tempfile
+import time
+from uuid import UUID
+
+from harbor.agents.base import AgentCapabilities, BaseAgent
+
+ROOT = Path(__file__).resolve().parents[1]
+REMOTE = '/tmp/.assistant1'
+TRANSCRIPT = REMOTE + '/transcript.json'
+
+
+class RustAgent(BaseAgent):
+    SUPPORTS_ATIF = False
+    capabilities = AgentCapabilities(reasoning_effort=True)
+
+    def __init__(self, *args, memory_mode='self', reasoning_effort='medium', **kwargs):
+        super().__init__(*args, **kwargs)
+        self.mode = memory_mode
+        self.effort = reasoning_effort
+        self.sync_seconds = self.edits = self.tools = 0
+        self.digest = None
+
+    @staticmethod
+    def name():
+        return 'freehand-rust'
+
+    def version(self):
+        return '0.1.0'
+
+    async def setup(self, environment):
+        pass
+
+    async def bash(self, env, folder, req):
+        start = time.monotonic()
+        local = folder / 'transcript.json'
+        if self.mode == 'self':
+            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+            if digest != self.digest:
+                await env.upload_file(local, TRANSCRIPT)
+                self.digest = digest
+        self.tools += 1
+        before = time.monotonic()
+        try:
+            result = await env.exec('bash -lc ' + shlex.quote(req['command']),
+                                    cwd='/app', timeout_sec=req['timeout'])
+            code = int(result.return_code)
+            text = (result.stdout or '') + (result.stderr or '')
+        except TimeoutError:
+            code, text = 124, 'Command timed out'
+        after = time.monotonic()
+        output = folder / 'outputs' / Path(req['output']).name
+        output.write_text(text)
+        if len(text) > 40000:
+            remote = f'{REMOTE}/outputs/{output.name}'
+            await env.upload_file(output, remote)
+            text = text[:20000] + f'\n[truncated; full output: {remote}]\n' + text[-20000:]
+        if self.mode == 'self':
+            # Only pull regular, changed files into a staging directory. Never
+            # follow a task-controlled link or execute the command on the host.
+            probe = await env.exec(f'test -f {TRANSCRIPT} && test ! -L {TRANSCRIPT} && sha256sum {TRANSCRIPT}')
+            digest = (probe.stdout or '').split()
+            if digest and digest[0] != self.digest:
+                with tempfile.TemporaryDirectory(dir=folder) as temp:
+                    staged = Path(temp) / 'transcript.json'
+                    await env.download_file(TRANSCRIPT, staged)
+                    if staged.is_symlink() or not staged.is_file():
+                        raise ValueError('Invalid transcript file')
+                    self.digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+                    staged.replace(local)
+                    self.edits += 1
+        self.sync_seconds += before - start + (time.monotonic() - after)
+        return {'code': code, 'text': f'{text}\n[exit {code}]'}
+
+    async def run(self, instruction, environment, context):
+        home = self.logs_dir.resolve() / 'rust'
+        user = (await environment.exec('id -un || id -u')).stdout.strip()
+        await environment.exec(f'mkdir -p {REMOTE}/outputs && chmod 777 {REMOTE} {REMOTE}/outputs')
+        init = dict(home=str(home), instruction=instruction, memory_mode=self.mode,
+                    model=self.model_name, effort=self.effort,
+                    context=f'<context>\n<environment>\ncwd: /app (benchmark container; user={user})\nshell: bash (bash -lc)\n</environment>\n</context>')
+        with (self.logs_dir / 'worker.log').open('wb') as log:
+            proc = await asyncio.create_subprocess_exec(
+                os.environ['FREEHAND_WORKER'], cwd=ROOT, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=log, limit=4 * 1024 * 1024)
+            try:
+                reply = init
+                folder = None
+                while True:
+                    if reply is not None:
+                        proc.stdin.write((json.dumps(reply) + '\n').encode())
+                        await proc.stdin.drain()
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        raise RuntimeError('Rust worker stopped; see agent/worker.log')
+                    req = json.loads(raw)
+                    if req['op'] == 'ready':
+                        folder = home / 'sessions' / str(UUID(req['session_id']))
+                        reply = None
+                    elif req['op'] == 'bash' and folder:
+                        reply = await self.bash(environment, folder, req)
+                    elif req['op'] == 'done':
+                        m = req['usage']
+                        context.n_input_tokens = m['input']
+                        context.n_cache_tokens = m['cached']
+                        context.n_output_tokens = m['output']
+                        context.cost_usd = m['cost']
+                        context.metadata = dict(harness='rust', turns=m['calls'], tool_calls=self.tools,
+                            transcript_edits=self.edits, sync_ms_total=round(1000 * self.sync_seconds, 2))
+                        if await proc.wait():
+                            raise RuntimeError('Rust worker failed at shutdown')
+                        return
+                    else:
+                        raise ValueError('Unexpected worker operation')
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()

@@ -159,6 +159,7 @@ impl Settings {
             .as_array()
             .context("Invalid model list")?
             .iter()
+            .filter(|x| x.get("visibility").is_none_or(|v| v == "list"))
             .filter_map(|x| {
                 x["id"]
                     .as_str()
@@ -196,6 +197,56 @@ impl Settings {
             .error_for_status()?;
         Ok(())
     }
+    // Unlike the per-request state and nonce, this identifies the installation.
+    // It must survive a failed registration, a process restart, and logout.
+    async fn host_id(&self) -> Result<String> {
+        use std::io::{ErrorKind, Write};
+        let _guard = self.guard().await?;
+        let path = self.home.join("host_id");
+        match tokio::fs::read_to_string(&path).await {
+            Ok(raw) => {
+                if let Ok(id) = Uuid::parse_str(raw.trim()) {
+                    return Ok(id.urn().to_string());
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let id = Uuid::new_v4().urn().to_string();
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.home)?;
+        writeln!(tmp, "{id}")?;
+        tmp.persist(path)?;
+        Ok(id)
+    }
+
+    async fn authorize_url(
+        &self,
+        redirect: &str,
+        state: &str,
+        nonce: &str,
+        verifier: &str,
+    ) -> Result<Url> {
+        let host_id = self.host_id().await?;
+        let mut url = Url::parse(&format!("{ISSUER}/api/accounts/authorize"))?;
+        url.query_pairs_mut().extend_pairs([
+            ("client_id", "dynamic_agent_client"),
+            ("response_type", "code"),
+            ("redirect_uri", redirect),
+            (
+                "scope",
+                "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+            ),
+            ("resource", BASE),
+            ("state", state),
+            ("nonce", nonce),
+            ("code_challenge", &B64.encode(Sha256::digest(verifier))),
+            ("code_challenge_method", "S256"),
+            ("agent_name_hint", "freehand"),
+            ("ext_agent_host_id", host_id.as_str()),
+        ]);
+        Ok(url)
+    }
+
     pub async fn login(&self, logout: bool) -> Result<()> {
         let path = self.home.join("auth.json");
         if logout {
@@ -217,23 +268,9 @@ impl Settings {
         let state = Uuid::new_v4().to_string();
         let nonce = Uuid::new_v4().to_string();
         let verifier = format!("{}{}", Uuid::new_v4(), Uuid::new_v4());
-        let mut url = Url::parse(&format!("{ISSUER}/api/accounts/authorize"))?;
-        url.query_pairs_mut().extend_pairs([
-            ("client_id", "dynamic_agent_client"),
-            ("response_type", "code"),
-            ("redirect_uri", redirect),
-            (
-                "scope",
-                "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
-            ),
-            ("resource", BASE),
-            ("state", &state),
-            ("nonce", &nonce),
-            ("code_challenge", &B64.encode(Sha256::digest(&verifier))),
-            ("code_challenge_method", "S256"),
-            ("agent_name_hint", "freehand"),
-            ("ext_agent_host_id", &Uuid::new_v4().to_string()),
-        ]);
+        let url = self
+            .authorize_url(redirect, &state, &nonce, &verifier)
+            .await?;
         let (tx, mut rx) = mpsc::channel(1);
         let app = Router::new().route(
             "/auth/callback",
@@ -301,5 +338,39 @@ impl Settings {
                 expires_at: now() + t.expires_in,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn authorize_uses_a_stable_installation_urn_before_registration() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let settings = || Settings::new(home.path().into(), BASE.into(), Auth::Auto, None);
+        for state in ["attempt1", "attempt2"] {
+            let url = settings()?
+                .authorize_url(
+                    "http://127.0.0.1:1455/auth/callback",
+                    state,
+                    "nonce",
+                    "verifier",
+                )
+                .await?;
+            let params: HashMap<_, _> = url.query_pairs().collect();
+            let host = &params["ext_agent_host_id"];
+            assert!(host.starts_with("urn:uuid:"));
+            assert_eq!(Uuid::parse_str(host)?.get_version_num(), 4);
+            assert_eq!(params["state"], state);
+            assert_eq!(
+                host,
+                std::fs::read_to_string(home.path().join("host_id"))?.trim()
+            );
+            if state == "attempt1" {
+                assert_eq!(host, &settings()?.host_id().await?);
+            }
+        }
+        Ok(())
     }
 }

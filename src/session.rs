@@ -41,6 +41,8 @@ pub struct Meta {
     pub output: u64,
     pub context: u64,
     pub cost: f64,
+    #[serde(default)]
+    pub cost_unknown: bool,
     // Only a completed, tool-free boundary can be resumed after a crash.
     clean: Option<String>,
 }
@@ -58,7 +60,8 @@ impl Meta {
         self.cached += cached;
         self.output += output;
         // Estimates per million tokens, not billing data. Match specific prefixes first.
-        let (a, b, c) = [
+        let Some((a, b, c)) = [
+            ("gpt-6", (2.5, 0.25, 15.0)),
             ("gpt-5-mini", (0.25, 0.025, 2.0)),
             ("gpt-5-nano", (0.05, 0.005, 0.4)),
             ("gpt-5", (1.25, 0.125, 10.0)),
@@ -68,19 +71,25 @@ impl Meta {
             ("o3", (2.0, 0.5, 8.0)),
         ]
         .into_iter()
-        .find_map(|(prefix, rate)| self.model.starts_with(prefix).then_some(rate))
-        .unwrap_or((2.5, 0.25, 15.0));
+        .find_map(|(prefix, rate)| self.model.starts_with(prefix).then_some(rate)) else {
+            self.cost_unknown = true;
+            return;
+        };
         self.cost += ((input - cached) as f64 * a + cached as f64 * b + output as f64 * c) / 1e6;
     }
     pub fn summary(&self, window: u64) -> String {
+        let price = if self.cost_unknown {
+            String::new()
+        } else {
+            format!(" · ≈${:.3}", self.cost)
+        };
         format!(
-            "{} calls · {} · {} · memory={} · {}% context · ≈${:.3}",
+            "{} calls · {} · {} · memory={} · {}% context{price}",
             self.calls,
             self.model,
             self.effort,
             self.mode.name(),
             100 * self.context / window.max(1),
-            self.cost
         )
     }
 }
@@ -217,6 +226,7 @@ impl Session {
                 output: 0,
                 context: 0,
                 cost: 0.,
+                cost_unknown: false,
                 clean: None,
             }
         };

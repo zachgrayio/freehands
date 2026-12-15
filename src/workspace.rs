@@ -132,7 +132,13 @@ impl Context {
                         continue;
                     }
                     let prompt = if is_skill {
-                        if meta["disable-model-invocation"] != true
+                        let disabled = &meta["disable-model-invocation"];
+                        if disabled != true
+                            && !disabled.as_str().is_some_and(|s| {
+                                ["true", "yes", "on", "1"]
+                                    .iter()
+                                    .any(|word| s.eq_ignore_ascii_case(word))
+                            })
                             && meta["model_invocation"] != false
                         {
                             let description = meta["description"].as_str().unwrap_or_default();

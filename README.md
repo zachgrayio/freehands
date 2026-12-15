@@ -2,6 +2,8 @@
 
 A Rust coding assistant for the OpenAI Responses API. Run it from the directory you want to work in. **Bash runs as your user, without a sandbox or a confirmation step.** Declining folder trust skips automatic project instructions and skills. It does not restrict shell access.
 
+![Freehand terminal showing the chat rail, code, composer, command picker and usage meter](docs/slate.svg)
+
 ## Start
 
 Install stable Rust and Bash (Git for Windows on Windows). Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
@@ -9,7 +11,7 @@ Install stable Rust and Bash (Git for Windows on Windows). Build with `cargo bui
 ```sh
 # Choose one route:
 cargo run --locked -- login                  # ChatGPT browser login
-# Or set OPENAI_API_KEY in the process environment for the API route.
+# Or put OPENAI_API_KEY in .env for the API route.
 
 cargo run --locked --                       # terminal UI, local memory
 cargo run --locked -- --auth api             # force an API key, even if logged in
@@ -19,6 +21,10 @@ cargo run --locked -- --resume ID_PREFIX
 cargo run --locked -- doctor                 # live /models request, not a model call
 cargo run --locked -- login --logout
 ```
+
+Freehand reads `.env` then `.env.local` in the user data directory (`~/.freehand` by default), then in the current directory if it is this source checkout or a previously trusted project. Restart after trusting another project to load its files. CLI flags and exported variables take priority. Supported file entries: `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`, `OPENAI_CONTEXT_WINDOW`. The loader does not export these values or let a file redirect the API endpoint. Keep dotenv files private and out of Git. Bash can still read files in the workspace.
+
+With both credentials configured, use `/mode api` for API-key WebSockets and `/mode self` to return to ChatGPT in auto mode. Each switch starts a new session. Use `--auth api --memory self` for WebSockets with editable local history.
 
 | Credentials | Transport | Memory | Enter during generation |
 |---|---|---|---|
@@ -31,7 +37,8 @@ Use `--model` / `OPENAI_MODEL`, `--effort` / `OPENAI_REASONING_EFFORT`, and `--c
 
 ## Terminal
 
-- `?` on an empty prompt shows shortcuts. `/` filters commands. `@` completes workspace paths. Use arrows, Tab or Enter. Alt+Enter inserts a newline. PgUp/PgDn scroll.
+- `/theme` opens the theme picker. Use `/theme slate` (default), [`/theme grove`](docs/grove.svg) or [`/theme paper`](docs/paper.svg) to change the palette immediately. This saves the choice in your user config. These previews use the actual terminal renderer with sample data.
+- `?` on an empty prompt shows shortcuts. `/` filters commands. `@` completes workspace paths. Use arrows, Tab or Enter. Alt+Enter inserts a newline. Scroll with the mouse wheel, trackpad or PgUp/PgDn. Ctrl+Home jumps to the start. Ctrl+End returns to the latest message and resumes auto-follow. Hold Shift to select text in terminals that support overriding mouse capture.
 - Enter during work steers or queues. Up on an empty prompt recalls the newest unsent message. Esc closes the picker first, then interrupts work and restores undelivered input. Ctrl+Q or Ctrl+C quits.
 - `/model`, `/effort`, `/thinking`, `/usage`, `/context`, `/resume`, `/reset`, `/mode self`, `/mode api`, `/trust on|off`, `/skills`, `/mcp`, `/help`, `/quit`.
 - `/diff` shows the last turn's changes, or changes since the first prompt in this UI if the last turn made none. `/diff all` uses that baseline. `/diff git` explicitly requests the Git diff. Snapshots cover small UTF-8 files, including new files, and respect ignore rules. They include edits from other processes. They skip files over 512 KiB and stop around 64 MiB or 30,000 files. Resume starts a new snapshot baseline.
@@ -60,4 +67,4 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-Tests use temporary directories, local Bash and loopback servers. They do not use provider credentials. See [design notes](DESIGN.md) for transport decisions, remaining gaps and the deferred evaluation plan.
+Tests use temporary directories, local Bash and loopback servers. They do not use provider credentials. See [design notes](DESIGN.md) for transport decisions, remaining gaps and [the Harbor evaluation](EVAL_RESULTS.md).
