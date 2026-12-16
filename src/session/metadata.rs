@@ -1,5 +1,5 @@
 //! Persisted session settings, usage accounting and pricing estimates.
-use super::compaction::Policy;
+use super::compaction::{Policy, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -37,8 +37,8 @@ pub struct Meta {
     pub cached: u64,
     pub output: u64,
     pub context: u64,
-    #[serde(skip)]
-    pub(super) measured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compaction_usage: Option<Usage>,
     pub cost: f64,
     #[serde(default)]
     pub cost_unknown: bool,
@@ -60,8 +60,7 @@ impl Meta {
         let output = u["output_tokens"].as_u64().unwrap_or_default();
         self.calls += 1;
         // Last measured prompt, not lifetime usage or an estimate of the next prompt.
-        self.measured = u["input_tokens"].is_u64();
-        if self.measured {
+        if u["input_tokens"].is_u64() {
             self.context = input;
         }
         self.input += input;
@@ -80,7 +79,10 @@ impl Meta {
         }
     }
     pub(crate) fn window(&self) -> u64 {
-        self.models.window(&self.model)
+        self.known_window().unwrap_or(272_000)
+    }
+    pub(crate) fn known_window(&self) -> Option<u64> {
+        self.models.known_window(&self.model)
     }
     pub(crate) fn meter(&self, window: u64) -> String {
         let cost = if self.cost_unknown {

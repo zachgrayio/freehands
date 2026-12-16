@@ -10,19 +10,27 @@ use anyhow::{Result, bail};
 pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
+    // Freehand v2, Appendix B: https://arxiv.org/html/2612.02442v2#A2
+    fn local_instructions(&self) -> String {
+        format!(
+            include_str!("request/prompt.txt"),
+            transcript_path = self.runner.transcript(&self.session.dir).display(),
+            image_part = "an input_image part",
+        )
+    }
+    pub(super) fn local_context(&self) -> compaction::LocalContext {
+        compaction::LocalContext::new(
+            &self.session.meta.model,
+            &self.local_instructions(),
+            self.runner.instructions(),
+            &body::TOOL_SCHEMA,
+        )
+    }
     fn body(&self) -> Request {
         let s = &self.session;
         let runner = self.runner.instructions();
         let (instructions, context) = match s.meta.mode {
-            // Freehand v2, Appendix B: https://arxiv.org/html/2612.02442v2#A2
-            Mode::Local => (
-                format!(
-                    include_str!("request/prompt.txt"),
-                    transcript_path = self.runner.transcript(&s.dir).display(),
-                    image_part = "an input_image part",
-                ),
-                runner,
-            ),
+            Mode::Local => (self.local_instructions(), runner),
             // Stored sessions have no editable file.
             Mode::Api => (
                 format!(
@@ -53,10 +61,14 @@ impl<R: shell::Runner> Agent<R> {
         c: &Control,
         refreshed: &mut bool,
     ) -> Result<Vec<Segment>> {
-        self.compact(c, false).await?;
+        let mode = self.session.meta.mode;
+        // Stored history belongs to the server. Never estimate the local delta
+        // as if it were the conversation or attempt to summarize it on error.
+        if mode == Mode::Local && !self.transport.pending() {
+            self.compact_local(c, false).await?;
+        }
         let mut recovered = false;
         let mut replayed = false;
-        let mode = self.session.meta.mode;
         let mut retry: Option<(String, &'static str)> = None;
         loop {
             let rejected = retry.as_ref().map(|(token, _)| token.as_str());
@@ -123,7 +135,7 @@ impl<R: shell::Runner> Agent<R> {
                         return Err(e);
                     }
                     if compaction::overflow(status, &e.to_string()) {
-                        if !recovered && self.compact(c, true).await? {
+                        if mode == Mode::Local && !recovered && self.compact_local(c, true).await? {
                             recovered = true;
                             continue;
                         }

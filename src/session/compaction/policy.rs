@@ -75,7 +75,10 @@ impl Policy {
         Ok(policy)
     }
     pub(crate) fn budgets(&self, model: &str, window: u64) -> (Option<u64>, u64) {
-        let custom = self.model_overrides.get(&format!("openai/{model}"));
+        let custom = self
+            .model_overrides
+            .get(&format!("openai-responses/{model}"))
+            .or_else(|| self.model_overrides.get(&format!("openai/{model}")));
         let keep = custom
             .and_then(|b| b.keep_recent_tokens)
             .unwrap_or(self.keep_recent_tokens);

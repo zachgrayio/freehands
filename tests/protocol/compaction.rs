@@ -1,3 +1,4 @@
+//! SELF memory only. Server-managed compaction is exercised in stored.rs.
 use super::*;
 use freehand::agent::Event;
 use freehand::session::message;
@@ -28,6 +29,8 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
         assert_eq!(summary["store"], false);
         assert_eq!(summary["tools"], json!([]));
         assert_eq!(summary["model"], "model");
+        assert!(summary.get("context_management").is_none());
+        assert!((256..16384).contains(&summary["max_output_tokens"].as_u64().unwrap()));
         assert!(summary["previous_response_id"].is_null());
         assert!(summary.to_string().contains("old history"));
         assert!(!summary.to_string().contains("current request"));
@@ -181,6 +184,10 @@ async fn external_edits_win_over_slow_summary() {
     });
     a.turn("latest", &Control::new().0).await.unwrap();
     server.await.unwrap();
+    assert_eq!(
+        fs::read_dir(a.session.dir.join("outputs")).unwrap().count(),
+        0
+    );
 }
 #[tokio::test]
 async fn cancel_during_summary_preserves_history() {
@@ -255,4 +262,145 @@ async fn overflow_with_generation_evidence_never_replays() {
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
+    let (temp, listener, mut agent) = seeded().await;
+    agent.settings.context_window = Some(272_000);
+    agent.session.meta.context = 156_201;
+    agent.session.push(message("user", "a".repeat(600_000)));
+    agent
+        .session
+        .push(json!({"type":"reasoning", "encrypted_content":"x".repeat(359_376)}));
+    agent.session.push(message("assistant", "done"));
+    agent.session.push(
+        json!({"role":"user","content":[{"type":"input_image","image_url":"x".repeat(120_000)}]}),
+    );
+    agent.session.save().await.unwrap();
+    let settings = agent.settings.clone();
+    drop(agent);
+    let session = Session::open(
+        &temp.path().join("home"),
+        temp.path(),
+        Mode::Local,
+        "".into(),
+        "".into(),
+        Some(""),
+    )
+    .unwrap();
+    assert_eq!(session.meta.context, 156_201);
+    let mut agent = Agent::new(settings, session, String::new());
+    let server = tokio::spawn(async move {
+        let mut ws = connect(&listener).await;
+        let request = recv(&mut ws).await;
+        assert!(request.get("context_management").is_none());
+        assert_eq!(request["tools"][0]["name"], "bash");
+        assert_eq!(
+            request["input"][4]["encrypted_content"]
+                .as_str()
+                .unwrap()
+                .len(),
+            359_376
+        );
+        assert_eq!(
+            request["input"][6]["content"][0]["image_url"]
+                .as_str()
+                .unwrap()
+                .len(),
+            120_000
+        );
+        send(&mut ws, done("normal", say("ok"))).await;
+    });
+    agent.turn("next", &Control::new().0).await.unwrap();
+    server.await.unwrap();
+    let dir = &agent.session.dir;
+    assert!(
+        !fs::read_to_string(dir.join("events.jsonl"))
+            .unwrap()
+            .contains("compaction_start")
+    );
+    assert!(
+        !fs::read_to_string(dir.join("session.json"))
+            .unwrap()
+            .contains("compaction_usage")
+    );
+}
+
+#[tokio::test]
+async fn enabled_self_uses_measured_input_after_restart_then_resets_on_summary() {
+    let (temp, listener, mut agent) = seeded().await;
+    agent.session.meta.compaction.enabled = true;
+    agent.session.meta.compaction.threshold_tokens = std::num::NonZeroU64::new(10_000);
+    let server = tokio::spawn(async move {
+        let mut ws = connect(&listener).await;
+        let first = recv(&mut ws).await;
+        assert_eq!(first["tools"][0]["name"], "bash");
+        let mut response = done("one", say("done"));
+        response["response"]["usage"]["input_tokens"] = json!(10_000);
+        send(&mut ws, response).await;
+        let mut ws = connect(&listener).await;
+        let summary = recv(&mut ws).await;
+        assert_eq!(summary["tools"], json!([]));
+        assert_eq!(summary["max_output_tokens"], 16384);
+        assert!(
+            summary["input"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("## Goal")
+        );
+        send(&mut ws, done("summary", say("summary notes"))).await;
+        let next = recv(&mut ws).await;
+        assert!(
+            next["input"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("<summary>\nsummary notes\n</summary>")
+        );
+        assert!(next.get("max_output_tokens").is_none());
+        let mut response = done("two", say("ok"));
+        response["response"]
+            .as_object_mut()
+            .unwrap()
+            .remove("usage");
+        send(&mut ws, response).await;
+    });
+    agent.turn("first", &Control::new().0).await.unwrap();
+    let settings = agent.settings.clone();
+    drop(agent);
+    let session = Session::open(
+        &temp.path().join("home"),
+        temp.path(),
+        Mode::Local,
+        "".into(),
+        "".into(),
+        Some(""),
+    )
+    .unwrap();
+    let mut agent = Agent::new(settings, session, String::new());
+    agent.turn("second", &Control::new().0).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(agent.session.meta.context, 10_000);
+    assert!(
+        !fs::read_to_string(agent.session.dir.join("session.json"))
+            .unwrap()
+            .contains("compaction_usage")
+    );
+}
+
+#[tokio::test]
+async fn unknown_self_window_does_not_use_display_default_as_a_limit() {
+    let (_temp, listener, mut agent) = seeded().await;
+    assert_eq!(agent.context_window(), 272_000);
+    agent.session.meta.compaction.reserve_tokens = 272_000;
+    agent.session.meta.compaction.threshold_tokens = std::num::NonZeroU64::new(1);
+    let server = tokio::spawn(async move {
+        let mut ws = connect(&listener).await;
+        let request = recv(&mut ws).await;
+        assert_eq!(request["tools"][0]["name"], "bash");
+        assert!(request.get("context_management").is_none());
+        send(&mut ws, done("normal", say("ok"))).await;
+    });
+    agent.turn("next", &Control::new().0).await.unwrap();
+    server.await.unwrap();
 }

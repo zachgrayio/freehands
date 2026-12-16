@@ -9,15 +9,20 @@ use anyhow::{Result, bail, ensure};
 use std::time::Instant;
 
 impl<R: shell::Runner> Agent<R> {
-    async fn summarize(&mut self, c: &Control, prompt: String) -> Result<String> {
+    async fn summarize(&mut self, c: &Control, prompt: String, window: u64) -> Result<String> {
+        let cap = compaction::summary_cap(&prompt, window)?;
         let credentials = self.credentials(Mode::Local, None, c).await?;
         let meta = &self.session.meta;
-        let body = Request::summary(
+        let mut body = Request::summary(
             meta.id.clone(),
             meta.model.clone(),
             meta.effort.clone(),
             prompt,
         );
+        // ChatGPT sign-in rejects max_output_tokens. Still check that the prompt fits.
+        if !credentials.plan {
+            body.max_output_tokens = Some(cap);
+        }
         // Never deliver summary deltas to the UI or let a steer target this request.
         let (quiet, _) = Control::new();
         let start = Instant::now();
@@ -46,17 +51,21 @@ impl<R: shell::Runner> Agent<R> {
             .await?;
         compaction::notes(&response)
     }
-    pub(super) async fn compact(&mut self, c: &Control, forced: bool) -> Result<bool> {
+    pub(super) async fn compact_local(&mut self, c: &Control, forced: bool) -> Result<bool> {
         let m = &self.session.meta;
-        if m.mode != Mode::Local || self.transport.pending() {
-            return Ok(false);
-        }
-        let window = self.context_window();
+        debug_assert!(m.mode == Mode::Local && !self.transport.pending());
+        // A display default is not evidence that the model is about to overflow.
+        let window = self
+            .settings
+            .context_window
+            .or_else(|| m.known_window())
+            .unwrap_or(0);
         let (limit, keep) = m.compaction.budgets(&m.model, window);
         if !forced && limit.is_none() {
             return Ok(false);
         }
-        let size = self.session.context_size().await?;
+        let context = self.local_context();
+        let size = self.session.context_size(context).await?;
         if !forced && limit.is_none_or(|n| size <= n) {
             return Ok(false);
         }
@@ -67,11 +76,13 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             "fallback"
         };
-        let Some(mut plan) = self.session.plan(keep, window).await? else {
+        let Some(mut plan) = self.session.plan(keep).await? else {
             return Ok(false);
         };
-        c.emit(Event::Line(format!("Compacting older context ({reason})…")))
-            .await;
+        c.emit(Event::Line(format!(
+            "Summarizing older context with the model ({reason}, ~{size} tokens)…"
+        )))
+        .await;
         self.session
             .log_event(LogEvent::CompactionStart {
                 reason,
@@ -81,7 +92,7 @@ impl<R: shell::Runner> Agent<R> {
         let result = async {
             let mut notes = Vec::with_capacity(plan.prompts.len());
             for prompt in std::mem::take(&mut plan.prompts) {
-                notes.push(self.summarize(c, prompt).await?);
+                notes.push(self.summarize(c, prompt, window).await?);
             }
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             self.session.commit_summary(plan, notes).await
@@ -89,7 +100,7 @@ impl<R: shell::Runner> Agent<R> {
         .await;
         match result {
             Ok(archive) => {
-                let after = self.session.meta.context;
+                let after = self.session.context_size(context).await?;
                 self.session
                     .log_event(LogEvent::Compaction {
                         archive,
@@ -99,7 +110,7 @@ impl<R: shell::Runner> Agent<R> {
                     })
                     .await?;
                 c.emit(Event::Line(format!(
-                    "Compacted context to ~{after} tokens."
+                    "Context compacted: ~{size} → ~{after} tokens. Original transcript archived."
                 )))
                 .await;
                 Ok(true)

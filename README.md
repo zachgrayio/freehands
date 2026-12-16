@@ -42,7 +42,7 @@ TUI and ACP submissions have no fixed step limit. You can interrupt them. Headle
 
 ### Model budgets and cost estimates
 
-Freehand uses the active model's exact ID, including after `/model` or a resume. It uses a 272,000-token budget for unlisted models, not a claim about their actual capacity. An explicit CLI or environment window takes precedence over a model override, then the global `context_window`, then the built-in budget.
+Freehand uses the active model's exact ID, including after `/model` or a resume. For unlisted models the meter and `api` mode use 272,000 tokens as a default, not a claim about actual capacity. In `self` mode, that display default alone never triggers a local summary. An explicit CLI or environment window takes precedence over a model override, then the global `context_window`, then the built-in budget.
 
 Prices are estimates in USD **per token**, not per million. To set rates for a deployment, add an entry like this to `config.json` (example rates only):
 
@@ -110,7 +110,9 @@ In `self` mode, the model can prune `transcript.json` itself. A pending steer ca
 
 The transcript includes a usage line after tool batches and completed answers. Elapsed time is wall time since session creation, including idle time and resumes. For older sessions without a start timestamp it begins on first resume.
 
-With the defaults below, the agent also attempts a summary above 255,616 tokens for a 272,000-token window. A provider overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool.
+By default, `self` mode only attempts a fallback summary when the estimated request exceeds a known window minus the reserve (255,616 tokens for a 272,000-token window). With no known window, it waits for a provider overflow. An overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool.
+
+The estimate counts text in the instructions, tool schema and transcript, not JSON keys, IDs, signatures or encrypted reasoning. Images count as about 1,200 tokens each. These estimates are not exact token counts.
 
 To change the defaults for future sessions, set `compaction` in your Freehand `config.json`:
 
@@ -118,12 +120,12 @@ To change the defaults for future sessions, set `compaction` in your Freehand `c
 {"compaction":{"enabled":false,"threshold_tokens":null,"reserve_tokens":16384,"keep_recent_tokens":20000}}
 ```
 
-`enabled` controls earlier rolling summaries only. Set it to `true` with a positive `threshold_tokens` to start sooner. `model_overrides` can override the three budgets by `openai/<model>`. Sessions retain their policy on resume.
+`enabled` controls optional rolling summaries. Set it to `true` with a positive `threshold_tokens` to start sooner. When enabled, `self` mode saves the last measured input count and estimates only additions if the transcript prefix, model, instructions and tools still match. Otherwise it estimates the whole request. `model_overrides` accepts `openai-responses/<model>` (or the older `openai/<model>`). Sessions retain their policy on resume.
 
-Summaries use the current model and incur usage, recorded in `events.jsonl` and included in totals. The session keeps the original in `outputs/compaction-*.json` and retains the UI journal. Summaries are lossy. An indivisible exchange or a failed summary can still leave too much context to send.
+Summaries use the current model, with a separate request for the start of a split task. They incur usage, recorded in `events.jsonl` and included in totals. The session keeps the original in `outputs/compaction-*.json` and retains the UI journal. Summaries are lossy. An indivisible exchange or a failed summary can still leave too much context to send.
 
 ### API memory and the context meter
 
 `api` memory chains stored responses with `previous_response_id` and explicitly requests [server-side compaction](https://developers.openai.com/api/docs/guides/compaction/) via `context_management`. The same threshold policy applies (255,616 tokens for a 272,000-token window with the default reserve). Only the server compacts that history. No local summary or replay of the encrypted item is needed. The model and endpoint must support this parameter. A single oversized input can still fail.
 
-The meter uses the last reported `usage.input_tokens` (including cached tokens) divided by the configured window. It is not a live measurement of remaining space. After server compaction, the smaller prompt may only show up on the next response. Cost and input/output totals accumulate independently. In `self` memory, the preflight check also estimates new items since the last measurement; after a local summary the context count is provisional until the next response.
+The meter uses the last reported `usage.input_tokens` (including cached tokens) divided by the configured window. It is not a live measurement of remaining space. After server compaction, the smaller prompt may only show up on the next response. Cost and input/output totals accumulate independently. If usage is missing the meter keeps the last reported count. Local summary requests count toward totals but do not replace the meter reading.

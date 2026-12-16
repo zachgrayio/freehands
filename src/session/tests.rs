@@ -6,45 +6,66 @@ fn local(home: &Path) -> Session {
     Session::open(home, home, Mode::Local, "model".into(), "low".into(), None).unwrap()
 }
 #[tokio::test]
-async fn usage_tracks_appends_but_not_edits_or_model_changes() {
-    let dir = tempfile::tempdir().unwrap();
+async fn local_usage_survives_restart_but_not_a_changed_prefix_or_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
     let mut s = local(dir.path());
+    s.meta.compaction.enabled = true;
+    let context = LocalContext::new("model", "instructions", "", &json!(["bash"]));
     s.push(message("user", "input"));
     s.meta
         .account(&json!({"input_tokens":90000,"output_tokens":10000}));
+    s.checkpoint_usage(context, Some(90000)).await?;
     s.accept("id", &[message("assistant", "done")], true);
-    assert_eq!(s.meta.context, 90000);
-    let before = 90000 + compaction::tokens(&[message("assistant", "done")]);
-    assert_eq!(s.context_size().await.unwrap(), before);
+    s.save().await?;
+    drop(s);
+    let mut s = Session::open(
+        dir.path(),
+        dir.path(),
+        Mode::Local,
+        "".into(),
+        "".into(),
+        Some(""),
+    )?;
     s.push(message("user", "next"));
-    assert!(s.context_size().await.unwrap() > before);
-    s.save().await.unwrap();
-    s.meta.model = "other".into();
-    assert!(s.context_size().await.unwrap() < 1000);
-    s.meta.model = "model".into();
+    assert_eq!(s.meta.context, 90000);
+    // 30 characters in the assistant message and 25 in the user message.
+    assert_eq!(s.context_size(context).await?, 90014);
+    for changed in [
+        LocalContext::new("other", "instructions", "", &json!(["bash"])),
+        LocalContext::new("model", "changed", "", &json!(["bash"])),
+        LocalContext::new("model", "instructions", "changed", &json!(["bash"])),
+        LocalContext::new("model", "instructions", "", &json!(["other"])),
+    ] {
+        assert!(s.context_size(changed).await? < 1000);
+    }
     atomic(
         &s.dir.join("transcript.json"),
         &json!([message("user", "edited")]),
-    )
-    .unwrap();
-    s.edits().await.unwrap();
-    assert!(s.context_size().await.unwrap() < 1000);
+    )?;
+    s.edits().await?;
+    assert!(s.context_size(context).await? < 1000);
+    Ok(())
 }
 #[tokio::test]
-async fn missing_usage_does_not_move_the_measured_prefix() {
-    let dir = tempfile::tempdir().unwrap();
+async fn missing_usage_does_not_move_the_measured_prefix() -> Result<()> {
+    let dir = tempfile::tempdir()?;
     let mut s = local(dir.path());
+    s.meta.compaction.enabled = true;
+    let context = LocalContext::new("model", "", "", &json!([]));
     s.push(message("user", "hello"));
     s.meta.account(&json!({"input_tokens":70000}));
+    s.checkpoint_usage(context, Some(70000)).await?;
     s.accept("one", &[message("assistant", "ok")], true);
     s.push(message("user", "next"));
     s.meta.account(&Value::Null);
+    s.checkpoint_usage(context, None).await?;
     s.accept("two", &[message("assistant", "reply")], true);
     assert_eq!(s.meta.context, 70000);
     assert_eq!(
-        s.context_size().await.unwrap(),
-        compaction::tokens(&s.transcript.items)
+        s.context_size(context).await?,
+        context.size(s.items(), None)
     );
+    Ok(())
 }
 #[tokio::test]
 async fn config_pinned_across_restart() {

@@ -19,7 +19,7 @@ pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
 
 use anyhow::Result;
-use compaction::Plan;
+use compaction::{LocalContext, Plan};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -90,8 +90,6 @@ struct Transcript {
     // Only a completed mirrored save can authorize a pending suffix.
     mirrored: bool,
     fallback: Option<Fallback>,
-    // Invalidate whenever the append-only prefix is rewritten.
-    checkpoint: Option<(String, usize, u64)>,
 }
 impl Transcript {
     fn push(&mut self, item: Value) {
@@ -99,7 +97,6 @@ impl Transcript {
     }
     fn repair(&mut self) {
         self.anchor = None;
-        self.checkpoint = None;
         ToolPairs::repair(Arc::make_mut(&mut self.items));
         self.saved_len = self.saved_len.min(self.items.len());
         self.fingerprint = None;
@@ -122,7 +119,6 @@ impl Transcript {
         }
         self.saved_len = tail;
         self.fingerprint = None;
-        self.checkpoint = None;
         self.items = Arc::new(edit);
     }
     fn rollback(&mut self) -> bool {
@@ -132,7 +128,6 @@ impl Transcript {
         Arc::make_mut(&mut fallback.prefix)
             .extend(Arc::make_mut(&mut self.items).drain(fallback.tail..));
         self.items = fallback.prefix;
-        self.checkpoint = None;
         self.repair();
         self.saved_len = self.items.len();
         true
@@ -222,31 +217,36 @@ impl Session {
         } else {
             self.transcript.anchor = None;
             self.transcript.fallback = None;
-            // The provider measured the input prefix. Estimate only subsequent items.
-            self.transcript.checkpoint = (self.meta.measured && self.meta.context > 0).then(|| {
-                (
-                    self.meta.model.clone(),
-                    self.transcript.items.len(),
-                    self.meta.context,
-                )
-            });
             Arc::make_mut(&mut self.transcript.items).append(&mut output.into());
         }
     }
 
-    pub(crate) async fn context_size(&self) -> Result<u64> {
-        let t = &self.transcript;
-        let (start, count) = t
-            .checkpoint
-            .as_ref()
-            .filter(|(model, _, _)| model == &self.meta.model)
-            .map_or((0, 0), |(_, len, count)| (*len, *count));
-        let items = Arc::clone(&t.items);
-        crate::runtime::cpu(move || count.saturating_add(compaction::tokens(&items[start..]))).await
+    // A successful, full SELF request measures the input, not its output.
+    pub(crate) async fn checkpoint_usage(
+        &mut self,
+        context: LocalContext,
+        tokens: Option<u64>,
+    ) -> Result<()> {
+        debug_assert_eq!(self.meta.mode, Mode::Local);
+        let items = Arc::clone(&self.transcript.items);
+        self.meta.compaction_usage = match tokens {
+            Some(n) if n > 0 => {
+                Some(crate::runtime::cpu(move || context.checkpoint(&items, n)).await?)
+            }
+            _ => None,
+        };
+        Ok(())
     }
-    pub(crate) async fn plan(&self, keep: u64, window: u64) -> Result<Option<Plan>> {
+
+    pub(crate) async fn context_size(&self, context: LocalContext) -> Result<u64> {
+        debug_assert_eq!(self.meta.mode, Mode::Local);
+        let items = Arc::clone(&self.transcript.items);
+        let usage = self.meta.compaction_usage;
+        crate::runtime::cpu(move || context.size(&items, usage)).await
+    }
+    pub(crate) async fn plan(&self, keep: u64) -> Result<Option<Plan>> {
         let snapshot = Arc::clone(&self.transcript.items);
-        crate::runtime::cpu(move || Plan::build(&snapshot, keep, window)).await
+        crate::runtime::cpu(move || Plan::build(&snapshot, keep)).await
     }
 
     pub fn interrupt(&mut self) {

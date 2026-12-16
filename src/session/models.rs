@@ -60,21 +60,22 @@ impl Models {
         Ok(models)
     }
 
-    pub(super) fn window(&self, model: &str) -> u64 {
+    pub(super) fn known_window(&self, model: &str) -> Option<u64> {
         self.model_overrides
             .get(model)
             .and_then(|v| v.context_window)
             .or(self.context_window)
             .map(NonZeroU64::get)
-            .unwrap_or_else(|| match model {
+            .or(match model {
                 // Freehand e1ba24d: session.CONTEXT_WINDOWS and offline model metadata.
-                "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" => 1_050_000,
-                "gpt-6.1-sol" => 500_000,
-                "gpt-5" | "gpt-5-nano" => 400_000,
-                "gpt-5-mini" | "o3" | "o4-mini" => 200_000,
-                "gpt-4.1" | "gpt-4.1-mini" => 1_000_000,
-                // Preserve the existing compaction budget for unlisted models.
-                _ => 272_000,
+                "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" => Some(1_050_000),
+                "gpt-6.1-sol" => Some(500_000),
+                "gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra"
+                | "gpt-5.6-luna" => Some(272_000),
+                "gpt-5" | "gpt-5-nano" => Some(400_000),
+                "gpt-5-mini" | "o3" | "o4-mini" => Some(200_000),
+                "gpt-4.1" | "gpt-4.1-mini" => Some(1_000_000),
+                _ => None,
             })
     }
 

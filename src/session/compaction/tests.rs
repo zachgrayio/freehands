@@ -42,13 +42,13 @@ fn no_cut_for_single_request_or_oversized_tail() {
         message("developer", "rules"),
         message("user", "x".repeat(5000)),
     ];
-    assert!(Plan::build(&items, 0, 0).is_none());
+    assert!(Plan::build(&items, 0).is_none());
     items.push(message("user", "latest"));
-    assert!(Plan::build(&items, 20000, 0).is_none());
+    assert!(Plan::build(&items, 20000).is_none());
 }
 fn parallel() -> Vec<Value> {
     vec![
-        message("user", "previous task"),
+        message("user", "previous task".repeat(50)),
         message("user", "current task"),
         json!({"type":"reasoning","encrypted_content":"signature"}),
         json!({"type":"function_call","call_id":"1"}),
@@ -60,54 +60,71 @@ fn parallel() -> Vec<Value> {
 #[test]
 fn split_task_preserves_parallel_group_with_reasoning() {
     let items = parallel();
-    let plan = Plan::build(&items, 1, 0).unwrap();
+    let plan = Plan::build(&items, 1).unwrap();
     assert_eq!(plan.cut, 2);
     assert_eq!(plan.prompts.len(), 2);
     assert!(plan.prompts[1].contains("current task"));
+    assert!(plan.prompts[1].ends_with(SPLIT_FORMAT));
+    assert!(plan.prompts[0].ends_with(FORMAT));
     let out = plan
-        .finish(items, &["history".into(), "progress".into()])
+        .finish(items, vec!["history".into(), "progress".into()])
         .unwrap();
     assert_eq!(out[1..], parallel()[2..]);
+    assert_eq!(
+        out[0],
+        message(
+            "user",
+            format!(
+                "{PREFIX}history
+
+## Current Task (Early Messages)
+progress{SUFFIX}"
+            )
+        )
+    );
 }
 #[test]
 fn invalid_tool_graph_aborts_planning() {
     let mut items = parallel();
     items.pop();
-    assert!(Plan::build(&items, 1, 0).is_none());
+    assert!(Plan::build(&items, 1).is_none());
     items.push(tool_output("unknown", "wrong"));
-    assert!(Plan::build(&items, 1, 0).is_none());
+    assert!(Plan::build(&items, 1).is_none());
 }
 #[test]
 fn older_results_are_limited_and_reasoning_not_forwarded() {
     let mut items = parallel();
     items.push(message("user", "next"));
-    let p = Plan::build(&items, 1, 0).unwrap();
+    let p = Plan::build(&items, 1).unwrap();
     assert!(!p.prompts[0].contains("signature"));
     assert!(p.prompts[0].contains(&"x".repeat(2000)));
+    assert!(p.prompts[0].contains("4000 more characters truncated"));
     assert!(!p.prompts[0].contains(&"x".repeat(2001)));
 }
 #[test]
 fn rolling_replaces_instead_of_stacking() {
     let mut items = vec![
-        message("user", format!("{HEADER}prior")),
+        message("user", format!("{LEGACY_PREFIX}prior")),
         message("user", "recent"),
     ];
-    assert!(Plan::build(&items, 1, 0).is_none());
+    assert!(Plan::build(&items, 1).is_none());
     items.insert(1, message("assistant", "progress".repeat(200)));
-    let p = Plan::build(&items, 1, 0).unwrap();
+    let p = Plan::build(&items, 1).unwrap();
     assert!(p.prompts[0].contains("prior"));
-    let new = p.finish(items, &["combined".into()]).unwrap();
+    let new = p.finish(items, vec!["combined".into()]).unwrap();
     assert_eq!(new.len(), 2);
     assert_eq!(new[1], message("user", "recent"));
+    assert_eq!(new[0], message("user", format!("{PREFIX}combined{SUFFIX}")));
+    assert!(Plan::build(&new, 1).is_none());
 }
 #[test]
 fn growing_summary_rejected() {
     let mut items = parallel();
     items.push(message("user", "next"));
     assert!(
-        Plan::build(&items, 1, 0)
+        Plan::build(&items, 1)
             .unwrap()
-            .finish(items, &["big".repeat(5000)])
+            .finish(items, vec!["big".repeat(5000)])
             .is_err()
     );
 }
@@ -135,4 +152,49 @@ fn overflow_does_not_swallow_unrelated_limits() {
     assert!(overflow(Some(400), "Maximum context length is 123"));
     assert!(!overflow(Some(429), "context_length_exceeded"));
     assert!(!overflow(Some(400), "invalid max_output_tokens"));
+}
+
+#[test]
+fn python_content_estimate_excludes_metadata_and_rounds_once() {
+    let items = [
+        json!({"type":"reasoning", "encrypted_content":"x".repeat(359376),
+            "id":"private", "summary":[{"text":"猫🐾", "signature":"ignored"}]}),
+        json!({"thought_signature":"ignored", "arbitrary_key": ["ab",true, 42, null]}),
+        json!("1"),
+    ];
+    // Nine characters in "reasoning", two Unicode scalars, and three more.
+    assert_eq!(tokens(&items), 4);
+    for kind in ["image", "input_image", "image_url"] {
+        assert_eq!(
+            tokens(&[json!({"type":kind,"image_url":"x".repeat(90000)})]),
+            1200
+        );
+    }
+    let context = LocalContext::new("model", "rules", "", &json!([{"name":"bash"}]));
+    assert_eq!(context.size(&items, None), 7);
+    let usage = context.checkpoint(&items, 200);
+    assert_eq!(context.size(&items[..1], Some(usage)), 6);
+    let reordered = [
+        json!({"id":"private", "type":"reasoning", "summary":[{"signature":"ignored","text":"猫🐾"}], "encrypted_content":"x".repeat(359376)}),
+        items[1].clone(),
+        items[2].clone(),
+    ];
+    assert_eq!(context.size(&reordered, Some(usage)), 200);
+    let mut edited = items;
+    edited[0]["encrypted_content"] = json!("different");
+    assert_eq!(context.size(&edited, Some(usage)), 7);
+}
+
+#[test]
+fn budget_and_output_guards_match_upstream() {
+    let policy = Policy::load(&json!({"compaction":{"enabled":true,"model_overrides":{
+        "openai-responses/model":{"threshold_tokens":500,"keep_recent_tokens":100}
+    }}}))
+    .unwrap();
+    assert_eq!(policy.budgets("model", 0), (Some(500), 100));
+    assert!(summary_cap("test", 1024).is_err());
+    assert_eq!(summary_cap("test", 0).unwrap(), 16384);
+    assert_eq!(summary_cap("test", 272000).unwrap(), 16384);
+    let refusal = json!({"refusal":"no", "output":[{"type":"message", "content":[{"type":"output_text","text":"ignored"}]}]});
+    assert!(notes(&refusal).is_err());
 }

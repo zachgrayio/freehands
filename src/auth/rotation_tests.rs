@@ -48,6 +48,8 @@ async fn respond(
     let mut h = log.lock().unwrap();
     h.bearers
         .push(headers["authorization"].to_str().unwrap().into());
+    // ChatGPT sign-in rejects this field, including on summary requests.
+    assert!(body.get("max_output_tokens").is_none());
     h.inputs.push(body["input"].clone());
     if let Some((code, text)) = h.replies.pop_front() {
         return (StatusCode::from_u16(code).unwrap(), text.into());

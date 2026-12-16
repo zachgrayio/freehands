@@ -24,6 +24,9 @@ static TOOLS: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
+pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
+    LazyLock::new(|| serde_json::to_value(&*TOOLS).expect("Bash schema"));
+
 #[derive(Serialize)]
 struct Reasoning {
     effort: String,
@@ -47,7 +50,8 @@ pub(in crate::agent) struct Request {
     reasoning: Reasoning,
     tools: &'static [Tool],
     #[serde(skip_serializing_if = "Option::is_none")]
-    parallel_tool_calls: Option<bool>,
+    pub(in crate::agent) max_output_tokens: Option<u64>,
+    parallel_tool_calls: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_management: Option<[ContextManagement; 1]>,
 }
@@ -83,7 +87,8 @@ impl Request {
                 summary: Some(ReasoningSummary::Auto),
             },
             tools: &*TOOLS,
-            parallel_tool_calls: Some(true),
+            max_output_tokens: None,
+            parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
                 [ContextManagement {
                     r#type: ContextManagementParamType::Compaction,
@@ -108,7 +113,8 @@ impl Request {
                 summary: None,
             },
             tools: &[],
-            parallel_tool_calls: None,
+            max_output_tokens: None,
+            parallel_tool_calls: true,
             context_management: None,
         }
     }

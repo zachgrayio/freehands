@@ -67,7 +67,7 @@ impl ModelInput {
         Self {
             prompt_cache_key,
             store: false,
-            include: None,
+            include: Some([IncludeEnum::ReasoningEncryptedContent]),
             previous_response_id: None,
             input: Items::Standalone([super::message("user", prompt)]),
         }

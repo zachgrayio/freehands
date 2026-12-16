@@ -72,6 +72,19 @@ impl<R: shell::Runner> Agent<R> {
             &[]
         };
         validate_batch(&segments, history.chain(recovery))?;
+        // Only the first full SELF submission measures this exact input. A
+        // steered successor or a results-only request cannot validate a prefix.
+        if self.session.meta.mode == Mode::Local
+            && self.session.meta.compaction.enabled
+            && !self.transport.results_only
+            && let Some(first) = segments.first()
+            && first.before.is_none()
+        {
+            let tokens = first.response["usage"]["input_tokens"].as_u64();
+            self.session
+                .checkpoint_usage(self.local_context(), tokens)
+                .await?;
+        }
         let mut parent = None;
         let n = segments.len();
         let mut calls = vec![];
@@ -141,7 +154,8 @@ impl<R: shell::Runner> Agent<R> {
                 s.meta.mode == Mode::Api && output.iter().any(|v| v["type"] == "compaction");
             if compacted {
                 c.emit(Event::Line(
-                    "Server compacted context. Next response will refresh usage.".into(),
+                    "Server compacted context. The meter updates when the server reports usage."
+                        .into(),
                 ))
                 .await;
             }

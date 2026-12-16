@@ -78,7 +78,6 @@ fn load_transcript(dir: &Path) -> Result<Transcript> {
         fingerprint,
         saved_len,
         fallback,
-        checkpoint: None,
         anchor: None,
         mirrored: false,
     })
@@ -111,7 +110,7 @@ impl Session {
                 cached: 0,
                 output: 0,
                 context: 0,
-                measured: false,
+                compaction_usage: None,
                 cost: 0.,
                 cost_unknown: false,
                 compaction: Policy::load(&cfg)?,
@@ -189,13 +188,15 @@ impl Session {
         let (archive, new) = tokio::task::spawn_blocking(move || -> Result<_> {
             let path = dir.join("transcript.json");
             let archive = dir.join(format!("outputs/compaction-{}.json", Uuid::new_v4()));
-            fs::copy(path, &archive)?;
-            let archived = read_items(&archive)?;
+            let bytes = fs::read(path)?;
+            let archived = parse_items(&bytes)?;
             ensure!(
                 archived == *snapshot,
                 "Transcript changed during compaction"
             );
-            Ok((archive, plan.finish(archived, &notes)?))
+            let new = plan.finish(archived, notes)?;
+            replace(&archive, |f| Ok(f.write_all(&bytes)?))?;
+            Ok((archive, new))
         })
         .await??;
         ensure!(
@@ -203,8 +204,7 @@ impl Session {
             "Transcript changed during archive"
         );
         self.transcript.adopt(new);
-        self.meta.context = self.context_size().await?;
-        self.meta.measured = false;
+        self.meta.compaction_usage = None;
         self.save().await?;
         Ok(archive)
     }
