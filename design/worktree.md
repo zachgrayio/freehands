@@ -6,7 +6,7 @@ This specification defines first-class Git worktree support for `freehand_rust`,
 
 1. **Cross-directory session discovery & management (commit `d38a8d3`):** `freehand sessions`, global `session::resolve` / `session::browse` (`src/session/discovery.rs`), the interactive TUI `/resume` browser with `Ctrl+A` (`src/bin/freehand/ui/browser.rs`), and cross-folder session switching (`src/bin/freehand/ui/commands.rs`) already exist. Sessions live flat under `$FREEHAND_HOME/sessions/<uuid>/` and bind to a workspace solely via `session.meta.cwd`.
 2. **Embedded `git2` (`vendored-libgit2`) + object-tree checkpoints (`src/session/undo/embedded.rs`):** Command checkpoints already use `git2::Repository` + `git2::build::TreeUpdateBuilder` in-process for fast incremental tree updates, falling back to `shell::command("git")` for repo initialization and unsupported attributes/symlinks/filters.
-3. **Always-on same-workdir peering (`design/concurrent_reads_and_peering.md`):** Multiple sessions in the same folder coordinate automatically via `$FREEHAND_HOME/peers/<cwd-hash>/` and share `$FREEHAND_HOME/snapshots/<cwd-hash>/`.
+3. **Always-on same-workdir peering (`design/concurrent_reads_and_peering.md`, implemented first):** Multiple sessions in the same folder coordinate automatically via pure `iceoryx2` shared memory under `$FREEHAND_HOME/peers/iox2/` (workspace `roster` Blackboard gate + per-session `PeerState` Blackboards + `shared.md`) and share `$FREEHAND_HOME/snapshots/<cwd-hash>/`. Worktree lifecycle operations directly consume the admission and durable attribution rules defined there.
 
 Together, **peering** and **worktrees** form a two-tier multi-session model:
 
@@ -27,10 +27,10 @@ flowchart LR
 
 ### Goals
 * **Mid-session `/worktree` migration without losing work or `/undo`:** If you already made edits in the main checkout and decide you want a worktree instead, `/worktree <branch>` creates the worktree, transfers your uncommitted edits via Git object trees (handling tracked edits, untracked files, deletions, binary files, and modes cleanly), migrates your `/undo` snapshot commits so pre-move checkpoints remain undoable, moves `session.meta.cwd` permanently, and cleanly restores the main checkout.
-* **Peer-safe graduation:** When invoked from a peered session (see `design/concurrent_reads_and_peering.md`), `/worktree` transfers **only this session's edits**, leaves peer-authored edits in the main tree untouched, leaves the old peer bus cleanly (auto-cleaning the remaining peer's ephemeral tail context to 0 tokens), and joins the new worktree's solo peer bus.
+* **Peer-safe graduation:** When invoked from a peered session (see `design/concurrent_reads_and_peering.md` §§4.4–4.5), `/worktree` acquires a workspace lifecycle reservation, transfers **only edits with durable session-only attribution** (never reverting peer, shared, external, or unknown edits in `main`), persists the session move first, leaves the old peer group cleanly (auto-cleaning the remaining peer's ephemeral tail context), and reconciles actual peers in the destination worktree.
 * **Zero-subprocess reads via `git2` + full-fidelity Git CLI mutations:** Mirror `src/session/undo/embedded.rs` — use embedded `git2` for discovery, status, worktree listing, blob/tree inspection, and snapshot object transfer, and `shell::command("git")` for `worktree add`, `merge`, and `worktree remove`.
 * **First-class worktree visibility in `freehand sessions` & `/resume`:** Build on `d38a8d3` so running `/resume` or `freehand sessions` from the main repo surfaces sessions in linked worktrees of the same repository (tagged by branch) without requiring `Ctrl+A` / `--all`.
-* **Safe merge-back and cleanup:** Mirror Python Freehand's `gitflow.py` safety rules — refuse to merge dirty worktrees, refuse to remove dirty worktrees or worktrees with active Freehand sessions (`session.lock` / peer member locks).
+* **Safe merge-back and cleanup:** Mirror Python Freehand's `gitflow.py` safety rules — refuse to merge dirty worktrees, refuse to remove dirty worktrees or worktrees with active Freehand sessions (`session.lock` / live `iceoryx2` peer nodes).
 
 ### Non-Goals
 * **Replacing Git's worktree semantics or managing remotes/PRs:** Pushing and PR creation remain normal Git/CLI actions (`bash`).
@@ -50,8 +50,7 @@ $FREEHAND_HOME/
 │   ├── <repo>-<main_hash16>/      # Private snapshot Git store for main checkout
 │   └── <branch>-<wt_hash16>/      # Private snapshot Git store for linked worktree
 ├── peers/
-│   ├── <repo>-<main_hash16>/      # Peer bus for main checkout
-│   └── <branch>-<wt_hash16>/      # Peer bus for linked worktree (isolated!)
+│   └── iox2/                      # iceoryx2 shared-memory root (fh/<hash16>/{roster,s/<sid>,bus,wake,p/<sid>}; no claims.json)
 └── worktrees/
     └── <repo_slug>-<main_hash8>/
         └── <branch_slug>/         # Linked Git worktree directory
@@ -97,8 +96,9 @@ sequenceDiagram
     participant A as Session + Agent
 
     U->>U: Validate idle (no active turn), Git repo, branch name
+    U->>P: Acquire workspace lifecycle reservation via Blackboard admission protocol
     U->>S: Capture fresh snapshot commit C_now via embedded.rs
-    U->>S: Compute transfer file set (all uncommitted if solo; session-owned blobs only if peered)
+    U->>S: Compute eligible transfer set from durable snapshots.json/journal attribution
     U->>G: git worktree add -b {branch} {target} [base]
     G-->>W: Clean linked worktree checked out at HEAD/base
 
@@ -106,13 +106,13 @@ sequenceDiagram
     U->>W: Migrate snapshots.json commits (old ODB -> new ODB) & seed new HEAD/index
     Note over W: Pre-move /undo checkpoints are now 100% valid in {target}
 
-    opt Restore main checkout (default unless --keep-main)
-        U->>S: Restore transferred paths in old cwd via undo::restore (refuses if peer/external changed)
+    U->>A: Update session.meta.cwd = {target}, save session.json atomically
+    opt Restore eligible paths in source checkout (default unless --keep-main)
+        U->>S: Recheck source versions & staged state; restore eligible paths via undo::restore (skip peer/shared/uncertain)
     end
 
-    U->>A: Update session.meta.cwd = {target}, save session.json atomically
     U->>A: Inherit workspace trust (set_trust) & push developer note into agent.notes
-    U->>P: Leave old peer bus (broadcast bye + drop lock), join new worktree peer bus (solo)
+    U->>P: Release old reservation + leave old peer group (bye + drop Node); join {target} & reconcile actual peers
     U->>U: Refresh TUI header, @ file index, Context::discover
 ```
 
@@ -124,19 +124,20 @@ sequenceDiagram
 * If already inside a managed linked worktree, `/worktree <new-branch>` branches off the current worktree's `HEAD` (creating a sibling worktree under the same `worktrees/<repo_slug>/` parent, never nesting worktrees inside worktrees).
 * Validate `<branch>` with `git check-ref-format --branch` (or `git2::Branch::name_is_valid`), and ensure the branch does not already exist unless explicitly attaching (`--attach`).
 
-#### Step 2: Capture & Scope the Edits to Transfer
-1. Take a fresh snapshot commit `C_now` in `old_snapshots` using `embedded.rs` (`Snapshots::command_tree` / `commit`).
-2. Check via `git2` whether `old_cwd` was clean relative to `HEAD` at `turn[0].start` (before this session's first edit), and determine the **transfer set** and **main-tree cleanup policy**:
-   * **Solo & `main` was clean at session start (only this session's edits exist):**
-     * Automatically move **all uncommitted session changes (`HEAD..C_now`)** into `<new_worktree>` and restore `old_cwd` to clean (`--keep-main` overrides to leave duplicates). Zero risk of reverting pre-session user edits, and `main` stays clean so `/worktree merge` succeeds later.
+#### Step 2: Reserve Source Workspace & Scope Eligible Edits
+1. Acquire a logical workspace lifecycle reservation (`"."`) on `old_cwd` through the `iceoryx2` Blackboard admission protocol (`concurrent_reads_and_peering.md` §4.4) before mutating either checkout—not a one-time check that could race an incoming peer write.
+2. Take a fresh snapshot commit `C_now` in `old_snapshots` using `embedded.rs` (`Snapshots::command_tree` / `commit`).
+3. Reconstruct transfer and source-cleanup eligibility from **durable attribution evidence** in `snapshots.json` and the session journal (`concurrent_reads_and_peering.md` §4.5)—never inferring exclusive ownership from the volatile `peer_blobs` cache, a matching blob OID alone, a clean start, or the fact that a peer has since exited:
+   * **Solo (never peered in this workspace, no competing/external/unknown evidence) & `main` clean at session start:**
+     * Automatically move verified session-only changes (`HEAD..C_now`) into `<new_worktree>` and restore `old_cwd` to clean (`--keep-main` overrides to leave duplicates).
    * **Solo & `main` already had pre-session dirty WIP:**
      * Never silently revert pre-session user edits. Show a 1-step TUI prompt:
        1. `Move all WIP to worktree` (transfer `HEAD..C_now` + clean `main`; CLI: `--move-all`)
        2. `Copy & keep main` (transfer `HEAD..C_now`, leave `main` untouched; CLI: `--keep-main`)
        3. `Start clean at HEAD` (new worktree at `HEAD`, leave `main` untouched; CLI: `--clean`)
-   * **Peered session (≥1 other live peer in `old_cwd`, per `concurrent_reads_and_peering.md`):**
-     * Automatically restrict to **this session's exclusively-owned files**: union of paths changed across this session's `snapshots.json` entries (`entry.commit..entry.end`) whose current blob OID in `C_now` matches this session's last edit and not a peer's newer `edited` broadcast (`peer_blobs`).
-     * Never transfer or revert peer-owned files. If a file was modified by *both* this session and a peer, copy the current version into `<new_worktree>`, leave `main` untouched for that file, and warn the user.
+   * **Peered or post-peer session (any peer, shared, external, or unknown attribution evidence):**
+     * Restrict automatic source cleanup strictly to paths with **verified session-only attribution** in `snapshots.json`/journal whose source version and staged state still match on recheck.
+     * Never transfer or revert peer-only or external edits. For **shared** or **unknown** paths, preserve ambiguous changes (copy into `<new_worktree>` only when explicitly requested, never auto-revert in `main`, and surface a clear review warning).
 
 #### Step 3: Materialize Edits & `.worktreeinclude` into the New Worktree via `git2` Object Trees
 Instead of running `git stash push` / `git apply` (which fails on untracked files, binary patches, or partial hunks):
@@ -191,14 +192,15 @@ flowchart LR
    [harness] workspace moved to Git worktree <new_worktree> (branch <branch>, from <old_cwd>). Previous uncommitted edits and undo history moved with this session; run commands relative to the new working directory.
    ```
 4. **Refresh live TUI state:** Reuse the cross-folder refresh path already proven in `src/bin/freehand/ui/commands.rs:263-282` (`Context::discover`, `self.project`, `self.prompt.commands`, `self.prompt.files` re-index, header/footer branch badge).
-5. **Peer bus transition (alignment with `concurrent_reads_and_peering.md`):**
-   * On `old_cwd`'s peer bus: release any claims, append a `note` + `bye` (`"Moved to worktree <branch> at <new_worktree>"`), and drop `members/<id>.lock`. Remaining peers in `old_cwd` immediately drop this session's ephemeral tail `peer_context` (0 ongoing tokens).
-   * On `<new_worktree>`'s peer bus: acquire `members/<id>.lock` under `$FREEHAND_HOME/peers/<wt-hash>/`. Since the worktree is isolated, this session is now solo (`peer_context = None`).
+5. **Peer bus transition (alignment with `concurrent_reads_and_peering.md` §§4.2–4.5):**
+   * Switch peer membership **only after** `session.json` persistence and source verification succeed.
+   * On `old_cwd`'s peer group: complete/release the workspace lifecycle reservation (publishing updated `edit_generation` for any restored source paths), publish `note` + `bye` (`"Moved to worktree <branch> at <new_worktree>"`), update `roster`, and drop the old `iceoryx2` `Node` (triggering `EVENT_PEER_LEFT`). Remaining peers in `old_cwd` clear this session's live context per §4.6.
+   * On `<new_worktree>`'s peer group: create a fresh `iceoryx2` `Node` under `fh/<wt-hash16>/<session_id>` and **reconcile actual live peers** in `<new_worktree>` via the join protocol rather than assuming the destination is solo (e.g., when attaching to an existing worktree or returning to `main`).
 
 ### 5.3 Handling Already-Committed vs. Pre-Session Dirty Main Checkouts
-* **Case A — Main checkout was clean at session start (solo); agent made edits:** Moves `HEAD..C_now` automatically and cleans `main` via verified `undo::restore` so `/worktree merge` works cleanly later.
+* **Case A — Main checkout was clean at session start (solo, no competing evidence); agent made edits:** Moves verified session-only edits (`HEAD..C_now`) automatically and cleans `main` via verified `undo::restore` so `/worktree merge` works cleanly later.
 * **Case B — Main checkout already had pre-session uncommitted edits (solo):** Prompts once in TUI (`Move all WIP` / `Copy & keep main` / `Start clean at HEAD`, or `--move-all` / `--keep-main` / `--clean` in CLI) — never silently reverts pre-session user WIP.
-* **Case C — Peered session:** Always scopes transfer and main cleanup to session-owned files only (never touches peer-owned or both-edited files in `main`).
+* **Case C — Peered or post-peer session:** Reconstructs eligible paths from durable attribution evidence in `snapshots.json`/journal (never auto-reverting peer, shared, external, or unknown edits in `main`, even after a peer has exited).
 
 ---
 
@@ -213,15 +215,15 @@ flowchart LR
 2. **Worktree management subcommand (`freehand worktree ...`):**
    * `freehand worktree [list]` *(default)* — List repo worktrees (branch, path, clean/dirty, active Freehand session count/IDs).
    * `freehand worktree add <branch> [--base <ref>]` — Create a managed worktree without starting TUI and print its path.
-   * `freehand worktree merge [branch-or-path]` — Merge a linked worktree's branch into the main worktree's checked-out branch. Refused if:
+   * `freehand worktree merge [branch-or-path]` — Merge a linked worktree's branch into the main worktree's checked-out branch. Acquires lifecycle reservations through the `iceoryx2` admission protocol (in stable `hash16` workspace order when reserving both workspaces; releases partial reservations before retrying). Refused if:
      * Linked worktree has uncommitted changes (`"Commit worktree changes first"`).
-     * Main worktree is dirty or has active peer claims (`"Main worktree has uncommitted changes or an active editing session"`).
+     * Main worktree is dirty or a competing Blackboard reservation cannot be cleared (`"Main worktree has uncommitted changes or an active editing session"`).
      * Linked worktree is detached HEAD.
-   * `freehand worktree rm <branch-or-path> [--delete-branch]` — Remove a linked worktree. Refused if:
+   * `freehand worktree rm <branch-or-path> [--delete-branch]` — Remove a linked worktree after acquiring a lifecycle reservation on the target worktree. Refused if:
      * It is the main worktree or current working directory.
      * It has uncommitted changes (never `--force` silently).
-     * Any live Freehand session holds a lock in it (checked via `session.lock` across sessions with `cwd == target` + `peers/<wt-hash>/members/*.lock`).
-   * `freehand worktree finish <branch-or-path> [--delete-branch]` — Non-interactive merge + clean worktree removal + optional safe branch deletion (`git branch -d`). Refuses if dirty or if any live Freehand session is active in the worktree or holds edit claims in `main`.
+     * Any live Freehand session (TUI or ACP) is active in it (checked via `session.lock` across sessions with `cwd == target` + live `iceoryx2` nodes matching `fh/<wt-hash16>/*` via `Node::list`).
+   * `freehand worktree finish <branch-or-path> [--delete-branch]` — Non-interactive merge + clean worktree removal + optional safe branch deletion (`git branch -d`), holding lifecycle reservations in stable workspace order across the merge and removal. Refuses if dirty or if any other live Freehand session is active in the worktree or holds conflicting reservations in `main`.
 
 ### 6.2 TUI Slash Commands (`src/bin/freehand/ui/commands.rs`, `ui/prompt.rs`)
 * `/worktree [branch] [--base <ref>] [--move-all|--keep-main|--clean]` — Create worktree and permanently migrate the active session (§5).
@@ -241,15 +243,16 @@ sequenceDiagram
     participant A as Session + Agent
 
     U->>U: Precheck: idle, is_linked, named branch, wt clean, main clean
-    U->>P: Precheck: no other live session in wt; no active claims in main
+    U->>P: Acquire Blackboard lifecycle reservations (wt & main, stable hash16 order; release partial on retry)
     U->>G: git merge --no-ff --no-edit {branch} (in main)
     alt Merge conflict
         U->>G: git merge --abort (in main)
+        U->>P: Release lifecycle reservations
         U-->>U: Return error; main, wt, and session unchanged
     else Merge succeeded
         U->>S: Copy wt snapshots.json commits into main_snapshots.git & seed post-merge HEAD/index
         U->>A: Set session.meta.cwd = main, save session.json atomically, add agent.notes
-        U->>P: Leave wt peer bus (bye + drop lock); join main peer bus & broadcast merge edited event
+        U->>P: Leave wt peer group (bye + drop Node); join main, reconcile actual peers & publish merge edited + new generation
         U->>U: Refresh TUI header (clear wt badge), @ file index, Context::discover
         Note over U: Session & watchers no longer hold handles inside wt (Windows-safe)
         U->>G: git worktree remove -- {old_wt} (in main)
@@ -260,15 +263,15 @@ sequenceDiagram
 ```
 
 **Exact invariants:**
-1. **All preconditions run before mutating anything:** Must be idle, inside a linked worktree on a named branch different from `main`'s branch, both linked worktree and `main` must have zero uncommitted tracked/untracked edits (or no tracked/staged changes per `gitflow.py`), no *other* live Freehand session may hold a lock in `<old_wt>`, and no live peer may hold active edit claims in `main`.
-2. **Merge first with atomic abort on conflict:** `git merge --no-ff --no-edit <branch>` runs in `main`. On conflict, `git merge --abort` restores `main` cleanly and nothing else runs.
+1. **All preconditions & lifecycle reservations run before mutating anything:** Must be idle, inside a linked worktree on a named branch different from `main`'s branch, both linked worktree and `main` must have zero uncommitted tracked/untracked edits (or no tracked/staged changes per `gitflow.py`), no *other* live Freehand session (TUI or ACP) may be active in `<old_wt>`, and lifecycle reservations on `<old_wt>` and `main` are acquired through the `iceoryx2` Blackboard admission protocol in **stable `hash16` workspace order** (if acquiring the second reservation blocks or fails, release the first reservation before retrying so two concurrent finishes/merges can never deadlock).
+2. **Merge first with atomic abort on conflict:** `git merge --no-ff --no-edit <branch>` runs in `main`. On conflict, `git merge --abort` restores `main` cleanly, releases both lifecycle reservations, and nothing else runs.
 3. **Move session back to `main` *before* removing `<old_wt>` (Windows handle safety):**
    * Copy any session-referenced commits in `snapshots.json` from `wt_snapshots.git` into `main_snapshots.git` via `git2::Odb` (and advance `main_snapshots.git` `HEAD`/index to the post-merge state) so pre-finish `/undo` references stay intact and `embedded.rs` stays on its fast path.
    * Update `session.meta.cwd = main`, save `session.json` atomically, inject a developer note (`"[harness] merged branch <branch> into <main_branch>, moved workspace back to <main>."`), and refresh TUI state (`self.project`, `@` files, `Context::discover`, remove `wt:` badge).
-   * Drop the old worktree's peer lock (`peers/<wt-hash>/members/<id>.lock`), join `main`'s peer bus (`peers/<main-hash>/`), and broadcast an `edited` event for the merge commit so any idle peer already open in `main` immediately knows `main` advanced (and filters the merge out of its own diff!).
+   * Drop the old worktree's `iceoryx2` `Node` (`fh/<wt-hash16>/<id>`), create a `Node` on `main`'s peer group (`fh/<main-hash16>/<id>`), **reconcile actual live peers in `main`**, bump `edit_generation` on completion of the `main` reservation, and publish an `edited` event for the merge commit so any idle peer already open in `main` immediately knows `main` advanced (and attributes the merge properly!).
 4. **Remove the unpinned worktree:** Run `git worktree remove -- <old_wt>` from `main`.
    * *Partial-failure rule:* If an external shell or Windows antivirus still holds a handle inside `<old_wt>` causing `git worktree remove` to fail, **do not roll back the merge or session move**. Report clearly: `"Merged <branch> into <main_branch> and moved session back to <main>; could not remove <old_wt> (in use). Run /worktree rm <branch> after closing handles."`
-5. **Safe branch deletion:** Only when `--delete-branch` (or `-d`) is passed *and* `git worktree remove` succeeded, run `git branch -d <branch>` (lowercase `-d`, never `-D`). Clean up empty `$FREEHAND_HOME/peers/<wt-hash>/` if no members remain.
+5. **Safe branch deletion:** Only when `--delete-branch` (or `-d`) is passed *and* `git worktree remove` succeeded, run `git branch -d <branch>` (lowercase `-d`, never `-D`). `iceoryx2` automatically reclaims the removed worktree's shared-memory services once the last node/reader detaches.
 
 ### 6.3 Cross-Worktree Session Discovery (Extending Commit `d38a8d3`)
 Commit `d38a8d3` already gave us `session::browse(home, Option<&Path>)`, `session::resolve(home, prefix)`, `freehand sessions [--all]`, and `ui/browser.rs` (`Ctrl+A` toggles folder vs. all folders).
@@ -303,17 +306,19 @@ Both specs depend on fast, in-process Git primitives. Factor a small shared `git
 | --- | --- | --- | --- |
 | `resolved(path)` & `ignores_case(dir)` | Snapshot repo keying & index case checks | Worktree keying & path matching | Peer bus `<cwd-hash>` keying & claim path normalization |
 | Repo & linked-worktree discovery (`main_worktree`, `list_worktrees`, `current_branch`) | Subfolder/worktree index handling | `/worktree`, `--worktree`, `/resume` repo-wide grouping | Knowing whether two sessions share the same worktree vs. sibling worktrees |
-| `Odb` blob/tree lookup & `TreeUpdateBuilder` | Sub-10ms command checkpoints | Snapshot ODB object migration & edit materialization | In-process peer blob OID comparison for diff filtering & `/undo` peer conflict detection |
-| Private snapshot lock + `snapshots.json` | Turn/command checkpoints | Atomic migration of turn checkpoints across worktrees | Broadcasting `(before, after, files)` SHAs after `live.finish()` |
+| `Odb` blob/tree lookup & `TreeUpdateBuilder` | Sub-10ms command checkpoints | Snapshot ODB object migration & edit materialization | In-process `(oid, mode)` tree comparison for durable attribution & `/undo` eligibility |
+| Private snapshot lock + `snapshots.json` | Turn/command checkpoints | Atomic migration of turn checkpoints & durable attribution across worktrees | Persisting durable attribution evidence and broadcasting `(before, after, files)` SHAs after `live.finish()` |
 
 **Key safety interaction between `/worktree` and Peering:**
-* **Same worktree** = same `resolved_cwd` = **shared** peer bus & **shared** snapshot repo (automatic peering active).
-* **Linked worktree** = distinct `resolved_cwd` = **distinct** peer bus & **distinct** snapshot repo (full isolation; zero peer context tokens).
-* **`/worktree merge`** checks the **main worktree's peer bus** (`peers/<main-hash>/claims.json` + `members/*.lock`) and refuses to merge if another live Freehand session currently holds active edit claims in the main worktree!
+* **Same worktree** = same `resolved_cwd` = **shared** `iceoryx2` peer group (`fh/<hash16>/*`) & **shared** snapshot repo (automatic peering active).
+* **Linked worktree** = distinct `resolved_cwd` = **distinct** `iceoryx2` peer group & **distinct** snapshot repo (sibling worktrees never share a peer channel).
+* **`/worktree` migration, merge, finish, and rm** acquire workspace lifecycle reservations directly through the `iceoryx2` Blackboard admission protocol (`fh/<hash16>/roster` + `fh/<hash16>/s/<sid>`, in stable `hash16` order when reserving two workspaces; release partial reservations before retrying)—never a racy one-time check or obsolete `claims.json` read!
 
 ---
 
 ## 8. Phased Implementation Plan
+
+Implement after `design/concurrent_reads_and_peering.md` so peering admission (Blackboard reservations) and durable attribution (`snapshots.json`/journal) are already live from day one.
 
 ### Phase 1: Shared `git2` Repo/Worktree Layer + Repo-Wide Session Discovery
 **Goal:** Zero-subprocess worktree inspection and showing linked-worktree sessions in `/resume` & `freehand sessions`.
@@ -359,28 +364,28 @@ Both specs depend on fast, in-process Git primitives. Factor a small shared `git
 
 ---
 
-### Phase 4: Peering Integration (Peer-Safe Graduation & Merge Guard)
-**Goal:** Seamless interop once `design/concurrent_reads_and_peering.md` lands.
+### Phase 4: Peering & Lifecycle Reservation Verification
+**Goal:** Verify end-to-end worktree graduation, merge, and removal under active and post-exit peering (using the Blackboard admission and durable attribution rules from `design/concurrent_reads_and_peering.md` §§4.4–4.5).
 
 | File | Changes |
 | --- | --- |
-| `src/session/undo/mod.rs`, `src/peer.rs` | When migrating a peered session, scope edit transfer to session-owned blobs only (excluding `peer_blobs`), leave old peer bus cleanly (`bye` + release claims), and join new worktree's peer bus. |
-| `src/workspace/worktree.rs` | Have `merge_back` check `$FREEHAND_HOME/peers/<main-hash>/claims.json` and refuse merging into a main worktree with active peer edit claims; have `remove` check `peers/<wt-hash>/members/*.lock`. |
+| `src/session/undo/mod.rs`, `src/peer/mod.rs` | Scope peered and post-peer migration transfer/cleanup strictly to durable session-only attribution in `snapshots.json`/journal (never inferring exclusive ownership from `peer_blobs` or peer departure), persist `session.json` before switching membership, release old reservation + drop old `Node`, and reconcile actual destination peers on join. |
+| `src/workspace/worktree.rs` | Acquire `iceoryx2` Blackboard lifecycle reservations before `migrate`, `merge_back`, `finish`, and `remove` (in stable `hash16` workspace order when reserving two workspaces, releasing partial reservations before retrying); verify live TUI + ACP `Node::list` membership before `remove`. |
 
 **Tests:**
-* Two-session graduation test: Session A edits `a.txt` and Session B edits `b.txt` in main → Session B runs `/worktree feat-b` → `b.txt` moves to worktree and is restored in main, `a.txt` stays untouched in main for Session A, Session A's `peer_context` drops back to `None`, and Session B runs solo in `feat-b`.
-* ACP protection test: an active ACP session holding a claim in `main` causes `/worktree merge` and `/worktree finish` from a linked worktree to refuse cleanly; an active ACP session inside a linked worktree causes `/worktree rm` and `/worktree finish` to refuse cleanly.
-* Return-to-peer test: running `/worktree finish` while an idle peer session is already open in `main` moves the session back onto `main`'s peer bus and broadcasts the merge commit so the peer in `main` sees the update without attributing the merge to itself.
+* Two-session graduation & post-exit test: Session A edits `a.txt` and Session B edits `b.txt` in main → Session B runs `/worktree feat-b` (both while A is active AND in a second test after A has exited) → `b.txt` moves to worktree and is restored in main, `a.txt` stays untouched in main (never auto-reverted even after A exited), and ambiguous/shared files are preserved with a warning.
+* Two-workspace reservation order test: concurrent `/worktree merge` / `/worktree finish` and peer edits on `main` never deadlock (partial reservations released before retry) and ACP sessions in `main` or `<wt>` block conflicting merges/removals cleanly.
+* Return-to-peer test: running `/worktree finish` while an idle peer session is already open in `main` reconciles `main`'s actual peers (does not assume solo!), bumps `main`'s `edit_generation`, and broadcasts the merge commit so the peer in `main` attributes the merge cleanly.
 
 ---
 
 ## 9. Locked Design Decisions
 
 1. **Edit transfer & `main` cleanup:**
-   * Solo + `main` clean at `turn[0].start` → **automatically move session edits and clean `main`** (verified via `undo::restore`, keeping `main` ready for `/worktree merge`).
+   * Solo (never peered, no competing/external/unknown evidence) + `main` clean at `turn[0].start` → **automatically move verified session-only edits and clean `main`** (verified via `undo::restore`, keeping `main` ready for `/worktree merge`).
    * Solo + pre-session dirty WIP in `main` → **never silently revert**; 1-step TUI confirmation (`Move all WIP` / `Copy & keep main` / `Start clean at HEAD`) or CLI flags (`--move-all` / `--keep-main` / `--clean`).
-   * Peered → **session-owned files only** (via `peer_blobs`); peer-owned and both-edited files are never auto-reverted in `main`.
+   * Peered or post-peer → **reconstruct eligible paths strictly from durable attribution in `snapshots.json`/journal** (never inferring exclusive ownership from volatile `peer_blobs`, a matching blob alone, or peer departure; peer, shared, external, and unknown edits are never auto-reverted in `main`).
    * Honor optional repo-root **`.worktreeinclude`** to copy gitignored local config files (e.g. `.env`) into new worktrees.
-2. **ACP peering & merge/remove safety:** ACP sessions join `src/peer/` so `/worktree merge` and `/worktree rm` see and protect active ACP editor sessions in `main` or linked worktrees.
+2. **Lifecycle reservations & ACP safety:** `migrate`, `merge`, `finish`, and `rm` acquire logical workspace reservations through the `iceoryx2` Blackboard admission protocol (in stable `hash16` workspace order when reserving two workspaces, releasing partial reservations before retrying) and check both TUI and ACP membership via `Node::list`. Peer membership switches only after `session.json` persists, and always reconciles actual destination peers instead of assuming the destination is solo.
 3. **Repo-wide session discovery:** `freehand --resume` (bare launch chooser), TUI `/resume`, and `freehand sessions` inside a Git repo immediately include sibling worktrees of the same repository tagged `[branch]` (via `git2`), while `-c`/`--continue` and ACP `session/load` remain strictly exact-`cwd` and `Ctrl+A`/`--all` stays global.
-4. **Complete lifecycle shipped in Phase 3:** Build explicit `/worktree merge` and `/worktree rm` primitives **and** the `/worktree finish [--delete-branch]` (plus `freehand worktree finish`) orchestrator directly in Phase 3, moving the session back to `main` *before* removing the worktree for Windows handle safety and broadcasting the merge to `main`'s peer bus.
+4. **Complete lifecycle shipped together:** Build explicit `/worktree merge` and `/worktree rm` primitives **and** the `/worktree finish [--delete-branch]` (plus `freehand worktree finish`) orchestrator, moving the session back to `main` *before* removing the worktree for Windows handle safety and publishing the merge to `main`'s peer group.
