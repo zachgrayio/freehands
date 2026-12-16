@@ -8,9 +8,13 @@ async fn timeout_stops_child_and_preserves_output() {
         description: String::new(),
         timeout_s: Some(1),
     };
-    let (text, code) = run(&args, p, p, &p.join("out"), &CancellationToken::new())
+    let mut local = Local::default();
+    let state = local.watch_process();
+    let (text, code) = local
+        .execute(&args, p, p, &p.join("out"), &CancellationToken::new())
         .await
         .unwrap();
+    assert!(state.has_changed().unwrap() && state.borrow().is_none());
     assert_eq!(code, 124);
     assert!(text.contains("before"));
     assert!(!text.contains("after"));
@@ -62,4 +66,45 @@ async fn invalid_timeouts_never_start_a_command() {
         );
         assert!(!p.join("out").exists())
     }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn monitor_counts_a_busy_child_while_bash_waits_and_clears_on_cancel() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let output = root.join("out");
+    let mut local = Local::default();
+    let mut state = local.watch_process();
+    let cancel = CancellationToken::new();
+    let args = Args {
+        command: "(while :; do :; done) &\nwait".into(),
+        description: String::new(),
+        timeout_s: Some(10),
+    };
+    let run = local.execute(&args, root, root, &output, &cancel);
+    let observe = async {
+        let mut first = true;
+        while state.changed().await.is_ok() {
+            let state = state.borrow_and_update();
+            let Some(s) = state.as_ref() else {
+                break;
+            };
+            assert!(s.command.ends_with("& wait"));
+            if let (Some(cpu), Some(ram)) = (s.cpu, s.ram) {
+                // Exclude shell startup CPU. Only the background child remains busy.
+                if !first && cpu > 0.0 && ram > 0.0 {
+                    assert!(cpu <= 100.0 && ram <= 100.0);
+                    cancel.cancel();
+                    return;
+                }
+                first = false;
+            }
+        }
+        panic!("No live descendant CPU and RAM readings");
+    };
+    let (result, ()) = tokio::join!(run, observe);
+    assert_eq!(result?.1, 124);
+    assert!(state.borrow().is_none());
+    Ok(())
 }

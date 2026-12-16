@@ -112,8 +112,47 @@ impl Ui {
             Slash::Diff => {
                 self.show_diff(&a.session, arg, keys, term).await?;
             }
-            Slash::Model | Slash::Effort | Slash::Mode | Slash::Resume if arg.is_empty() => {
-                self.choose(a, cmd, name, keys, term).await?;
+            Slash::Model | Slash::Effort | Slash::Mode if arg.is_empty() => {
+                self.prompt.set(&format!("/{name} "));
+                self.prompt.suggest();
+                if self.prompt.menu.is_empty() {
+                    self.feed.line("No choices available")
+                }
+            }
+            Slash::Rename => {
+                a.session.rename(arg)?;
+                self.feed.line(format!("Renamed: {arg}"));
+            }
+            Slash::Export => {
+                let path = if arg.is_empty() {
+                    m.cwd.join(format!("freehand-{}.html", m.id))
+                } else if let Some(file) = arg.strip_prefix("~/") {
+                    std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("No home directory"))?
+                        .join(file)
+                } else {
+                    m.cwd.join(arg)
+                };
+                let html = !path.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+                });
+                let (home, dir, mut meta) = (home.clone(), a.session.dir.clone(), m.clone());
+                let saved = tokio::task::spawn_blocking(move || -> Result<_> {
+                    if meta.title.is_empty() && dir.join("session.json").try_exists()? {
+                        meta = freehand::session::resolve(&home, &meta.id)?;
+                    }
+                    crate::sessions::save(&dir, &meta, &path, html)?;
+                    Ok(path)
+                })
+                .await??;
+                self.feed.line(format!("Saved {}", saved.display()));
+            }
+            Slash::Resume if arg.is_empty() => {
+                if let Some(id) =
+                    super::browser::pick(home, &m.cwd, Some(&m.id), self.theme, keys, term).await?
+                {
+                    self.switch_session(a, cmd, &id, keys, term).await?;
+                }
             }
             Slash::Model | Slash::Effort => {
                 if matches!(cmd, Slash::Model) {
@@ -170,38 +209,6 @@ impl Ui {
         Ok(())
     }
 
-    async fn choose(
-        &mut self,
-        a: &Agent,
-        cmd: Slash,
-        name: &str,
-        keys: &mut EventStream,
-        term: &mut Terminal,
-    ) -> Result<()> {
-        let m = &a.session.meta;
-
-        if matches!(cmd, Slash::Resume) {
-            let (home, cwd) = (a.settings.home.clone(), m.cwd.clone());
-            self.prompt.sessions = self
-                .wait(keys, term, async move {
-                    tokio::task::spawn_blocking(move || freehand::session::list(&home, &cwd))
-                        .await?
-                })
-                .await?
-                .into_iter()
-                .filter(|r| r.id != m.id)
-                .map(|r| r.id)
-                .collect();
-        }
-        self.prompt.set(&format!("/{name} "));
-        self.prompt.suggest();
-        if self.prompt.menu.is_empty() {
-            self.feed.line("No choices available")
-        }
-
-        Ok(())
-    }
-
     async fn switch_session(
         &mut self,
         a: &mut Agent,
@@ -228,8 +235,9 @@ impl Ui {
         let prefix = resume.then(|| arg.to_owned());
         let next = self
             .wait(keys, term, async move {
-                tokio::task::spawn_blocking(move || {
-                    Session::open(&root, &dir, mode, model, effort, prefix.as_deref())
+                tokio::task::spawn_blocking(move || match prefix {
+                    Some(id) => crate::sessions::resume(&root, &id),
+                    None => Session::open(&root, &dir, mode, model, effort, None),
                 })
                 .await?
             })
@@ -238,21 +246,39 @@ impl Ui {
             self.wait(keys, term, a.settings.token(next.meta.mode, None))
                 .await?;
         }
-        let trusted = if matches!(cmd, Slash::Trust) {
-            ensure!(matches!(arg, "on" | "off"), "Use /trust on|off");
-            arg == "on"
+        let (trusted, context) = if resume {
+            let Some(project) =
+                super::startup::project(home, &next.meta.cwd, self.theme, keys, term).await?
+            else {
+                return Ok(());
+            };
+            project
         } else {
-            self.trusted
+            let trusted = if matches!(cmd, Slash::Trust) {
+                ensure!(matches!(arg, "on" | "off"), "Use /trust on|off");
+                arg == "on"
+            } else {
+                self.trusted
+            };
+            let (home, cwd) = (home.clone(), cwd.clone());
+            let context = self
+                .wait(keys, term, async move {
+                    tokio::task::spawn_blocking(move || Context::discover(&home, &cwd, trusted))
+                        .await?
+                })
+                .await?;
+            (trusted, context)
         };
-        let (home, cwd) = (home.clone(), cwd.clone());
-        let context = self
-            .wait(keys, term, async move {
-                tokio::task::spawn_blocking(move || Context::discover(&home, &cwd, trusted)).await?
-            })
-            .await?;
         let agent = Agent::new(a.settings.clone(), next, context.block);
         self.open(&agent, resume, trusted, keys, term).await?;
         self.prompt.commands = context.commands;
+        if agent.session.meta.cwd != *cwd {
+            self.prompt.set("");
+            self.feed.line(format!(
+                "Working folder: {}",
+                agent.session.meta.cwd.display()
+            ));
+        }
         *a = agent;
 
         Ok(())

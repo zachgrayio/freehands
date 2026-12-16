@@ -1,5 +1,6 @@
 //! Public state and configuration contracts.
 mod credentials;
+mod management;
 mod sessions;
 mod workspace;
 

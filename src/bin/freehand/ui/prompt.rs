@@ -25,6 +25,8 @@ pub enum Slash {
     Skills,
     Mcp,
     Resume,
+    Rename,
+    Export,
     Reset,
     Quit,
 }
@@ -48,7 +50,9 @@ impl Slash {
             Self::Trust => "Folder trust · on / off",
             Self::Skills => "Show skills and prompts",
             Self::Mcp => "List MCP servers",
-            Self::Resume => "Open a saved session",
+            Self::Resume => "Browse saved sessions",
+            Self::Rename => "Name this session",
+            Self::Export => "Save HTML or Markdown",
             Self::Reset => "Start a fresh session",
             Self::Quit => "Exit Freehand",
         }
@@ -73,7 +77,6 @@ pub struct Prompt {
     pub files: Vec<Candidate>,
     pub(super) layout: Option<(u16, usize)>,
     pub models: Vec<String>,
-    pub sessions: Vec<String>,
     pub menu: Vec<String>,
     pub index: usize,
 }
@@ -156,7 +159,6 @@ impl Prompt {
                         "mode" => ["self", "api"].into_iter().for_each(add),
                         "effort" => EFFORTS.into_iter().for_each(add),
                         "model" => self.models.iter().for_each(|s| add(s)),
-                        "resume" => self.sessions.iter().for_each(|s| add(s)),
                         "trust" => ["on", "off"].into_iter().for_each(add),
                         "diff" => ["all", "git"].into_iter().for_each(add),
                         _ => (),

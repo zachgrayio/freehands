@@ -1,12 +1,15 @@
 //! Runner interface and the local Bash implementation.
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::*;
+mod monitor;
+pub use monitor::Running;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -47,6 +50,7 @@ pub trait Runner {
 #[derive(Default)]
 pub struct Local {
     executable: Option<PathBuf>,
+    monitor: Option<watch::Sender<Option<Running>>>,
 }
 
 impl Runner for Local {
@@ -127,6 +131,12 @@ async fn run(
 }
 
 impl Local {
+    pub(crate) fn watch_process(&mut self) -> watch::Receiver<Option<Running>> {
+        let (tx, rx) = watch::channel(None);
+        self.monitor = Some(tx);
+        rx
+    }
+
     // PATH discovery is pinned per runner, not per process. Explicit overrides
     // always win. Never cache a failed lookup or retry a submitted command.
     async fn executable(&mut self) -> Result<PathBuf> {
@@ -176,12 +186,16 @@ impl Local {
             Ok(cmd.spawn()?)
         })
         .await??;
-        let status = tokio::select! {
-            // The wrapper waits for the entire group. A compiler cache or other
-            // background helper may outlive a successful foreground command.
-            r = child.inner_mut().wait() => Some(r?),
-            _ = cancel.cancelled() => None,
-            _ = tokio::time::sleep(Duration::from_secs(secs)) => None
+        let status = {
+            let sample = monitor::observe(self.monitor.as_ref(), &args.command, &*child);
+            tokio::select! {
+                // The wrapper waits for the entire group. A compiler cache or other
+                // background helper may outlive a successful foreground command.
+                r = child.inner_mut().wait() => Some(r?),
+                _ = cancel.cancelled() => None,
+                _ = tokio::time::sleep(Duration::from_secs(secs)) => None,
+                never = sample => match never {},
+            }
         };
         let (code, label) = if let Some(s) = status {
             // Keep the leader's status, but don't leave its helpers behind.

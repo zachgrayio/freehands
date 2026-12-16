@@ -197,6 +197,18 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
 }
 
 async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Terminal)> {
+    let (server, mut term) = start_terminal(dir, home, false).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    Ok((server, term))
+}
+
+async fn start_terminal(
+    dir: &Path,
+    home: &Path,
+    browse: bool,
+) -> anyhow::Result<(TcpListener, Terminal)> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let pair = native_pty_system().openpty(PtySize {
         rows: 30,
@@ -205,6 +217,9 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
     })?;
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
     cmd.args(["--auth", "api", "--memory", "self", "tui"]);
+    if browse {
+        cmd.arg("--resume");
+    }
     cmd.cwd(dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("FREEHAND_HOME", home);
@@ -226,6 +241,7 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
             }
         }
     });
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut term = Terminal {
         input: pair.master.take_writer()?,
         child: pair.slave.spawn_command(cmd)?,
@@ -238,9 +254,6 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
         term.until("\x1b[6n").await;
         term.type_keys("\x1b[1;1R");
     }
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
     Ok((server, term))
 }
 
@@ -331,5 +344,74 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     send(&mut ws, done("end", say("Noted"))).await;
     term.until("Noted").await;
     term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyhow::Result<()> {
+    // Use single words: Ratatui can emit cursor moves instead of spaces on a partial redraw.
+    let here = tempfile::tempdir()?;
+    let there = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let mut ids = Vec::new();
+    for (dir, title) in [
+        (here.path(), "Initial session"),
+        (there.path(), "Second workspace"),
+    ] {
+        // A parent of the OS temporary directory may itself be a checkout.
+        fs::create_dir(dir.join(".git"))?;
+        let mut s = Session::open(home, dir, Mode::Local, "model".into(), "low".into(), None)?;
+        s.journal("user", title).await?;
+        s.save().await?;
+        ids.push(s.meta.id.clone());
+    }
+    let (_server, mut term) = start_terminal(here.path(), home, true).await?;
+    term.until("Initial").await;
+    term.type_keys("\r");
+    term.until("Trust this folder").await;
+    term.type_keys("y");
+    term.until("Resumed").await;
+    term.type_keys("/rename Orchid\r");
+    term.until("Renamed:").await;
+    assert_eq!(freehand::session::resolve(home, &ids[0])?.title, "Orchid");
+    term.type_keys("/resume\r");
+    term.until("back").await;
+    term.type_keys("\x01"); // Ctrl+A
+    term.until("Second").await;
+    term.type_keys("\x12"); // Ctrl+R
+    term.until("save").await;
+    term.type_keys("Fresh title\r");
+    term.until("Ctrl+D").await;
+    assert_eq!(
+        freehand::session::resolve(home, &ids[1])?.title,
+        "Fresh title"
+    );
+    term.type_keys("\x04");
+    term.until("session?").await;
+    term.type_keys("\r"); // default No
+    term.type_keys("fresh\r");
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("folder:").await;
+    assert_eq!(freehand::workspace::trust(home, there.path())?, Some(false));
+    assert_eq!(freehand::workspace::trust(home, here.path())?, Some(true));
+    term.type_keys("/export history.md\r");
+    term.until("Saved").await;
+    assert!(fs::read_to_string(there.path().join("history.md"))?.contains("Second workspace"));
+    term.type_keys("/resume\r");
+    term.until("back").await;
+    term.type_keys("\x01");
+    term.until("Orchid").await;
+    term.type_keys("\x04");
+    term.until("session?").await;
+    term.type_keys("\t\r");
+    term.until("Moved").await;
+    assert!(
+        home.join("trash")
+            .join(&ids[0])
+            .join("session.json")
+            .is_file()
+    );
     Ok(())
 }

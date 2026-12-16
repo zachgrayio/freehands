@@ -158,6 +158,7 @@ impl Ui {
         mut text: String,
     ) -> Result<(Agent, bool)> {
         let (control, mut events) = Control::new();
+        let mut process = a.watch_process();
         let _guard = control.cancel.clone().drop_guard();
         let mut quit = false;
         let mut draw_error = None;
@@ -179,6 +180,9 @@ impl Ui {
                     r = &mut job => break r??,
                     _ = tick.tick() => {
                         self.batch(&mut events);
+                        if process.has_changed().unwrap_or(false) {
+                            self.running = process.borrow_and_update().clone();
+                        }
                         if !quit && let Err(e) = self.draw(term, Some((&control, start))) {
                             draw_error = Some(e);
                             quit = true;
@@ -208,6 +212,7 @@ impl Ui {
                     }
                 }
             };
+            self.running = None;
             a = agent;
             if let Some(error) = draw_error {
                 return Err(error);

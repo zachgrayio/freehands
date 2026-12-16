@@ -1,0 +1,123 @@
+use super::{ChildWrapper, Reading};
+use process_wrap::tokio::{JobObjectChild, JobObjectHandle};
+use std::{
+    any::Any,
+    os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::null_mut,
+};
+use windows_sys::Win32::{
+    Foundation::HANDLE,
+    System::{
+        JobObjects::*,
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        Threading::{
+            ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
+};
+
+pub(super) struct Sampler {
+    job: JobObjectHandle,
+    cpus: u32,
+    memory: u64,
+}
+
+impl Sampler {
+    pub(super) fn new(child: &dyn ChildWrapper) -> Option<Self> {
+        let job = (child as &dyn Any)
+            .downcast_ref::<JobObjectChild>()?
+            .job_handle()
+            .clone();
+        let mut info = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: info is a writable, size-initialized Win32 structure.
+        let cpus = unsafe {
+            GlobalMemoryStatusEx(&mut info);
+            GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)
+        };
+        (cpus != 0).then_some(Self {
+            job,
+            cpus,
+            memory: info.ullTotalPhys,
+        })
+    }
+
+    pub(super) async fn sample(&mut self) -> Option<Reading> {
+        // Do not give a detached worker a job handle: keeping the last handle
+        // alive would defer KillOnDrop. Only query members of this job.
+        let job = self.job.as_handle().as_raw_handle();
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the job is live and the buffer matches the information class.
+        if unsafe {
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return None;
+        }
+        // Job accounting includes CPU charged to already-exited children, in 100 ns units.
+        let cpu = (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7 / self.cpus as f64;
+        let ram = working_set(job, info.ActiveProcesses as usize)
+            .filter(|_| self.memory > 0)
+            .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
+        Some(Reading { cpu, ram })
+    }
+}
+
+fn working_set(job: HANDLE, active: usize) -> Option<u64> {
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then a variable ULONG_PTR
+    // array. Leave room for processes created between the two queries.
+    const HEADER: usize = 8 / size_of::<usize>();
+    let mut buf = vec![0usize; HEADER + active + 16];
+    // SAFETY: pointer-aligned storage, with enough space for header and IDs.
+    let count = unsafe {
+        let list = buf.as_mut_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+        if QueryInformationJobObject(
+            job,
+            JobObjectBasicProcessIdList,
+            list.cast(),
+            (buf.len() * size_of::<usize>()).try_into().ok()?,
+            null_mut(),
+        ) == 0
+        {
+            return None;
+        }
+        (*list).NumberOfProcessIdsInList as usize
+    };
+    let mut total = 0;
+    let mut found = false;
+    for &pid in buf.get(HEADER..HEADER + count)? {
+        let mut stats = PROCESS_MEMORY_COUNTERS::default();
+        let mut member = 0;
+        // SAFETY: own each successful OpenProcess once. Check for PID reuse
+        // before reading the working set into the correctly sized buffer.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            if handle.is_null() {
+                continue;
+            }
+            let _owned = OwnedHandle::from_raw_handle(handle);
+            if IsProcessInJob(handle, job, &mut member) != 0
+                && member != 0
+                && K32GetProcessMemoryInfo(
+                    handle,
+                    &mut stats,
+                    size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ) != 0
+            {
+                total += stats.WorkingSetSize as u64;
+                found = true;
+            }
+        }
+    }
+    found.then_some(total)
+}

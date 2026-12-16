@@ -121,7 +121,6 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
             lines.push(line);
         }
     }
-    lines.push(Line::default());
     lines.push(Line::from(
         "F3  Search   ?  Keys   Esc  Cancel   Ctrl+C  Stop / 2× quit   Ctrl+Q  Quit".fg(p.muted),
     ));

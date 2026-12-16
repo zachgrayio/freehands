@@ -13,7 +13,7 @@ mod store;
 mod tests;
 pub mod undo;
 
-pub use discovery::list;
+pub use discovery::{browse, list, remove, rename, resolve, trash};
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};

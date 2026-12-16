@@ -657,7 +657,7 @@ fn filtered_scroll_uses_wrapped_heights_and_restores_the_previous_view() {
 }
 
 #[test]
-fn context_mode_aligns_below_the_bar_independent_of_transport() {
+fn context_mode_ends_at_the_right_edge_independent_of_transport() {
     let mut ui = sample();
     for (api, label) in [
         (false, "self-managed context"),
@@ -671,8 +671,13 @@ fn context_mode_aligns_below_the_bar_independent_of_transport() {
             let cells = &t.backend().buffer().content;
             let bar = cells.iter().position(|c| c.symbol() == "━").unwrap();
             let brain = cells.iter().position(|c| c.symbol() == "🧠").unwrap();
-            assert_eq!(brain, bar + usize::from(width));
-            let bottom: String = cells[brain..].iter().map(|c| c.symbol()).collect();
+            let w = usize::from(width);
+            assert_eq!(brain / w, bar / w + 1);
+            assert_eq!(brain % w + 2, w - if w >= 60 { 3 } else { 1 });
+            let bottom: String = cells[brain / w * w..brain]
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
             assert!(!bottom.contains("ws 45ms"));
             if width >= 80 {
                 assert!(bottom.contains(label));
@@ -681,6 +686,56 @@ fn context_mode_aligns_below_the_bar_independent_of_transport() {
             }
         }
     }
+}
+
+#[test]
+fn footer_stacks_shortcuts_and_command_resources_in_two_rows() {
+    let mut ui = sample();
+    let idle = snapshot(&mut ui, 144, 24);
+    let top = idle.lines().nth_back(2).unwrap();
+    let bottom = idle.lines().nth_back(1).unwrap();
+    let shortcuts = top.split_once("F3 search").unwrap().0;
+    assert_eq!(
+        unicode_width::UnicodeWidthStr::width(shortcuts),
+        bottom.find("? keys").unwrap()
+    );
+    assert!(!idle.contains("CPU") && !idle.contains('⚙'));
+    ui.running = Some(freehand::shell::Running {
+        command: "]52;c;secretcargo test --offline --locked --all-targets".into(),
+        cpu: Some(25.0),
+        ram: Some(12.5),
+    });
+    let mut t = Terminal::new(TestBackend::new(144, 24)).unwrap();
+    t.draw(|f| ui.render(f, None)).unwrap();
+    let frame = t.backend().buffer();
+    let mut rows = frame.content.chunks(144).rev().skip(1);
+    let lower = rows.next().unwrap();
+    let upper = rows.next().unwrap();
+    let x = upper.iter().position(|c| c.symbol() == "C").unwrap();
+    assert_eq!(lower[x].symbol(), "R");
+    let p = ui.theme.palette();
+    for (row, used, color) in [(upper, 2, p.warn), (lower, 1, p.good)] {
+        assert!(
+            row[x + 4..x + 4 + used]
+                .iter()
+                .all(|c| c.symbol() == "━" && c.fg == color)
+        );
+        assert_eq!(row[x + 4 + used].fg, p.edge);
+    }
+    let bottom: String = lower.iter().map(|c| c.symbol()).collect();
+    assert!(
+        bottom.contains("⚙ cargo test --offline --locked…"),
+        "{bottom}"
+    );
+    assert!(bottom.contains("12.5%") && !bottom.contains("secret"));
+    let gear = lower.iter().position(|c| c.symbol() == "⚙").unwrap();
+    assert!(upper[gear..x].iter().all(|c| c.symbol() == " "));
+    let active = snapshot(&mut ui, 80, 24);
+    assert!(active.contains("F3 search") && active.contains("? keys") && active.contains("⚙ "));
+    assert!(active.contains("25.0%") && active.contains("12.5%") && active.contains("42%  $0.023"));
+    assert!(!snapshot(&mut ui, 40, 24).contains("CPU"));
+    ui.running = None;
+    assert_eq!(snapshot(&mut ui, 144, 24), idle);
 }
 
 #[test]

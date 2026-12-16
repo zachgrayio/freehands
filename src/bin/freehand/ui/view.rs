@@ -1,3 +1,4 @@
+mod footer;
 use super::{Ui, theme::Palette};
 use freehand::agent::Control;
 use ratatui::{
@@ -144,92 +145,9 @@ impl Ui {
         });
         f.render_widget(&*field, editor);
         f.render_widget(Paragraph::new(options), menu);
-        let meter_x = self.footer(f, footer.inner(Margin::new(1, 0)), p);
-        self.project_row(f, project.inner(Margin::new(1, 0)), meter_x, p);
+        let inset = Margin::new(1, 0);
+        self.footer(f, footer.inner(inset), project.inner(inset), p);
         self.overlay(f, p);
-    }
-
-    fn footer(&self, f: &mut Frame, area: Rect, p: Palette) -> Option<u16> {
-        if let Some(search) = &self.feed.search {
-            let count = match search.count() {
-                0 => "No matches".to_string(),
-                1 => "1 message".to_string(),
-                n => format!("{n} messages"),
-            };
-            f.render_widget(
-                Line::from(vec![
-                    "Search  ".fg(p.accent).bold(),
-                    count.fg(p.text),
-                    " · Esc close · ↑↓ scroll".fg(p.muted),
-                ]),
-                area,
-            );
-            return None;
-        }
-        if self.feed.selected().is_some() {
-            f.render_widget(
-                "↑↓ Message · Enter copy · Esc cancel".fg(p.accent).bold(),
-                area,
-            );
-            return None;
-        }
-        let width = area.width as usize;
-        let pct = self.percent.min(100);
-        let color = match pct {
-            0..65 => p.accent,
-            65..85 => p.warn,
-            _ => p.error,
-        };
-        let mut right = Line::default();
-        let mut left = Line::from(vec![
-            self.model.name.as_str().fg(p.muted),
-            " ".into(),
-            self.model.effort.as_str().fg(p.text),
-        ]);
-        let hint = "    F3 search · ? keys";
-        let cost = if self.footer.is_empty() {
-            String::new()
-        } else {
-            format!("  {}", self.footer)
-        };
-        // Keep a useful meter above the context label. Shortcuts use only
-        // the space left after the meter, percentage and cost.
-        let room = width.saturating_sub(cost.chars().count() + 7);
-        let cells = room
-            .saturating_sub(left.width())
-            .clamp(12, 32)
-            .min(room.saturating_sub(12));
-        let hint = hint.fg(p.muted);
-        if left.width() + hint.width() + cells <= room {
-            left.push_span(hint);
-        }
-        if cells >= 8 {
-            let used = (cells * pct as usize + 50) / 100;
-            right.push_span("━".repeat(used).fg(color));
-            right.push_span("━".repeat(cells - used).fg(p.edge));
-            right.push_span(" ");
-        }
-        right.push_span(format!("{pct}%").bold().fg(color));
-        right.push_span(cost.fg(p.good));
-        let [l, r] =
-            Layout::horizontal([Constraint::Min(0), Constraint::Length(right.width() as u16)])
-                .areas(area);
-        if l.width as usize <= left.width() {
-            left = Line::from(self.model.name.as_str().fg(p.muted));
-        }
-        if self.feed.is_scrolled() {
-            left = Line::from("↓ Ctrl+End · latest".fg(p.accent));
-        }
-        if self.prompt.quit_armed() {
-            left = Line::from(QUIT_HINT.fg(p.warn).bold());
-            if left.width() > l.width as usize {
-                f.render_widget(left, area);
-                return None;
-            }
-        }
-        f.render_widget(left, l);
-        f.render_widget(right.right_aligned(), r);
-        (cells >= 8).then_some(r.x)
     }
 
     fn activity(&self, f: &mut Frame, area: Rect, start: Instant, p: Palette) {

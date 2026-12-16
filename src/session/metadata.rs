@@ -23,6 +23,8 @@ impl Mode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub cwd: PathBuf,
     pub mode: Mode,
     pub model: String,

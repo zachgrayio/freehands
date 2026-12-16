@@ -1,4 +1,5 @@
 //! Terminal state and idle event loop. Only the active turn owns the running agent.
+mod browser;
 mod commands;
 mod feed;
 mod history;
@@ -13,6 +14,7 @@ mod view;
 use anyhow::{Result, bail};
 use crossterm::event::{Event, EventStream, MouseButton, MouseEventKind};
 use feed::Feed;
+pub(crate) use feed::clean;
 use freehand::{
     agent::{Agent, Control},
     workspace,
@@ -34,6 +36,7 @@ struct Ui {
     draw_rate: view::DrawRate,
     connection: interaction::Connection,
     model: ModelLabel,
+    running: Option<freehand::shell::Running>,
     plan: bool,
     api_context: bool,
     footer: String,
@@ -153,19 +156,19 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<()> {
-        let cwd = a.session.meta.cwd.clone();
-        let stop = tokio_util::sync::CancellationToken::new();
-        let _guard = stop.clone().drop_guard();
-        let worker = stop.clone();
-        let mut index = tokio::task::spawn_blocking(move || {
-            workspace::files(&cwd, &worker)
-                .into_iter()
-                .map(Into::into)
-                .collect()
-        });
+        let mut cwd = a.session.meta.cwd.clone();
+        let mut stop = tokio_util::sync::CancellationToken::new().drop_guard();
+        let mut index = start_index(&cwd, stop.token());
         let mut indexing = true;
         let mut models = tokio::task::JoinSet::new();
         loop {
+            if cwd != a.session.meta.cwd {
+                cwd.clone_from(&a.session.meta.cwd);
+                self.prompt.files.clear();
+                stop = tokio_util::sync::CancellationToken::new().drop_guard();
+                index = start_index(&cwd, stop.token());
+                indexing = true;
+            }
             self.draw(term, None)?;
             let event = tokio::select! {
                 r = &mut index, if indexing => {
@@ -224,7 +227,7 @@ impl Ui {
                 }
                 Input::Submit(s) if !s.is_empty() => match self.expand(s) {
                     Ok(text) => {
-                        stop.cancel();
+                        stop.token().cancel();
                         let quit;
                         (a, quit) = self.busy(a, keys, term, text).await?;
                         if quit {
@@ -244,4 +247,18 @@ impl Ui {
         models.shutdown().await;
         Ok(())
     }
+}
+
+fn start_index(
+    cwd: &std::path::Path,
+    worker: &tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<Vec<prompt::Candidate>> {
+    let cwd = cwd.to_owned();
+    let worker = worker.clone();
+    tokio::task::spawn_blocking(move || {
+        workspace::files(&cwd, &worker)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    })
 }

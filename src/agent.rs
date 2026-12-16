@@ -17,8 +17,8 @@ pub(crate) use control::Observer;
 pub use control::{Control, Event};
 use reply::Step;
 use std::time::Instant;
-pub(crate) use transport::http_builder;
 use transport::Transport;
+pub(crate) use transport::http_builder;
 
 // These interruptions require the same transcript repair as any other error,
 // but a protocol frontend can report their specific stop reasons.
@@ -56,6 +56,11 @@ pub struct Agent<R = shell::Local> {
     pub notes: Vec<String>,
 }
 impl Agent {
+    /// Opt in to live local resource usage. Not part of the tool protocol or journal.
+    pub fn watch_process(&mut self) -> tokio::sync::watch::Receiver<Option<shell::Running>> {
+        self.runner.watch_process()
+    }
+
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
         Self::with_runner(settings, session, context, shell::Local::default())
     }

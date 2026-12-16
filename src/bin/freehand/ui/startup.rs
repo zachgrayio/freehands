@@ -5,7 +5,9 @@ use clap::ValueEnum;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EventStream,
 };
+use crossterm::event::{Event, KeyCode, KeyModifiers};
 use freehand::{agent::Agent, auth::Settings, session::Session, workspace};
+use std::path::{Path, PathBuf};
 
 // Keep reporting modes scoped to this frontend, including error returns and
 // cancellation. Ratatui's restore only covers raw mode and the alternate screen.
@@ -21,7 +23,13 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub(crate) async fn start(settings: Settings, session: Session, resume: bool) -> Result<()> {
+pub(crate) async fn start(
+    settings: Settings,
+    cwd: PathBuf,
+    options: crate::Options,
+    model: String,
+    effort: String,
+) -> Result<()> {
     let mut term = ratatui::init();
     let _guard = TerminalGuard;
     #[cfg(windows)]
@@ -31,64 +39,33 @@ pub(crate) async fn start(settings: Settings, session: Session, resume: bool) ->
     #[cfg(not(windows))]
     let mouse = crossterm::style::Print("\x1b[?1002h\x1b[?1006h");
     crossterm::execute!(std::io::stdout(), EnableBracketedPaste, mouse)?;
-    use crossterm::event::{Event, KeyCode, KeyModifiers};
     let mut keys = EventStream::new();
-    let home = settings.home.clone();
-    let cwd = session.meta.cwd.clone();
-    let (theme, mut project) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let config = freehand::config(&home)?;
-        let theme = config["theme"]
-            .as_str()
-            .and_then(|s| Theme::from_str(s, true).ok())
-            .unwrap_or_default();
-        Ok((theme, workspace::Project::new(&cwd, &config)))
-    })
-    .await??;
-    let home = settings.home.clone();
-    let cwd = session.meta.cwd.clone();
-    let mut prompt = Prompt::default();
-    let trusted = if let Some(t) = project.trusted {
-        t
-    } else {
-        loop {
-            term.draw(|f| {
-                view::trust(
-                    f,
-                    theme.palette(),
-                    &super::feed::clean(&project.root.display().to_string()),
-                    prompt.quit_armed(),
-                )
-            })?;
-            let event = tokio::select! {
-                _ = prompt.expire_quit() => continue,
-                e = next_event(&mut keys) => e,
-            };
-            match event {
-                Some(Ok(Event::Key(k))) => match k.code {
-                    KeyCode::Char('y' | 'Y') => break true,
-                    KeyCode::Char('n' | 'N') => break false,
-                    KeyCode::Char('c' | 'C' | 'q')
-                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
-                    {
-                        if matches!(prompt.input(Event::Key(k)), Input::Quit) {
-                            return Ok(());
-                        }
-                    }
-                    KeyCode::Esc => return Ok(()),
-                    _ => (),
-                },
-                Some(Ok(_)) => (),
-                _ => return Ok(()),
-            }
-        }
+    let home = &settings.home;
+    let theme = freehand::config(home)?["theme"]
+        .as_str()
+        .and_then(|s| Theme::from_str(s, true).ok())
+        .unwrap_or_default();
+    let prefix = match options.resume {
+        Some(None) => super::browser::pick(home, &cwd, None, theme, &mut keys, &mut term).await?,
+        Some(id) => id,
+        None if options.latest => freehand::session::browse(home, Some(&cwd))?
+            .into_iter()
+            .next()
+            .map(|m| m.id),
+        None => None,
     };
-    let ctx = tokio::task::spawn_blocking(move || {
-        if project.trusted.is_none() {
-            project.decide(&home, &cwd, trusted)?;
-        }
-        project.context(&home, &cwd)
+    let resume = prefix.is_some();
+    let root = home.clone();
+    let session = tokio::task::spawn_blocking(move || match prefix {
+        Some(id) => crate::sessions::resume(&root, &id),
+        None => Session::open(&root, &cwd, options.memory, model, effort, None),
     })
     .await??;
+    let Some((trusted, ctx)) =
+        project(home, &session.meta.cwd, theme, &mut keys, &mut term).await?
+    else {
+        return Ok(());
+    };
     let host = reqwest::Url::parse(&settings.base)?
         .host_str()
         .unwrap_or_default()
@@ -98,7 +75,7 @@ pub(crate) async fn start(settings: Settings, session: Session, resume: bool) ->
         theme,
         prompt: Prompt {
             commands: ctx.commands,
-            ..prompt
+            ..Default::default()
         },
         host,
         trusted,
@@ -114,6 +91,61 @@ pub(crate) async fn start(settings: Settings, session: Session, resume: bool) ->
     ui.run(agent, &mut keys, &mut term).await
 }
 
+pub(super) async fn project(
+    home: &Path,
+    cwd: &Path,
+    theme: Theme,
+    keys: &mut EventStream,
+    term: &mut Terminal,
+) -> Result<Option<(bool, workspace::Context)>> {
+    let (home, cwd) = (home.to_owned(), cwd.to_owned());
+    let mut project = workspace::Project::new(&cwd, &freehand::config(&home)?);
+    let mut prompt = Prompt::default();
+    let trusted = if let Some(t) = project.trusted {
+        t
+    } else {
+        loop {
+            term.draw(|f| {
+                view::trust(
+                    f,
+                    theme.palette(),
+                    &super::feed::clean(&project.root.display().to_string()),
+                    prompt.quit_armed(),
+                )
+            })?;
+            let event = tokio::select! {
+                _ = prompt.expire_quit() => continue,
+                e = next_event(keys) => e,
+            };
+            match event {
+                Some(Ok(Event::Key(k))) => match k.code {
+                    KeyCode::Char('y' | 'Y') => break true,
+                    KeyCode::Char('n' | 'N') => break false,
+                    KeyCode::Char('c' | 'C' | 'q')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        if matches!(prompt.input(Event::Key(k)), Input::Quit) {
+                            return Ok(None);
+                        }
+                    }
+                    KeyCode::Esc => return Ok(None),
+                    _ => (),
+                },
+                Some(Ok(_)) => (),
+                _ => return Ok(None),
+            }
+        }
+    };
+    let ctx = tokio::task::spawn_blocking(move || {
+        if project.trusted.is_none() {
+            project.decide(&home, &cwd, trusted)?;
+        }
+        project.context(&home, &cwd)
+    })
+    .await??;
+    Ok(Some((trusted, ctx)))
+}
+
 impl Ui {
     pub(super) async fn open(
         &mut self,
@@ -126,7 +158,6 @@ impl Ui {
         let s = &a.session;
         let dir = s.dir.clone();
         let cwd = s.meta.cwd.clone();
-        let home = a.settings.home.clone();
         let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
@@ -143,8 +174,9 @@ impl Ui {
                 .await?
             })
             .await?;
-        if trusted != self.trusted {
-            let cwd = s.meta.cwd.clone();
+        // Only an explicit /trust changes the current folder's saved decision.
+        if !resume && trusted != self.trusted {
+            let (home, cwd) = (a.settings.home.clone(), s.meta.cwd.clone());
             tokio::task::spawn_blocking(move || workspace::set_trust(&home, &cwd, trusted))
                 .await??;
         }

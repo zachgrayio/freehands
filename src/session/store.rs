@@ -98,11 +98,12 @@ impl Session {
         } else {
             Meta {
                 id: Uuid::new_v4().to_string(),
+                title: String::new(),
                 cwd: cwd.into(),
                 mode,
                 model,
                 effort,
-                updated: now(),
+                updated: now() * 1000,
                 started: now(),
                 models: Default::default(),
                 calls: 0,
@@ -118,6 +119,20 @@ impl Session {
                 clean_context: None,
             }
         };
+        let dir = home.join("sessions").join(&meta.id);
+        if resume.is_none() {
+            fs::create_dir_all(&dir)?;
+        }
+        #[cfg(windows)]
+        let gate = super::discovery::move_gate(home, false)?;
+        let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
+        #[cfg(windows)]
+        drop(gate);
+        // A browser may have renamed or removed this session since discovery.
+        if resume.is_some() {
+            meta = super::discovery::metadata(&dir, Some(cwd)).context("Session changed")?;
+        }
+        fs::create_dir_all(dir.join("outputs"))?;
         meta.models = super::models::Models::load(&cfg)?;
         if meta.mode == Mode::Api {
             if meta.clean.is_some() {
@@ -125,9 +140,6 @@ impl Session {
             }
             meta.context = meta.clean_context.unwrap_or(0);
         }
-        let dir = home.join("sessions").join(&meta.id);
-        fs::create_dir_all(dir.join("outputs"))?;
-        let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
         let transcript = if resume.is_some()
             && meta.mode == Mode::Local
             && (dir.join("transcript.json").exists()

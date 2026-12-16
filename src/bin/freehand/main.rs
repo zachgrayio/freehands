@@ -1,16 +1,21 @@
 mod dotenv;
+mod sessions;
 mod ui;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use freehand::{
     auth::{Auth, BASE, Settings},
     config, mcp,
-    session::{Mode, Session},
+    session::Mode,
 };
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "Freehand · coding assistant with unsandboxed bash")]
+#[command(
+    version,
+    subcommand_precedence_over_arg = true,
+    about = "Freehand · coding assistant with unsandboxed bash"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Action>,
@@ -38,8 +43,9 @@ struct Options {
         global = true
     )]
     latest: bool,
-    #[arg(long, global = true)]
-    resume: Option<String>,
+    /// Browse sessions or resume a unique ID prefix.
+    #[arg(long, global = true, value_name = "ID")]
+    resume: Option<Option<String>>,
     #[arg(
         long,
         env = "FREEHAND_MEMORY",
@@ -71,6 +77,8 @@ enum Action {
     },
     /// Check credentials and list the number of available models.
     Doctor,
+    /// List, export or delete local sessions.
+    Sessions(sessions::Args),
     /// Manage user-level MCP servers and call tools.
     Mcp {
         #[command(subcommand)]
@@ -84,7 +92,7 @@ fn main() -> Result<()> {
 
 async fn start() -> Result<()> {
     let cli = Cli::parse();
-    let o = cli.options;
+    let mut o = cli.options;
     let home = match cli.home {
         Some(path) => std::path::absolute(path)?,
         None => std::env::home_dir()
@@ -92,6 +100,9 @@ async fn start() -> Result<()> {
             .join(".freehand"),
     };
     let cwd = std::env::current_dir()?;
+    if let Some(Action::Sessions(args)) = cli.command {
+        return sessions::run(&home, &cwd, args);
+    }
     let vars = dotenv::Dotenv::load(&home, &cwd)?;
     let s = Settings::new(
         home,
@@ -103,6 +114,7 @@ async fn start() -> Result<()> {
     )?;
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
+        Action::Sessions(_) => unreachable!(),
         Action::Doctor => {
             let models = s.models(o.memory).await?;
             println!(
@@ -124,6 +136,7 @@ async fn start() -> Result<()> {
             let cfg = config(&s.home)?;
             let model = o
                 .model
+                .take()
                 .or_else(|| vars.get("OPENAI_MODEL"))
                 .unwrap_or_else(|| {
                     cfg["openai_model"]
@@ -133,6 +146,7 @@ async fn start() -> Result<()> {
                 });
             let effort = o
                 .effort
+                .take()
                 .or_else(|| vars.get("OPENAI_REASONING_EFFORT"))
                 .unwrap_or_else(|| cfg["reasoning_effort"].as_str().unwrap_or("medium").into());
             s.max_turns = None;
@@ -153,13 +167,7 @@ async fn start() -> Result<()> {
                 supervisor.finish_rotations().await;
                 return result;
             }
-            let prefix = if o.latest {
-                Some("")
-            } else {
-                o.resume.as_deref()
-            };
-            let session = Session::open(&s.home, &cwd, o.memory, model, effort, prefix)?;
-            let result = ui::start(s, session, prefix.is_some()).await;
+            let result = ui::start(s, cwd, o, model, effort).await;
             supervisor.finish_rotations().await;
             result
         }

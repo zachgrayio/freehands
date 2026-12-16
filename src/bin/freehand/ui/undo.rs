@@ -17,11 +17,23 @@ pub(super) struct Dialog {
     title: &'static str,
     detail: String,
     paths: String,
+    note: &'static str,
     yes: bool,
     buttons: [Rect; 2],
     pressed: Option<usize>,
 }
 impl Dialog {
+    pub(super) fn trash(id: &str, name: &str) -> Self {
+        Self {
+            title: " Delete session? ",
+            detail: id.into(),
+            paths: name.chars().take(80).collect(),
+            note: "Moves the session to Freehand’s trash folder.",
+            yes: false,
+            buttons: Default::default(),
+            pressed: None,
+        }
+    }
     pub fn new(restore: &Restore, inline: bool) -> Self {
         Self {
             title: if inline {
@@ -31,6 +43,7 @@ impl Dialog {
             },
             detail: restore.action().into(),
             paths: clean(&restore.path),
+            note: "This may include external edits.",
             yes: false,
             buttons: Default::default(),
             pressed: None,
@@ -72,7 +85,7 @@ impl Dialog {
             Line::from(self.detail.as_str().fg(p.text)),
             Line::from(self.paths.as_str().fg(p.warn).bold()),
             Line::default(),
-            Line::from("This may include external edits.".fg(p.muted)),
+            Line::from(self.note.fg(p.muted)),
         ])
         .wrap(Wrap { trim: false });
         let h = text.line_count(w.saturating_sub(4)).saturating_add(5);
@@ -135,6 +148,7 @@ impl Ui {
             title,
             detail: clean(&detail),
             paths: clean(&paths),
+            note: "This may include external edits.",
             yes: false,
             buttons: Default::default(),
             pressed: None,

@@ -8,7 +8,7 @@ use render::Viewport;
 use std::{ops::Range, time::Instant};
 
 // Parse complete blocks, not individual deltas: an escape can span frames.
-pub(super) fn clean(raw: &str) -> String {
+pub(crate) fn clean(raw: &str) -> String {
     struct Plain(String);
     impl vte::Perform for Plain {
         fn print(&mut self, ch: char) {

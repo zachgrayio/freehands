@@ -1,0 +1,134 @@
+//! Run the real CLI without loading project credentials, a network, or a TUI.
+use freehand::session::{self, Mode, Session, journal};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn cli(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_freehand"))
+        .current_dir(cwd)
+        .env("FREEHAND_HOME", home)
+        .env_remove("OPENAI_API_KEY")
+        .arg("sessions")
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn success(run: Output) -> String {
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn lists_by_folder_and_exports_journal_including_tool_output_and_patches()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cwd = tmp.path();
+    let home = cwd.join("home");
+    let mut local = Session::open(
+        &home,
+        cwd,
+        Mode::Local,
+        "model".into(),
+        "medium".into(),
+        None,
+    )?;
+    local
+        .journal("user", "\x1b[31mFirst line\x1b[0m\nSecond line")
+        .await?;
+    local
+        .journal("assistant", "<script>alert(1)</script>")
+        .await?;
+    local.save().await?;
+    let tool = serde_json::json!({"role":"tool","command":"echo hello", "text":"Greeting", "output":"hello\n```\n"});
+    use std::io::Write;
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(local.dir.join("journal.jsonl"))?,
+        "{tool}"
+    )?;
+    journal::record_diff(
+        "diff",
+        &local,
+        "Changes".into(),
+        std::sync::Arc::new("+saved change".into()),
+        Default::default(),
+    )
+    .await?;
+    let mut api = Session::open(&home, &home, Mode::Api, "model".into(), "low".into(), None)?;
+    api.journal("user", "Remote history").await?;
+    api.save().await?;
+    let empty = success(cli(&home, &cwd.join("home/sessions"), &[]));
+    assert!(empty.contains("No sessions here"));
+    let rows = success(cli(&home, cwd, &[]));
+    assert!(
+        rows.contains("First line")
+            && !rows.contains("Second line")
+            && !rows.contains('\x1b')
+            && !rows.contains("Remote history")
+    );
+    let all = success(cli(&home, cwd, &["list", "--all"]));
+    assert!(all.contains("Remote history") && all.contains("First line"));
+    assert_eq!(
+        success(cli(&home, cwd, &["--limit", "1", "--all"]))
+            .lines()
+            .count(),
+        1
+    );
+    let prefix = &local.meta.id[..10];
+    let md = success(cli(&home, &home, &["export", prefix]));
+    assert!(
+        md.contains("## You")
+            && md.contains("$ echo hello")
+            && md.contains("hello\n```")
+            && md.contains("+saved change")
+    );
+    success(cli(&home, cwd, &["export", prefix, "-o", "log.HTML"]));
+    let html = fs::read_to_string(cwd.join("log.HTML"))?;
+    assert!(
+        html.contains("&lt;script&gt;")
+            && !html.contains("<script>")
+            && html.contains("+saved change")
+    );
+    let api = success(cli(&home, cwd, &["export", &api.meta.id, "--html"]));
+    assert!(api.contains("Remote history") && api.contains("<!doctype html>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn removal_requires_unique_id_exclusive_access_and_confirmation() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let mut s = Session::open(home, home, Mode::Local, "model".into(), "low".into(), None)?;
+    s.rename("Mine")?;
+    s.save().await?;
+    let id = s.meta.id.clone();
+    let dir = s.dir.clone();
+    assert!(session::rename(home, &id, "Replace").is_err());
+    assert!(session::trash(home, &id).is_err());
+    assert!(!cli(home, home, &["rm", &id, "-y"]).status.success());
+    drop(s);
+    assert!(!cli(home, home, &["rm", &id]).status.success());
+    let other = format!("{}-0000-0000-0000-000000000000", &id[..8]);
+    let duplicate = home.join("sessions").join(&other);
+    fs::create_dir(&duplicate)?;
+    let meta = fs::read_to_string(dir.join("session.json"))?;
+    fs::write(duplicate.join("session.json"), meta.replace(&id, &other))?;
+    assert!(!cli(home, home, &["rm", &id[..8], "-y"]).status.success());
+    assert!(dir.is_dir() && duplicate.is_dir());
+    session::rename(home, &id, "Revised")?;
+    assert_eq!(session::resolve(home, &id)?.title, "Revised");
+    session::trash(home, &id)?;
+    assert!(home.join("trash").join(&id).join("session.json").is_file());
+    success(cli(home, home, &["rm", &id[..8], "-y"]));
+    assert!(!duplicate.exists() && !home.join("trash").join(&other).exists());
+    assert!(home.join("trash").join(&id).exists());
+    Ok(())
+}

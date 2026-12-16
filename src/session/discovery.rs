@@ -1,17 +1,27 @@
-//! Filter names before reading metadata. Only the session picker needs a sort.
-use super::Meta;
+//! Session discovery and management. Only validated IDs become path components.
+use super::{Meta, Session, journal};
 use anyhow::{Context, Result, ensure};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
-fn metadata(dir: &Path, cwd: &Path) -> Option<Meta> {
-    let data = fs::read(dir.join("session.json")).ok()?;
+pub(super) fn metadata(dir: &Path, cwd: Option<&Path>) -> Option<Meta> {
+    let file = dir.join("session.json");
+    if !dir.symlink_metadata().ok()?.is_dir() || !file.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let data = fs::read(file).ok()?;
     let row: Meta = serde_json::from_slice(&data).ok()?;
-    (row.cwd == cwd && dir.file_name()? == row.id.as_str()).then_some(row)
+    (cwd.is_none_or(|cwd| row.cwd == cwd)
+        && dir.file_name()? == row.id.as_str()
+        && Uuid::parse_str(&row.id).is_ok_and(|id| id.to_string() == row.id))
+    .then_some(row)
 }
 fn matching<'a>(
     home: &Path,
-    cwd: &'a Path,
+    cwd: Option<&'a Path>,
     prefix: &'a str,
 ) -> Result<impl Iterator<Item = Meta> + 'a> {
     let entries = match fs::read_dir(home.join("sessions")) {
@@ -31,23 +41,167 @@ fn matching<'a>(
         .filter_map(move |e| metadata(&e.path(), cwd)))
 }
 pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
-    let mut rows: Vec<_> = matching(home, cwd, "")?.collect();
+    let mut rows: Vec<_> = matching(home, Some(cwd), "")?.collect();
     rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
     Ok(rows)
 }
 pub(super) fn find(home: &Path, cwd: &Path, prefix: &str) -> Result<Meta> {
-    const MISSING: &str = "No matching session in this folder";
+    lookup(home, Some(cwd), prefix)
+}
+
+/// CLI and browser IDs are global. ACP and --continue stay folder-scoped.
+pub fn resolve(home: &Path, prefix: &str) -> Result<Meta> {
+    ensure!(!prefix.is_empty(), "Expected a session ID");
+    lookup(home, None, prefix).map(|m| m.with_title(home))
+}
+
+fn lookup(home: &Path, cwd: Option<&Path>, prefix: &str) -> Result<Meta> {
+    let missing = if cwd.is_some() {
+        "No matching session in this folder"
+    } else {
+        "No matching session"
+    };
     // Only canonical IDs may become path components. Never join arbitrary input.
     if Uuid::parse_str(prefix).is_ok_and(|id| id.to_string() == prefix) {
-        return metadata(&home.join("sessions").join(prefix), cwd).context(MISSING);
+        return metadata(&home.join("sessions").join(prefix), cwd).context(missing);
     }
     let mut rows = matching(home, cwd, prefix)?;
     if prefix.is_empty() {
         return rows
             .min_by_key(|m| std::cmp::Reverse(m.updated))
-            .context(MISSING);
+            .context(missing);
     }
-    let row = rows.next().context(MISSING)?;
+    let row = rows.next().context(missing)?;
     ensure!(rows.next().is_none(), "Ambiguous session prefix");
     Ok(row)
+}
+
+/// Fall back to the first user message even in API mode, or after compaction.
+/// Stop at that row rather than reading a long transcript or loading tool output.
+pub fn browse(home: &Path, cwd: Option<&Path>) -> Result<Vec<Meta>> {
+    let mut rows: Vec<_> = matching(home, cwd, "")?
+        .map(|m| m.with_title(home))
+        .filter(|m| m.calls > 0 || !m.title.is_empty())
+        .collect();
+    rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
+    Ok(rows)
+}
+
+impl Meta {
+    fn with_title(mut self, home: &Path) -> Self {
+        if self.title.is_empty() {
+            self.title = first_line(&home.join("sessions").join(&self.id));
+        }
+        self
+    }
+}
+
+fn first_line(dir: &Path) -> String {
+    let mut title = String::new();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _ = journal::replay_text(dir, &stop, |role, text| {
+        if matches!(role, journal::Role::User) {
+            let line = text.trim().lines().next().unwrap_or_default();
+            title = line.chars().take(80).collect();
+            if title.len() < line.len() {
+                title.pop();
+                title.push('…');
+            }
+            if title.is_empty() {
+                title = "(untitled)".into();
+            }
+            stop.cancel();
+        }
+    });
+    title
+}
+
+// Windows refuses to move a directory with an open session.lock. Guard only
+// the handoff: openers take a shared gate while acquiring session.lock; a
+// mover takes it exclusively until the now-closed directory is in trash.
+#[cfg(windows)]
+pub(super) fn move_gate(home: &Path, moving: bool) -> Result<fs::File> {
+    let gate = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("sessions.lock"))?;
+    if moving {
+        gate.lock()?;
+    } else {
+        gate.lock_shared()?;
+    }
+    Ok(gate)
+}
+
+fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File)> {
+    ensure!(
+        Uuid::parse_str(id)?.to_string() == id,
+        "Expected a full session ID"
+    );
+    let dir = home.join("sessions").join(id);
+    ensure!(dir.symlink_metadata()?.is_dir(), "Not a session directory");
+    let guard = crate::lock(&dir.join("session.lock")).context("Session already in use")?;
+    metadata(&dir, None).context("Session changed")?;
+    Ok((dir, guard))
+}
+
+fn write_title(dir: &Path, title: &str) -> Result<()> {
+    ensure!(!title.trim().is_empty(), "Expected a title");
+    let path = dir.join("session.json");
+    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    data["title"] = title.trim().into();
+    crate::atomic(&path, &data)
+}
+
+pub fn rename(home: &Path, id: &str, title: &str) -> Result<()> {
+    #[cfg(windows)]
+    let _gate = move_gate(home, false)?;
+    let (dir, _lock) = locked(home, id)?;
+    write_title(&dir, title)
+}
+
+impl Session {
+    /// The current session already owns its lock. Do not rewrite the editable
+    /// transcript or update the conversation time just to change a title.
+    pub fn rename(&mut self, title: &str) -> Result<()> {
+        ensure!(!title.trim().is_empty(), "Usage: /rename <title>");
+        let path = self.dir.join("session.json");
+        if path.try_exists()? {
+            write_title(&self.dir, title)?;
+        } else {
+            let mut meta = self.meta.clone();
+            meta.title = title.trim().into();
+            crate::atomic(&path, &meta)?;
+        }
+        self.meta.title = title.trim().into();
+        Ok(())
+    }
+}
+
+fn relocate(home: &Path, id: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    let _gate = move_gate(home, true)?;
+    let (dir, _lock) = locked(home, id)?;
+    #[cfg(windows)]
+    drop(_lock);
+    let trash = home.join("trash");
+    fs::create_dir_all(&trash)?;
+    let mut dest = trash.join(id);
+    if dest.try_exists()? {
+        dest = trash.join(format!("{id}-{}", Uuid::new_v4()));
+    }
+    fs::rename(dir, &dest)?;
+    Ok(dest)
+}
+
+pub fn trash(home: &Path, id: &str) -> Result<()> {
+    relocate(home, id).map(drop)
+}
+
+pub fn remove(home: &Path, id: &str) -> Result<()> {
+    // Detach under lock before recursively deleting. Never remove shared snapshots.
+    let dir = relocate(home, id)?;
+    fs::remove_dir_all(&dir).with_context(|| format!("Could not remove {}", dir.display()))
 }

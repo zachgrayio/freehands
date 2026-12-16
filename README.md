@@ -59,14 +59,37 @@ Prices are estimates in USD **per token**, not per million. To set rates for a d
 
 A model's `pricing_per_token` overrides a top-level `pricing_per_token`, which overrides the built-in rates. Optional `cache_write` defaults to `input`. Custom rates are flat. Some built-in models use higher rates for the whole request above 272,000 input tokens. Without a known price or provider-reported cost, the session total is unknown. Changes apply when opening a session, not retroactively.
 
+## Sessions
+
+`freehand --resume` opens the session browser. In the TUI, `/resume` opens it without the current session. Type to filter by title, folder, model or ID. Use ↑/↓ or PgUp/PgDn to select and Enter to resume. Esc starts a new session at launch or returns to your current session in the TUI.
+
+- **Ctrl+A** toggles between this folder and all folders. Resuming elsewhere switches the working folder, project trust and `@` file suggestions. The folder must still exist.
+- **Ctrl+R** renames the selected session. `/rename <title>` names the current session. Unnamed sessions use the first line of the first user message.
+- **Ctrl+D** asks before moving the selected session to `FREEHAND_HOME/trash/` (default **No**). Move its directory back into `sessions/` to restore it. Close a session before managing it from another terminal.
+- `/export` writes `freehand-<id>.html` in the working folder. Use `/export notes.md` for Markdown. Exports include recorded messages, commands, output and patches, even after compaction. Review them before sharing.
+
+```sh
+freehand -c                              # continue the latest conversation here
+freehand --resume ID_PREFIX              # or /resume ID_PREFIX in the TUI
+freehand sessions                        # latest 30 in this folder
+freehand sessions list --all --limit 10
+freehand sessions export ID_PREFIX       # Markdown to stdout
+freehand sessions export ID_PREFIX --html -o chat.html
+freehand sessions rm ID_PREFIX           # permanent; -y skips confirmation
+```
+
+IDs must be unique across folders. The local management commands need no API credentials. Removing a session does not change workspace files or delete shared Git checkpoints.
+
 ## Terminal
 
 - `/theme` opens the theme picker. Use `/theme slate` (default), [`/theme grove`](docs/grove.svg) or [`/theme paper`](docs/paper.svg) to change the palette immediately. This saves the choice in your user config. These previews use the actual terminal renderer with sample data.
 - `?` on an empty prompt shows shortcuts. `/` filters commands. `@` completes workspace paths. Use arrows, Tab or Enter. Alt+Enter inserts a newline. Ctrl+A selects the entire draft. Ctrl+X cuts the selection to the system clipboard. On macOS, Cmd+A and Cmd+X also work if your terminal forwards them. Scroll with the mouse wheel, trackpad or PgUp/PgDn. Ctrl+Home jumps to the start. Ctrl+End returns to the latest message and resumes auto-follow. Drag over text to copy the visible selection. Hold Shift for native terminal selection where supported.
+- While local Bash runs, the footer shows `⚙` and up to 30 columns of the command. Yellow CPU and green RAM show the command tree’s share of total system capacity, not Freehand’s own usage. One fully busy core on an eight-core machine is 12.5%. `—` means no reading yet or unavailable. Narrow terminals shorten the command or hide columns.
+- Readings update roughly every 400 ms without elevation. Windows uses job CPU time and member working sets; Linux uses the Bash session in `/proc`; macOS uses the process group. RAM is summed resident memory, so shared pages can count more than once. Sampling can miss short-lived or detached processes. Measurements are not sent to the model or saved in session history.
 - **F3** filters user and assistant messages as you type. Matches are highlighted, including in code. Search is literal and case-insensitive. Use ↑/↓, PgUp/PgDn or the mouse wheel to scroll the results. Esc or F3 restores your draft and scroll position. Search works during a turn and never sends the query to the model.
 - `/copy` selects the newest chat message. Up and Down move between user and assistant messages. Enter copies the source Markdown without wrapping, prompts or tool output. Esc cancels. Copying uses the system clipboard on the machine running Freehand.
 - Each tool description appears above an indented command (e.g. `▸ ls`). Click the command row to preview up to three rows of **Output**. A clipped command has its own **+N lines · Show all** link. Expand the command or output independently, or click the command row again to close both. Recognized language tags on fenced code blocks enable syntax highlighting.
-- The circles beside the model show reasoning effort: `●○○○` low, `●●○○` medium, `●●●○` high, `●●●●` xhigh. The 🧠 context meter shows whether the session uses a local, editable transcript (`self`) or API-managed history. The project path is on the bottom row. The badge at the top right of the input shows the transport and the last measured time to HTTP/2 headers or the first WebSocket event, not network ping. It shows `—ms` until the first response and keeps the last reading between requests. During active redraws, `fps` measures completed Freehand draws over the last second, not the terminal emulator’s refresh rate. Click the badge for time to first token (TTFT), total response time and request size.
+- The circles beside the model show reasoning effort: `●○○○` low, `●●○○` medium, `●●●○` high, `●●●●` xhigh. The right-aligned context label (🧠) shows whether the session uses a local, editable transcript (`self`) or API-managed history. The project path is on the bottom row. The badge at the top right of the input shows the transport and the last measured time to HTTP/2 headers or the first WebSocket event, not network ping. It shows `—ms` until the first response and keeps the last reading between requests. During active redraws, `fps` measures completed Freehand draws over the last second, not the terminal emulator’s refresh rate. Click the badge for time to first token (TTFT), total response time and request size.
 - Enter during work steers or queues. Up on an empty prompt recalls the newest unsent message. Esc closes the picker first, then interrupts work and restores undelivered input. Ctrl+C interrupts work or closes the picker without clearing your draft. Press Ctrl+C again within three seconds to quit, or Ctrl+Q to quit immediately.
 - `/model`, `/effort`, `/thinking`, `/usage`, `/context`, `/resume`, `/reset`, `/mode self`, `/mode api`, `/trust on|off`, `/skills`, `/mcp`, `/help`, `/quit`.
 - A yellow rail shows changes during a command. For a single file it previews three changed lines with **Show more** for the full patch. Multi-file edits start collapsed. The rounded box at the end of a turn shows the net changes. Click a file to expand or collapse its patch. Notifications only trigger live previews; Git compares checkpoints after each command and turn even when notifications are unavailable. Other programs’ edits in the same folder can appear in these comparisons. Resume replays the original patches from the session’s `outputs/`, outside model history.

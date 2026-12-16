@@ -331,29 +331,6 @@ impl Ui {
         Rect::new(left, input.y, x.saturating_sub(left + 1), rect.height)
     }
 
-    pub(super) fn project_row(&self, f: &mut Frame, area: Rect, meter_x: Option<u16>, p: Palette) {
-        let mut path = area;
-        if let Some(x) = meter_x {
-            let room = area.right().saturating_sub(x);
-            let labels = if self.api_context {
-                ["🧠 API-managed context", "🧠 API"]
-            } else {
-                ["🧠 self-managed context", "🧠 self"]
-            };
-            if let Some(label) = labels.into_iter().find(|s| s.width() <= usize::from(room)) {
-                path.width = x.saturating_sub(path.x);
-                f.render_widget(label.fg(p.muted), Rect::new(x, area.y, room, area.height));
-            }
-        }
-        let width = path.width.saturating_sub(1);
-        // Keep the project directory visible even on narrow terminals.
-        let mut line = Line::from(self.project.as_str().fg(p.warn));
-        if line.width() > width as usize {
-            line = line.right_aligned();
-        }
-        f.render_widget(line, Rect { width, ..path });
-    }
-
     pub(super) fn overlay(&mut self, f: &mut Frame, p: Palette) {
         let ui = &mut self.interaction;
         if let Some((dialog, _)) = &mut ui.undo {
