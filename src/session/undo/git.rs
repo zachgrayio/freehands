@@ -1,6 +1,6 @@
 //! All snapshot Git processes use the shell runner's terminal isolation, but
 //! never a shell. Only discovery commands run outside the private Git dir.
-use super::*;
+use super::{Context, Path, PathBuf, Result, Snapshots, ensure, fs, storage};
 use std::{io::Write, process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 
@@ -122,8 +122,8 @@ async fn run_with_index(
     }
     git.args(args);
     let mut child = tokio::task::spawn_blocking(move || cmd.spawn()).await??;
-    let mut stdout = child.stdout().take().unwrap();
-    let mut stderr = child.stderr().take().unwrap();
+    let mut stdout = child.stdout().take().context("Missing git stdout pipe")?;
+    let mut stderr = child.stderr().take().context("Missing git stderr pipe")?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     #[cfg(test)]
     let timeout = repo.map_or(TIMEOUT, |r| r.timeout);

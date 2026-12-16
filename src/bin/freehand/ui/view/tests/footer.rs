@@ -110,12 +110,12 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
             .starts_with("? keys     ~/projects/freehand")
     );
     assert!(!idle.contains("CPU") && !idle.contains("● cargo"));
-    ui.running = Some(freehand::shell::Running {
-        command: "]52;c;secretcargo test --offline --locked --all-targets".into(),
-        cpu: Some(25.0),
-        ram: Some(12.5),
-        finished: false,
-    });
+    ui.running = Some(freehand::shell::Running::new(
+        "\x1b]52;c;secret\x07cargo test --offline --locked --all-targets".into(),
+        Some(25.0),
+        Some(12.5),
+        false,
+    ));
     let mut t = Terminal::new(TestBackend::new(144, 24)).unwrap();
     t.draw(|f| ui.render(f, None)).unwrap();
     let frame = t.backend().buffer();
@@ -173,12 +173,12 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
 fn footer_fits_command_and_usage_on_smaller_terminals() {
     let mut ui = sample();
     ui.project = r"D:\code\repos\freehand_rust".into();
-    ui.running = Some(freehand::shell::Running {
-        command: "cargo test --offline --locked --all-targets".into(),
-        cpu: Some(25.0),
-        ram: Some(12.5),
-        finished: false,
-    });
+    ui.running = Some(freehand::shell::Running::new(
+        "cargo test --offline --locked --all-targets".into(),
+        Some(25.0),
+        Some(12.5),
+        false,
+    ));
     for width in [60, 80, 90, 100, 120, 144] {
         let frame = snapshot(&mut ui, width, 24);
         let top = frame.lines().nth_back(2).unwrap();

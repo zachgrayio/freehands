@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Resolve the project root for `cwd` by locating the nearest `.git` ancestor.
 pub fn root(cwd: &Path) -> PathBuf {
     cwd.ancestors()
         .find(|p| p.join(".git").exists())
@@ -23,7 +24,9 @@ pub fn root(cwd: &Path) -> PathBuf {
 }
 /// One initialization snapshot. Do not retain trust or configuration across sessions.
 pub struct Project {
+    /// Resolved project root directory.
     pub root: PathBuf,
+    /// Saved trust decision for `root`, or `None` if undecided.
     pub trusted: Option<bool>,
     pub(crate) servers: Vec<String>,
 }
@@ -35,6 +38,7 @@ impl Project {
         self.trusted = Some(on);
         Ok(())
     }
+    /// Inspect saved trust and MCP server configuration for `cwd`.
     pub fn new(cwd: &Path, settings: &serde_json::Value) -> Self {
         let root = root(cwd);
         let trusted = match settings["projects"][root.to_string_lossy().as_ref()].as_str() {
@@ -53,9 +57,11 @@ impl Project {
         }
     }
 }
+/// Look up the saved trust state for `cwd`'s project root.
 pub fn trust(home: &Path, cwd: &Path) -> Result<Option<bool>> {
     Ok(Project::new(cwd, &config(home)?).trusted)
 }
+/// Persist the trust decision for `cwd`'s project root.
 pub fn set_trust(home: &Path, cwd: &Path, on: bool) -> Result<()> {
     save_trust(home, &root(cwd), on)
 }

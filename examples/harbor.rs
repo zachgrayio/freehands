@@ -59,7 +59,11 @@ impl Runner for Harbor {
     ) -> Result<(String, i32)> {
         let secs = args.timeout_s.unwrap_or(120);
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
-        let op = json!({"op":"bash","command":args.command,"timeout":secs,"output":output.file_name().unwrap().to_string_lossy()});
+        let file = output
+            .file_name()
+            .context("Missing output file name")?
+            .to_string_lossy();
+        let op = json!({"op":"bash","command":args.command,"timeout":secs,"output":file});
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => anyhow::bail!("Interrupted"),

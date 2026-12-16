@@ -15,8 +15,9 @@ fn disabled_means_window_only() {
 }
 #[test]
 fn sparse_overrides_inherit_after_roundtrip() {
-    let p=Policy::load(&json!({"compaction":{"enabled":true,"threshold_tokens":500,"reserve_tokens":100,"model_overrides":{"openai/a":{"keep_recent_tokens":9},"openai/b":{"threshold_tokens":null}}}})).unwrap();
-    let p: Policy = serde_json::from_value(json!(p)).unwrap();
+    let p = Policy::load(&json!({"compaction":{"enabled":true,"threshold_tokens":500,"reserve_tokens":100,"model_overrides":{"openai/a":{"keep_recent_tokens":9},"openai/b":{"threshold_tokens":null}}}}))
+        .expect("load policy");
+    let p: Policy = serde_json::from_value(json!(p)).expect("roundtrip policy");
     assert_eq!(p.budgets("a", 900), (Some(500), 9));
     assert_eq!(p.budgets("b", 900), (Some(800), 20000));
     assert_eq!(p.budgets("c", 0), (Some(500), 20000));
@@ -60,7 +61,7 @@ fn parallel() -> Vec<Value> {
 #[test]
 fn split_task_preserves_parallel_group_with_reasoning() {
     let items = parallel();
-    let plan = Plan::build(&items, 1).unwrap();
+    let plan = Plan::build(&items, 1).expect("build compaction plan");
     assert_eq!(plan.cut, 2);
     assert_eq!(plan.prompts.len(), 2);
     assert!(plan.prompts[1].contains("current task"));
@@ -68,7 +69,7 @@ fn split_task_preserves_parallel_group_with_reasoning() {
     assert!(plan.prompts[0].ends_with(FORMAT));
     let out = plan
         .finish(items, vec!["history".into(), "progress".into()])
-        .unwrap();
+        .expect("finish compaction plan");
     assert_eq!(out[1..], parallel()[2..]);
     assert_eq!(
         out[0],
@@ -95,7 +96,7 @@ fn invalid_tool_graph_aborts_planning() {
 fn older_results_are_limited_and_reasoning_not_forwarded() {
     let mut items = parallel();
     items.push(message("user", "next"));
-    let p = Plan::build(&items, 1).unwrap();
+    let p = Plan::build(&items, 1).expect("build compaction plan");
     assert!(!p.prompts[0].contains("signature"));
     assert!(p.prompts[0].contains(&"x".repeat(2000)));
     assert!(p.prompts[0].contains("4000 more characters truncated"));
@@ -109,9 +110,11 @@ fn rolling_replaces_instead_of_stacking() {
     ];
     assert!(Plan::build(&items, 1).is_none());
     items.insert(1, message("assistant", "progress".repeat(200)));
-    let p = Plan::build(&items, 1).unwrap();
+    let p = Plan::build(&items, 1).expect("build rolling compaction plan");
     assert!(p.prompts[0].contains("prior"));
-    let new = p.finish(items, vec!["combined".into()]).unwrap();
+    let new = p
+        .finish(items, vec!["combined".into()])
+        .expect("finish rolling compaction plan");
     assert_eq!(new.len(), 2);
     assert_eq!(new[1], message("user", "recent"));
     assert_eq!(new[0], message("user", format!("{PREFIX}combined{SUFFIX}")));
@@ -123,7 +126,7 @@ fn growing_summary_rejected() {
     items.push(message("user", "next"));
     assert!(
         Plan::build(&items, 1)
-            .unwrap()
+            .expect("build compaction plan")
             .finish(items, vec!["big".repeat(5000)])
             .is_err()
     );
@@ -190,11 +193,17 @@ fn budget_and_output_guards_match_upstream() {
     let policy = Policy::load(&json!({"compaction":{"enabled":true,"model_overrides":{
         "openai-responses/model":{"threshold_tokens":500,"keep_recent_tokens":100}
     }}}))
-    .unwrap();
+    .expect("load model override policy");
     assert_eq!(policy.budgets("model", 0), (Some(500), 100));
     assert!(summary_cap("test", 1024).is_err());
-    assert_eq!(summary_cap("test", 0).unwrap(), 16384);
-    assert_eq!(summary_cap("test", 272000).unwrap(), 16384);
+    assert_eq!(
+        summary_cap("test", 0).expect("summary cap with default window"),
+        16384
+    );
+    assert_eq!(
+        summary_cap("test", 272000).expect("summary cap with 272k window"),
+        16384
+    );
     let refusal = json!({"refusal":"no", "output":[{"type":"message", "content":[{"type":"output_text","text":"ignored"}]}]});
     assert!(notes(&refusal).is_err());
 }

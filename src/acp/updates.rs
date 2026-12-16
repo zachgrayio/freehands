@@ -4,7 +4,10 @@ use crate::{
     session::journal::{self, Entry},
     shell,
 };
-use agent_client_protocol_schema::v1::*;
+use agent_client_protocol_schema::v1::{
+    ContentBlock, ContentChunk, Error, ImageContent, SessionId, SessionNotification, SessionUpdate,
+    ToolCall, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+};
 use serde_json::json;
 use std::{path::Path, time::Duration};
 use tokio::io::AsyncReadExt;

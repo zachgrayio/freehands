@@ -3,13 +3,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, num::NonZeroU64};
 
+/// Context compaction thresholds and retention budgets.
+#[non_exhaustive]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    /// Enable automatic threshold-based compaction in local mode.
     pub enabled: bool,
+    /// Optional fixed token threshold overriding the window-minus-reserve trigger.
     pub threshold_tokens: Option<NonZeroU64>,
+    /// Output and overhead headroom subtracted from the model context window.
     pub reserve_tokens: u64,
+    /// Approximate token budget of recent history preserved verbatim during compaction.
     pub keep_recent_tokens: u64,
+    /// Per-`provider/model` overrides for compaction thresholds and retention.
     pub model_overrides: HashMap<String, Overrides>,
 }
 impl Default for Policy {
@@ -23,6 +30,7 @@ impl Default for Policy {
         }
     }
 }
+/// Per-model overrides for [`Policy`] fields.
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Overrides {

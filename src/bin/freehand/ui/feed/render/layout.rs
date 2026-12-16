@@ -1,6 +1,6 @@
 //! Scroll in logical rows plus an offset into the first wrapped row. Neither
 //! following the tail nor changing width requires the height of the history.
-use super::*;
+use super::{Fold, Kind, Palette, Range, Rect, Row, Scroll, cache};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Anchor {

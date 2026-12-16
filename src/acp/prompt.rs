@@ -43,8 +43,8 @@ impl Prompt {
                 _ => return Err(Error::invalid_params()),
             }
         }
-        prompt.text = if lines.len() == 1 {
-            lines.pop().unwrap()
+        prompt.text = if let [only] = lines.as_mut_slice() {
+            std::mem::take(only)
         } else {
             lines.join("\n")
         };

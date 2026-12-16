@@ -57,6 +57,10 @@ impl Session {
 
     /// Materialize an independent JSON document for callers that need one.
     /// The transport serializes the borrowed view directly instead.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal JSON request representation fails to serialize.
     pub fn input(&self) -> Value {
         serde_json::to_value(self.model_input("")).expect("JSON request")
     }

@@ -64,17 +64,17 @@ async fn missing_usage_does_not_move_the_measured_prefix() -> Result<()> {
 }
 #[tokio::test]
 async fn config_pinned_across_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("create tempdir");
     let path = dir.path().join("config.json");
     atomic(
         &path,
         &json!({"compaction":{"enabled":true,"reserve_tokens":123}}),
     )
-    .unwrap();
+    .expect("write config.json");
     let mut s = local(dir.path());
-    s.save().await.unwrap();
+    s.save().await.expect("save session");
     drop(s);
-    fs::remove_file(path).unwrap();
+    fs::remove_file(path).expect("remove config.json");
     let resumed = Session::open(
         dir.path(),
         dir.path(),
@@ -83,7 +83,7 @@ async fn config_pinned_across_restart() {
         "".into(),
         Some(""),
     )
-    .unwrap();
+    .expect("reopen session");
     assert!(resumed.meta.compaction.enabled);
     assert_eq!(resumed.meta.compaction.reserve_tokens, 123);
 }
@@ -117,11 +117,11 @@ async fn meter_keeps_wall_time_and_totals_when_resumed() -> anyhow::Result<()> {
     ));
     let minutes = line
         .rsplit_once(" | ")
-        .unwrap()
+        .expect("meter separator")
         .1
         .split_whitespace()
         .next()
-        .unwrap()
+        .expect("elapsed minutes token")
         .parse::<f64>()?;
     assert!(minutes >= 20.);
     Ok(())

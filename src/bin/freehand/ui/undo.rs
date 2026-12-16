@@ -186,7 +186,9 @@ impl Ui {
                 )
                 .await?
             {
-                self.recovery.as_ref().unwrap().put_back(&repo).await?;
+                if let Some(recovery) = &self.recovery {
+                    recovery.put_back(&repo).await?;
+                }
                 self.recovery = None;
                 a.notes.push(format!(
                     "[harness] the user put back their own changes to these files: {files}."

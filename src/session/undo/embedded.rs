@@ -1,6 +1,6 @@
 //! Fast path for Bash command checkpoints. Turn creation still uses Git to
 //! initialize the private repository and import the project's objects/index.
-use super::*;
+use super::{Context, Path, Result, Snapshots, ensure, fs, git};
 use git2::{Delta, FileMode, Index, Oid, Repository, RepositoryOpenFlags, Signature, Tree};
 
 pub(super) enum Boundary {

@@ -96,6 +96,7 @@ impl Settings {
         Ok(url)
     }
 
+    /// Sign in with ChatGPT via browser PKCE, or revoke and remove a saved login.
     pub async fn login(&self, logout: bool) -> Result<()> {
         let path = self.home.join("auth.json");
         if logout {

@@ -32,7 +32,8 @@ pub enum Slash {
 }
 impl Slash {
     pub fn name(self) -> String {
-        self.to_possible_value().unwrap().get_name().into()
+        self.to_possible_value()
+            .map_or_else(String::new, |v| v.get_name().into())
     }
     pub fn description(self) -> &'static str {
         match self {
@@ -88,7 +89,9 @@ impl Prompt {
             return rows;
         }
         use ratatui::widgets::{Paragraph, Wrap};
-        let rows = Paragraph::new(self.area.lines().join("\n") + " ")
+        let mut text = self.area.lines().join("\n");
+        text.push(' ');
+        let rows = Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .line_count(width);
         self.layout = Some((width, rows));

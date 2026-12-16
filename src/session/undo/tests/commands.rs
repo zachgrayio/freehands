@@ -57,8 +57,9 @@ async fn command_checkpoint_speed() -> Result<()> {
     use std::time::Instant;
     for n in [202, 3002] {
         let p = Project::new()?;
+        let content = format!("{}\n", "x".repeat(2048));
         for i in 0..n {
-            p.write(&format!("file{i}"), "x".repeat(2048) + "\n");
+            p.write(&format!("file{i}"), &content);
         }
         let t = p.start().await?;
         for edit in [false, true] {

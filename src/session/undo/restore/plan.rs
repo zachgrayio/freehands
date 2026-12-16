@@ -1,5 +1,8 @@
 //! Read the recorded trees, check session overlap and plan each reverse merge.
-use super::*;
+use super::{
+    Context, Entry, HashMap, Path, Plan, Result, Snapshots, Step, Version, ensure, entries, fs,
+    resolved, valid_id,
+};
 use std::collections::BTreeSet;
 
 fn same_folder(dir: &Path, root: &Path) -> bool {
@@ -19,10 +22,14 @@ impl Snapshots {
         let first = &range[0];
         let end = range
             .last()
-            .unwrap()
+            .context("Empty checkpoint range")?
             .end_time
             .context("Missing turn end time")?;
-        for item in fs::read_dir(self.session.parent().unwrap())? {
+        let sessions_dir = self
+            .session
+            .parent()
+            .context("Missing sessions parent directory")?;
+        for item in fs::read_dir(sessions_dir)? {
             let dir = item?.path();
             if dir == self.session
                 || !dir.join("snapshots.json").exists()
@@ -66,7 +73,7 @@ impl Snapshots {
                 let id = fields.nth(1).context("Missing object ID")?;
                 result.insert(
                     path.into(),
-                    Object {
+                    Version::Object {
                         mode: mode.into(),
                         id: id.into(),
                     },
@@ -77,10 +84,10 @@ impl Snapshots {
     }
     async fn text(&self, v: &Version) -> Result<Option<Vec<u8>>> {
         let bytes = match v {
-            Object { mode, id } if matches!(mode.as_str(), "100644" | "100755") => {
+            Version::Object { mode, id } if matches!(mode.as_str(), "100644" | "100755") => {
                 self.bytes(&["cat-file", "blob", id]).await?
             }
-            Merged(data) => data.clone(),
+            Version::Merged(data) => data.clone(),
             _ => return Ok(None),
         };
         Ok((!bytes.contains(&0)).then_some(bytes))
@@ -108,7 +115,7 @@ impl Snapshots {
         self.check_overlap(range)?;
         let mut paths = BTreeSet::new();
         for e in range {
-            let end = e.end.as_ref().unwrap();
+            let end = e.end.as_ref().context("Missing turn end commit")?;
             valid_id(&e.commit)?;
             valid_id(end)?;
             for name in self
@@ -134,24 +141,26 @@ impl Snapshots {
         let now = self.commit("before safe restore").await?;
         let names: Vec<_> = paths.iter().map(String::as_str).collect();
         let mut trees = HashMap::new();
-        for id in std::iter::once(&now).chain(
-            range
-                .iter()
-                .flat_map(|e| [&e.commit, e.end.as_ref().unwrap()]),
-        ) {
+        let mut ids = vec![&now];
+        for e in range {
+            ids.push(&e.commit);
+            ids.push(e.end.as_ref().context("Missing turn end commit")?);
+        }
+        for id in ids {
             trees.insert(id, self.tree(id, &names).await?);
         }
         let start = &range[0].commit;
         let mut steps = Vec::new();
         for path in names {
-            let get = |id: &String| trees[id].get(path).unwrap_or(&Missing);
+            let get = |id: &String| trees[id].get(path).unwrap_or(&Version::Missing);
             let current = get(&now);
             let mut result = current.clone();
             let mut source = &now;
             let mut conflict = false;
             let mut kept = false;
             for e in range.iter().rev() {
-                let (before, after) = (get(&e.commit), get(e.end.as_ref().unwrap()));
+                let end = e.end.as_ref().context("Missing turn end commit")?;
+                let (before, after) = (get(&e.commit), get(end));
                 if before == after {
                     continue;
                 }
@@ -161,7 +170,7 @@ impl Snapshots {
                     continue;
                 }
                 if let Some(merged) = self.merged(&result, after, before).await? {
-                    result = Merged(merged);
+                    result = Version::Merged(merged);
                     kept = true;
                     continue;
                 }
@@ -171,20 +180,20 @@ impl Snapshots {
                 break;
             }
             if &result == current
-                || matches!(&result,Merged(bytes) if self.text(current).await?.as_ref()==Some(bytes))
+                || matches!(&result, Version::Merged(bytes) if self.text(current).await?.as_ref()==Some(bytes))
             {
                 continue;
             }
             self.check_path(path)?;
             for version in [current, &result] {
                 ensure!(
-                    !matches!(version,Object{mode,..} if mode=="160000"),
+                    !matches!(version, Version::Object { mode, .. } if mode == "160000"),
                     "Cannot restore nested Git repository at {path}"
                 );
             }
             let status = match (current, &result) {
-                (Missing, _) => 'D',
-                (_, Missing) => 'A',
+                (Version::Missing, _) => 'D',
+                (_, Version::Missing) => 'A',
                 _ => 'M',
             };
             steps.push(Step {

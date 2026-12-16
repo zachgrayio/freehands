@@ -1,10 +1,15 @@
 //! Undo one file at a command or turn boundary and revise the recorded turn end.
-use super::*;
+use super::{
+    Context, Rejection, Restore, Result, Session, Snapshots, Version, ensure, entries, fs, valid,
+    valid_id,
+};
 
 impl Restore {
+    /// Commit hash of the turn that produced this restore action.
     pub fn turn(&self) -> &str {
         &self.turn
     }
+    /// Human-readable description of what applying this restore action will do.
     pub fn action(&self) -> &'static str {
         match self.status {
             'A' => "Remove added file (keep recovery copy)",
@@ -12,6 +17,7 @@ impl Restore {
             _ => "Restore previous contents",
         }
     }
+    /// Undo this single file change in `s`'s workspace and revise the recorded turn end.
     pub async fn apply(&self, s: &Session) -> Result<Rejection> {
         let repo = Snapshots::new(s)?;
         let _lock = repo.lock().await?;
@@ -97,7 +103,7 @@ impl Restore {
                 .tree(id, &[path])
                 .await?
                 .remove(path)
-                .unwrap_or(Missing))
+                .unwrap_or(Version::Missing))
         };
         let mut before = version(&self.before).await?;
         if self.before != self.turn {
@@ -108,7 +114,7 @@ impl Restore {
                     .merged(&recorded, &after, &before)
                     .await?
                     .context("Cannot separate this edit from later changes in the turn")?;
-                let Object { mode, .. } = recorded else {
+                let Version::Object { mode, .. } = recorded else {
                     anyhow::bail!("Missing file in turn")
                 };
                 let tmp = tempfile::tempdir()?;
@@ -123,16 +129,16 @@ impl Restore {
                         file.to_str().context("Invalid temporary path")?,
                     ])
                     .await?;
-                before = Object {
+                before = Version::Object {
                     mode,
                     id: id.trim().into(),
                 };
             }
         }
         let object = match &before {
-            Object { mode, id } => Some((mode.as_str(), id.as_str())),
-            Missing => None,
-            Merged(_) => unreachable!(),
+            Version::Object { mode, id } => Some((mode.as_str(), id.as_str())),
+            Version::Missing => None,
+            Version::Merged(_) => unreachable!(),
         };
         repo.revise(&self.turn, end, path, object).await
     }

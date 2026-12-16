@@ -4,12 +4,17 @@ use anyhow::Result;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
 
+/// Discovered project context block and custom slash-command templates.
+#[non_exhaustive]
 #[derive(Default)]
 pub struct Context {
+    /// Rendered XML context block prepended to new sessions.
     pub block: String,
+    /// Map of slash-command or skill name to prompt template.
     pub commands: BTreeMap<String, String>,
 }
 impl Context {
+    /// Discover workspace instructions, skills, and custom commands for `cwd`.
     pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
         let mut project = Project::new(cwd, &crate::config(home)?);
         project.trusted = Some(trusted);
@@ -17,6 +22,7 @@ impl Context {
     }
 }
 impl Project {
+    /// Build the workspace context block and command index for `cwd`.
     pub fn context(&self, home: &Path, cwd: &Path) -> Result<Context> {
         let project = self.root.as_path();
         let trusted = self.trusted == Some(true);

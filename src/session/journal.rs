@@ -19,6 +19,7 @@ fn path(dir: &Path, id: Uuid) -> PathBuf {
     dir.join("outputs").join(format!("diff-{id}.patch"))
 }
 
+/// Persist a diff patch and its undo checkpoints, then record its reference in the journal.
 // Patches can exceed the journal's line limit. Publish the reference only
 // after both the one-line summary and the complete patch have been written.
 pub async fn record_diff(
@@ -43,6 +44,7 @@ pub async fn record_diff(
     Ok(saved)
 }
 
+/// Read a saved diff summary, unified patch, and undo checkpoints by journal UUID.
 pub fn read_diff(dir: &Path, id: &str) -> Result<(String, String, Checkpoints)> {
     // Never treat the journal's reference as a path.
     let path = path(dir, Uuid::parse_str(id)?);
@@ -90,12 +92,18 @@ async fn checked<T: Serialize + Send + 'static>(row: T, bytes: usize) -> Result<
     .await?
 }
 
+/// Display role stored for each entry in `journal.jsonl`.
+#[non_exhaustive]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
+    /// User message entry.
     User,
+    /// Assistant reply entry.
     Assistant,
+    /// Shell tool call and output entry.
     Tool,
+    /// Custom display role (e.g. `diff`, `inline_diff`, `rejected`).
     #[serde(untagged)]
     Other(String),
 }

@@ -4,15 +4,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// Conversation memory storage strategy.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
+    /// Locally managed, editable `transcript.json` with `store: false`.
     #[value(name = "self")]
     #[serde(rename = "self")]
     Local,
+    /// Server-managed Responses memory chained via `previous_response_id`.
     Api,
 }
 impl Mode {
+    /// Canonical lowercase CLI/config name for this memory mode.
     pub fn name(self) -> &'static str {
         match self {
             Self::Local => "self",
@@ -20,30 +25,46 @@ impl Mode {
         }
     }
 }
+/// Persisted session metadata written to `session.json`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Meta {
+    /// Canonical UUID identifying the session directory.
     pub id: String,
+    /// Optional user-assigned or derived session title.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// Working directory bound to this session.
     pub cwd: PathBuf,
+    /// Memory storage mode (`self` or `api`).
     pub mode: Mode,
+    /// Active model identifier.
     pub model: String,
+    /// Active reasoning effort level.
     pub effort: String,
+    /// Last updated timestamp in Unix milliseconds.
     pub updated: u64,
     #[serde(default = "crate::now")]
     pub(super) started: u64,
     #[serde(skip)]
     pub(super) models: super::models::Models,
+    /// Cumulative number of completed model calls.
     pub calls: u64,
+    /// Cumulative input tokens billed across turns.
     pub input: u64,
+    /// Cumulative cached input tokens across turns.
     pub cached: u64,
+    /// Cumulative output tokens across turns.
     pub output: u64,
+    /// Input token count measured on the latest model response.
     pub context: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) compaction_usage: Option<Usage>,
+    /// Cumulative estimated cost in USD.
     pub cost: f64,
+    /// Set when any call lacked known pricing metadata.
     #[serde(default)]
     pub cost_unknown: bool,
+    /// Compaction thresholds and per-model overrides.
     #[serde(default)]
     pub compaction: Policy,
     // Only a completed, tool-free boundary can be resumed after a crash.
@@ -98,6 +119,7 @@ impl Meta {
             self.calls, self.context, self.input, self.cached, self.output
         )
     }
+    /// Format a one-line status summary of calls, model, context percentage, and cost.
     pub fn summary(&self, window: u64) -> String {
         let price = if self.cost_unknown {
             String::new()

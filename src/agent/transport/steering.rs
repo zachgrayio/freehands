@@ -51,7 +51,7 @@ impl Transport {
                     .is_none_or(|id| id.is_null() || id == &s.parent),
                 "Wrong successor parent"
             );
-            let s = self.steer.take().unwrap();
+            let s = self.steer.take().context("Missing steer state")?;
             let index = self.unrecorded.len();
             self.unrecorded.push(s.text);
             c.emit(Event::Steered(self.unrecorded[index].clone())).await;
@@ -83,7 +83,7 @@ impl Transport {
                 && s.accepted.as_ref().is_none_or(|id| e["steer"]["id"] == *id),
             "Wrong steer rejection"
         );
-        let s = self.steer.take().unwrap();
+        let s = self.steer.take().context("Missing steer state")?;
         c.restore(s.text);
         c.emit(Event::Line("Steer rejected; queued for next step".into()))
             .await;

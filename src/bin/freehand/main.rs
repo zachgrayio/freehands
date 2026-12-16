@@ -1,3 +1,5 @@
+//! Freehand CLI and terminal user interface.
+
 mod dotenv;
 mod sessions;
 mod ui;

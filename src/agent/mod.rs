@@ -44,13 +44,17 @@ pub(crate) enum Outcome {
     Refusal,
 }
 
+/// Single-owner coding agent combining model transport, session state, and a command runner.
 pub struct Agent<R = shell::Local> {
     runner: R,
+    /// Persistent session metadata, transcript, and journals.
     pub session: Session,
+    /// Provider endpoints, authentication, and model settings.
     pub settings: Settings,
     transport: Transport,
     // Detect rotations performed by another process without retaining the bearer.
     plan_digest: Option<[u8; 32]>,
+    /// Initial workspace context block injected into new sessions.
     pub context: String,
     /// Harness notes delivered with the next user message, after SELF edits.
     pub notes: Vec<String>,
@@ -61,11 +65,13 @@ impl Agent {
         self.runner.watch_process()
     }
 
+    /// Create an agent using the default local Bash runner.
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
         Self::with_runner(settings, session, context, shell::Local::default())
     }
 }
 impl<R: shell::Runner> Agent<R> {
+    /// Create an agent with a custom command runner.
     pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
         Self {
             runner,
@@ -78,6 +84,7 @@ impl<R: shell::Runner> Agent<R> {
         }
     }
 
+    /// Effective context window in tokens for metering and local compaction.
     pub fn context_window(&self) -> u64 {
         self.settings
             .context_window
@@ -92,6 +99,7 @@ impl<R: shell::Runner> Agent<R> {
         self.runner
     }
 
+    /// Execute one user turn until a final assistant reply or interruption.
     pub async fn turn(&mut self, text: impl Into<String>, c: &Control) -> Result<()> {
         self.turn_with_images(text.into(), Vec::new(), c)
             .await

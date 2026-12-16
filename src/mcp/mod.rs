@@ -11,30 +11,47 @@ use clap::Subcommand;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
+/// CLI and ACP subcommands for managing MCP servers and calling their tools.
+#[non_exhaustive]
 #[derive(Subcommand, serde::Deserialize, serde::Serialize)]
 pub enum Command {
+    /// Print configured and active session MCP server names.
     List,
+    /// Save a new user-level MCP server in `config.json`.
     Add {
+        /// Server identifier.
         server: String,
+        /// Streamable HTTP endpoint URL.
         #[arg(long, conflicts_with = "command")]
         url: Option<String>,
+        /// Stdio server executable and arguments.
         #[arg(last = true, required_unless_present = "url")]
         command: Vec<String>,
     },
+    /// Remove a user-level MCP server from `config.json`.
     Remove {
+        /// Server identifier to remove.
         server: String,
     },
+    /// List tools exposed by a server, or inspect one tool's schema.
     Tools {
+        /// Server identifier.
         server: String,
+        /// Optional tool name filter.
         tool: Option<String>,
     },
+    /// Invoke a tool on a server with a JSON argument object.
     Call {
+        /// Server identifier.
         server: String,
+        /// Tool name to invoke.
         tool: String,
+        /// JSON object of tool arguments.
         #[arg(default_value = "{}")]
         arguments: String,
     },
 }
+/// Return the names of all user-level MCP servers saved in `config.json`.
 pub fn names(home: &Path) -> Result<Vec<String>> {
     Ok(
         match config(home)?.get_mut("mcp_servers").map(Value::take) {
@@ -44,6 +61,7 @@ pub fn names(home: &Path) -> Result<Vec<String>> {
     )
 }
 
+/// Execute an MCP management or tool-invocation command.
 pub async fn run(home: &Path, cmd: Command) -> Result<()> {
     let name = match &cmd {
         Command::List => {

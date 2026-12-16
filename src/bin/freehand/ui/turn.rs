@@ -127,6 +127,7 @@ impl Ui {
                 self.feed.end_response();
                 self.feed.note(&t)
             }
+            _ => (),
         }
     }
 

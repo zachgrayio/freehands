@@ -9,7 +9,9 @@ use crate::{
     session::Session,
     workspace,
 };
-use agent_client_protocol_schema::v1::*;
+use agent_client_protocol_schema::v1::{
+    Error, McpServer, PromptRequest, PromptResponse, SessionId, StopReason,
+};
 use serde_json::json;
 use std::path::PathBuf;
 

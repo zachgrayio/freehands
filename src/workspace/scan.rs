@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 // Arc<String> moves the read buffer directly into shared ownership. Only
 // snapshots alive at the same time can keep an old version resident.
+/// Bounded mapping from workspace-relative path to shared file contents.
 pub type Snapshot = BTreeMap<String, Arc<String>>;
 const FILE_BYTES: usize = 512 << 10;
 const TOTAL: usize = 64 << 20;
@@ -74,6 +75,7 @@ fn key(dir: &Path, path: &Path) -> Option<String> {
             .replace(std::path::MAIN_SEPARATOR, "/"),
     )
 }
+/// Return sorted workspace-relative paths under `dir`, stopping early on cancellation.
 pub fn files(dir: &Path, stop: &CancellationToken) -> Vec<String> {
     let mut names: Vec<_> = candidates(dir)
         .take_while(|_| !stop.is_cancelled())
@@ -83,9 +85,11 @@ pub fn files(dir: &Path, stop: &CancellationToken) -> Vec<String> {
     names.sort_unstable();
     names
 }
+/// Capture a full bounded text snapshot of `dir`.
 pub fn snapshot(dir: &Path) -> Snapshot {
     scan(dir, &CancellationToken::new())
 }
+/// Capture a bounded text snapshot of `dir`, stopping early if `stop` is cancelled.
 pub fn scan(dir: &Path, stop: &CancellationToken) -> Snapshot {
     rescan(dir, stop, None)
 }

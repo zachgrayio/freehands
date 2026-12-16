@@ -13,21 +13,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
+/// Default OpenAI Responses API base URL.
 pub const BASE: &str = "https://api.openai.com/v1";
 const ISSUER: &str = "https://auth.openai.com";
 const PLAN: &str = "chatgpt.tokens.use.direct";
+/// Authentication mode selecting between ChatGPT sign-in and API-key credentials.
+#[non_exhaustive]
 #[derive(Clone, Copy, clap::ValueEnum, PartialEq)]
 pub enum Auth {
+    /// Prefer saved ChatGPT sign-in when compatible, otherwise fall back to an API key.
     Auto,
+    /// Require an OpenAI API key over WebSockets.
     Api,
+    /// Require a saved ChatGPT browser login over HTTP/2.
     Chatgpt,
 }
+/// Shared provider settings, credentials configuration, and HTTP connection pool.
 #[derive(Clone)]
 pub struct Settings {
+    /// Freehand user data directory (e.g. `~/.freehand`).
     pub home: PathBuf,
+    /// Normalized OpenAI-compatible API base URL without a trailing slash.
     pub base: String,
+    /// Selected authentication route policy.
     pub auth: Auth,
+    /// Optional API key for key-authenticated WebSocket requests.
     pub key: Option<String>,
+    /// Shared HTTP/2-capable client pool for model and auth requests.
     pub http: Client,
     rotations: tokio_util::task::TaskTracker,
     /// Explicit override, otherwise use the active session model's window.
@@ -91,6 +103,7 @@ impl Settings {
         self.rotations.close();
         self.rotations.wait().await;
     }
+    /// Create settings, ensure the home directory exists, and validate the endpoint URL.
     pub fn new(home: PathBuf, base: String, auth: Auth, key: Option<String>) -> Result<Self> {
         let mut directory = std::fs::DirBuilder::new();
         directory.recursive(true);
@@ -123,6 +136,7 @@ impl Settings {
             test_origin: None,
         })
     }
+    /// Return whether requests in `mode` should route through the ChatGPT plan gateway.
     pub fn plan(&self, mode: Mode) -> Result<bool> {
         let eligible = mode == Mode::Local && self.base == BASE;
         if self.auth == Auth::Chatgpt {
@@ -134,6 +148,7 @@ impl Settings {
         }
         Ok(eligible && self.auth == Auth::Auto && self.home.join("auth.json").is_file())
     }
+    /// Asynchronous counterpart to [`Settings::plan`].
     pub async fn plan_async(&self, mode: Mode) -> Result<bool> {
         if self.auth == Auth::Auto && mode == Mode::Local && self.base == BASE {
             return Ok(tokio::fs::metadata(self.home.join("auth.json"))
@@ -184,6 +199,7 @@ impl Settings {
         .context("Timed out locking login")?
     }
 
+    /// Fetch the list of visible model identifiers available for the active route.
     pub async fn models(&self, mode: Mode) -> Result<Vec<String>> {
         let mut credentials = self.credentials(mode, None).await?;
         let mut retried = false;

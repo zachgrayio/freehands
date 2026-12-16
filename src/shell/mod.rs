@@ -1,6 +1,10 @@
 //! Runner interface and the local Bash implementation.
 use anyhow::{Context, Result, ensure};
-use process_wrap::tokio::*;
+#[cfg(unix)]
+use process_wrap::tokio::ProcessSession;
+#[cfg(windows)]
+use process_wrap::tokio::{CreationFlags, JobObject};
+use process_wrap::tokio::{CommandWrap, KillOnDrop};
 mod launcher;
 mod monitor;
 pub use monitor::Running;
@@ -12,9 +16,12 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+/// Arguments supplied by the model for a single `bash` tool invocation.
+#[non_exhaustive]
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct Args {
+    /// Shell command string executed via Bash.
     pub command: String,
     /// Describe this command in 5-10 words
     #[serde(default)]
@@ -32,12 +39,15 @@ pub struct Args {
 /// The model always sees a single Bash tool. A runner controls where commands
 /// execute and which transcript path is visible in that environment.
 pub trait Runner {
+    /// Optional runner-specific instructions appended to the model request.
     fn instructions(&self) -> &str {
         ""
     }
+    /// Path to `transcript.json` as visible inside the runner's execution environment.
     fn transcript(&self, session: &Path) -> PathBuf {
         session.join("transcript.json")
     }
+    /// Execute one command and return its bounded output preview and exit code.
     fn execute(
         &mut self,
         args: &Args,
@@ -48,6 +58,7 @@ pub trait Runner {
     ) -> impl Future<Output = Result<(String, i32)>> + Send;
 }
 
+/// Local noninteractive Bash runner using OS process-group isolation.
 #[derive(Default)]
 pub struct Local {
     executable: Option<launcher::Bash>,

@@ -1,6 +1,6 @@
 //! Workspace indexing, snapshots and diffs.
 use super::Snapshot;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use itertools::{EitherOrBoth, Itertools};
 use similar::TextDiff;
 use std::{
@@ -10,14 +10,20 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Summary and unified diff produced by comparing two workspace snapshots.
+#[non_exhaustive]
 #[derive(Default)]
 pub struct Changes {
+    /// One-line file and line-count summary, or empty if unchanged.
     pub summary: String,
+    /// Concatenated unified diff text across modified files.
     pub text: String,
 }
+/// Compute all file changes between snapshots `a` and `b`.
 pub fn changes(a: &Snapshot, b: &Snapshot) -> Changes {
     compare(a, b, &CancellationToken::new())
 }
+/// Compute file changes between snapshots `a` and `b`, stopping early if `stop` is cancelled.
 pub fn compare(a: &Snapshot, b: &Snapshot, stop: &CancellationToken) -> Changes {
     let (mut n, mut add, mut del) = (0, 0, 0);
     let mut text = String::new();
@@ -65,6 +71,7 @@ pub fn compare(a: &Snapshot, b: &Snapshot, stop: &CancellationToken) -> Changes 
     };
     Changes { summary, text }
 }
+/// Run `git diff HEAD` in `dir` with bounded output and timeout.
 pub async fn git_diff(dir: &Path) -> Result<String> {
     use std::{process::Stdio, time::Duration};
     use tokio::io::AsyncReadExt;
@@ -91,8 +98,8 @@ pub async fn git_diff(dir: &Path) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = tokio::task::spawn_blocking(move || git.spawn()).await??;
-    let stdout = child.stdout().take().unwrap();
-    let stderr = child.stderr().take().unwrap();
+    let stdout = child.stdout().take().context("Missing git stdout pipe")?;
+    let stderr = child.stderr().take().context("Missing git stderr pipe")?;
     let (out, err, status) = tokio::time::timeout(Duration::from_secs(20), async {
         tokio::try_join!(read(stdout, 64 << 20), read(stderr, 16 << 10), async {
             Ok(child.inner_mut().wait().await?)

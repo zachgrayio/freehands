@@ -24,6 +24,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Handle to a workspace's private Git snapshot store and session checkpoint index.
 #[derive(Clone)]
 pub struct Snapshots {
     git: PathBuf,
@@ -87,17 +88,31 @@ fn entries(session: &Path) -> Result<Vec<Entry>> {
     Ok(serde_json::from_slice(&fs::read(file)?)?)
 }
 
+/// Active turn checkpoint handle for recording per-command and end-of-turn diffs.
 pub struct Turn {
     repo: Snapshots,
+    /// Commit hash recorded before the turn began.
     pub start: String,
 }
+/// Map from diff header key (e.g. `M src/lib.rs`) to its selective undo handle.
 pub type Checkpoints = HashMap<String, Restore>;
+/// Unified diff text paired with selective per-file restore checkpoints.
+#[non_exhaustive]
 #[derive(Debug, Default)]
 pub struct Diff {
+    /// Formatted unified diff text for display.
     pub text: Arc<String>,
+    /// Undoable per-file actions keyed by diff header line.
     pub actions: Checkpoints,
 }
+impl Diff {
+    /// Create a diff payload from rendered patch text and undo actions.
+    pub fn new(text: Arc<String>, actions: Checkpoints) -> Self {
+        Self { text, actions }
+    }
+}
 impl Snapshots {
+    /// Open or locate the private snapshot store for `s`'s workspace.
     pub fn new(s: &Session) -> Result<Self> {
         let root = resolved(&s.meta.cwd)?;
         let session = resolved(&s.dir)?;
@@ -133,7 +148,10 @@ impl Snapshots {
                 "{:x}",
                 Sha256::digest(root.to_str().context("Invalid workspace path")?.as_bytes())
             );
-            let name = root.file_name().unwrap().to_string_lossy();
+            let name = root
+                .file_name()
+                .context("Missing workspace directory name")?
+                .to_string_lossy();
             home.join("snapshots")
                 .join(format!("{name}-{}", &key[..16]))
         };
@@ -150,6 +168,7 @@ impl Snapshots {
     fn save(&self, entries: &[Entry]) -> Result<()> {
         storage::atomic(&self.session.join("snapshots.json"), &entries)
     }
+    /// Record a pre-turn workspace checkpoint and return a handle for the active turn.
     pub async fn checkpoint(self, label: &str) -> Result<Turn> {
         ensure!(
             self.timeouts.load(Relaxed) < 2,
@@ -175,7 +194,7 @@ impl Snapshots {
             owner: self
                 .session
                 .file_name()
-                .unwrap()
+                .context("Missing session directory name")?
                 .to_string_lossy()
                 .into_owned(),
             end: None,
@@ -184,6 +203,7 @@ impl Snapshots {
         self.save(&list)?;
         Ok(Turn { repo: self, start })
     }
+    /// Render the diff from either the first or latest turn checkpoint to the current worktree.
     pub async fn changes(&self, all: bool, path: &str) -> Result<String> {
         let _lock = self.lock().await?;
         let list = entries(&self.session)?;
@@ -236,7 +256,7 @@ impl Snapshots {
         while records.peek().is_some_and(|s| s.starts_with(':')) {
             let status = records
                 .next()
-                .unwrap()
+                .context("Missing file status record")?
                 .chars()
                 .last()
                 .context("Missing file status")?;
@@ -294,10 +314,12 @@ impl Snapshots {
     }
 }
 impl Turn {
+    /// Capture a pre-command snapshot boundary for inline diff tracking.
     pub async fn boundary(&self) -> Result<String> {
         let (_lock, before) = self.repo.command_tree(Boundary::Before).await?;
         Ok(before)
     }
+    /// Diff the workspace since `from`, either as an uncommitted preview or a committed boundary.
     pub async fn command(&self, from: &str, preview: bool) -> Result<Diff> {
         valid_id(from)?;
         let phase = if preview {
@@ -313,6 +335,7 @@ impl Turn {
             .diff(from, &end, (!preview).then_some(self.start.as_str()), "")
             .await
     }
+    /// Finalize the turn checkpoint, record its end commit, and return the full turn diff.
     pub async fn finish(&self) -> Result<Diff> {
         let _lock = self.repo.lock().await?;
         let end = self.repo.commit("now").await?;

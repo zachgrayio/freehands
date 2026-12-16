@@ -62,10 +62,7 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
             if let Ok((json, patch, actions)) = journal::read_diff(dir, text)
                 && let Ok(mut event) = serde_json::from_str::<Rejection>(&json)
             {
-                event.remaining = Some(freehand::session::undo::Diff {
-                    text: patch.into(),
-                    actions,
-                });
+                event.remaining = Some(freehand::session::undo::Diff::new(patch.into(), actions));
                 feed.reject(event);
             } else {
                 feed.line("Saved diff revision unavailable");
@@ -77,5 +74,6 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
             }
         }
         Role::Other(_) => feed.line(text),
+        _ => (),
     })
 }

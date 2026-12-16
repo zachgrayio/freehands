@@ -7,34 +7,58 @@ use std::{
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
+/// Streaming progress and status events emitted by an active turn.
+#[non_exhaustive]
 pub enum Event {
+    /// Incremental streamed assistant text delta.
     Text(String),
     /// Completed output for a response that supplied no text deltas.
     UnstreamedText(String),
+    /// Incremental reasoning summary text delta.
     Thinking(String),
+    /// Latest measured context usage and estimated cumulative cost.
     Usage {
+        /// Prompt input tokens for the most recent response.
         context: u64,
+        /// Estimated cumulative session cost in USD, if pricing is known.
         cost: Option<f64>,
     },
+    /// Informational status line for display to the user.
     Line(String),
+    /// Retry notification emitted before repeating a model request.
     Retry(String),
+    /// Model request submitted; waiting for headers or first event.
     Waiting,
+    /// Elapsed time until HTTP/2 headers or the first WebSocket event.
     FirstResponse(Duration),
+    /// Summary timing and encoded payload size of a completed model response.
     Response {
+        /// Total wall-clock duration of the request.
         elapsed: Duration,
+        /// Seconds to first text or reasoning delta, if any.
         ttft: Option<f32>,
+        /// Encoded request body size in bytes.
         bytes: usize,
     },
+    /// Tool execution started.
     Tool {
+        /// Short human-readable title for the tool call.
         title: String,
+        /// Raw shell command being executed.
         command: String,
     },
+    /// Tool execution completed.
     ToolResult {
+        /// One-line summary including exit code and duration.
         summary: String,
+        /// Bounded preview of combined command output.
         output: String,
     },
+    /// Live preview of workspace unified diff changes.
     Workspace(Arc<String>),
+    /// Undoable per-file checkpoints recorded after a command.
     Checkpoints(crate::session::undo::Checkpoints),
+    /// Queued user steering message accepted by the model.
     Steered(String),
 }
 #[derive(Default)]
@@ -57,9 +81,11 @@ enum Delivery {
     Channel(mpsc::Sender<Event>),
     Observer(Arc<dyn Observer>),
 }
+/// Shared handle for cancelling a turn, queueing follow-ups, and delivering UI events.
 #[derive(Clone)]
 pub struct Control {
     inbox: Arc<Inbox>,
+    /// Token cancelled when the caller interrupts or shuts down the turn.
     pub cancel: CancellationToken,
     /// Opt in to display-only workspace changes while running local commands.
     pub workspace: Option<tokio::sync::watch::Receiver<Option<Arc<crate::session::undo::Turn>>>>,
@@ -88,30 +114,81 @@ impl Control {
             cancel,
         }
     }
+    /// Append a queued follow-up or steering message to the inbox.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the inbox mutex is poisoned.
     pub fn enqueue(&self, s: String) {
-        self.inbox.queue.lock().unwrap().push_back(s);
+        self.inbox
+            .queue
+            .lock()
+            .expect("inbox mutex poisoned")
+            .push_back(s);
         self.inbox.ready.notify_one()
     }
+    /// Remove and return the most recently queued message, if any.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the inbox mutex is poisoned.
     pub fn recall(&self) -> Option<String> {
-        self.inbox.queue.lock().unwrap().pop_back()
+        self.inbox
+            .queue
+            .lock()
+            .expect("inbox mutex poisoned")
+            .pop_back()
     }
+    /// Remove and return the oldest queued message, if any.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the inbox mutex is poisoned.
     pub fn pop(&self) -> Option<String> {
-        self.inbox.queue.lock().unwrap().pop_front()
+        self.inbox
+            .queue
+            .lock()
+            .expect("inbox mutex poisoned")
+            .pop_front()
     }
     /// Owned snapshot for inspection. Use `pop` or `recall` to consume input.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the inbox mutex is poisoned.
     pub fn queued(&self) -> Vec<String> {
-        self.inbox.queue.lock().unwrap().iter().cloned().collect()
+        self.inbox
+            .queue
+            .lock()
+            .expect("inbox mutex poisoned")
+            .iter()
+            .cloned()
+            .collect()
     }
+    /// Return single-line previews of up to the three most recent queued messages.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the inbox mutex is poisoned.
     pub fn previews(&self) -> Vec<String> {
-        let queue = self.inbox.queue.lock().unwrap();
+        let queue = self.inbox.queue.lock().expect("inbox mutex poisoned");
         queue
             .iter()
             .skip(queue.len().saturating_sub(3))
             .map(|s| s.chars().take(160).take_while(|c| *c != '\n').collect())
             .collect()
     }
+    /// Push a message back to the front of the inbox queue.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the inbox mutex is poisoned.
     pub fn restore(&self, text: String) {
-        self.inbox.queue.lock().unwrap().push_front(text);
+        self.inbox
+            .queue
+            .lock()
+            .expect("inbox mutex poisoned")
+            .push_front(text);
         self.inbox.ready.notify_one()
     }
     pub(super) async fn next(&self) -> String {

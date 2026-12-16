@@ -44,6 +44,7 @@ pub(crate) fn refresh_reason(status: u16, body: &str) -> Option<&'static str> {
 }
 
 impl Settings {
+    /// Resolve a bearer token for `mode`, rotating ChatGPT credentials if needed.
     pub async fn token(&self, mode: Mode, rejected: Option<&str>) -> Result<String> {
         Ok(self.credentials(mode, rejected).await?.token)
     }

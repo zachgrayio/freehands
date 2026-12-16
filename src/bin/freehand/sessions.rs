@@ -187,16 +187,15 @@ fn export(dir: &Path, m: &Meta, html: bool) -> Result<String> {
         if html {
             let (label, body) = (escape(label), escape(&body));
             if code.is_empty() {
-                writeln!(out, "<h2>{label}</h2><article>{body}</article>").unwrap();
+                let _ = writeln!(out, "<h2>{label}</h2><article>{body}</article>");
             } else {
-                writeln!(
+                let _ = writeln!(
                     out,
                     "<details><summary>{label}</summary><pre>{body}</pre></details>"
-                )
-                .unwrap();
+                );
             }
         } else if code.is_empty() {
-            writeln!(out, "## {label}\n\n{body}\n").unwrap();
+            let _ = writeln!(out, "## {label}\n\n{body}\n");
         } else {
             let longest = body
                 .lines()
@@ -204,7 +203,7 @@ fn export(dir: &Path, m: &Meta, html: bool) -> Result<String> {
                 .max()
                 .unwrap_or(0);
             let fence = "`".repeat(3.max(longest + 1));
-            writeln!(out, "## {label}\n\n{fence}{code}\n{body}\n{fence}\n").unwrap();
+            let _ = writeln!(out, "## {label}\n\n{fence}{code}\n{body}\n{fence}\n");
         }
     };
     journal::replay(
@@ -232,6 +231,7 @@ fn export(dir: &Path, m: &Meta, html: bool) -> Result<String> {
                 "rejected" => section("Undo", "File changes rejected", ""),
                 _ => section(&single(&role), text, ""),
             },
+            _ => (),
         },
     )?;
     if html {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Color, Frame, Line, Palette, QUIT_HINT, Rect, Stylize, Ui};
 use crate::ui::feed::clean;
 use unicode_width::UnicodeWidthStr;
 

@@ -40,6 +40,7 @@ fn matching<'a>(
         })
         .filter_map(move |e| metadata(&e.path(), cwd)))
 }
+/// List sessions belonging to `cwd`, ordered newest first.
 pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
     let mut rows: Vec<_> = matching(home, Some(cwd), "")?.collect();
     rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
@@ -155,6 +156,7 @@ fn write_title(dir: &Path, title: &str) -> Result<()> {
     crate::atomic(&path, &data)
 }
 
+/// Rename a closed session by full UUID after acquiring its session lock.
 pub fn rename(home: &Path, id: &str, title: &str) -> Result<()> {
     #[cfg(windows)]
     let _gate = move_gate(home, false)?;
@@ -196,10 +198,12 @@ fn relocate(home: &Path, id: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// Move a closed session directory into `$FREEHAND_HOME/trash/`.
 pub fn trash(home: &Path, id: &str) -> Result<()> {
     relocate(home, id).map(drop)
 }
 
+/// Permanently delete a closed session directory without removing shared snapshots.
 pub fn remove(home: &Path, id: &str) -> Result<()> {
     // Detach under lock before recursively deleting. Never remove shared snapshots.
     let dir = relocate(home, id)?;

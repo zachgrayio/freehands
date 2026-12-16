@@ -1,0 +1,5 @@
+avoid-breaking-exported-api = false
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "prohibited in first-party code" },
+    { path = "std::sync::PoisonError::into_inner", reason = "never reach inside a poisoned mutex" },
+]

@@ -13,14 +13,30 @@ mod unix;
 use unix::Sampler;
 
 /// Percentages of total logical CPU capacity and physical memory, if available.
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Running {
+    /// Sanitized single-line command label currently being sampled.
     pub command: String,
+    /// Share of total logical CPU capacity in percent, if measured.
     pub cpu: Option<f64>,
+    /// Share of total physical memory in percent, if measured.
     pub ram: Option<f64>,
     /// Final display sample, not a live process. Retain even commands that
     /// finish between two terminal paints.
     pub finished: bool,
+}
+
+impl Running {
+    /// Construct a display sample for a running or finished command.
+    pub fn new(command: String, cpu: Option<f64>, ram: Option<f64>, finished: bool) -> Self {
+        Self {
+            command,
+            cpu,
+            ram,
+            finished,
+        }
+    }
 }
 
 struct Reading {

@@ -32,7 +32,10 @@ impl<R: shell::Runner> Agent<R> {
             r=self.transport.request(&self.settings,credentials.plan,&credentials.token,body,&quiet)=>r?,
         };
         ensure!(segments.len() == 1, "Unexpected summary response count");
-        let mut response = segments.pop().unwrap().response;
+        let Some(segment) = segments.pop() else {
+            bail!("Unexpected summary response count");
+        };
+        let mut response = segment.response;
         let m = &mut self.session.meta;
         let context = m.context;
         let cost = m.account(&response["usage"]);
@@ -53,7 +56,10 @@ impl<R: shell::Runner> Agent<R> {
     }
     pub(super) async fn compact_local(&mut self, c: &Control, forced: bool) -> Result<bool> {
         let m = &self.session.meta;
-        debug_assert!(m.mode == Mode::Local && !self.transport.pending());
+        debug_assert!(
+            m.mode == Mode::Local && !self.transport.pending(),
+            "local compaction requires Mode::Local without a pending steer"
+        );
         // A display default is not evidence that the model is about to overflow.
         let window = self
             .settings

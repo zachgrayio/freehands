@@ -1,17 +1,22 @@
 //! Reverse each selected turn in newest-first order. A later edit can be
 //! retained only if Git can merge the inverse patch cleanly into today's file.
-use super::*;
+use super::{
+    Context, Deserialize, Diff, Entry, HashMap, Path, Result, Serialize, Session, Snapshots,
+    ensure, entries, fs, now, resolved, storage, valid_id,
+};
 use std::collections::BTreeMap;
 
 mod plan;
 mod selective;
 
+/// Selective undo handle targeting one file at a command or turn checkpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Restore {
     pub(super) turn: String,
     pub(super) before: String,
     pub(super) after: String,
     pub(super) status: char,
+    /// Workspace-relative file path covered by this restore action.
     pub path: String,
 }
 /// Display update after a completed undo. A turn, a file within a
@@ -23,14 +28,17 @@ pub struct Rejection {
     command: Option<String>,
     // Large replacement patches live in the journal's ordinary diff sidecars.
     #[serde(skip)]
+    /// Remaining diff for the turn after undoing a single file edit, if any.
     pub remaining: Option<Diff>,
 }
 impl Rejection {
+    /// Return whether this rejection supersedes the selective restore `r`.
     pub fn covers(&self, r: &Restore) -> bool {
         self.turn == r.turn
             && self.path.as_ref().is_none_or(|p| p == &r.path)
             && self.command.as_ref().is_none_or(|id| id == &r.before)
     }
+    /// Commit hash of the turn associated with this rejection.
     pub fn turn(&self) -> &str {
         &self.turn
     }
@@ -49,24 +57,32 @@ enum Version {
     Object { mode: String, id: String },
     Merged(Vec<u8>),
 }
-use Version::*;
+/// Planned per-file action inside an undo [`Plan`].
 #[derive(PartialEq)]
 pub struct Step {
+    /// Workspace-relative path to restore or remove.
     pub path: String,
+    /// Diff status character (`A`, `D`, or `M`).
     pub status: char,
+    /// True if later edits overlapped and require forced overwrite.
     pub conflict: bool,
+    /// True if later non-overlapping edits were preserved via three-way merge.
     pub kept: bool,
     current: Version,
     result: Version,
     source: String,
 }
+/// Verified dry-run plan for undoing one or more recent turns.
 pub struct Plan {
     now: String,
+    /// Per-file actions that will be applied on confirmation.
     pub steps: Vec<Step>,
     start: String,
+    /// Prompt label of the earliest turn being undone.
     pub label: String,
 }
 impl Plan {
+    /// Build a journal [`Rejection`] covering the turn targeted by this plan.
     pub fn rejection(&self) -> Rejection {
         Rejection {
             turn: self.start.clone(),
@@ -75,6 +91,7 @@ impl Plan {
             remaining: None,
         }
     }
+    /// Iterate over workspace paths that have overlapping later edits.
     pub fn conflicts(&self) -> impl Iterator<Item = &str> {
         self.steps
             .iter()
@@ -128,7 +145,7 @@ impl Snapshots {
         for step in &plan.steps {
             self.check_path(&step.path)?;
             let target = self.root.join(&step.path);
-            if step.current == Missing {
+            if step.current == Version::Missing {
                 ensure!(
                     matches!(target.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound),
                     "Path already exists: {}",
@@ -156,7 +173,7 @@ impl Snapshots {
         for step in &plan.steps {
             let target = self.root.join(&step.path);
             match &step.result {
-                Missing => {
+                Version::Missing => {
                     fs::remove_file(&target)?;
                     for parent in target.ancestors().skip(1) {
                         if parent == self.root || fs::remove_dir(parent).is_err() {
@@ -164,7 +181,7 @@ impl Snapshots {
                         }
                     }
                 }
-                Merged(bytes) => {
+                Version::Merged(bytes) => {
                     use std::io::Write;
                     let mode = target.symlink_metadata()?;
                     ensure!(mode.is_file(), "Not a regular file");
@@ -174,7 +191,7 @@ impl Snapshots {
                         Ok(())
                     })?;
                 }
-                Object { .. } => checkout.entry(&step.source).or_default().push(&step.path),
+                Version::Object { .. } => checkout.entry(&step.source).or_default().push(&step.path),
             }
         }
         for (id, paths) in checkout {
@@ -186,6 +203,7 @@ impl Snapshots {
         }
         Ok(())
     }
+    /// Compute a dry-run undo [`Plan`] starting from checkpoint `from`, or the latest turn.
     pub async fn preview(&self, from: Option<&str>) -> Result<Plan> {
         let _lock = self.lock().await?;
         let list = entries(&self.session)?;
@@ -196,6 +214,7 @@ impl Snapshots {
         .context("Nothing to undo in this session")?;
         self.plan(&list[at..], &[]).await
     }
+    /// Apply a previously previewed undo [`Plan`], returning recovery info if conflicts were overwritten.
     pub async fn undo(&self, preview: &Plan, force: bool) -> Result<Option<Recovery>> {
         let _lock = self.lock().await?;
         let mut list = entries(&self.session)?;
@@ -223,12 +242,15 @@ impl Snapshots {
     }
 }
 
+/// Snapshot reference allowing overwritten conflicting files to be put back after a forced undo.
 pub struct Recovery {
     before: String,
     after: String,
+    /// Workspace-relative paths overwritten by a forced undo.
     pub paths: Vec<String>,
 }
 impl Recovery {
+    /// Restore the conflicting files overwritten during a forced undo.
     pub async fn put_back(&self, repo: &Snapshots) -> Result<()> {
         let _lock = repo.lock().await?;
         let e = Entry {

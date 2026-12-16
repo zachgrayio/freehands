@@ -1,6 +1,6 @@
 //! Keep only painted cells for immutable feed rows. Content is independent of
 //! absolute screen coordinates. Fold controls and overlays are never cached.
-use super::*;
+use super::{Frame, Palette, Rect};
 use ratatui::buffer::Cell;
 
 const CELL_BUDGET: usize = 32 * 1024;

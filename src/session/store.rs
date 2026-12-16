@@ -84,6 +84,7 @@ fn load_transcript(dir: &Path) -> Result<Transcript> {
 }
 
 impl Session {
+    /// Create a new locked session or resume an existing one in `cwd`.
     pub fn open(
         home: &Path,
         cwd: &Path,
@@ -221,6 +222,7 @@ impl Session {
         Ok(archive)
     }
 
+    /// Check for and validate external edits to `transcript.json` in local mode.
     pub async fn edits(&mut self) -> Result<Option<&'static str>> {
         if self.meta.mode == Mode::Api {
             return Ok(None);
@@ -261,6 +263,7 @@ impl Session {
             )),
         }
     }
+    /// Atomically persist session metadata and local transcript state to disk.
     pub async fn save(&mut self) -> Result<()> {
         self.save_state(false).await
     }

@@ -1,0 +1,5 @@
+max_width = 100
+hex_literal_case = "Lower"
+# Nightly-only rustfmt options (re-enable with `cargo +nightly fmt`):
+# format_macro_matchers = true
+# imports_granularity = "Module"

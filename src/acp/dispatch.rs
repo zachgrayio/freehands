@@ -6,7 +6,10 @@ use super::{
     wire::Frame,
 };
 use crate::agent::Control;
-use agent_client_protocol_schema::v1::*;
+use agent_client_protocol_schema::v1::{
+    CancelNotification, Error, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+    PromptRequest, RequestId,
+};
 use serde_json::{Value, json};
 
 fn params<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
@@ -41,7 +44,12 @@ impl Dispatcher {
                 .out
                 .reply(RequestId::Null, Err(Error::invalid_request()));
         };
-        let result = self.dispatch(id.clone(), msg["method"].as_str().unwrap(), args);
+        let Some(method) = msg["method"].as_str() else {
+            return self
+                .out
+                .reply(RequestId::Null, Err(Error::invalid_request()));
+        };
+        let result = self.dispatch(id.clone(), method, args);
         if let Some(reply) = result.transpose() {
             self.out.reply(id, reply);
         }

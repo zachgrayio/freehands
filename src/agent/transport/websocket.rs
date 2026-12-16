@@ -100,7 +100,7 @@ impl Transport {
                     r.context("No model progress")?.context("WebSocket closed")??
                 }
                 text = c.next(), if active.is_some() && !self.pending() && !rejected => {
-                    let parent: String = active.clone().unwrap();
+                    let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
                     timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")??;

@@ -40,6 +40,7 @@ struct Dispatcher {
     jobs: JoinSet<Finished>,
 }
 
+/// Serve Agent Client Protocol v1 over stdio until EOF or output shutdown.
 pub async fn serve(
     settings: Settings,
     mode: Mode,

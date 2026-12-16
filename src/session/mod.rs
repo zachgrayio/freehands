@@ -64,7 +64,7 @@ impl<'a> ToolPairs<'a> {
             .map(|(id, _)| tool_output(id, "[interrupted before completion]"))
             .collect();
         let mut keep = keep.into_iter();
-        items.retain(|_| keep.next().unwrap());
+        items.retain(|_| keep.next().unwrap_or(false));
         items.extend(missing);
     }
 }
@@ -134,6 +134,7 @@ impl Transcript {
     }
 }
 
+/// Construct an OpenAI Responses message item with a single `input_text` part.
 // Editable transcript items are the JSON boundary. Move owned strings into
 // the document: serde_json::to_value would copy text and base64 payloads.
 pub fn message(role: &str, text: impl Into<String>) -> Value {
@@ -153,6 +154,7 @@ pub(crate) fn user_message(text: String, images: Vec<String>) -> Value {
     }));
     input
 }
+/// Construct an OpenAI Responses `function_call_output` item for `id`.
 pub fn tool_output(id: &str, text: impl Into<String>) -> Value {
     let mut item = json!({"type":"function_call_output","call_id":id});
     item["output"] = Value::String(text.into());
@@ -169,8 +171,11 @@ impl Drop for SessionLock {
     }
 }
 
+/// Open, locked conversation session owning metadata and transcript history.
 pub struct Session {
+    /// Directory storing `session.json`, journals, outputs, and `transcript.json`.
     pub dir: PathBuf,
+    /// Persisted session configuration, usage counters, and cost estimates.
     pub meta: Meta,
     lock: Arc<SessionLock>,
     snapshot_timeouts: Arc<std::sync::atomic::AtomicU8>,
@@ -178,9 +183,11 @@ pub struct Session {
     previous: Option<String>,
 }
 impl Session {
+    /// Append a raw Responses item to the in-memory transcript.
     pub fn push(&mut self, item: Value) {
         self.transcript.push(item)
     }
+    /// Inject the initial workspace context developer item on a fresh session.
     pub fn begin(&mut self, context: &str) {
         if self.previous.is_none()
             && self.transcript.items.is_empty()
@@ -206,6 +213,7 @@ impl Session {
     pub(crate) fn rollback_prefix(&self) -> &[Value] {
         self.transcript.fallback.as_ref().map_or(&[], |f| &f.prefix)
     }
+    /// Record a provider response `id` and its `output` items into session history.
     pub fn accept(&mut self, id: &str, output: impl Into<Vec<Value>>, finished: bool) {
         if self.meta.mode == Mode::Api {
             self.previous = Some(id.to_owned());
@@ -227,7 +235,11 @@ impl Session {
         context: LocalContext,
         tokens: Option<u64>,
     ) -> Result<()> {
-        debug_assert_eq!(self.meta.mode, Mode::Local);
+        debug_assert_eq!(
+            self.meta.mode,
+            Mode::Local,
+            "checkpoint_usage applies only to local mode"
+        );
         let items = Arc::clone(&self.transcript.items);
         self.meta.compaction_usage = match tokens {
             Some(n) if n > 0 => {
@@ -239,7 +251,11 @@ impl Session {
     }
 
     pub(crate) async fn context_size(&self, context: LocalContext) -> Result<u64> {
-        debug_assert_eq!(self.meta.mode, Mode::Local);
+        debug_assert_eq!(
+            self.meta.mode,
+            Mode::Local,
+            "context_size applies only to local mode"
+        );
         let items = Arc::clone(&self.transcript.items);
         let usage = self.meta.compaction_usage;
         crate::runtime::cpu(move || context.size(&items, usage)).await
@@ -249,6 +265,7 @@ impl Session {
         crate::runtime::cpu(move || Plan::build(&snapshot, keep)).await
     }
 
+    /// Repair in-memory session state after a cancelled or failed turn.
     pub fn interrupt(&mut self) {
         if self.meta.mode == Mode::Api {
             self.previous = self.meta.clean.clone();
@@ -259,6 +276,7 @@ impl Session {
             self.push(message("developer", "[harness] Previous turn interrupted."))
         }
     }
+    /// Restore the last provider-accepted transcript prefix after a rejected edit.
     pub fn rollback(&mut self) -> bool {
         self.transcript.rollback()
     }

@@ -123,13 +123,18 @@ impl Output {
             return Err(Error::internal_error());
         }
         let write = async {
-            let slot = self.updates.clone().acquire_owned().await.unwrap();
+            let slot = self
+                .updates
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::internal_error())?;
             let bytes = self
                 .budget
                 .clone()
                 .acquire_many_owned(data.len() as u32)
                 .await
-                .unwrap();
+                .map_err(|_| Error::internal_error())?;
             self.tx
                 .send(Line {
                     data,
@@ -137,10 +142,11 @@ impl Output {
                     _slot: Some(slot),
                 })
                 .await
+                .map_err(|_| Error::internal_error())
         };
         tokio::select! {
             _=self.closed.cancelled()=> Err(Error::internal_error()),
-            result=tokio::time::timeout(STALL,write)=> result.ok().and_then(Result::ok).ok_or_else(Error::internal_error),
+            result=tokio::time::timeout(STALL,write)=> result.map_err(|_| Error::internal_error())?,
         }
     }
     pub fn reply(&self, id: RequestId, result: Frame) {

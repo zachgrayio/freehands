@@ -101,8 +101,10 @@ impl Ui {
         if let Some((dialog, _)) = &mut ui.undo {
             return match dialog.input(event) {
                 Some(yes) => {
-                    let (_, restore) = ui.undo.take().unwrap();
-                    if yes && idle {
+                    if let Some((_, restore)) = ui.undo.take()
+                        && yes
+                        && idle
+                    {
                         Input::Undo(restore)
                     } else {
                         Input::None
