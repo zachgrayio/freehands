@@ -132,7 +132,7 @@ async fn rejected_transcript_edit_is_rolled_back_without_running_tool_again() {
         let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
         recv(&mut ws).await;
         let mut call = tool();
-        let args = json!({"command":r#"echo once >> marker; echo '[{"role":"user","content":"bad edit"}]' > "$ASSISTANT_SESSION/transcript.json""#,"description":"edit transcript"});
+        let args = json!({"command":r#"echo once >> marker; echo '[{"role":"user","content":"bad edit"},{"type":"function_call","call_id":"c1"}]' > "$ASSISTANT_SESSION/transcript.json""#,"description":"edit transcript"});
         call[0]["arguments"] = json!(args.to_string());
         send(&mut ws, done("r1", call)).await;
         let edited = recv(&mut ws).await;

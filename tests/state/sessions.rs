@@ -28,13 +28,15 @@ async fn adopts_edit_keeps_outputs_and_rolls_back_even_after_resume() {
     s.save().await.unwrap();
     fs::write(
         s.dir.join("transcript.json"),
-        json!({"items":[message("user","edited")]}).to_string(),
+        json!({"items":[message("user","edited"),json!({"type":"function_call","call_id":"abc"})]})
+            .to_string(),
     )
     .unwrap();
     s.push(tool_output("abc", "result"));
     assert!(s.edits().await.unwrap().is_some());
     s.save().await.unwrap();
-    assert_eq!(s.input()["input"][1]["output"], "result");
+    assert_eq!(s.input()["input"][1]["call_id"], "abc");
+    assert_eq!(s.input()["input"][2]["output"], "result");
     drop(s);
     let mut s = open(home, Some(""));
     assert!(s.rollback());

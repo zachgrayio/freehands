@@ -28,7 +28,7 @@ impl<R: shell::Runner> Agent<R> {
         if m.mode == Mode::Local {
             instructions.push_str(&format!(
                 " The file {} contains your context. Edit its items array to manage context. \
-             The harness reads your edits after tool execution. \
+             The harness reads your edits after tool execution. Keep active tool calls. Remove completed calls only together with their matching outputs. \
              To view an image, add an input_image part to a user message.",
                 self.runner.transcript(&s.dir).display()
             ));

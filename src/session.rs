@@ -13,6 +13,46 @@ use compaction::Plan;
 use serde_json::{Value, json};
 use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
 
+// A result must consume exactly one earlier call, even across an edit boundary.
+#[derive(Default)]
+struct ToolPairs {
+    seen: HashSet<String>,
+    pending: Vec<String>,
+}
+impl ToolPairs {
+    fn accept(&mut self, item: &Value) -> bool {
+        let id = item["call_id"].as_str().filter(|id| !id.is_empty());
+        match item["type"].as_str() {
+            Some("function_call") => {
+                let Some(id) = id else { return false };
+                if !self.seen.insert(id.to_owned()) {
+                    return false;
+                }
+                self.pending.push(id.to_owned());
+            }
+            Some("function_call_output") => {
+                let Some(i) = self.pending.iter().position(|p| Some(p.as_str()) == id) else {
+                    return false;
+                };
+                self.pending.remove(i);
+            }
+            _ => (),
+        }
+        true
+    }
+    fn valid<'a>(mut items: impl Iterator<Item = &'a Value>) -> bool {
+        let mut pairs = Self::default();
+        items.all(|v| pairs.accept(v)) && pairs.pending.is_empty()
+    }
+    fn repair(items: &mut Vec<Value>) {
+        let mut pairs = Self::default();
+        items.retain(|v| pairs.accept(v));
+        for id in pairs.pending {
+            items.push(tool_output(&id, "[interrupted before completion]"));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Transcript {
     items: Arc<Vec<Value>>,
@@ -30,24 +70,11 @@ impl Transcript {
         Arc::make_mut(&mut self.items).push(item);
     }
     fn repair(&mut self) {
-        let mut open = vec![];
-        let mut answered = HashSet::new();
-        for v in self.items.iter() {
-            if let Some(id) = v["call_id"].as_str() {
-                match v["type"].as_str() {
-                    Some("function_call") => open.push(id.to_owned()),
-                    Some("function_call_output") => {
-                        answered.insert(id.to_owned());
-                    }
-                    _ => (),
-                }
-            }
+        ToolPairs::repair(Arc::make_mut(&mut self.items));
+        if let Some(fallback) = &mut self.fallback {
+            ToolPairs::repair(Arc::make_mut(fallback));
         }
-        for id in open {
-            if !answered.contains(&id) {
-                self.push(tool_output(&id, "[interrupted before completion]"))
-            }
-        }
+        self.saved_len = self.saved_len.min(self.items.len());
     }
     fn adopt(&mut self, mut edit: Vec<Value>) {
         let prefix = edit.len();

@@ -190,7 +190,16 @@ impl Session {
         let items = t.items.clone();
         let prefix = t.saved_len;
         match crate::runtime::cpu(move || {
-            parse_items(&bytes).map(|v| (v != items[..prefix]).then_some(v))
+            let v = parse_items(&bytes)?;
+            if v == items[..prefix] {
+                return Ok(None);
+            }
+            // The tool that wrote the edit may have its result only in the unsaved tail.
+            ensure!(
+                super::ToolPairs::valid(v.iter().chain(&items[prefix..])),
+                "Unpaired tool history"
+            );
+            Ok(Some(v))
         })
         .await?
         {
@@ -199,7 +208,9 @@ impl Session {
                 Ok(Some("Loaded edited transcript"))
             }
             Ok(None) => Ok(None),
-            Err(_) => Ok(Some("Invalid transcript; retaining previous items")),
+            Err(_) => Ok(Some(
+                "Invalid transcript; retain matching tool calls and outputs, including active calls. Restored previous items.",
+            )),
         }
     }
     pub async fn save(&mut self) -> Result<()> {
