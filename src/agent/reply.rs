@@ -133,7 +133,14 @@ impl<R: shell::Runner> Agent<R> {
             })
             .await?;
         }
-        self.session.save().await?;
+        // Bash edits the last complete input, never its own unfinished call.
+        // Keep the entire local response in the unsaved tail until its results
+        // and meter can be checkpointed with it, including on interruption.
+        if calls.is_empty() {
+            self.session.save().await?;
+        } else {
+            self.session.save_before_tools().await?;
+        }
         self.transport.recorded();
         if retry_empty {
             Ok(Step::RetryEmpty)

@@ -37,6 +37,12 @@ A pending edit keeps the prior prefix and shares the live suffix until acceptanc
 - In `api` mode send deltas with `previous_response_id`. Only persist the last tool-free boundary. On interrupt, discard partial server state. A mode change validates credentials first and creates a different directory. Reset also creates a fresh directory. Session headers belong to the current request or socket, not to the shared HTTP pool.
 - Login uses browser PKCE, state, nonce and issuer/audience/expiry checks on the ID token received directly over TLS. Login lock waits are cancellable. Once rotation starts, a tracked task holds the lock through persistence, even if its caller leaves. Shutdown waits for these tasks. This is not a full OIDC verifier. No repository config can set credential routing or MCP servers. Snapshot discovery does not execute Git. Explicit Git diff disables fsmonitor, external diff and text conversion.
 
+### Self-managed turns and rollback (assistant1 design mistake 22)
+
+Local requests use the [Freehand v2 Appendix B](https://arxiv.org/html/2612.02442v2#A2) prompt template. Only the transcript path and image-part name vary. Editor bindings travel as a separate developer item. Stored sessions and isolated summary requests have no editable transcript and use separate instructions.
+
+Bash sees the last complete model input. Before execution, the harness checkpoints the active response privately for interruption repair. After execution it validates any edit together with the entire new batch. The edited and recovery histories share the reasoning, calls, results, meter and subsequent user input. A rejected edit changes the prefix for the next model request, not the workspace. Never re-execute a command to reconstruct its result. If the process stops mid-batch, resume repairs the private checkpoint instead of trusting a partial edit.
+
 ### ChatGPT refresh (assistant1 design mistake 18)
 
 Resolve the bearer before every request, including tool continuations and model discovery. The HTTP/2 client pools connections, not credentials. Refresh within five minutes of expiry. Acquire `auth.lock` before reading the current tokens, and keep it through atomic replacement. A peer may already have replaced a rejected bearer. In that case reuse its replacement. If replacement fails temporarily, retry the file operation without repeating the token exchange.

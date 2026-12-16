@@ -26,14 +26,19 @@ impl<R: shell::Runner> Agent<R> {
             self.session.push(tool_output(id, result));
         }
         let m = &self.session.meta;
+        let cost = if m.cost_unknown {
+            "cost unknown".to_owned()
+        } else {
+            format!("est. ${:.4}", m.cost)
+        };
         let line = format!(
-            "[harness] call {} | context {} | in {} (cached {}) | out {} | {:.1}s",
+            "[harness] turn {} | context {} tokens | total in {} (cached {}) out {} | {cost} | {:.1} min elapsed",
             m.calls,
             m.context,
             m.input,
             m.cached,
             m.output,
-            started.elapsed().as_secs_f32()
+            started.elapsed().as_secs_f32() / 60.0
         );
         self.session.push(message("developer", line));
         self.edits(c).await?;

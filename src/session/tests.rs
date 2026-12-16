@@ -202,3 +202,46 @@ async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_tex
         ]
     );
 }
+
+#[tokio::test]
+async fn interrupted_batch_is_repaired_without_exposing_calls_to_the_editor() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = local(home.path());
+    s.push(message("user", "run once"));
+    s.save().await.unwrap();
+    let path = s.dir.join("transcript.json");
+    let prefix = fs::read(&path).unwrap();
+    s.accept(
+        "response",
+        [json!({"type":"function_call","call_id":"active"})],
+        false,
+    );
+    s.save_before_tools().await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), prefix);
+    atomic(&path, &[message("user", "uncommitted edit")]).unwrap();
+    drop(s);
+
+    let mut resumed = Session::open(
+        home.path(),
+        home.path(),
+        Mode::Local,
+        String::new(),
+        String::new(),
+        Some(""),
+    )
+    .unwrap();
+    assert!(resumed.edits().await.unwrap().is_none());
+    let items = resumed.items();
+    assert_eq!(items[0], message("user", "run once"));
+    assert_eq!(items[1]["call_id"], "active");
+    assert_eq!(
+        items[2],
+        tool_output("active", "[interrupted before completion]")
+    );
+    assert!(!resumed.rollback());
+    resumed.save().await.unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        fs::read(resumed.dir.join("last_good.json")).unwrap()
+    );
+}

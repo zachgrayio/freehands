@@ -129,39 +129,99 @@ async fn service_error_is_not_mistaken_for_completion() {
     assert_eq!(a.session.meta.calls, 0);
 }
 #[tokio::test]
-async fn rejected_transcript_edit_is_rolled_back_without_running_tool_again() {
-    let (dir, l, mut a) = setup(Mode::Local).await;
-    let server = tokio::spawn(async move {
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
-        recv(&mut ws).await;
-        let mut call = tool();
-        let args = json!({"command":r#"echo once >> marker; echo '[{"role":"user","content":"bad edit"},{"type":"function_call","call_id":"c1"}]' > "$ASSISTANT_SESSION/transcript.json""#,"description":"edit transcript"});
-        call[0]["arguments"] = json!(args.to_string());
-        send(&mut ws, done("r1", call)).await;
-        let edited = recv(&mut ws).await;
-        assert_eq!(edited["input"][0]["content"], "bad edit");
-        send(
-            &mut ws,
-            json!({"type":"error","status":400,"error":{"message":"Invalid input"}}),
-        )
-        .await;
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
-        let fixed = recv(&mut ws).await;
-        assert_eq!(fixed["input"][0]["role"], "developer");
-        assert_eq!(fixed["input"][3]["call_id"], "c1");
-        send(&mut ws, done("r2", say("ok"))).await;
-    });
-    timeout(Duration::from_secs(12), a.turn("check", &Control::new().0))
-        .await
-        .unwrap()
-        .unwrap();
-    server.await.unwrap();
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("marker"))
+async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
+    for status in [400, 422] {
+        let (dir, listener, mut agent) = setup(Mode::Local).await;
+        agent.session.meta.model = "gpt-5-mini".into();
+        let path = agent.session.dir.join("transcript.json");
+        let server = tokio::spawn(async move {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let first = recv(&mut ws).await;
+            let prompt = include_str!("../../src/agent/request/prompt.txt")
+                .replace("{image_part}", "an input_image part")
+                .replace("{transcript_path}", &path.to_string_lossy());
+            assert_eq!(first["instructions"], prompt);
+            let mut calls = tool();
+            let args = json!({
+                "command": r#"echo once >> marker
+file="$ASSISTANT_SESSION/transcript.json"
+if grep -q function_call "$file"; then exit 91; fi
+echo '[{"role":"user","content":"bad edit"}]' > "$file"
+echo completed"#,
+                "description": "Replace the saved history"
+            });
+            calls[0]["arguments"] = json!(args.to_string());
+            calls.as_array_mut().unwrap().insert(
+                0,
+                json!({
+                    "type":"reasoning", "encrypted_content":"opaque"
+                }),
+            );
+            send(&mut ws, done("r1", calls)).await;
+            let edited = recv(&mut ws).await;
+            assert_eq!(edited["input"][0]["content"], "bad edit");
+            let saved: Value = serde_json::from_slice(
+                &std::fs::read(path.with_file_name("last_good.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(saved["items"][4]["call_id"], "c1");
+            assert_eq!(
+                saved["items"].as_array().unwrap().last().unwrap()["content"][0]["text"],
+                "follow-up"
+            );
+            send(
+                &mut ws,
+                json!({"type":"error","status":status,"error":{"message":"Invalid input"}}),
+            )
+            .await;
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let retry = recv(&mut ws).await;
+            let items = retry["input"].as_array().unwrap();
+            assert_eq!(&items[..2], first["input"].as_array().unwrap());
+            assert_eq!(items[2]["encrypted_content"], "opaque");
+            assert_eq!(items[3]["type"], "function_call");
+            assert_eq!(items[3]["call_id"], "c1");
+            assert_eq!(items[4]["type"], "function_call_output");
+            assert_eq!(items[4]["call_id"], "c1");
+            assert!(items[4]["output"].as_str().unwrap().contains("completed"));
+            assert!(
+                items[5]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("est. $")
+            );
+            // Only the edited prefix and the final recovery warning differ.
+            assert_eq!(
+                &items[2..items.len() - 1],
+                &edited["input"].as_array().unwrap()[1..]
+            );
+            assert_eq!(items[items.len() - 2]["content"][0]["text"], "follow-up");
+            assert!(
+                items.last().unwrap()["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("HTTP {status}"))
+            );
+            send(&mut ws, done("r2", say("ok"))).await;
+        });
+        let (control, _) = Control::new();
+        control.enqueue("follow-up".into());
+        timeout(Duration::from_secs(12), agent.turn("check", &control))
+            .await
             .unwrap()
-            .trim(),
-        "once"
-    );
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("marker"))
+                .unwrap()
+                .trim(),
+            "once"
+        );
+    }
 }
 
 #[tokio::test]

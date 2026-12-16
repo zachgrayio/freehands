@@ -12,22 +12,28 @@ pub(super) use body::Request;
 impl<R: shell::Runner> Agent<R> {
     fn body(&self) -> Request {
         let s = &self.session;
-        let m = &s.meta;
-        let mut instructions = String::from(
-            "You are a coding assistant. Use bash to inspect and change the workspace. \
-             The harness adds a usage report after each group of tool results. \
-             When you finish the task, answer the user without a tool call.",
-        );
-        if m.mode == Mode::Local {
-            instructions.push_str(&format!(
-                " The file {} contains your context. Edit its items array to manage context. \
-             The harness reads your edits after tool execution. Keep active tool calls. Remove completed calls only together with their matching outputs. \
-             To view an image, add an input_image part to a user message.",
-                self.runner.transcript(&s.dir).display()
-            ));
-        }
-        instructions.push_str(self.runner.instructions());
-        Request::turn(s, instructions, self.settings.context_window)
+        let runner = self.runner.instructions();
+        let (instructions, context) = match s.meta.mode {
+            // Freehand v2, Appendix B: https://arxiv.org/html/2612.02442v2#A2
+            Mode::Local => (
+                format!(
+                    include_str!("request/prompt.txt"),
+                    transcript_path = self.runner.transcript(&s.dir).display(),
+                    image_part = "an input_image part",
+                ),
+                runner,
+            ),
+            // Stored sessions have no editable file.
+            Mode::Api => (
+                format!(
+                    "You are a coding assistant. Use bash to inspect and change the workspace. \
+                     The harness adds a usage report after each group of tool results. \
+                     When you finish the task, answer the user without a tool call.{runner}"
+                ),
+                "",
+            ),
+        };
+        Request::turn(s, instructions, context, self.settings.context_window)
     }
     pub(super) async fn credentials(
         &self,
@@ -107,9 +113,11 @@ impl<R: shell::Runner> Agent<R> {
                         return Err(e);
                     }
                     match (status, self.transport.refresh_reason) {
-                        (Some(400 | 422), _) if self.session.rollback() => {
-                            let note = "Rejected transcript edit. Restored prior context.";
-                            c.emit(Event::Retry(note.into())).await;
+                        (Some(code @ (400 | 422)), _) if self.session.rollback() => {
+                            let note = format!(
+                                "[harness] HTTP {code}: transcript edit rejected. Restored the unedited history with recent work."
+                            );
+                            c.emit(Event::Retry(note.clone())).await;
                             self.session.push(message("developer", note));
                             self.session
                                 .log_event(LogEvent::TranscriptRecover {})

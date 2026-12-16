@@ -39,7 +39,11 @@ fn read_items(path: &Path) -> Result<Vec<Value>> {
     parse_items(&fs::read(path)?)
 }
 fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
+    Ok(parse_document(bytes)?.0)
+}
+fn parse_document(bytes: &[u8]) -> Result<(Vec<Value>, bool)> {
     let mut data: Value = serde_json::from_slice(bytes)?;
+    let pending = data["pending_tools"] == true;
     if data.is_object() {
         data = data["items"].take()
     }
@@ -47,7 +51,7 @@ fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
         anyhow::bail!("Expected items array")
     };
     ensure!(items.iter().all(Value::is_object), "Expected objects");
-    Ok(items)
+    Ok((items, pending))
 }
 
 fn load_transcript(dir: &Path) -> Result<Transcript> {
@@ -65,9 +69,14 @@ fn load_transcript(dir: &Path) -> Result<Transcript> {
         let good = document::changed(&recovery, Some(hash))
             .ok()
             .flatten()
-            .and_then(|bytes| parse_items(&bytes).ok())
-            .filter(|good| good != &items);
-        (items, Some(hash), good)
+            .and_then(|bytes| parse_document(&bytes).ok());
+        match good {
+            // Only the private file can mark an unfinished batch. The live
+            // file is the previous input or an edit that was never merged.
+            Some((pending, true)) => (pending, Some(hash), None),
+            Some((good, false)) if good != items => (items, Some(hash), Some(good)),
+            _ => (items, Some(hash), None),
+        }
     } else {
         (read_items(&recovery)?, None, None)
     };
@@ -140,13 +149,14 @@ impl Session {
         let dir = home.join("sessions").join(&meta.id);
         fs::create_dir_all(dir.join("outputs"))?;
         let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
-        let transcript =
-            if resume.is_some() && meta.mode == Mode::Local && dir.join("transcript.json").exists()
-            {
-                load_transcript(&dir)?
-            } else {
-                Transcript::default()
-            };
+        let transcript = if resume.is_some()
+            && meta.mode == Mode::Local
+            && (dir.join("transcript.json").exists() || dir.join("last_good.json").exists())
+        {
+            load_transcript(&dir)?
+        } else {
+            Transcript::default()
+        };
         Ok(Self {
             dir,
             previous: meta.clean.clone(),
@@ -237,7 +247,7 @@ impl Session {
             if v == items[..prefix] {
                 return Ok(None);
             }
-            // The tool that wrote the edit may have its result only in the unsaved tail.
+            // Check the edited prefix and the in-memory tool batch as one history.
             ensure!(
                 super::ToolPairs::valid(v.iter().chain(&items[prefix..])),
                 "Unpaired tool history"
@@ -252,11 +262,19 @@ impl Session {
             }
             Ok(None) => Ok(None),
             Err(_) => Ok(Some(
-                "Invalid transcript; retain matching tool calls and outputs, including active calls. Restored previous items.",
+                "Invalid transcript; keep or remove each tool call and its output together. Restored previous items.",
             )),
         }
     }
     pub async fn save(&mut self) -> Result<()> {
+        self.save_state(false).await
+    }
+
+    pub(crate) async fn save_before_tools(&mut self) -> Result<()> {
+        self.save_state(true).await
+    }
+
+    async fn save_state(&mut self, pending_tools: bool) -> Result<()> {
         self.meta.updated = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -270,7 +288,11 @@ impl Session {
             let dir = dir.clone();
             Some(
                 crate::runtime::cpu(move || {
-                    document::Checkpoint::stage(&dir, &items, fallback.as_ref())
+                    if pending_tools {
+                        document::Checkpoint::pending(&dir, &items)
+                    } else {
+                        document::Checkpoint::stage(&dir, &items, fallback.as_ref())
+                    }
                 })
                 .await??,
             )
@@ -280,14 +302,20 @@ impl Session {
         // No CPU permit during fsync and rename. Keep the session lock
         // through publication even if the caller stops waiting.
         let guard = Arc::clone(&self.lock);
-        t.fingerprint = tokio::task::spawn_blocking(move || -> Result<_> {
+        let published = tokio::task::spawn_blocking(move || -> Result<_> {
             let _guard = guard;
-            let fingerprint = checkpoint.map(|c| c.commit(&dir)).transpose()?;
+            let fingerprint = match checkpoint {
+                Some(c) => c.commit(&dir)?,
+                None => None,
+            };
             replace(&dir.join("session.json"), |f| Ok(f.write_all(&meta)?))?;
             Ok(fingerprint)
         })
         .await??;
-        t.saved_len = t.items.len();
+        if let Some(hash) = published {
+            t.fingerprint = Some(hash);
+            t.saved_len = t.items.len();
+        }
         Ok(())
     }
 }

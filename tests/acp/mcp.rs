@@ -37,7 +37,8 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
     peer.ask(3, &id).await;
     let mut ws = accept(&server).await;
     let first = request(&mut ws).await;
-    assert!(first["instructions"].as_str().unwrap().contains("[editor]"));
+    assert!(!first["instructions"].as_str().unwrap().contains("[editor]"));
+    assert!(first["input"].to_string().contains("[editor]"));
     assert!(!first.to_string().contains("NO_EXPANSION"));
     let command = format!("{} mcp tools editor", cli());
     bash(

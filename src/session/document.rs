@@ -72,12 +72,33 @@ fn encode(writer: impl Write, items: Items<'_>) -> Result<()> {
 }
 
 pub(super) struct Checkpoint {
-    live: NamedTempFile,
     good: NamedTempFile,
-    hash: Fingerprint,
+    live: Option<(NamedTempFile, Fingerprint)>,
 }
 
 impl Checkpoint {
+    // Publish only the private checkpoint before executing a batch. A crash
+    // leaves the calls available for repair but never exposes them to editing.
+    pub(super) fn pending(dir: &Path, items: &[Value]) -> Result<Self> {
+        #[derive(Serialize)]
+        struct Pending<'a> {
+            pending_tools: bool,
+            items: &'a [Value],
+        }
+        let mut good = NamedTempFile::new_in(dir)?;
+        let mut writer = BufWriter::new(good.as_file_mut());
+        serde_json::to_writer_pretty(
+            &mut writer,
+            &Pending {
+                pending_tools: true,
+                items,
+            },
+        )?;
+        writer.flush()?;
+        drop(writer);
+        Ok(Self { good, live: None })
+    }
+
     pub(super) fn stage(dir: &Path, items: &[Value], fallback: Option<&Fallback>) -> Result<Self> {
         let mut live = NamedTempFile::new_in(dir)?;
         let mut good = NamedTempFile::new_in(dir)?;
@@ -94,12 +115,18 @@ impl Checkpoint {
         };
         encode(&mut writer, Items(items, &[]))?;
         let hash = writer.hash.finalize().into();
-        Ok(Self { live, good, hash })
+        Ok(Self {
+            good,
+            live: Some((live, hash)),
+        })
     }
-    pub(super) fn commit(self, dir: &Path) -> Result<Fingerprint> {
+    pub(super) fn commit(self, dir: &Path) -> Result<Option<Fingerprint>> {
         // The recovery file must be durable before publishing the live file.
         publish(&dir.join("last_good.json"), self.good)?;
-        publish(&dir.join("transcript.json"), self.live)?;
-        Ok(self.hash)
+        let Some((live, hash)) = self.live else {
+            return Ok(None);
+        };
+        publish(&dir.join("transcript.json"), live)?;
+        Ok(Some(hash))
     }
 }

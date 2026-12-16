@@ -121,7 +121,7 @@ impl Transcript {
             .extend(Arc::make_mut(&mut self.items).drain(fallback.tail..));
         self.items = fallback.prefix;
         self.checkpoint = None;
-        self.fingerprint = None;
+        self.repair();
         self.saved_len = self.items.len();
         true
     }

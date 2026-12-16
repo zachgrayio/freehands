@@ -28,11 +28,13 @@ enum Items {
 struct History {
     items: Arc<Vec<Value>>,
     local: bool,
+    // Per-request editor bindings are neither prompt text nor persistent history.
+    runner_context: Option<Value>,
     results: Option<Vec<usize>>,
 }
 
 impl Session {
-    pub(crate) fn model_input(&self) -> ModelInput {
+    pub(crate) fn model_input(&self, runner_context: &str) -> ModelInput {
         let api = self.meta.mode == Mode::Api;
         ModelInput {
             prompt_cache_key: self.meta.id.clone(),
@@ -42,6 +44,8 @@ impl Session {
             input: Items::History(History {
                 items: Arc::clone(&self.transcript.items),
                 local: !api,
+                runner_context: (!runner_context.is_empty())
+                    .then(|| super::message("developer", runner_context)),
                 results: None,
             }),
         }
@@ -50,7 +54,7 @@ impl Session {
     /// Materialize an independent JSON document for callers that need one.
     /// The transport serializes the borrowed view directly instead.
     pub fn input(&self) -> Value {
-        serde_json::to_value(self.model_input()).expect("JSON request")
+        serde_json::to_value(self.model_input("")).expect("JSON request")
     }
 }
 
@@ -95,13 +99,18 @@ impl Serialize for History {
         if !self.local {
             return self.items.serialize(serializer);
         }
-        serializer.collect_seq(self.items.iter().filter_map(|item| {
-            (item["type"] != "reasoning"
-                || item["encrypted_content"]
-                    .as_str()
-                    .is_some_and(|v| !v.is_empty()))
-            .then_some(LocalItem(item))
-        }))
+        serializer.collect_seq(
+            self.runner_context
+                .iter()
+                .chain(self.items.iter())
+                .filter_map(|item| {
+                    (item["type"] != "reasoning"
+                        || item["encrypted_content"]
+                            .as_str()
+                            .is_some_and(|v| !v.is_empty()))
+                    .then_some(LocalItem(item))
+                }),
+        )
     }
 }
 

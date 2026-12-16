@@ -53,14 +53,19 @@ pub(in crate::agent) struct Request {
 }
 
 impl Request {
-    pub(super) fn turn(session: &Session, instructions: String, window: u64) -> Self {
+    pub(super) fn turn(
+        session: &Session,
+        instructions: String,
+        runner_context: &str,
+        window: u64,
+    ) -> Self {
         let m = &session.meta;
         let threshold = match m.mode {
             Mode::Api => m.compaction.budgets(&m.model, window).0,
             Mode::Local => None,
         };
         Self {
-            history: session.model_input(),
+            history: session.model_input(runner_context),
             model: m.model.clone(),
             instructions,
             reasoning: Reasoning {
