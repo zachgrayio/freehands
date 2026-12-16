@@ -2,8 +2,6 @@
 
 A Rust coding assistant for the OpenAI Responses API. Run it from the directory you want to work in. **Bash runs as your user, without a sandbox or a confirmation step.** Declining folder trust skips automatic project instructions and skills. It does not restrict shell access.
 
-![Freehand terminal showing the chat rail, code, composer, command picker and usage meter](docs/slate.svg)
-
 ## Start
 
 Install stable Rust and a C compiler for the bundled libgit2. Make sure Bash is available on your `PATH`. Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
@@ -82,9 +80,9 @@ IDs must be unique across folders. The local management commands need no API cre
 
 ## Terminal
 
-- `/theme` opens the theme picker. Use `/theme slate` (default), [`/theme grove`](docs/grove.svg) or [`/theme paper`](docs/paper.svg) to change the palette immediately. This saves the choice in your user config. These previews use the actual terminal renderer with sample data.
+- `/theme` opens the theme picker. Use `/theme slate` (default), `/theme grove` or `/theme paper` to change the palette immediately. This saves the choice in your user config.
 - `?` on an empty prompt shows shortcuts. `/` filters commands. `@` completes workspace paths. Use arrows, Tab or Enter. Alt+Enter inserts a newline. Ctrl+A selects the entire draft. Ctrl+X cuts the selection to the system clipboard. On macOS, Cmd+A and Cmd+X also work if your terminal forwards them. Scroll with the mouse wheel, trackpad or PgUp/PgDn. Ctrl+Home jumps to the start. Ctrl+End returns to the latest message and resumes auto-follow. Drag over text to copy the visible selection. Hold Shift for native terminal selection where supported.
-- While local Bash runs, the footer shows `⚙` and up to 30 columns of the command. Yellow CPU and green RAM show the command tree’s share of total system capacity, not Freehand’s own usage. One fully busy core on an eight-core machine is 12.5%. `—` means no reading yet or unavailable. Narrow terminals shorten the command or hide columns.
+- While local Bash runs, a yellow `●` and up to 30 columns of the command appear after the project path. The yellow CPU and green RAM meters above the command show the command tree’s share of total system capacity, not Freehand’s own usage. One fully busy core on an eight-core machine is 12.5%. `—` means no reading yet or unavailable. Narrow terminals shorten the command or hide columns.
 - Readings update roughly every 400 ms without elevation. Windows uses job CPU time and member working sets; Linux uses the Bash session in `/proc`; macOS uses the process group. RAM is summed resident memory, so shared pages can count more than once. Sampling can miss short-lived or detached processes. Measurements are not sent to the model or saved in session history.
 - **F3** filters user and assistant messages as you type. Matches are highlighted, including in code. Search is literal and case-insensitive. Use ↑/↓, PgUp/PgDn or the mouse wheel to scroll the results. Esc or F3 restores your draft and scroll position. Search works during a turn and never sends the query to the model.
 - `/copy` selects the newest chat message. Up and Down move between user and assistant messages. Enter copies the source Markdown without wrapping, prompts or tool output. Esc cancels. Copying uses the system clipboard on the machine running Freehand.
