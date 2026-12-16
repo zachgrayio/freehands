@@ -1,0 +1,252 @@
+{
+  "selection_sha256": "8d1b1a120a9be6834a30224d186a3e1131e214ae55f1c09dd47672983e05e993",
+  "controls": {
+    "t0": {
+      "oracle": {
+        "checksum": "f1cdc06551b32b2366ebcb9bb6d6b3b14d49c5e4c67121dc35a48e5b0c63a4a5",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "f1cdc06551b32b2366ebcb9bb6d6b3b14d49c5e4c67121dc35a48e5b0c63a4a5",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "t1": {
+      "oracle": {
+        "checksum": "c5295ff24942e6e44945ebfdd18695da49cce426b7573271842a07ce045f7b92",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "c5295ff24942e6e44945ebfdd18695da49cce426b7573271842a07ce045f7b92",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "t2": {
+      "oracle": {
+        "checksum": "74495879a9eac5ecd71611a09a18e4de1864f4ddbb91358bdfa8f019bf18b33a",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "74495879a9eac5ecd71611a09a18e4de1864f4ddbb91358bdfa8f019bf18b33a",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "v0": {
+      "oracle": {
+        "checksum": "80732b27ad4659d048796cdd85ebd47a551139a22a82ed7b47b092dc848b4734",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "80732b27ad4659d048796cdd85ebd47a551139a22a82ed7b47b092dc848b4734",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "v1": {
+      "oracle": {
+        "checksum": "6e3112d28acc5a6e149d8cda219630ff80d67b246a09b546f8381539cbfdaa5d",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "6e3112d28acc5a6e149d8cda219630ff80d67b246a09b546f8381539cbfdaa5d",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "v2": {
+      "oracle": {
+        "checksum": "415f7e9f8f66b17d8a5bbca256994e72e23b37b9b6435af4a1366514a166d398",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "415f7e9f8f66b17d8a5bbca256994e72e23b37b9b6435af4a1366514a166d398",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "r0": {
+      "oracle": {
+        "checksum": "03607ddd74ce256b9ab5e7c9af2faa45ed8e3aac2252748d6d2422c531b37632",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "03607ddd74ce256b9ab5e7c9af2faa45ed8e3aac2252748d6d2422c531b37632",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "r1": {
+      "oracle": {
+        "checksum": "63efdcb9437fa8741c5ed8fa5424d5e69879c133e1be4c5fb5dc8feff5dcb547",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "63efdcb9437fa8741c5ed8fa5424d5e69879c133e1be4c5fb5dc8feff5dcb547",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "r2": {
+      "oracle": {
+        "checksum": "fbe4355edcc1c94ab91eb9dbba165ef0c4f66d489be59c048a8fad9bbc40cbbf",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "fbe4355edcc1c94ab91eb9dbba165ef0c4f66d489be59c048a8fad9bbc40cbbf",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "f0": {
+      "oracle": {
+        "checksum": "9738536544e96ac51ae961099c044fbdbcc0bda950d6ede0e09f5852a45c96d2",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "9738536544e96ac51ae961099c044fbdbcc0bda950d6ede0e09f5852a45c96d2",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "f1": {
+      "oracle": {
+        "checksum": "957d57c9609801813f139797ad94501a2aef0e087d1c349e2685f1906f75c7c8",
+        "status": "NonZeroAgentExitCodeError",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "957d57c9609801813f139797ad94501a2aef0e087d1c349e2685f1906f75c7c8",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "f3": {
+      "oracle": {
+        "checksum": "c8690d12dd6d93d6c800468f83f9d5550a633a93890237312115e15b95b688f3",
+        "status": "NonZeroAgentExitCodeError",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "c8690d12dd6d93d6c800468f83f9d5550a633a93890237312115e15b95b688f3",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "f4": {
+      "oracle": {
+        "checksum": "62b5bfa86970ccd932541a25057b4357492ede060aad97c2fff5262a931f4eff",
+        "status": "ok",
+        "scores": [
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "62b5bfa86970ccd932541a25057b4357492ede060aad97c2fff5262a931f4eff",
+        "status": "ok",
+        "scores": [
+          0.0
+        ]
+      }
+    },
+    "s0": {
+      "oracle": {
+        "checksum": "584463e0fe2a8ff9dcd685dd424a6ce9737781abbccdb510a0de635ad4e2b690",
+        "status": "ok",
+        "scores": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "nop": {
+        "checksum": "584463e0fe2a8ff9dcd685dd424a6ce9737781abbccdb510a0de635ad4e2b690",
+        "status": "ok",
+        "scores": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  },
+  "selected": [
+    "t0",
+    "t1",
+    "t2",
+    "v0",
+    "v1",
+    "v2",
+    "r0",
+    "r1",
+    "r2",
+    "f0",
+    "f4",
+    "s0"
+  ],
+  "ready": true
+}

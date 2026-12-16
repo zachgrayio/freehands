@@ -1,12 +1,13 @@
 """Offline bridge checks. Run with the Harbor venv, not a live model or Docker."""
+
 import hashlib
-from pathlib import Path
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock
 
-from evals.harbor_agent import RustAgent, TRANSCRIPT
+from evals.harbor_agent import TRANSCRIPT, RustAgent
 
 
 class Environment:
@@ -40,16 +41,39 @@ class BridgeTests(IsolatedAsyncioTestCase):
         self.folder = Path(tmp.name)
         (self.folder / 'outputs').mkdir()
         self.env = Environment()
-        self.req = dict(command='echo hello', timeout=120, output='c1.txt')
-        self.agent = RustAgent(logs_dir=self.folder, model_name='openai/gpt-6.3-astra', logger=Mock())
+        self.req = {'command': 'echo hello', 'timeout': 120, 'output': 'c1.txt'}
+        self.agent = RustAgent(
+            logs_dir=self.folder, model_name='openai/gpt-6.3-astra', logger=Mock()
+        )
+
+    def test_threshold_is_opt_in_and_self_only(self):
+        self.assertIsNone(self.agent.threshold)
+        opts = {'logs_dir': self.folder, 'model_name': 'openai/gpt-6.3-astra', 'logger': Mock()}
+        self.assertEqual(RustAgent(**opts, compaction_threshold='64000').threshold, 64000)
+        with self.assertRaises(ValueError):
+            RustAgent(**opts, compaction_threshold=0)
+        with self.assertRaises(ValueError):
+            RustAgent(**opts, memory_mode='api', compaction_threshold=64000)
 
     async def test_self_edits_roundtrip(self):
+        self.env.output = '/testbed\n'
+        await self.agent.setup(self.env)
+        self.env.commands.clear()
         local = self.folder / 'transcript.json'
         local.write_bytes(b'{"items":[]}')
         self.env.edit = b'{"items":[{"role":"user","content":"test"}]}'
         result = await self.agent.bash(self.env, self.folder, self.req)
         self.assertEqual(result['code'], 0)
-        self.assertEqual(self.env.commands, [("FREEHAND_SESSION=/tmp/.assistant1 ASSISTANT_SESSION=/tmp/.assistant1 bash -lc 'echo hello'", '/app', 120)])
+        self.assertEqual(
+            self.env.commands,
+            [
+                (
+                    "FREEHAND_SESSION=/tmp/.assistant1 ASSISTANT_SESSION=/tmp/.assistant1 bash -lc 'echo hello'",
+                    '/testbed',
+                    120,
+                )
+            ],
+        )
         self.assertEqual(local.read_bytes(), self.env.edit)
         self.assertEqual(self.agent.edits, 1)
         await self.agent.bash(self.env, self.folder, self.req)
@@ -62,7 +86,21 @@ class BridgeTests(IsolatedAsyncioTestCase):
         self.assertIn('head', result['text'])
         self.assertIn('tail', result['text'])
         self.assertIn('truncated', result['text'])
-        self.assertEqual(self.env.files, {'/tmp/.assistant1/outputs/c1.txt': self.env.output.encode()})
+        self.assertEqual(
+            self.env.files, {'/tmp/.assistant1/outputs/c1.txt': self.env.output.encode()}
+        )
+
+    async def test_nul_is_rejected_without_executing_a_prefix_and_next_call_works(self):
+        (self.folder / 'transcript.json').write_bytes(b'{"items":[]}')
+        bad = dict(self.req, command='echo prefix\x00suffix')
+        result = await self.agent.bash(self.env, self.folder, bad)
+        self.assertEqual(result['code'], 2)
+        self.assertIn('NUL', result['text'])
+        self.assertEqual(self.env.commands, [])
+        self.assertIn('NUL', (self.folder / 'outputs' / 'c1.txt').read_text())
+        result = await self.agent.bash(self.env, self.folder, self.req)
+        self.assertEqual(result['code'], 0)
+        self.assertEqual(len(self.env.commands), 1)
 
     async def test_timeout_becomes_a_tool_result(self):
         self.agent.mode = 'api'

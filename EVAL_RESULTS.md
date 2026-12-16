@@ -1,5 +1,7 @@
 # Freehand Rust vs. assistant1 and Codex
 
+**Native Linux pilot:** [26 matched tasks](evals/native-linux-pilot.md) · [Reproduce the context audit offline](evals/compaction-repro.md) · [Legacy comparison](evals/native-linux-legacy.md)
+
 **Primary result: both Rust modes passed 5 of 9 tasks.** All five arms passed the four tasks with complete measurements in every arm. On those four, the Rust and Python assistants took about as long as Codex and used roughly half its normalized token cost. This sample does not establish a Rust speedup.
 
 [Per-task results and intervals](evals/tables.md) · [Sanitized trial metrics](evals/results.json) · [Reproduction instructions](evals/README.md)

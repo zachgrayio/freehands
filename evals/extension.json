@@ -1,0 +1,17 @@
+{
+  "selection_sha256": "8d1b1a120a9be6834a30224d186a3e1131e214ae55f1c09dd47672983e05e993",
+  "target": 30,
+  "quotas": {
+    "t": 6,
+    "v": 9,
+    "r": 9,
+    "f": 4,
+    "s": 2
+  },
+  "calibration": [
+    "v0",
+    "r0",
+    "t1"
+  ],
+  "policy": "Retain the 12 original validated tasks, then fill quotas from the same frozen order, skipping failed control pairs only. No replacement based on model scores. Stop on budget or missing usage."
+}

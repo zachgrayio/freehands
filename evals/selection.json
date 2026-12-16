@@ -1,0 +1,293 @@
+{
+  "seed": 42,
+  "procedure": "For each pinned package sort task IDs by (org,name,ref), then independently random.Random(42).shuffle. Zero-based draw indices. Retain first screened candidates to quota, same-suite replacements in draw order only. Difficulty recorded, no universal labels; use suite strata. Do not replace based on model performance.",
+  "agents": [
+    "Freehand Rust self",
+    "Codex"
+  ],
+  "model": "gpt-6.3-astra",
+  "reasoning_effort": "medium",
+  "budget_usd": 100,
+  "suites": {
+    "t": {
+      "dataset": "terminal-bench/terminal-bench-cpu-only",
+      "digest": "sha256:ff571d9450cd190a7c4b3b5e0d53cb287943c3de493a3c443efceeaf2c7a7a73",
+      "population": 63,
+      "quota": 3,
+      "candidates": [
+        {
+          "id": "t0",
+          "task": "terminal-bench/mvcc-lsm-compaction",
+          "ref": "sha256:a72c20ba467d6cd8e855ca0cfb00512dc53464ea02d26042e9eb4adc1cb276ce",
+          "difficulty": null
+        },
+        {
+          "id": "t1",
+          "task": "terminal-bench/heat-pump-warranty",
+          "ref": "sha256:f48a86ded307b9a08951cc9dc02af04ef52e8686010f1f0318c08731ccd99b59",
+          "difficulty": null
+        },
+        {
+          "id": "t2",
+          "task": "terminal-bench/pretrain-shard-corruption",
+          "ref": "sha256:8af52917fd976e328805a0d68319d49b4510e9834eb27003f02bd491e85501c6",
+          "difficulty": null
+        },
+        {
+          "id": "t3",
+          "task": "terminal-bench/medical-claims-processing",
+          "ref": "sha256:162a6ca4f95cc057821e3c6bfbdc56c062ffd441ae0d017bd410f3e746fd427d",
+          "difficulty": null
+        },
+        {
+          "id": "t5",
+          "task": "terminal-bench/wdm-design",
+          "ref": "sha256:1cc948e21fdbd149b77d77d3a016dd1a395e87a08f0f89da4f8de74496a85f76",
+          "difficulty": null
+        },
+        {
+          "id": "t6",
+          "task": "terminal-bench/vba-userform-port",
+          "ref": "sha256:bb2c3e8769cb334b52b69b0cb0dcf964e10cf13eb1d0c2f15d74e407e62be651",
+          "difficulty": null
+        },
+        {
+          "id": "t7",
+          "task": "terminal-bench/sglang-qwen-burst",
+          "ref": "sha256:9af4c258e9cd709b82c97e91a9a27920c2f411cfbf609c70277aaa1466b5a430",
+          "difficulty": null
+        },
+        {
+          "id": "t8",
+          "task": "terminal-bench/payments-pipeline-fix",
+          "ref": "sha256:6bbdef6a878cd5b34e951623d0e404adb19ea2f4699cfa89a803ec91b08398a7",
+          "difficulty": null
+        },
+        {
+          "id": "t9",
+          "task": "terminal-bench/layout-config-recreation2",
+          "ref": "sha256:b894daadcf180377a644232c646f4baf9b9045c957672bc76ed5607094e9fa56",
+          "difficulty": null
+        }
+      ]
+    },
+    "v": {
+      "dataset": "swe-bench/swe-bench-verified",
+      "digest": "sha256:b934b0cc3dc800fe945eaf9f1623329db97ee3133c706d20644524c7759fb341",
+      "population": 500,
+      "quota": 3,
+      "candidates": [
+        {
+          "id": "v0",
+          "task": "swe-bench/django__django-14672",
+          "ref": "sha256:2554b6c0e5ac45d397ca7172de789c4a892413e546b38423047daa70f4482e3f",
+          "difficulty": "15 min - 1 hour"
+        },
+        {
+          "id": "v1",
+          "task": "swe-bench/sphinx-doc__sphinx-10449",
+          "ref": "sha256:0a9cdf8a51693e5ed86f118643a587ba8bf42dca5055520a9ef2523aea286fcc",
+          "difficulty": "<15 min fix"
+        },
+        {
+          "id": "v2",
+          "task": "swe-bench/django__django-11299",
+          "ref": "sha256:05c01bf1ec41041d8cba8210a0fd25a3702dce27b643b17b89a21894d8d14378",
+          "difficulty": "<15 min fix"
+        },
+        {
+          "id": "v3",
+          "task": "swe-bench/django__django-14493",
+          "ref": "sha256:f4425561cf18572dacefaee7e9ec0a4ee9ed1e57341ac4b6bfac8cac6ac2d8b9",
+          "difficulty": "<15 min fix"
+        },
+        {
+          "id": "v4",
+          "task": "swe-bench/django__django-11551",
+          "ref": "sha256:32b49a7192ad006afab73492f8952b05517c8c7e2e0e3b0b8eea6d5db77c9f0f",
+          "difficulty": "15 min - 1 hour"
+        },
+        {
+          "id": "v5",
+          "task": "swe-bench/django__django-12143",
+          "ref": "sha256:e0624b02fc221fd4a35c505cab27bb19c67175a5da4eb41dd078abbaf74330f7",
+          "difficulty": "15 min - 1 hour"
+        },
+        {
+          "id": "v6",
+          "task": "swe-bench/pydata__xarray-6938",
+          "ref": "sha256:ff007f3880882c3825a2d9f3ad24c98c492bd921078d04bb91dbff661bf74925",
+          "difficulty": "15 min - 1 hour"
+        },
+        {
+          "id": "v7",
+          "task": "swe-bench/django__django-15916",
+          "ref": "sha256:8918f36f510b365f2d87f02e7b5ba826f879cebefc38351ef558e8813b47fbda",
+          "difficulty": "15 min - 1 hour"
+        },
+        {
+          "id": "v8",
+          "task": "swe-bench/django__django-12193",
+          "ref": "sha256:8d41577d5369cd530c279c4bfac6f7436daa9fe54e8b97ffec6473335b815a30",
+          "difficulty": "<15 min fix"
+        },
+        {
+          "id": "v9",
+          "task": "swe-bench/pytest-dev__pytest-5262",
+          "ref": "sha256:898606b377d073749fadc66446ca8dec62b1a1ef1e29a06a360194b12d32cdf4",
+          "difficulty": "<15 min fix"
+        }
+      ]
+    },
+    "r": {
+      "dataset": "abundant/swe-gen-rust",
+      "digest": "sha256:29f70db37e757ad7275eeb3427378ffb3d2b949dbc31f72a60e695a09ddc231c",
+      "population": 1000,
+      "quota": 3,
+      "candidates": [
+        {
+          "id": "r0",
+          "task": "abundant/tokio-rs__tracing-2073",
+          "ref": "sha256:a9d58118004c216a4fc58d90b2ad8589d75c7f5c5c4eeec13e0ca17460ef1b6f",
+          "difficulty": "medium"
+        },
+        {
+          "id": "r1",
+          "task": "abundant/seanmonstar__reqwest-547",
+          "ref": "sha256:06ab86c194aa87e91000e8f89a3b73cf6f697de868d19dee2031bf36e31c6654",
+          "difficulty": "hard"
+        },
+        {
+          "id": "r2",
+          "task": "abundant/toml-rs__toml-862",
+          "ref": "sha256:87edbce33f010dc5812cc44a0a1efaa679892605120176d6af78383c672d7d93",
+          "difficulty": "medium"
+        },
+        {
+          "id": "r3",
+          "task": "abundant/tower-rs__tower-178",
+          "ref": "sha256:a251d3845dd6b52798dc2a5c56f19abcc47b5115d6e1c04606f9ab17e261016e",
+          "difficulty": "medium"
+        },
+        {
+          "id": "r4",
+          "task": "abundant/burntsushi__ripgrep-398",
+          "ref": "sha256:d7640bef0ad2d38ca455c72cec181da7c57bf5f243f3e77878cc7fc5f4a3da89",
+          "difficulty": "hard"
+        },
+        {
+          "id": "r5",
+          "task": "abundant/seanmonstar__reqwest-2249",
+          "ref": "sha256:68e6a56090c5a96bc83e5a32876b613fa205682fcc74d4cf62694101f2f481ba",
+          "difficulty": "medium"
+        },
+        {
+          "id": "r6",
+          "task": "abundant/clap-rs__clap-5033",
+          "ref": "sha256:0ab55a0fe6fabfb6e532ba0de47249b7624a6195466bcf99f23faee456329460",
+          "difficulty": "medium"
+        },
+        {
+          "id": "r7",
+          "task": "abundant/tokio-rs__tokio-7232",
+          "ref": "sha256:152f384b33528442c79954dd4115ee2c494992824939e2027a2162462d225602",
+          "difficulty": "hard"
+        },
+        {
+          "id": "r8",
+          "task": "abundant/rust-lang__rust-analyzer-21579",
+          "ref": "sha256:a293a0c0eb0ecd78e13ecb1e972cb94ba647a7fceedb9e202d1e583967955ea9",
+          "difficulty": "hard"
+        },
+        {
+          "id": "r9",
+          "task": "abundant/serde-rs__serde-1015",
+          "ref": "sha256:4453b3eea8667dee44e058801bca81fcf0dd917110e7c414d5c928f2393d1c46",
+          "difficulty": "hard"
+        }
+      ]
+    },
+    "f": {
+      "dataset": "featurebench/featurebench-lite",
+      "digest": "sha256:8cc1a98d3087e46dccce1807f6032dbc12ad054aa8a742e668e31ebc05bb1b4d",
+      "population": 30,
+      "quota": 2,
+      "candidates": [
+        {
+          "id": "f0",
+          "task": "featurebench/mwaskom__seaborn.7001ebe7.test_regression.ce8c62e2.lv1",
+          "ref": "sha256:657c381905d97be889de4e41d9cf69f87e82ea75ffc1ad964dcdd7a695430738",
+          "difficulty": "medium"
+        },
+        {
+          "id": "f1",
+          "task": "featurebench/mlflow__mlflow.93dab383.test_serialization.2c029be6.lv1",
+          "ref": "sha256:5e90ee5a828337e32f82892e7bb3d8cd7fcb519da47c2315cb417b8185612400",
+          "difficulty": "medium"
+        },
+        {
+          "id": "f3",
+          "task": "featurebench/pydata__xarray.97f3a746.test_backends_chunks.fa55f68a.lv1",
+          "ref": "sha256:b50158498540f3dffd1c42fd3ba146c8cfe775513bcb0db1c6d48d178bb730c1",
+          "difficulty": "medium"
+        },
+        {
+          "id": "f4",
+          "task": "featurebench/pandas-dev__pandas.82fa2715.test_concat.ebe5de39.lv1",
+          "ref": "sha256:1d7dcfbbc012164e4c8bf9bfca85fb01346c28747c2c0cf6f2a941c3951375b9",
+          "difficulty": "medium"
+        },
+        {
+          "id": "f5",
+          "task": "featurebench/huggingface__trl.02a34777.test_data_utils.827a9d15.lv1",
+          "ref": "sha256:047933295cf0bf0ee709a536b863680036f11ffb159761d0fa76fe34bbcfa3cf",
+          "difficulty": "medium"
+        },
+        {
+          "id": "f6",
+          "task": "featurebench/huggingface__transformers.e2e8dbed.test_tests_fetcher.e1abe0dd.lv1",
+          "ref": "sha256:efbc17882dfc71c761be1d49b854acd9af2ee9ac16f22705c2f5c83c3da0f466",
+          "difficulty": "medium"
+        },
+        {
+          "id": "f7",
+          "task": "featurebench/mlflow__mlflow.93dab383.test_judge_tool_search_traces.cad8fc4b.lv1",
+          "ref": "sha256:e3fca993a92edd7a9cb222093aa986bb92a93ae4a8ea026f774905995728378a",
+          "difficulty": "medium"
+        }
+      ]
+    },
+    "s": {
+      "dataset": "gabeorlanski/slopcodebench",
+      "digest": "sha256:aec29354c19d3e762640ab6d7d3c63ba8fcf4895e98a5756aecb9157b5bb4ae0",
+      "population": 36,
+      "quota": 1,
+      "candidates": [
+        {
+          "id": "s0",
+          "task": "gabeorlanski/etl_pipeline",
+          "ref": "sha256:d14af1e3d797a919b10d700053427d810cbc8eaf1a609f5131b9ca12115f5e46",
+          "difficulty": "easy"
+        },
+        {
+          "id": "s1",
+          "task": "gabeorlanski/eve_market_tools",
+          "ref": "sha256:9ce641923b573c778175f914ca936999ae223dcf5110b0311dff3f1fb7e7d031",
+          "difficulty": "hard"
+        },
+        {
+          "id": "s2",
+          "task": "gabeorlanski/datagate",
+          "ref": "sha256:6a56913aebb572b50526bf6faba3927ebc4ff1e2c40fd0b707269be7335b7b78",
+          "difficulty": "easy"
+        },
+        {
+          "id": "s4",
+          "task": "gabeorlanski/test_translator",
+          "ref": "sha256:5b92fcd0d269ef2cac2954c160b8e94a70b8877142b810058f06e7532e72c878",
+          "difficulty": "hard"
+        }
+      ]
+    }
+  }
+}

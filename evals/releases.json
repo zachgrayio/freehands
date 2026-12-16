@@ -1,0 +1,19 @@
+{
+  "harbor": {
+    "terminal-bench/terminal-bench-cpu-only": {
+      "digest": "sha256:ff571d9450cd190a7c4b3b5e0d53cb287943c3de493a3c443efceeaf2c7a7a73",
+      "count": 63
+    },
+    "terminal-bench-science/terminal-bench-science": {
+      "digest": "sha256:91531bf50016a7c64f6cc60794a17c64c6b2c14858a8ae0de39ca16f2abd611a",
+      "count": 70
+    },
+    "terminal-bench/terminal-bench": {
+      "digest": "sha256:bdba8bc617c2c6564db8745ace4339142e1a2c72d134ac7573d806be98980aa6",
+      "count": 66
+    }
+  },
+  "ale": "2e91edd3cd26baa35a38127c90c8e5241dfbe62f",
+  "automation": "e1d85becb7390225abee492e154712c9a2566098",
+  "osworld": "3d778a3c9a34a079316f70df023b166700445792"
+}
