@@ -14,11 +14,13 @@ async fn exercise(incremental: bool) -> Result<Vec<Value>> {
         let mut history = Vec::new();
         let mut trace = Vec::new();
         for i in 0..TURNS {
-            let frame = ws.next().await.unwrap()?;
+            let frame = ws.next().await.expect("expected next websocket frame")?;
             let create: Value = serde_json::from_str(frame.to_text()?)?;
             let delta = create.get("previous_response_id").is_some();
             assert_eq!(delta, incremental && i % 5 != 0);
-            let selected = create["input"].as_array().unwrap();
+            let selected = create["input"]
+                .as_array()
+                .expect("request input should be an array");
             if delta {
                 assert_eq!(create["previous_response_id"], format!("resp_{}", i - 1));
                 history.extend_from_slice(selected);
@@ -27,14 +29,18 @@ async fn exercise(incremental: bool) -> Result<Vec<Value>> {
             }
             trace.push(Value::Array(history.clone()));
             let mut event = done(&format!("resp_{i}"));
-            let output = event["response"]["output"].as_array_mut().unwrap();
+            let output = event["response"]["output"]
+                .as_array_mut()
+                .expect("response output should be an array");
             output[0]["id"] = json!(format!("msg_{i}"));
             output.insert(
                 0,
                 json!({"type":"reasoning","id":"opaque","encrypted_content":format!("sealed_{i}")}),
             );
             for mut item in output.clone() {
-                item.as_object_mut().unwrap().shift_remove("id");
+                item.as_object_mut()
+                    .expect("output item should be an object")
+                    .shift_remove("id");
                 history.push(item);
             }
             send(&mut ws, event).await;

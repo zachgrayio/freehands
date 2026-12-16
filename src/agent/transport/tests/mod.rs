@@ -18,10 +18,21 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
     )?;
     let server = tokio::spawn(async move {
         for expected in ["first", "next"] {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let frame = ws.next().await.unwrap().unwrap();
-            let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("failed to accept tcp connection");
+            let mut ws = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("failed to accept websocket handshake");
+            let frame = ws
+                .next()
+                .await
+                .expect("expected next websocket frame")
+                .expect("websocket frame error");
+            let body: Value =
+                serde_json::from_str(frame.to_text().expect("websocket frame should be text"))
+                    .expect("websocket frame should be valid JSON");
             assert_eq!(body["input"][0]["content"][0]["text"], expected);
             assert_eq!(body["type"], "response.create");
             assert!(body.get("stream").is_none());
@@ -29,8 +40,8 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
                 json!({"type":"response.completed","response":{"id":expected}}).to_string(),
             ))
             .await
-            .unwrap();
-            ws.close(None).await.unwrap();
+            .expect("failed to send websocket completion");
+            ws.close(None).await.expect("failed to close websocket");
         }
     });
     let mut t = Transport::default();
@@ -43,7 +54,10 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
         )
         .await??;
         assert_eq!(r[0].response["id"], input);
-        t.socket.as_mut().unwrap().1 -= IDLE_LIMIT;
+        t.socket
+            .as_mut()
+            .expect("active websocket should be present")
+            .1 -= IDLE_LIMIT;
     }
     server.await?;
     Ok(())
@@ -52,8 +66,13 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
 #[tokio::test]
 async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
     use axum::{Json, Router, http::Version, routing::post};
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", l.local_addr().unwrap());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("failed to bind loopback listener");
+    let base = format!(
+        "http://{}",
+        l.local_addr().expect("listener should have local address")
+    );
     let app = Router::new().route(
         "/responses",
         post(|v: Version, Json(body): Json<Value>| async move {
@@ -68,12 +87,13 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
         }),
     );
     let server = tokio::spawn(axum::serve(l, app).into_future());
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = Settings::new(dir.path().into(), base, Auth::Api, None).unwrap();
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let mut s =
+        Settings::new(dir.path().into(), base, Auth::Api, None).expect("failed to create settings");
     s.http = reqwest::Client::builder()
         .http2_prior_knowledge()
         .build()
-        .unwrap();
+        .expect("failed to build HTTP/2 client");
     let (c, mut rx) = Control::new();
     c.enqueue("followup".into());
     let r = Transport::default()
@@ -85,9 +105,9 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
             &c,
         )
         .await
-        .unwrap();
+        .expect("HTTP/2 stream request should succeed");
     assert_eq!(r[0].response["id"], "ok");
-    let Event::FirstResponse(first) = rx.try_recv().unwrap() else {
+    let Event::FirstResponse(first) = rx.try_recv().expect("missing first response event") else {
         panic!("missing header timing")
     };
     assert!(matches!(rx.try_recv(),Ok(Event::Text(s)) if s=="hello"));
@@ -95,7 +115,7 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
         elapsed,
         ttft: Some(ttft),
         bytes,
-    } = rx.try_recv().unwrap()
+    } = rx.try_recv().expect("missing response timing event")
     else {
         panic!("missing response timing")
     };
@@ -139,7 +159,7 @@ async fn streamed_http_overflow_is_recoverable_only_before_progress() -> Result<
             .request(&settings, true, "fake", request, &Control::new().0)
             .await
             .err()
-            .unwrap();
+            .expect("overflow request should fail");
         assert!(err.to_string().contains("context_length_exceeded"));
         assert_eq!(transport.rejected, stage == "early");
     }
@@ -165,7 +185,11 @@ async fn h2_client_multiplexes_concurrent_and_sequential_requests_on_one_connect
         type Io = tokio::net::TcpStream;
         type Addr = std::net::SocketAddr;
         async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-            let pair = self.inner.accept().await.unwrap();
+            let pair = self
+                .inner
+                .accept()
+                .await
+                .expect("failed to accept tcp connection");
             self.accepts.fetch_add(1, Ordering::SeqCst);
             pair
         }

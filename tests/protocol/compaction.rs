@@ -15,7 +15,9 @@ async fn seeded() -> (tempfile::TempDir, TcpListener, Agent) {
     (temp, listener, agent)
 }
 async fn connect(l: &TcpListener) -> Socket {
-    accept_async(l.accept().await.unwrap().0).await.unwrap()
+    accept_async(l.accept().await.expect("failed to accept TCP connection").0)
+        .await
+        .expect("failed to complete websocket handshake")
 }
 #[tokio::test]
 async fn fallback_isolated_accounted_archived_and_resumable() {
@@ -30,7 +32,13 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
         assert_eq!(summary["tools"], json!([]));
         assert_eq!(summary["model"], "model");
         assert!(summary.get("context_management").is_none());
-        assert!((256..16384).contains(&summary["max_output_tokens"].as_u64().unwrap()));
+        assert!(
+            (256..16384).contains(
+                &summary["max_output_tokens"]
+                    .as_u64()
+                    .expect("max_output_tokens should be a u64")
+            )
+        );
         assert!(summary["previous_response_id"].is_null());
         assert!(summary.to_string().contains("old history"));
         assert!(!summary.to_string().contains("current request"));
@@ -56,8 +64,10 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
         assert!(!request.to_string().contains("old history"));
         send(&mut ws, done("answer", say("done"))).await;
     });
-    a.turn("current request", &c).await.unwrap();
-    server.await.unwrap();
+    a.turn("current request", &c)
+        .await
+        .expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(c.queued(), ["not for the summary"]);
     while let Ok(e) = events.try_recv() {
         assert!(!matches!(e, Event::Text(_)));
@@ -65,17 +75,18 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
     assert_eq!(a.session.meta.input, 16);
     assert_eq!(a.session.meta.context, 8);
     let dir = &a.session.dir;
-    let log = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let log = fs::read_to_string(dir.join("events.jsonl")).expect("failed to read events.jsonl");
     assert!(log.contains("compaction_usage") && log.contains("fallback"));
     let archive = fs::read_dir(dir.join("outputs"))
-        .unwrap()
+        .expect("failed to read outputs dir")
         .next()
-        .unwrap()
-        .unwrap()
+        .expect("outputs dir should contain an archive")
+        .expect("failed to read archive dir entry")
         .path();
-    let raw = fs::read_to_string(archive).unwrap();
+    let raw = fs::read_to_string(archive).expect("failed to read archive file");
     assert!(raw.contains("current request") && raw.contains("old history"));
-    let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    let journal =
+        fs::read_to_string(dir.join("journal.jsonl")).expect("failed to read journal.jsonl");
     assert!(journal.contains("current request") && !journal.contains("handoff"));
     drop(a);
     let s = Session::open(
@@ -86,7 +97,7 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
         "".into(),
         Some(""),
     )
-    .unwrap();
+    .expect("failed to reopen session");
     assert_eq!(s.meta.compaction.keep_recent_tokens, 1);
     assert!(s.input().to_string().contains("handoff"));
 }
@@ -131,12 +142,12 @@ async fn overflow_after_tool(id: Option<&'static str>) {
         a.turn("current request", &Control::new().0),
     )
     .await
-    .unwrap()
-    .unwrap();
-    server.await.unwrap();
+    .expect("turn timed out")
+    .expect("turn should succeed after compaction retry");
+    server.await.expect("mock server task panicked");
     assert_eq!(
         fs::read_to_string(temp.path().join("marker"))
-            .unwrap()
+            .expect("failed to read marker file")
             .lines()
             .count(),
         1
@@ -158,10 +169,10 @@ async fn second_overflow_surfaces_instead_of_rolling_back() {
     });
     let err = timeout(Duration::from_secs(5), a.turn("latest", &Control::new().0))
         .await
-        .unwrap()
-        .unwrap_err();
+        .expect("turn timed out")
+        .expect_err("second overflow should fail");
     assert!(err.to_string().contains("context_length_exceeded"));
-    server.await.unwrap();
+    server.await.expect("mock server task panicked");
     assert!(a.session.input().to_string().contains("notes"));
 }
 #[tokio::test]
@@ -176,16 +187,20 @@ async fn external_edits_win_over_slow_summary() {
             path,
             json!({"items":[message("user","external edit")]}).to_string(),
         )
-        .unwrap();
+        .expect("failed to write external transcript edit");
         send(&mut ws, done("summary", say("stale"))).await;
         let request = recv(&mut ws).await.to_string();
         assert!(request.contains("external edit") && !request.contains("stale"));
         send(&mut ws, done("answer", say("done"))).await;
     });
-    a.turn("latest", &Control::new().0).await.unwrap();
-    server.await.unwrap();
+    a.turn("latest", &Control::new().0)
+        .await
+        .expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(
-        fs::read_dir(a.session.dir.join("outputs")).unwrap().count(),
+        fs::read_dir(a.session.dir.join("outputs"))
+            .expect("failed to read outputs dir")
+            .count(),
         0
     );
 }
@@ -202,7 +217,7 @@ async fn cancel_during_summary_preserves_history() {
         let _ = ws.next().await;
     });
     assert!(a.turn("latest", &c).await.is_err());
-    server.await.unwrap();
+    server.await.expect("mock server task panicked");
     assert!(a.session.input().to_string().contains("old history"));
 }
 #[tokio::test]
@@ -217,12 +232,14 @@ async fn failed_summary_keeps_original_and_billed_usage() {
         assert!(recv(&mut ws).await.to_string().contains("old history"));
         send(&mut ws, done("answer", say("done"))).await;
     });
-    a.turn("latest", &Control::new().0).await.unwrap();
-    server.await.unwrap();
+    a.turn("latest", &Control::new().0)
+        .await
+        .expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(a.session.meta.input, 16);
     assert!(
         fs::read_to_string(a.session.dir.join("events.jsonl"))
-            .unwrap()
+            .expect("failed to read events.jsonl")
             .contains("compaction_failed")
     );
 }
@@ -241,7 +258,10 @@ async fn overflow_with_generation_evidence_never_replays() {
             } else if evidence == "output" {
                 response["output"] = say("partial");
             } else {
-                response.as_object_mut().unwrap().remove("id");
+                response
+                    .as_object_mut()
+                    .expect("response should be a JSON object")
+                    .remove("id");
                 response["usage"] = json!({"output_tokens":1});
             }
             send(
@@ -251,16 +271,20 @@ async fn overflow_with_generation_evidence_never_replays() {
             .await;
         };
         let client = async {
-            let error = agent.turn("ask", &Control::new().0).await.unwrap_err();
+            let error = agent
+                .turn("ask", &Control::new().0)
+                .await
+                .expect_err("overflow after generation evidence should fail");
             assert!(error.to_string().contains("context_length_exceeded"));
-            let events = fs::read_to_string(agent.session.dir.join("events.jsonl")).unwrap();
+            let events = fs::read_to_string(agent.session.dir.join("events.jsonl"))
+                .expect("failed to read events.jsonl");
             assert!(!events.contains("compaction_start"));
         };
         timeout(Duration::from_secs(6), async {
             tokio::join!(server, client)
         })
         .await
-        .unwrap();
+        .expect("overflow test timed out");
     }
 }
 
@@ -277,7 +301,7 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
     agent.session.push(
         json!({"role":"user","content":[{"type":"input_image","image_url":"x".repeat(120_000)}]}),
     );
-    agent.session.save().await.unwrap();
+    agent.session.save().await.expect("failed to save session");
     let settings = agent.settings.clone();
     drop(agent);
     let session = Session::open(
@@ -288,7 +312,7 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
         "".into(),
         Some(""),
     )
-    .unwrap();
+    .expect("failed to reopen session");
     assert_eq!(session.meta.context, 156_201);
     let mut agent = Agent::new(settings, session, String::new());
     let server = tokio::spawn(async move {
@@ -299,30 +323,33 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
         assert_eq!(
             request["input"][4]["encrypted_content"]
                 .as_str()
-                .unwrap()
+                .expect("encrypted_content should be a string")
                 .len(),
             359_376
         );
         assert_eq!(
             request["input"][6]["content"][0]["image_url"]
                 .as_str()
-                .unwrap()
+                .expect("image_url should be a string")
                 .len(),
             120_000
         );
         send(&mut ws, done("normal", say("ok"))).await;
     });
-    agent.turn("next", &Control::new().0).await.unwrap();
-    server.await.unwrap();
+    agent
+        .turn("next", &Control::new().0)
+        .await
+        .expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     let dir = &agent.session.dir;
     assert!(
         !fs::read_to_string(dir.join("events.jsonl"))
-            .unwrap()
+            .expect("failed to read events.jsonl")
             .contains("compaction_start")
     );
     assert!(
         !fs::read_to_string(dir.join("session.json"))
-            .unwrap()
+            .expect("failed to read session.json")
             .contains("compaction_usage")
     );
 }
@@ -346,7 +373,7 @@ async fn enabled_self_uses_measured_input_after_restart_then_resets_on_summary()
         assert!(
             summary["input"][0]["content"][0]["text"]
                 .as_str()
-                .unwrap()
+                .expect("summary prompt text should be a string")
                 .contains("## Goal")
         );
         send(&mut ws, done("summary", say("summary notes"))).await;
@@ -354,18 +381,21 @@ async fn enabled_self_uses_measured_input_after_restart_then_resets_on_summary()
         assert!(
             next["input"][1]["content"][0]["text"]
                 .as_str()
-                .unwrap()
+                .expect("handoff text should be a string")
                 .ends_with("<summary>\nsummary notes\n</summary>")
         );
         assert!(next.get("max_output_tokens").is_none());
         let mut response = done("two", say("ok"));
         response["response"]
             .as_object_mut()
-            .unwrap()
+            .expect("response payload should be a JSON object")
             .remove("usage");
         send(&mut ws, response).await;
     });
-    agent.turn("first", &Control::new().0).await.unwrap();
+    agent
+        .turn("first", &Control::new().0)
+        .await
+        .expect("first turn should succeed");
     let settings = agent.settings.clone();
     drop(agent);
     let session = Session::open(
@@ -376,14 +406,17 @@ async fn enabled_self_uses_measured_input_after_restart_then_resets_on_summary()
         "".into(),
         Some(""),
     )
-    .unwrap();
+    .expect("failed to reopen session");
     let mut agent = Agent::new(settings, session, String::new());
-    agent.turn("second", &Control::new().0).await.unwrap();
-    server.await.unwrap();
+    agent
+        .turn("second", &Control::new().0)
+        .await
+        .expect("second turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(agent.session.meta.context, 10_000);
     assert!(
         !fs::read_to_string(agent.session.dir.join("session.json"))
-            .unwrap()
+            .expect("failed to read session.json")
             .contains("compaction_usage")
     );
 }
@@ -401,6 +434,9 @@ async fn unknown_self_window_does_not_use_display_default_as_a_limit() {
         assert!(request.get("context_management").is_none());
         send(&mut ws, done("normal", say("ok"))).await;
     });
-    agent.turn("next", &Control::new().0).await.unwrap();
-    server.await.unwrap();
+    agent
+        .turn("next", &Control::new().0)
+        .await
+        .expect("turn should succeed");
+    server.await.expect("mock server task panicked");
 }

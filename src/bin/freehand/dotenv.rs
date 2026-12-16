@@ -54,34 +54,41 @@ mod tests {
     use super::*;
     #[test]
     fn only_trusted_projects_can_override_home_and_never_redirect_requests() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path();
         let cwd = home.join("repo");
-        std::fs::create_dir(&cwd).unwrap();
-        std::fs::write(home.join(".env"), "OPENAI_API_KEY=home").unwrap();
+        std::fs::create_dir(&cwd).expect("create repo dir");
+        std::fs::write(home.join(".env"), "OPENAI_API_KEY=home").expect("write home .env");
         std::fs::write(
             cwd.join(".env"),
             "OPENAI_API_KEY=project\nOPENAI_BASE_URL=https://example.org",
         )
-        .unwrap();
-        std::fs::write(cwd.join(".env.local"), "export OPENAI_API_KEY='local'").unwrap();
+        .expect("write project .env");
+        std::fs::write(cwd.join(".env.local"), "export OPENAI_API_KEY='local'")
+            .expect("write project .env.local");
         assert_eq!(
             Dotenv::load(home, &cwd)
-                .unwrap()
+                .expect("load untrusted dotenv")
                 .get("OPENAI_API_KEY")
-                .unwrap(),
+                .expect("home OPENAI_API_KEY"),
             "home"
         );
-        freehand::workspace::set_trust(home, &cwd, true).unwrap();
-        let vars = Dotenv::load(home, &cwd).unwrap();
-        assert_eq!(vars.get("OPENAI_API_KEY").unwrap(), "local");
+        freehand::workspace::set_trust(home, &cwd, true).expect("trust repo");
+        let vars = Dotenv::load(home, &cwd).expect("load trusted dotenv");
+        assert_eq!(
+            vars.get("OPENAI_API_KEY").expect("local OPENAI_API_KEY"),
+            "local"
+        );
         assert!(vars.get("OPENAI_BASE_URL").is_none());
     }
     #[test]
     fn parse_failure_does_not_print_file_contents() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(".env"), "OPENAI_API_KEY='private-value").unwrap();
-        let error = Dotenv::default().read_dir(tmp.path()).unwrap_err();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join(".env"), "OPENAI_API_KEY='private-value")
+            .expect("write invalid .env");
+        let error = Dotenv::default()
+            .read_dir(tmp.path())
+            .expect_err("invalid dotenv entry should fail");
         assert!(!format!("{error:#}").contains("private-value"));
     }
 }

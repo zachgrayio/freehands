@@ -9,9 +9,9 @@ use windows_sys::Win32::{
     Foundation::HANDLE,
     System::{
         JobObjects::{
-            IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-            JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
-            QueryInformationJobObject,
+            IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicAccountingInformation,
+            JobObjectBasicProcessIdList, QueryInformationJobObject,
         },
         ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},

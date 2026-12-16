@@ -40,11 +40,11 @@ impl Project {
         self.repo.root.join(name)
     }
     fn write(&self, name: &str, data: impl AsRef<[u8]>) {
-        fs::write(self.path(name), data).unwrap()
+        fs::write(self.path(name), data).expect("write test fixture file")
     }
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.path(name))
-            .unwrap()
+            .expect("read test fixture file")
             .replace("\r\n", "\n")
     }
     async fn start(&self) -> Result<Turn> {

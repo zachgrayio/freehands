@@ -33,7 +33,7 @@ async fn exchange(
 ) -> Json<Value> {
     assert_eq!(form["grant_type"], "refresh_token");
     assert!(!form.contains_key("scope"));
-    let mut history = log.lock().unwrap();
+    let mut history = log.lock().expect("history lock poisoned");
     history.refreshes.push(form["refresh_token"].clone());
     let n = history.refreshes.len();
     Json(
@@ -45,14 +45,21 @@ async fn respond(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> (StatusCode, String) {
-    let mut h = log.lock().unwrap();
-    h.bearers
-        .push(headers["authorization"].to_str().unwrap().into());
+    let mut h = log.lock().expect("history lock poisoned");
+    h.bearers.push(
+        headers["authorization"]
+            .to_str()
+            .expect("authorization header should be valid ASCII")
+            .into(),
+    );
     // ChatGPT sign-in rejects this field, including on summary requests.
     assert!(body.get("max_output_tokens").is_none());
     h.inputs.push(body["input"].clone());
     if let Some((code, text)) = h.replies.pop_front() {
-        return (StatusCode::from_u16(code).unwrap(), text.into());
+        return (
+            StatusCode::from_u16(code).expect("test status code should be valid"),
+            text.into(),
+        );
     }
     let done = json!({"type":"response.completed","response":{"id":"ok","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}});
     (StatusCode::OK, format!("data: {done}\n\n"))
@@ -148,7 +155,7 @@ async fn proactive_rotation_within_five_minutes_and_peer_refresh() -> Result<()>
         .token(Mode::Local, Some("access-1"))
         .await?;
     f.agent.turn("three", &c).await?;
-    let h = f.log.lock().unwrap();
+    let h = f.log.lock().expect("history lock poisoned");
     assert_eq!(
         h.bearers,
         ["Bearer access-0", "Bearer access-1", "Bearer access-2"]
@@ -169,7 +176,10 @@ async fn rejected_bearer_can_only_rotate_once_concurrently() -> Result<()> {
     );
     assert_eq!(x?, "access-1");
     assert_eq!(y?, "access-1");
-    assert_eq!(f.log.lock().unwrap().refreshes, ["refresh-0"]);
+    assert_eq!(
+        f.log.lock().expect("history lock poisoned").refreshes,
+        ["refresh-0"]
+    );
     Ok(())
 }
 
@@ -186,8 +196,19 @@ async fn cancelled_turn_does_not_wait_for_another_login() -> Result<()> {
         tokio::join!(f.agent.turn("test", &control), cancel)
     })
     .await?;
-    assert!(result.unwrap_err().to_string().contains("Interrupted"));
-    assert!(f.log.lock().unwrap().bearers.is_empty());
+    assert!(
+        result
+            .expect_err("cancelled turn should fail")
+            .to_string()
+            .contains("Interrupted")
+    );
+    assert!(
+        f.log
+            .lock()
+            .expect("history lock poisoned")
+            .bearers
+            .is_empty()
+    );
     Ok(())
 }
 

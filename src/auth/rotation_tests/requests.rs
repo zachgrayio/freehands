@@ -9,7 +9,7 @@ async fn reactive_refresh_replays_same_input_once_without_counting_failed_call()
     ] {
         let mut f = Fixture::new(vec![(code, body)]).await?;
         f.agent.turn("test", &Control::new().0).await?;
-        let h = f.log.lock().unwrap();
+        let h = f.log.lock().expect("history lock poisoned");
         assert_eq!(h.bearers, ["Bearer access-0", "Bearer access-1"]);
         assert_eq!(h.inputs[0], h.inputs[1]);
         assert_eq!(f.agent.session.meta.calls, 1);
@@ -28,7 +28,7 @@ async fn reactive_refresh_replays_same_input_once_without_counting_failed_call()
 async fn mixed_400_and_401_share_a_single_retry_budget() -> Result<()> {
     let mut f = Fixture::new(vec![(400, ""), (401, "expired")]).await?;
     assert!(f.agent.turn("test", &Control::new().0).await.is_err());
-    let h = f.log.lock().unwrap();
+    let h = f.log.lock().expect("history lock poisoned");
     assert_eq!(h.refreshes, ["refresh-0"]);
     assert_eq!(h.bearers.len(), 2);
     Ok(())
@@ -42,9 +42,19 @@ async fn validation_and_token_limit_errors_do_not_rotate() -> Result<()> {
         "invalid max_output_tokens",
     ] {
         let mut f = Fixture::new(vec![(400, message)]).await?;
-        let err = f.agent.turn("test", &Control::new().0).await.unwrap_err();
+        let err = f
+            .agent
+            .turn("test", &Control::new().0)
+            .await
+            .expect_err("non-auth 400 error should fail without rotating");
         assert!(err.to_string().contains(message));
-        assert!(f.log.lock().unwrap().refreshes.is_empty());
+        assert!(
+            f.log
+                .lock()
+                .expect("history lock poisoned")
+                .refreshes
+                .is_empty()
+        );
     }
     Ok(())
 }
@@ -60,7 +70,7 @@ async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
         &json!({"items":[crate::session::message("user","edited")]}),
     )?;
     f.agent.turn("continue", &Control::new().0).await?;
-    let h = f.log.lock().unwrap();
+    let h = f.log.lock().expect("history lock poisoned");
     assert_eq!(
         h.bearers,
         ["Bearer access-0", "Bearer access-0", "Bearer access-1"]
@@ -70,7 +80,7 @@ async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
     assert!(
         h.inputs[1]
             .as_array()
-            .unwrap()
+            .expect("replayed input should be an array")
             .iter()
             .any(|item| item["role"] == "user" && item["content"][0]["text"] == "continue")
     );
@@ -82,7 +92,10 @@ async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
 async fn model_picker_uses_the_same_rotation_policy() -> Result<()> {
     let f = Fixture::new(vec![]).await?;
     assert_eq!(f.agent.settings.models(Mode::Local).await?, ["test"]);
-    assert_eq!(f.log.lock().unwrap().refreshes, ["refresh-0"]);
+    assert_eq!(
+        f.log.lock().expect("history lock poisoned").refreshes,
+        ["refresh-0"]
+    );
     Ok(())
 }
 
@@ -103,7 +116,7 @@ async fn compaction_on_gateway_overflow_does_not_rotate_or_drain_queue() -> Resu
     let (c, _) = Control::new();
     c.enqueue("later".to_owned());
     fixture.agent.turn("latest", &c).await?;
-    let history = fixture.log.lock().unwrap();
+    let history = fixture.log.lock().expect("history lock poisoned");
     assert!(history.refreshes.is_empty());
     assert_eq!(history.inputs.len(), 3);
     assert!(history.inputs[1].to_string().contains("previous request"));

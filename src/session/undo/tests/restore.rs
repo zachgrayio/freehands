@@ -76,7 +76,11 @@ async fn conflicts_stop_whole_plan_force_and_put_back_only_conflicts() -> Result
     assert!(p.repo.undo(&plan, false).await.is_err());
     assert_eq!(p.read("b"), "after");
     assert_eq!(entries(&p.session.dir)?.len(), 2);
-    let recovery = p.repo.undo(&plan, true).await?.unwrap();
+    let recovery = p
+        .repo
+        .undo(&plan, true)
+        .await?
+        .expect("forced undo recovery");
     assert_eq!(p.read("b"), "before");
     assert_eq!(p.read("a"), "original");
     assert!(!p.path("new").exists());
@@ -124,7 +128,7 @@ async fn rejecting_an_earlier_command_keeps_later_turn_edits_out_of_the_revised_
     assert!(full.text.contains("+3 -2"));
     p.write(path, p.read(path).replace("7", "external"));
     let rejected = one.actions[key].apply(&p.session).await?;
-    let remaining = rejected.remaining.unwrap();
+    let remaining = rejected.remaining.expect("remaining turn diff");
     assert!(remaining.text.contains("+2 -1"));
     assert!(remaining.text.contains("+command two"));
     assert!(!remaining.text.contains("command one") && !remaining.text.contains("external"));
@@ -156,7 +160,7 @@ async fn successive_inline_undos_reach_zero_and_leave_other_file_actions_valid()
     let edit = turn.command(&from, false).await?;
     let full = turn.finish().await?;
     let event = edit.actions["M a"].apply(&p.session).await?;
-    let remaining = event.remaining.unwrap();
+    let remaining = event.remaining.expect("remaining file diff");
     assert!(remaining.text.starts_with("A a +1 -0"));
     assert_eq!(p.read("a"), "created\n");
     let event = add.actions["A a"].apply(&p.session).await?;

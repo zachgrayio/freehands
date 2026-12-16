@@ -34,9 +34,9 @@ fn search_highlights_repeated_matches_across_styles_and_wide_glyphs() {
     ui.feed.markdown("x **猫**É `猫é` y");
     key(&mut ui, KeyCode::F(3));
     ui.input(InputEvent::Paste("\x1b[31m猫é".into()));
-    let mut t = Terminal::new(TestBackend::new(70, 20)).unwrap();
+    let mut t = Terminal::new(TestBackend::new(70, 20)).expect("test terminal");
     let p = ui.theme.palette();
-    t.draw(|f| ui.render(f, None)).unwrap();
+    t.draw(|f| ui.render(f, None)).expect("draw ui");
     let marked = t
         .backend()
         .buffer()
@@ -47,7 +47,7 @@ fn search_highlights_repeated_matches_across_styles_and_wide_glyphs() {
         .collect::<String>();
     assert_eq!(marked, "猫É猫é");
     key(&mut ui, KeyCode::F(3));
-    t.draw(|f| ui.render(f, None)).unwrap();
+    t.draw(|f| ui.render(f, None)).expect("draw ui");
     assert!(t.backend().buffer().content.iter().all(|c| c.bg != p.warn));
 }
 
@@ -101,11 +101,12 @@ fn filtered_scroll_uses_wrapped_heights_and_restores_the_previous_view() {
 #[test]
 fn highlights_follow_wrapped_words_and_leave_cached_scroll_cells_clean() {
     let mut ui = Ui::default();
-    ui.feed.user(&("context ".repeat(800) + "LongUniqueNeedle"));
-    let mut t = Terminal::new(TestBackend::new(15, 14)).unwrap();
+    ui.feed
+        .user(&format!("{}LongUniqueNeedle", "context ".repeat(800)));
+    let mut t = Terminal::new(TestBackend::new(15, 14)).expect("test terminal");
     let p = ui.theme.palette();
     let mut highlights = |ui: &mut Ui| {
-        t.draw(|f| ui.render(f, None)).unwrap();
+        t.draw(|f| ui.render(f, None)).expect("draw ui");
         t.backend()
             .buffer()
             .content

@@ -4,13 +4,25 @@ use super::*;
 async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("context_management").is_none());
         let spec = &first["tools"][0];
-        assert_eq!(first["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            first["tools"]
+                .as_array()
+                .expect("tools should be an array")
+                .len(),
+            1
+        );
         assert_eq!(spec["name"], "bash");
         assert_eq!(
             spec["parameters"]["required"],
@@ -26,14 +38,17 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert!(
             first["instructions"]
                 .as_str()
-                .unwrap()
+                .expect("instructions should be a string")
                 .contains("transcript.json")
         );
         let mut output = tool();
-        output.as_array_mut().unwrap().insert(
-            0,
-            json!({"type":"reasoning","id":"internal","encrypted_content":"opaque"}),
-        );
+        output
+            .as_array_mut()
+            .expect("tool output should be an array")
+            .insert(
+                0,
+                json!({"type":"reasoning","id":"internal","encrypted_content":"opaque"}),
+            );
         send(&mut ws, done("tool", output)).await;
         let second = recv(&mut ws).await;
         assert_eq!(first["prompt_cache_key"], second["prompt_cache_key"]);
@@ -48,7 +63,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
     });
     use freehand::agent::Event;
     let (control, mut events) = Control::new();
-    a.turn("run", &control).await.unwrap();
+    a.turn("run", &control).await.expect("turn should succeed");
     let mut progress = Vec::new();
     while let Ok(event) = events.try_recv() {
         match event {
@@ -82,17 +97,18 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             "response"
         ]
     );
-    server.await.unwrap();
+    server.await.expect("mock server task panicked");
     assert_eq!(a.session.meta.calls, 3);
     assert_eq!(a.session.meta.output, 15);
     assert_eq!(a.session.meta.cached, 12);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))
-            .unwrap()
+            .expect("failed to read marker file")
             .trim(),
         "hello"
     );
-    let journal = std::fs::read_to_string(a.session.dir.join("journal.jsonl")).unwrap();
+    let journal = std::fs::read_to_string(a.session.dir.join("journal.jsonl"))
+        .expect("failed to read journal.jsonl");
     assert_eq!(journal.matches("assistant").count(), 1);
 }
 
@@ -100,7 +116,9 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
 async fn three_empty_replies_fail_without_advancing_stored_memory() {
     let (_dir, l, mut a) = setup(Mode::Api).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let mut ws = accept_async(l.accept().await.expect("failed to accept TCP connection").0)
+            .await
+            .expect("failed to complete websocket handshake");
         let first = recv(&mut ws).await;
         for n in 0..3 {
             if n > 0 {
@@ -109,8 +127,11 @@ async fn three_empty_replies_fail_without_advancing_stored_memory() {
             send(&mut ws, done(&format!("empty-{n}"), json!([]))).await;
         }
     });
-    let err = a.turn("first", &Control::new().0).await.unwrap_err();
-    server.await.unwrap();
+    let err = a
+        .turn("first", &Control::new().0)
+        .await
+        .expect_err("three consecutive empty replies should fail");
+    server.await.expect("mock server task panicked");
     assert!(err.to_string().contains("3 consecutive"));
     assert_eq!(a.session.meta.calls, 3);
     assert!(a.session.input().get("previous_response_id").is_none());
@@ -119,14 +140,16 @@ async fn three_empty_replies_fail_without_advancing_stored_memory() {
 async fn invalid_tool_answers_and_resets_empty_budget_then_refusal_ends_turn() {
     let (_dir, l, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let mut ws = accept_async(l.accept().await.expect("failed to accept TCP connection").0)
+            .await
+            .expect("failed to complete websocket handshake");
         for n in 0..6 {
             let b = recv(&mut ws).await;
             if n == 3 {
                 assert!(
                     b["input"][3]["output"]
                         .as_str()
-                        .unwrap()
+                        .expect("tool output should be a string")
                         .contains("Invalid bash arguments")
                 );
             }
@@ -140,12 +163,14 @@ async fn invalid_tool_answers_and_resets_empty_budget_then_refusal_ends_turn() {
             send(&mut ws, done(&n.to_string(), output)).await;
         }
     });
-    a.turn("test", &Control::new().0).await.unwrap();
-    server.await.unwrap();
+    a.turn("test", &Control::new().0)
+        .await
+        .expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(a.session.meta.calls, 6);
     assert!(
         std::fs::read_to_string(a.session.dir.join("journal.jsonl"))
-            .unwrap()
+            .expect("failed to read journal.jsonl")
             .contains("Declined.")
     );
 }
@@ -154,12 +179,17 @@ async fn invalid_tool_answers_and_resets_empty_budget_then_refusal_ends_turn() {
 async fn service_error_is_not_mistaken_for_completion() {
     let (_dir, l, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let mut ws = accept_async(l.accept().await.expect("failed to accept TCP connection").0)
+            .await
+            .expect("failed to complete websocket handshake");
         recv(&mut ws).await;
         send(&mut ws,json!({"type":"response.failed","response":{"error":{"message":"Usage limit reached"}}})).await;
     });
-    let err = a.turn("ask", &Control::new().0).await.unwrap_err();
-    server.await.unwrap();
+    let err = a
+        .turn("ask", &Control::new().0)
+        .await
+        .expect_err("response.failed should return an error");
+    server.await.expect("mock server task panicked");
     assert!(err.to_string().contains("Usage limit reached"));
     assert_eq!(a.session.meta.calls, 0);
 }
@@ -173,9 +203,15 @@ async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
         }
         let path = agent.session.dir.join("transcript.json");
         let server = tokio::spawn(async move {
-            let mut ws = accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap();
+            let mut ws = accept_async(
+                listener
+                    .accept()
+                    .await
+                    .expect("failed to accept TCP connection")
+                    .0,
+            )
+            .await
+            .expect("failed to complete websocket handshake");
             let first = recv(&mut ws).await;
             let prompt = include_str!("../../src/agent/request/prompt.txt")
                 .replace("{image_part}", "an input_image part")
@@ -191,22 +227,30 @@ echo completed"#,
                 "description": "Replace the saved history"
             });
             calls[0]["arguments"] = json!(args.to_string());
-            calls.as_array_mut().unwrap().insert(
-                0,
-                json!({
-                    "type":"reasoning", "encrypted_content":"opaque"
-                }),
-            );
+            calls
+                .as_array_mut()
+                .expect("tool calls should be an array")
+                .insert(
+                    0,
+                    json!({
+                        "type":"reasoning", "encrypted_content":"opaque"
+                    }),
+                );
             send(&mut ws, done("r1", calls)).await;
             let edited = recv(&mut ws).await;
             assert_eq!(edited["input"][0]["content"], "bad edit");
             let saved: Value = serde_json::from_slice(
-                &std::fs::read(path.with_file_name("last_good.json")).unwrap(),
+                &std::fs::read(path.with_file_name("last_good.json"))
+                    .expect("failed to read last_good.json"),
             )
-            .unwrap();
+            .expect("last_good.json should be valid JSON");
             assert_eq!(saved["items"][4]["call_id"], "c1");
             assert_eq!(
-                saved["items"].as_array().unwrap().last().unwrap()["content"][0]["text"],
+                saved["items"]
+                    .as_array()
+                    .expect("saved items should be an array")
+                    .last()
+                    .expect("saved items should not be empty")["content"][0]["text"],
                 "follow-up"
             );
             send(
@@ -214,34 +258,54 @@ echo completed"#,
                 json!({"type":"error","status":status,"error":{"message":"Invalid input"}}),
             )
             .await;
-            let mut ws = accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap();
+            let mut ws = accept_async(
+                listener
+                    .accept()
+                    .await
+                    .expect("failed to accept TCP connection")
+                    .0,
+            )
+            .await
+            .expect("failed to complete websocket handshake");
             let retry = recv(&mut ws).await;
-            let items = retry["input"].as_array().unwrap();
-            assert_eq!(&items[..2], first["input"].as_array().unwrap());
+            let items = retry["input"]
+                .as_array()
+                .expect("retry input should be an array");
+            assert_eq!(
+                &items[..2],
+                first["input"]
+                    .as_array()
+                    .expect("first input should be an array")
+            );
             assert_eq!(items[2]["encrypted_content"], "opaque");
             assert_eq!(items[3]["type"], "function_call");
             assert_eq!(items[3]["call_id"], "c1");
             assert_eq!(items[4]["type"], "function_call_output");
             assert_eq!(items[4]["call_id"], "c1");
-            assert!(items[4]["output"].as_str().unwrap().contains("completed"));
+            assert!(
+                items[4]["output"]
+                    .as_str()
+                    .expect("tool output should be a string")
+                    .contains("completed")
+            );
             assert!(
                 items[5]["content"][0]["text"]
                     .as_str()
-                    .unwrap()
+                    .expect("status text should be a string")
                     .contains("est. $")
             );
             // Only the edited prefix and the final recovery warning differ.
             assert_eq!(
                 &items[2..items.len() - 1],
-                &edited["input"].as_array().unwrap()[1..]
+                &edited["input"]
+                    .as_array()
+                    .expect("edited input should be an array")[1..]
             );
             assert_eq!(items[items.len() - 2]["content"][0]["text"], "follow-up");
             assert!(
-                items.last().unwrap()["content"][0]["text"]
+                items.last().expect("retry items should not be empty")["content"][0]["text"]
                     .as_str()
-                    .unwrap()
+                    .expect("recovery warning should be a string")
                     .contains(&format!("HTTP {status}"))
             );
             send(&mut ws, done("r2", say("ok"))).await;
@@ -250,12 +314,12 @@ echo completed"#,
         control.enqueue("follow-up".into());
         timeout(Duration::from_secs(12), agent.turn("check", &control))
             .await
-            .unwrap()
-            .unwrap();
-        server.await.unwrap();
+            .expect("turn timed out")
+            .expect("turn should succeed after edit rollback");
+        server.await.expect("mock server task panicked");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("marker"))
-                .unwrap()
+                .expect("failed to read marker file")
                 .trim(),
             "once"
         );
@@ -267,9 +331,15 @@ async fn wrong_response_never_runs_tools_or_advances_history() {
     for stale in ["previous", "unrelated"] {
         let (dir, listener, mut a) = setup(Mode::Local).await;
         let server = tokio::spawn(async move {
-            let mut ws = accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap();
+            let mut ws = accept_async(
+                listener
+                    .accept()
+                    .await
+                    .expect("failed to accept TCP connection")
+                    .0,
+            )
+            .await
+            .expect("failed to complete websocket handshake");
             recv(&mut ws).await;
             send(&mut ws, done("previous", say("ok"))).await;
             recv(&mut ws).await;
@@ -283,9 +353,11 @@ async fn wrong_response_never_runs_tools_or_advances_history() {
             send(&mut ws, done(stale, tool())).await;
         });
         let (control, _) = Control::new();
-        a.turn("first", &control).await.unwrap();
+        a.turn("first", &control)
+            .await
+            .expect("first turn should succeed");
         assert!(a.turn("second", &control).await.is_err());
-        server.await.unwrap();
+        server.await.expect("mock server task panicked");
         assert!(!dir.path().join("marker").exists());
         assert_eq!(a.session.meta.calls, 1);
     }
@@ -296,18 +368,30 @@ async fn duplicate_or_missing_call_ids_reject_the_whole_batch_before_bash() {
     for id in [json!("c1"), json!(""), Value::Null] {
         let (tmp, listener, mut agent) = setup(Mode::Local).await;
         let server = tokio::spawn(async move {
-            let mut ws = accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap();
+            let mut ws = accept_async(
+                listener
+                    .accept()
+                    .await
+                    .expect("failed to accept TCP connection")
+                    .0,
+            )
+            .await
+            .expect("failed to complete websocket handshake");
             recv(&mut ws).await;
             let mut calls = tool();
             let mut invalid = tool()[0].take();
             invalid["call_id"] = id;
-            calls.as_array_mut().unwrap().push(invalid);
+            calls
+                .as_array_mut()
+                .expect("tool calls should be an array")
+                .push(invalid);
             send(&mut ws, done("untrusted", calls)).await;
         });
-        let err = agent.turn("run", &Control::new().0).await.unwrap_err();
-        server.await.unwrap();
+        let err = agent
+            .turn("run", &Control::new().0)
+            .await
+            .expect_err("duplicate or missing call_id should fail");
+        server.await.expect("mock server task panicked");
         assert!(matches!(
             err.to_string().as_str(),
             "Duplicate tool call" | "Missing call_id"
@@ -323,16 +407,22 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
     agent
         .session
         .push(freehand::session::message("user", "original"));
-    agent.session.save().await.unwrap();
+    agent.session.save().await.expect("failed to save session");
     freehand::atomic(
         &agent.session.dir.join("transcript.json"),
         &[freehand::session::message("user", "edit")],
     )
-    .unwrap();
+    .expect("failed to write transcript edit");
     let server = async {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         let body = recv(&mut ws).await;
         assert_eq!(body["input"][0]["content"][0]["text"], "edit");
         send(
@@ -357,18 +447,30 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
         tokio::join!(server, client)
     })
     .await
-    .unwrap();
+    .expect("late error test timed out");
 }
 
 #[tokio::test]
 async fn headless_budget_stops_after_checkpointing_the_last_batch() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
-    assert_eq!(a.settings.max_turns.unwrap().get(), 1000);
+    assert_eq!(
+        a.settings
+            .max_turns
+            .expect("default max_turns should be set")
+            .get(),
+        1000
+    );
     a.settings.max_turns = std::num::NonZeroU64::new(1);
     let server = async {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         recv(&mut ws).await;
         send(&mut ws, done("tool", tool())).await;
     };
@@ -376,7 +478,7 @@ async fn headless_budget_stops_after_checkpointing_the_last_batch() {
     let (_, result) = tokio::join!(server, a.turn("start", &c));
     assert!(
         result
-            .unwrap_err()
+            .expect_err("turn exceeding max_turns should fail")
             .to_string()
             .contains("Reached the model step limit (1)")
     );
@@ -386,7 +488,7 @@ async fn headless_budget_stops_after_checkpointing_the_last_batch() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))
-            .unwrap()
+            .expect("failed to read marker file")
             .trim(),
         "hello"
     );

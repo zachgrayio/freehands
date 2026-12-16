@@ -31,9 +31,8 @@ async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_tex
         .expect("record journal note");
 
     let rows = fs::read_to_string(&path).expect("read journal");
-    let tool: Value =
-        serde_json::from_str(rows.lines().nth(2).expect("tool journal row"))
-            .expect("parse tool journal row");
+    let tool: Value = serde_json::from_str(rows.lines().nth(2).expect("tool journal row"))
+        .expect("parse tool journal row");
     assert!(tool["ts"].is_u64());
     assert_eq!(tool["exit"], 1);
     journal::replay(&s.dir, &Default::default(), |role, _, command, output| {
@@ -78,9 +77,7 @@ async fn escaped_journal_payload_cannot_break_subsequent_replay() -> anyhow::Res
     assert!(s.record_answer("\0".repeat(6 << 20)).await.is_err());
     assert_eq!(fs::read(s.dir.join("journal.jsonl"))?, before);
     s.record_answer("after".into()).await?;
-    let mut lines = journal::lines(&s.dir)
-        .await?
-        .expect("journal line stream");
+    let mut lines = journal::lines(&s.dir).await?.expect("journal line stream");
     assert!(
         matches!(journal::Entry::decode(&lines.next().await.expect("first journal line")?),Some(journal::Entry::User { text, images: Some(images) }) if text == "before" && images == ["data:image/png;base64,AA=="])
     );

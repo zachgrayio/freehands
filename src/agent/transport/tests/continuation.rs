@@ -9,15 +9,22 @@ use tokio::{net::TcpStream, sync::oneshot};
 use tokio_tungstenite::{WebSocketStream, accept_async};
 type Peer = WebSocketStream<TcpStream>;
 async fn recv(ws: &mut Peer) -> Value {
-    let msg = ws.next().await.unwrap().unwrap();
-    let body: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+    let msg = ws
+        .next()
+        .await
+        .expect("expected next websocket frame")
+        .expect("websocket frame error");
+    let body: Value = serde_json::from_str(msg.to_text().expect("websocket frame should be text"))
+        .expect("websocket frame should be valid JSON");
     assert_eq!(body["store"], false);
     assert_eq!(body["stream_id"], "main");
     assert!(body["instructions"].is_string());
     body
 }
 pub(super) async fn send(ws: &mut Peer, event: Value) {
-    ws.send(Message::text(event.to_string())).await.unwrap()
+    ws.send(Message::text(event.to_string()))
+        .await
+        .expect("failed to send websocket event")
 }
 pub(super) fn done(id: &str) -> Value {
     json!({"type":"response.completed","response":{"id":id,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}})
@@ -59,30 +66,55 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
     let path = a.session.dir.join("transcript.json");
     let (stop, wait) = oneshot::channel();
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let mut ws = accept_async(l.accept().await.expect("failed to accept tcp connection").0)
+            .await
+            .expect("failed to accept websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("previous_response_id").is_none());
         send(&mut ws,json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"command":"echo once >> marker","description":"count"}).to_string()}]}})).await;
         let delta = recv(&mut ws).await;
         assert_eq!(delta["previous_response_id"], "one");
-        assert_eq!(delta["input"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            delta["input"]
+                .as_array()
+                .expect("delta input should be an array")
+                .len(),
+            2
+        );
         assert_eq!(delta["input"][0]["call_id"], "c");
         send(&mut ws, miss()).await;
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let mut ws = accept_async(
+            l.accept()
+                .await
+                .expect("failed to accept reconnect tcp connection")
+                .0,
+        )
+        .await
+        .expect("failed to accept reconnect websocket handshake");
         let retry = recv(&mut ws).await;
         assert!(retry.get("previous_response_id").is_none());
         assert_eq!(
-            &retry["input"].as_array().unwrap()[3..],
-            delta["input"].as_array().unwrap()
+            &retry["input"]
+                .as_array()
+                .expect("retry input should be an array")[3..],
+            delta["input"]
+                .as_array()
+                .expect("delta input should be an array")
         );
         send(&mut ws, done("two")).await;
         let user = recv(&mut ws).await;
         assert_eq!(user["previous_response_id"], "two");
-        assert_eq!(user["input"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            user["input"]
+                .as_array()
+                .expect("user input should be an array")
+                .len(),
+            2
+        );
         assert!(
             user["input"][0]["content"][0]["text"]
                 .as_str()
-                .unwrap()
+                .expect("harness note text should be a string")
                 .starts_with("[harness] turn 2")
         );
         assert_eq!(user["input"][1], message("user", "next"));
@@ -168,7 +200,10 @@ async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() -> Result<()> {
             let next = recv(&mut ws).await;
             assert!(next.get("previous_response_id").is_none());
             assert_eq!(
-                next["input"].as_array().unwrap().last(),
+                next["input"]
+                    .as_array()
+                    .expect("next input should be an array")
+                    .last(),
                 Some(&message("user", "manual"))
             );
             send(&mut ws, done("fresh")).await;
@@ -212,7 +247,7 @@ async fn continuation_requires_the_same_socket_settings_and_replayable_output() 
             if index == 3 {
                 event["response"]["output"]
                     .as_array_mut()
-                    .unwrap()
+                    .expect("response output should be an array")
                     .push(json!({"type":"reasoning","summary":[]}));
             }
             send(&mut ws, event).await;
@@ -227,7 +262,12 @@ async fn continuation_requires_the_same_socket_settings_and_replayable_output() 
         agent.turn("model", &c).await?;
         agent.turn("eligible", &c).await?;
         agent.turn("filtered reasoning", &c).await?;
-        agent.transport.socket.as_mut().unwrap().1 -= IDLE_LIMIT;
+        agent
+            .transport
+            .socket
+            .as_mut()
+            .expect("active websocket should be present")
+            .1 -= IDLE_LIMIT;
         agent.turn("expired", &c).await?;
         agent.settings.key = Some("other-test-key".into());
         agent.turn("rotated", &c).await?;
@@ -258,10 +298,15 @@ async fn cancelled_delta_requires_fresh_full_input() -> Result<()> {
         let mut fresh = accept_async(listener.accept().await?.0).await?;
         let body = recv(&mut fresh).await;
         assert!(body.get("previous_response_id").is_none());
-        let input = body["input"].as_array().unwrap();
+        let input = body["input"]
+            .as_array()
+            .expect("resume input should be an array");
         assert_eq!(input[1], message("user", "first"));
         assert_eq!(input[4], message("user", "interrupted"));
-        assert_eq!(input.last().unwrap(), &message("user", "resume"));
+        assert_eq!(
+            input.last().expect("resume input should be non-empty"),
+            &message("user", "resume")
+        );
         send(&mut fresh, done("fresh")).await;
         Ok::<_, anyhow::Error>(())
     };

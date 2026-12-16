@@ -18,8 +18,8 @@ use freehand::agent::Event as Update;
 use ratatui::backend::TestBackend;
 
 fn snapshot(ui: &mut Ui, width: u16, height: u16) -> String {
-    let mut t = Terminal::new(TestBackend::new(width, height)).unwrap();
-    t.draw(|f| ui.render(f, None)).unwrap();
+    let mut t = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+    t.draw(|f| ui.render(f, None)).expect("draw ui");
     let frame = t.backend().buffer();
     let text = frame
         .content
@@ -67,8 +67,13 @@ fn click(ui: &mut Ui, screen: &str, label: &str) {
         .lines()
         .enumerate()
         .find(|(_, row)| row.contains(label))
-        .unwrap();
-    let x = row.split_once(label).unwrap().0.chars().count() as u16;
+        .expect("clickable label row");
+    let x = row
+        .split_once(label)
+        .expect("clickable label offset")
+        .0
+        .chars()
+        .count() as u16;
     mouse(ui, MouseEventKind::Down(Left), x, y as u16);
     mouse(ui, MouseEventKind::Up(Left), x, y as u16);
 }

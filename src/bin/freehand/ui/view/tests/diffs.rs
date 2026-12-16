@@ -14,7 +14,7 @@ fn per_file_disclosures_and_highlights_survive_live_saves() {
 +one
 +two
 ";
-    let patch = first.to_owned() + second;
+    let patch = format!("{first}{second}");
     ui.feed.tool("Update preview", "generate");
     ui.event(Update::Workspace(first.to_owned().into()));
     let before = snapshot(&mut ui, 80, 26);
@@ -39,10 +39,13 @@ fn per_file_disclosures_and_highlights_survive_live_saves() {
     for theme in [Theme::Slate, Theme::Grove, Theme::Paper] {
         ui.theme = theme;
         let p = theme.palette();
-        let mut t = Terminal::new(TestBackend::new(32, 38)).unwrap();
-        t.draw(|f| ui.render(f, None)).unwrap();
+        let mut t = Terminal::new(TestBackend::new(32, 38)).expect("test terminal");
+        t.draw(|f| ui.render(f, None)).expect("draw ui");
         let cells = &t.backend().buffer().content;
-        let tail = cells.iter().find(|c| c.symbol() == "Ω").unwrap();
+        let tail = cells
+            .iter()
+            .find(|c| c.symbol() == "Ω")
+            .expect("tail glyph");
         assert_eq!(tail.fg, p.good);
         assert_ne!(tail.bg, p.base);
         assert!(cells.iter().any(|c| c.symbol() == "┃" && c.fg == p.warn));
@@ -53,16 +56,10 @@ fn per_file_disclosures_and_highlights_survive_live_saves() {
 fn diff_links_survive_reflow_and_scrolling_to_the_last_line() {
     use crate::ui::feed::Scroll;
     let mut ui = Ui::default();
-    let patch = "M src/lib.rs +2 -1
-@@ -1 +1 @@
--old
-+new
-"
-    .to_owned()
-        + &" context
-"
-        .repeat(100)
-        + "+end";
+    let patch = format!(
+        "M src/lib.rs +2 -1\n@@ -1 +1 @@\n-old\n+new\n{}+end",
+        " context\n".repeat(100)
+    );
     ui.feed.diff("Edited", patch.into(), false);
     let before = snapshot(&mut ui, 80, 20);
     assert!(before.contains("src/lib.rs") && !before.contains("+new"));
@@ -90,10 +87,13 @@ fn inline_preview_shows_three_changes_and_expands_without_a_title() {
     click(&mut ui, &short, "Show more");
     let full = snapshot(&mut ui, 70, 26);
     assert!(full.contains("+three") && full.contains("untouched"));
-    let mut t = Terminal::new(TestBackend::new(70, 26)).unwrap();
-    t.draw(|f| ui.render(f, None)).unwrap();
+    let mut t = Terminal::new(TestBackend::new(70, 26)).expect("test terminal");
+    t.draw(|f| ui.render(f, None)).expect("draw ui");
     let cells = &t.backend().buffer().content;
-    let arrow = cells.iter().position(|c| c.symbol() == "▴").unwrap();
+    let arrow = cells
+        .iter()
+        .position(|c| c.symbol() == "▴")
+        .expect("collapse arrow");
     assert!(cells[arrow].modifier.contains(Modifier::UNDERLINED));
     assert!(
         cells[arrow - 3..arrow]
@@ -128,7 +128,7 @@ fn collapse_all_only_closes_the_clicked_diff_and_not_on_disclaimer_clicks() {
     let footer = open
         .lines()
         .find(|row| row.contains("Collapse all"))
-        .unwrap();
+        .expect("collapse all footer row");
     assert!(
         footer.contains("│  ▴ Collapse all") && footer.trim_end().ends_with("other processes  │"),
         "{footer}"

@@ -72,7 +72,12 @@ fn split_fields_and_line_endings() {
 fn truncated_or_invalid_data_cannot_become_a_completed_event() {
     let mut events = Events::default();
     let mut data = &b"data: {\"type\":\"response.completed\"}\r\n"[..];
-    assert!(events.next(&mut data).expect("valid partial SSE frame").is_none());
+    assert!(
+        events
+            .next(&mut data)
+            .expect("valid partial SSE frame")
+            .is_none()
+    );
     let mut invalid = &b"data: \xff\n\n"[..];
     assert!(events.next(&mut invalid).is_err());
 }

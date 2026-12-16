@@ -22,13 +22,16 @@ type Socket = WebSocketStream<TcpStream>;
 async fn recv(ws: &mut Socket) -> Value {
     let msg = timeout(Duration::from_secs(6), ws.next())
         .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+        .expect("timed out waiting for websocket message")
+        .expect("websocket stream closed before message")
+        .expect("failed to read websocket frame");
+    serde_json::from_str(msg.to_text().expect("websocket message should be text"))
+        .expect("websocket message should be valid JSON")
 }
 async fn send(ws: &mut Socket, event: Value) {
-    ws.send(Message::text(event.to_string())).await.unwrap()
+    ws.send(Message::text(event.to_string()))
+        .await
+        .expect("failed to send websocket event")
 }
 fn say(text: &str) -> Value {
     json!([{"type":"message","role":"assistant","id":"msg","content":[{"type":"output_text","text":text}]}])
@@ -37,12 +40,21 @@ fn done(id: &str, output: Value) -> Value {
     json!({"type":"response.completed","response":{"id":id,"output":output,"usage":{"input_tokens":8,"output_tokens":5,"input_tokens_details":{"cached_tokens":4}}}})
 }
 async fn setup(mode: Mode) -> (tempfile::TempDir, TcpListener, Agent) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().expect("failed to create temp dir");
     let home = temp.path().join("home");
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let settings = Settings::new(home.clone(), url, Auth::Api, Some("test-key".into())).unwrap();
-    let s = Session::open(&home, temp.path(), mode, "model".into(), "low".into(), None).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("failed to bind loopback listener");
+    let url = format!(
+        "http://{}/v1",
+        listener
+            .local_addr()
+            .expect("listener should have a local address")
+    );
+    let settings = Settings::new(home.clone(), url, Auth::Api, Some("test-key".into()))
+        .expect("failed to create test settings");
+    let s = Session::open(&home, temp.path(), mode, "model".into(), "low".into(), None)
+        .expect("failed to open test session");
     (
         temp,
         listener,

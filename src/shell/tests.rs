@@ -1,7 +1,7 @@
 use super::*;
 #[tokio::test]
 async fn timeout_stops_child_and_preserves_output() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("failed to create temp dir");
     let p = dir.path();
     let args = Args {
         command: "echo before; sleep 10; echo after".into(),
@@ -13,8 +13,12 @@ async fn timeout_stops_child_and_preserves_output() {
     let (text, code) = local
         .execute(&args, p, p, &p.join("out"), &CancellationToken::new())
         .await
-        .unwrap();
-    assert!(state.has_changed().unwrap());
+        .expect("timed-out command should return exit status");
+    assert!(
+        state
+            .has_changed()
+            .expect("process watch channel should stay open")
+    );
     assert!(
         state
             .borrow()
@@ -38,12 +42,14 @@ fn rejects_windows_bash_stubs() {
 }
 #[tokio::test]
 async fn preview_preserves_both_ends() {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().expect("failed to create temp dir");
     let p = d.path().join("text");
     for n in [10, 100, 100000] {
-        let raw = "a".repeat(n) + &"b".repeat(n);
-        tokio::fs::write(&p, &raw).await.unwrap();
-        let text = preview(&p, 50).await.unwrap();
+        let raw = format!("{}{}", "a".repeat(n), "b".repeat(n));
+        tokio::fs::write(&p, &raw)
+            .await
+            .expect("failed to write preview fixture");
+        let text = preview(&p, 50).await.expect("preview should succeed");
         if n == 10 {
             assert_eq!(text, raw)
         } else {
@@ -57,7 +63,7 @@ async fn preview_preserves_both_ends() {
 }
 #[tokio::test]
 async fn invalid_timeouts_never_start_a_command() {
-    let d = tempfile::tempdir().unwrap();
+    let d = tempfile::tempdir().expect("failed to create temp dir");
     let p = d.path();
     for secs in [0, 86401] {
         let args = Args {
@@ -142,7 +148,9 @@ async fn short_commands_replace_the_previous_finished_sample_without_a_redraw() 
             )
             .await?;
         let snapshot = state.borrow();
-        let last = snapshot.as_ref().unwrap();
+        let last = snapshot
+            .as_ref()
+            .expect("finished process sample should be recorded");
         assert!(last.finished);
         assert_eq!(last.command, command);
     }
@@ -171,7 +179,12 @@ async fn git_bash_launcher_parity() -> Result<()> {
             .stdout(Stdio::piped());
         let mut child = cmd.spawn()?;
         let mut out = vec![];
-        child.stdout().take().unwrap().read_to_end(&mut out).await?;
+        child
+            .stdout()
+            .take()
+            .expect("child stdout was piped")
+            .read_to_end(&mut out)
+            .await?;
         ensure!(child.wait().await?.success());
         Ok(out)
     };

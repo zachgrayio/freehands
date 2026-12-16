@@ -4,7 +4,7 @@ use super::*;
 async fn resume_restores_the_original_patch_and_last_turn_without_using_model_history() {
     use crate::ui::history;
     use freehand::session::{Mode, Session};
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().expect("tempdir");
     let open = |id: Option<&str>| {
         Session::open(
             home.path(),
@@ -14,15 +14,21 @@ async fn resume_restores_the_original_patch_and_last_turn_without_using_model_hi
             "low".into(),
             id,
         )
-        .unwrap()
+        .expect("open session")
     };
     let mut session = open(None);
-    session.save().await.unwrap();
+    session.save().await.expect("save session");
     let id = session.meta.id.clone();
     let model = session.dir.join("transcript.json");
-    let before = std::fs::read(&model).unwrap();
-    session.journal("user", "change it").await.unwrap();
-    session.journal("assistant", "done").await.unwrap();
+    let before = std::fs::read(&model).expect("read transcript before");
+    session
+        .journal("user", "change it")
+        .await
+        .expect("journal user");
+    session
+        .journal("assistant", "done")
+        .await
+        .expect("journal assistant");
     let patch = "M file.rs +1 -1\n@@ -1,2 +1,2 @@\n context\n-old\n+new\n";
     freehand::session::journal::record_diff(
         "diff",
@@ -32,34 +38,48 @@ async fn resume_restores_the_original_patch_and_last_turn_without_using_model_hi
         Default::default(),
     )
     .await
-    .unwrap();
-    assert_eq!(std::fs::read(model).unwrap(), before);
+    .expect("record diff");
+    assert_eq!(std::fs::read(model).expect("read transcript after"), before);
     drop(session);
     let session = open(Some(&id));
     let mut ui = Ui::default();
-    history::replay(&mut ui.feed, &session.dir, &Default::default()).unwrap();
+    history::replay(&mut ui.feed, &session.dir, &Default::default()).expect("replay history");
     let preview = snapshot(&mut ui, 80, 24);
     assert!(preview.contains("1 file · +1 −1") && !preview.contains("@@"));
     click(&mut ui, &preview, "file.rs");
     let full = snapshot(&mut ui, 80, 24);
     assert!(full.contains("@@ -1,2") && full.contains("Collapse"));
-    let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    t.draw(|f| ui.render(f, None)).unwrap();
+    let mut t = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    t.draw(|f| ui.render(f, None)).expect("draw ui");
     let p = ui.theme.palette();
     for (text, color) in [("-old", p.error), ("+new", p.good)] {
         let (y, row) = full
             .lines()
             .enumerate()
             .find(|(_, row)| row.contains(text))
-            .unwrap();
-        let x = row.split_once(text).unwrap().0.chars().count();
+            .expect("diff text row");
+        let x = row
+            .split_once(text)
+            .expect("diff text offset")
+            .0
+            .chars()
+            .count();
         assert_eq!(t.backend().buffer()[(x as u16, y as u16)].fg, color);
     }
-    session.journal("user", "no changes").await.unwrap();
-    session.journal("diff", "../invalid").await.unwrap();
-    session.journal("assistant", "later answer").await.unwrap();
+    session
+        .journal("user", "no changes")
+        .await
+        .expect("journal user");
+    session
+        .journal("diff", "../invalid")
+        .await
+        .expect("journal invalid diff");
+    session
+        .journal("assistant", "later answer")
+        .await
+        .expect("journal assistant");
     let mut ui = Ui::default();
-    history::replay(&mut ui.feed, &session.dir, &Default::default()).unwrap();
+    history::replay(&mut ui.feed, &session.dir, &Default::default()).expect("replay history");
     let screen = snapshot(&mut ui, 80, 32);
     assert!(
         screen.contains("1 file · +1 −1")
@@ -80,7 +100,7 @@ fn resume_divider_is_padded_and_shrinks_without_wrapping() {
         let i = rows
             .iter()
             .position(|row| row.contains("● Resumed"))
-            .unwrap();
+            .expect("resumed divider row");
         assert!(rows[i - 1].trim().is_empty() && rows[i + 1].trim().is_empty());
         assert!(rows[i - 2].contains("earlier") && rows[i + 2].contains("later"));
         assert_eq!(rows[i].contains("18 calls · model ●●●○ · 42%"), width == 80);
@@ -134,15 +154,20 @@ async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() 
         .enumerate()
         .filter(|(_, row)| row.contains("M a file.txt"))
         .last()
-        .unwrap();
-    let x = row.split_once("M a file.txt").unwrap().0.chars().count() as u16;
+        .expect("summary file row");
+    let x = row
+        .split_once("M a file.txt")
+        .expect("summary file offset")
+        .0
+        .chars()
+        .count() as u16;
     mouse(&mut ui, MouseEventKind::Down(Left), x, y as u16);
     mouse(&mut ui, MouseEventKind::Up(Left), x, y as u16);
     let screen = snapshot(&mut ui, 80, 32);
     assert!(
         screen
             .split_once("╭─ Changes")
-            .unwrap()
+            .expect("changes summary section")
             .1
             .contains("+extra")
     );
@@ -162,8 +187,13 @@ async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() 
         .lines()
         .enumerate()
         .find(|(_, l)| l.contains(" Yes "))
-        .unwrap();
-    let x = line.split_once(" Yes ").unwrap().0.chars().count() as u16;
+        .expect("yes button row");
+    let x = line
+        .split_once(" Yes ")
+        .expect("yes button offset")
+        .0
+        .chars()
+        .count() as u16;
     mouse(&mut ui, MouseEventKind::Down(Left), x, y as u16);
     let Input::Undo(command) = ui.input(InputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Up(Left),
@@ -179,7 +209,9 @@ async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() 
         "middle\n"
     );
     let screen = snapshot(&mut ui, 80, 32);
-    let (_, summary) = screen.split_once("╭─ Changes").unwrap();
+    let (_, summary) = screen
+        .split_once("╭─ Changes")
+        .expect("changes summary section");
     assert!(summary.contains("1 file · +1 −1"), "{screen}");
     assert!(summary.contains("+middle") && !summary.contains("+extra"));
     let mut resumed = Ui::default();
@@ -189,7 +221,7 @@ async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() 
     assert!(
         screen
             .split_once("╭─ Changes")
-            .unwrap()
+            .expect("changes summary section")
             .1
             .contains("1 file · +1 −1")
     );

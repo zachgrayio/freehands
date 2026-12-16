@@ -24,9 +24,15 @@ async fn steer(ws: &mut Socket) {
 async fn automatic_successor_commits_once_and_replays_in_order() {
     let (_dir, listener, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         steer(&mut ws).await;
         send(&mut ws,json!({"type":"response.incomplete","response":{"id":"r1","output":[],"incomplete_details":{"reason":"steered"}}})).await;
         send(
@@ -36,11 +42,17 @@ async fn automatic_successor_commits_once_and_replays_in_order() {
         .await;
         send(&mut ws, done("r2", say("finished"))).await;
         let next = recv(&mut ws).await;
-        assert_eq!(next["input"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            next["input"]
+                .as_array()
+                .expect("next input should be an array")
+                .len(),
+            6
+        );
         assert!(
             next["input"][4]["content"][0]["text"]
                 .as_str()
-                .unwrap()
+                .expect("harness status text should be a string")
                 .starts_with("[harness] turn 2 | context 8 / 272000 tokens")
         );
         assert_eq!(next["input"][2]["content"][0]["text"], "change");
@@ -49,9 +61,11 @@ async fn automatic_successor_commits_once_and_replays_in_order() {
     });
     let (c, _) = Control::new();
     c.enqueue("change".into());
-    a.turn("first", &c).await.unwrap();
-    a.turn("next", &c).await.unwrap();
-    server.await.unwrap();
+    a.turn("first", &c)
+        .await
+        .expect("first turn should succeed");
+    a.turn("next", &c).await.expect("next turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(a.session.meta.calls, 3);
     assert!(c.queued().is_empty());
 }
@@ -59,17 +73,34 @@ async fn automatic_successor_commits_once_and_replays_in_order() {
 async fn pending_steer_fills_only_requested_stubs_and_never_repeats_tool() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         steer(&mut ws).await;
         send(&mut ws, done("r1", tool())).await;
         send(&mut ws,json!({"type":"response.steer.pending","sequence_number":3,"steer":{"id":"s1","previous_response_id":"r1"},"reason":"waiting_for_required_input","required_input":[{"type":"function_call_output","call_id":"c1","name":"bash"}]})).await;
         let b = recv(&mut ws).await;
         assert_eq!(b["previous_response_id"], "r1");
-        assert_eq!(b["input"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            b["input"]
+                .as_array()
+                .expect("pending steer input should be an array")
+                .len(),
+            1
+        );
         assert_eq!(b["input"][0]["call_id"], "c1");
-        assert!(b["input"][0]["output"].as_str().unwrap().contains("output"));
+        assert!(
+            b["input"][0]["output"]
+                .as_str()
+                .expect("tool output should be a string")
+                .contains("output")
+        );
         send(
             &mut ws,
             json!({"type":"response.created","response":{"id":"r2"}}),
@@ -79,11 +110,11 @@ async fn pending_steer_fills_only_requested_stubs_and_never_repeats_tool() {
     });
     let (c, _) = Control::new();
     c.enqueue("change".into());
-    a.turn("first", &c).await.unwrap();
-    server.await.unwrap();
+    a.turn("first", &c).await.expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))
-            .unwrap()
+            .expect("failed to read marker file")
             .trim(),
         "hello"
     );
@@ -93,25 +124,36 @@ async fn pending_steer_fills_only_requested_stubs_and_never_repeats_tool() {
 async fn rejection_restores_message_for_followup() {
     let (_dir, listener, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         steer(&mut ws).await;
         send(&mut ws, done("r1", say("finished"))).await;
         send(&mut ws,json!({"type":"response.steer.failed","steer":{"id":"s1","previous_response_id":"r1"},"error":{"code":"successor_creation_failed"}})).await;
     });
     let (c, _) = Control::new();
     c.enqueue("change".into());
-    a.turn("first", &c).await.unwrap();
-    server.await.unwrap();
-    assert_eq!(c.pop().unwrap(), "change");
+    a.turn("first", &c).await.expect("turn should succeed");
+    server.await.expect("mock server task panicked");
+    assert_eq!(
+        c.pop().expect("rejected steer message should be restored"),
+        "change"
+    );
 }
 
 #[tokio::test]
 async fn mid_call_steer_survives_empty_successor_exactly_once() {
     let (_dir, l, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
-        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let mut ws = accept_async(l.accept().await.expect("failed to accept TCP connection").0)
+            .await
+            .expect("failed to complete websocket handshake");
         steer(&mut ws).await;
         send(&mut ws, done("r1", json!([]))).await;
         send(
@@ -126,8 +168,8 @@ async fn mid_call_steer_survives_empty_successor_exactly_once() {
     });
     let (c, _) = Control::new();
     c.enqueue("change".into());
-    a.turn("ask", &c).await.unwrap();
-    server.await.unwrap();
+    a.turn("ask", &c).await.expect("turn should succeed");
+    server.await.expect("mock server task panicked");
     assert!(c.queued().is_empty());
 }
 
@@ -138,9 +180,15 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
         let (control, mut events) = Control::new();
         control.enqueue("change".into());
         let server = async {
-            let mut ws = accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap();
+            let mut ws = accept_async(
+                listener
+                    .accept()
+                    .await
+                    .expect("failed to accept TCP connection")
+                    .0,
+            )
+            .await
+            .expect("failed to complete websocket handshake");
             steer(&mut ws).await;
             send(&mut ws, json!({"type":"response.incomplete","response":{"id":"r1","output":[],"incomplete_details":{"reason":"steered"}}})).await;
             send(
@@ -157,7 +205,7 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
             if cancel {
                 control.cancel.cancel();
             } else {
-                ws.close(None).await.unwrap();
+                ws.close(None).await.expect("failed to close websocket");
             }
             control.enqueue("later".into());
         };
@@ -165,7 +213,7 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
             tokio::join!(a.turn("first", &control), server)
         })
         .await
-        .unwrap();
+        .expect("interrupted successor test timed out");
         assert!(result.is_err());
         assert_eq!(control.queued(), ["change", "later"]);
     }
@@ -183,11 +231,17 @@ echo once >> marker; echo edited"#;
     send(ws, json!({"type":"response.steer.pending","sequence_number":3,"steer":{"id":"s1","previous_response_id":"r1"},"reason":"waiting_for_required_input","required_input":[{"type":"function_call_output","call_id":"c1","name":"bash"}]})).await;
     let pending = recv(ws).await;
     assert_eq!(pending["previous_response_id"], "r1");
-    assert_eq!(pending["input"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pending["input"]
+            .as_array()
+            .expect("pending input should be an array")
+            .len(),
+        1
+    );
     assert!(
         pending["input"][0]["output"]
             .as_str()
-            .unwrap()
+            .expect("tool output should be a string")
             .contains("edited")
     );
     send(
@@ -203,14 +257,22 @@ async fn results_only_steer_does_not_validate_an_edit_or_repeat_bash() {
     let (c, _) = Control::new();
     c.enqueue("change".into());
     let server = async {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         edit_before_successor(&mut ws).await;
         send(&mut ws, done("r2", say("finished"))).await;
         let full = recv(&mut ws).await;
         assert!(full.get("previous_response_id").is_none());
-        let items = full["input"].as_array().unwrap();
+        let items = full["input"]
+            .as_array()
+            .expect("full input should be an array");
         assert_eq!(items[0]["content"], "unvalidated");
         assert_eq!(items[1]["call_id"], "c1");
         assert_eq!(items[2]["type"], "function_call_output");
@@ -222,31 +284,44 @@ async fn results_only_steer_does_not_validate_an_edit_or_repeat_bash() {
                 .count(),
             1
         );
-        assert_eq!(items.last().unwrap()["content"][0]["text"], "next");
+        assert_eq!(
+            items.last().expect("input items should not be empty")["content"][0]["text"],
+            "next"
+        );
         send(&mut ws, json!({"type":"error","status":400,"error":{"code":"invalid_request_error","message":"unsupported message"}})).await;
         drop(ws);
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         let retry = recv(&mut ws).await;
-        let restored = retry["input"].as_array().unwrap();
+        let restored = retry["input"]
+            .as_array()
+            .expect("retry input should be an array");
         assert_eq!(restored[1]["content"][0]["text"], "first");
         assert_eq!(&restored[2..restored.len() - 1], &items[1..]);
         send(&mut ws, done("r3", say("done"))).await;
     };
     let client = async {
-        a.turn("first", &c).await.unwrap();
-        a.turn("next", &c).await.unwrap();
+        a.turn("first", &c)
+            .await
+            .expect("first turn should succeed");
+        a.turn("next", &c).await.expect("next turn should succeed");
     };
     timeout(Duration::from_secs(10), async {
         tokio::join!(server, client)
     })
     .await
-    .unwrap();
+    .expect("results-only steer test timed out");
     assert!(c.queued().is_empty());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))
-            .unwrap()
+            .expect("failed to read marker file")
             .trim(),
         "once"
     );
@@ -258,9 +333,15 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
     let (c, mut events) = Control::new();
     c.enqueue("change".into());
     let server = async {
-        let mut ws = accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut ws = accept_async(
+            listener
+                .accept()
+                .await
+                .expect("failed to accept TCP connection")
+                .0,
+        )
+        .await
+        .expect("failed to complete websocket handshake");
         edit_before_successor(&mut ws).await;
         send(
             &mut ws,
@@ -274,7 +355,7 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
         tokio::join!(server, a.turn("first", &c))
     })
     .await
-    .unwrap();
+    .expect("cancelled steer test timed out");
     assert!(result.is_err());
     assert_eq!(c.queued(), ["change"]);
     drop(a);
@@ -286,7 +367,7 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
         "low".into(),
         Some(""),
     )
-    .unwrap();
+    .expect("failed to reopen session");
     assert_eq!(s.input()["input"][0]["content"], "unvalidated");
     assert!(s.rollback());
     let recovered = s.input();
@@ -295,7 +376,7 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
     assert!(
         recovered["input"][3]["output"]
             .as_str()
-            .unwrap()
+            .expect("recovered tool output should be a string")
             .contains("edited")
     );
     assert!(!recovered.to_string().contains("partial"));

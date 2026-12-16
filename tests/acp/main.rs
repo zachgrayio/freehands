@@ -27,15 +27,21 @@ impl Peer {
             .env("OPENAI_API_KEY", "dummy")
             .env(
                 "OPENAI_BASE_URL",
-                format!("http://{}/v1", server.local_addr().unwrap()),
+                format!(
+                    "http://{}/v1",
+                    server
+                        .local_addr()
+                        .expect("mock server should have a local address")
+                ),
             )
             .args(["--auth", "api", "--memory", "self", "acp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .unwrap();
-        let reader = BufReader::new(child.stdout.take().unwrap()).lines();
+            .expect("failed to spawn freehand acp child");
+        let reader =
+            BufReader::new(child.stdout.take().expect("child stdout should be piped")).lines();
         Self {
             child,
             reader,
@@ -46,18 +52,18 @@ impl Peer {
         self.child
             .stdin
             .as_mut()
-            .unwrap()
+            .expect("child stdin should be piped")
             .write_all(format!("{line}\n").as_bytes())
             .await
-            .unwrap();
+            .expect("failed to write JSON-RPC line to child stdin");
     }
     async fn read(&mut self) -> Value {
         let line = timeout(WAIT, self.reader.next_line())
             .await
-            .unwrap()
-            .unwrap()
+            .expect("timed out waiting for ACP output")
+            .expect("failed to read ACP stdout line")
             .expect("unexpected ACP EOF");
-        let msg: Value = serde_json::from_str(&line).unwrap();
+        let msg: Value = serde_json::from_str(&line).expect("ACP stdout line should be valid JSON");
         assert_eq!(msg["jsonrpc"], "2.0");
         msg
     }
@@ -87,7 +93,10 @@ impl Peer {
             .await;
         let r = self.reply(2).await;
         assert!(r.get("error").is_none(), "{r}");
-        r["result"]["sessionId"].as_str().unwrap().to_owned()
+        r["result"]["sessionId"]
+            .as_str()
+            .expect("session/new result should contain string sessionId")
+            .to_owned()
     }
     async fn ask(&mut self, id: u32, sid: &str) {
         self.send(
@@ -109,8 +118,8 @@ impl Peer {
         assert!(
             timeout(WAIT, self.child.wait())
                 .await
-                .unwrap()
-                .unwrap()
+                .expect("timed out waiting for ACP child exit")
+                .expect("failed to wait for ACP child")
                 .success()
         );
     }
@@ -118,19 +127,30 @@ impl Peer {
 type Ws = WebSocketStream<TcpStream>;
 async fn accept(server: &TcpListener) -> Ws {
     timeout(WAIT, async {
-        accept_async(server.accept().await.unwrap().0)
+        let (stream, _) = server
+            .accept()
             .await
-            .unwrap()
+            .expect("failed to accept mock WebSocket TCP connection");
+        accept_async(stream)
+            .await
+            .expect("failed to complete mock WebSocket handshake")
     })
     .await
-    .unwrap()
+    .expect("timed out waiting for mock WebSocket connection")
 }
 async fn request(ws: &mut Ws) -> Value {
-    let msg = timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap();
-    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+    let msg = timeout(WAIT, ws.next())
+        .await
+        .expect("timed out waiting for mock WebSocket frame")
+        .expect("WebSocket stream closed unexpectedly")
+        .expect("failed to read WebSocket message");
+    serde_json::from_str(msg.to_text().expect("WebSocket frame should be text"))
+        .expect("WebSocket text frame should be valid JSON")
 }
 async fn send(ws: &mut Ws, event: Value) {
-    ws.send(Message::text(event.to_string())).await.unwrap();
+    ws.send(Message::text(event.to_string()))
+        .await
+        .expect("failed to send mock WebSocket event");
 }
 async fn finish(ws: &mut Ws, text: &str) {
     send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}})).await;
@@ -140,8 +160,10 @@ async fn bash(ws: &mut Ws, command: &str) {
     send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"function_call","name":"bash","call_id":uuid::Uuid::new_v4().to_string(),"arguments":args.to_string()}]}})).await;
 }
 async fn setup() -> (tempfile::TempDir, TcpListener, Peer) {
-    let root = tempfile::tempdir().unwrap();
-    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = tempfile::tempdir().expect("failed to create temp test dir");
+    let server = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("failed to bind loopback test listener");
     let peer = Peer::start(root.path(), &server);
     (root, server, peer)
 }

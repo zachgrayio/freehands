@@ -3,7 +3,7 @@ use super::*;
 fn bash_path() -> std::path::PathBuf {
     std::env::var_os("FREEHAND_BASH")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| which::which("bash").unwrap())
+        .unwrap_or_else(|| which::which("bash").expect("bash should be on PATH"))
 }
 fn cli() -> String {
     format!(
@@ -37,7 +37,12 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
     peer.ask(3, &id).await;
     let mut ws = accept(&server).await;
     let first = request(&mut ws).await;
-    assert!(!first["instructions"].as_str().unwrap().contains("[editor]"));
+    assert!(
+        !first["instructions"]
+            .as_str()
+            .expect("instructions should be a string")
+            .contains("[editor]")
+    );
     assert!(first["input"].to_string().contains("[editor]"));
     assert!(!first.to_string().contains("NO_EXPANSION"));
     let command = format!("{} mcp tools editor", cli());
@@ -49,12 +54,12 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
     let next = request(&mut ws).await;
     let result = next["input"]
         .as_array()
-        .unwrap()
+        .expect("request input should be a JSON array")
         .iter()
         .find(|v| v["type"] == "function_call_output")
-        .unwrap()["output"]
+        .expect("request input should include function_call_output")["output"]
         .as_str()
-        .unwrap();
+        .expect("function_call_output should have string output");
     assert!(result.starts_with("editor"), "{result}");
     assert_eq!(result.matches("sample_tool").count(), 2, "{result}");
     finish(&mut ws, "ok").await;
@@ -62,20 +67,20 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
     peer.close().await;
     assert_eq!(
         std::fs::read_to_string(root.path().join("launches"))
-            .unwrap()
+            .expect("failed to read launches file")
             .lines()
             .count(),
         1
     );
     let home = root.path().join("home");
     for file in std::fs::read_dir(home.join("sessions").join(&id))
-        .unwrap()
+        .expect("failed to read session directory")
         .flatten()
     {
         if file.path().is_file() {
             assert!(
                 !std::fs::read_to_string(file.path())
-                    .unwrap()
+                    .expect("failed to read session file")
                     .contains("NO_EXPANSION")
             );
         }
@@ -84,7 +89,7 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
         home.join("config.json"),
         r#"{"mcp_servers":{"editor":{"command":"not_a_real_command"}}}"#,
     )
-    .unwrap();
+    .expect("failed to write test config.json");
     let mut peer = Peer::start(root.path(), &server);
     peer.init().await;
     peer.send(
@@ -119,22 +124,39 @@ async fn http_session_credentials_stay_isolated_and_literal() {
     };
     let (root, server, mut peer) = setup().await;
     peer.init().await;
-    let endpoint = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", endpoint.local_addr().unwrap());
-    let app=Router::new().route("/mcp",post(|headers:HeaderMap,Json(req):Json<Value>|async move {
-        let name=match headers.get("x-editor").and_then(|v|v.to_str().ok()) {
-            Some("${EDITOR_A}")=>"first",
-            Some("${EDITOR_B}")=>"second",
-            _=>return StatusCode::UNAUTHORIZED.into_response(),
-        };
-        let result=match req["method"].as_str().unwrap(){
-            "initialize"=>json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}}),
-            "tools/call"=>json!({"content":[{"type":"text","text":name}]}),
-            _=>return StatusCode::ACCEPTED.into_response(),
-        };
-        Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result})).into_response()
-    }));
-    let http = tokio::spawn(async move { axum::serve(endpoint, app).await.unwrap() });
+    let endpoint = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("failed to bind loopback MCP listener");
+    let url = format!(
+        "http://{}/mcp",
+        endpoint
+            .local_addr()
+            .expect("MCP listener should have a local address")
+    );
+    let app = Router::new().route(
+        "/mcp",
+        post(|headers: HeaderMap, Json(req): Json<Value>| async move {
+            let name = match headers.get("x-editor").and_then(|v| v.to_str().ok()) {
+                Some("${EDITOR_A}") => "first",
+                Some("${EDITOR_B}") => "second",
+                _ => return StatusCode::UNAUTHORIZED.into_response(),
+            };
+            let result = match req["method"]
+                .as_str()
+                .expect("MCP request should have string method")
+            {
+                "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}}),
+                "tools/call" => json!({"content":[{"type":"text","text":name}]}),
+                _ => return StatusCode::ACCEPTED.into_response(),
+            };
+            Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result})).into_response()
+        }),
+    );
+    let http = tokio::spawn(async move {
+        axum::serve(endpoint, app)
+            .await
+            .expect("mock MCP HTTP server failed");
+    });
     for (header, expected) in [("${EDITOR_A}", "first"), ("${EDITOR_B}", "second")] {
         let spec = json!({"type":"http","name":"host","url":url,"headers":[{"name":"x-editor","value":header}]});
         let id = peer.new_session(root.path(), json!([spec])).await;
@@ -145,12 +167,12 @@ async fn http_session_credentials_stay_isolated_and_literal() {
         let next = request(&mut ws).await;
         let output = next["input"]
             .as_array()
-            .unwrap()
+            .expect("request input should be a JSON array")
             .iter()
             .find(|v| v["type"] == "function_call_output")
-            .unwrap()["output"]
+            .expect("request input should include function_call_output")["output"]
             .as_str()
-            .unwrap();
+            .expect("function_call_output should have string output");
         assert!(output.contains(expected), "{output}");
         assert!(!next.to_string().contains(header));
         finish(&mut ws, "ok").await;
@@ -195,7 +217,7 @@ async fn cancelling_an_inflight_mcp_call_drops_that_connection_before_reuse() {
         }
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for pending marker file");
     peer.cancel(&id).await;
     assert_eq!(peer.reply(3).await["result"]["stopReason"], "cancelled");
     peer.ask(4, &id).await;

@@ -14,7 +14,7 @@ fn cli(home: &Path, cwd: &Path, args: &[&str]) -> Output {
         .arg("sessions")
         .args(args)
         .output()
-        .unwrap()
+        .expect("failed to execute freehand sessions command")
 }
 fn success(run: Output) -> String {
     assert!(
@@ -22,7 +22,7 @@ fn success(run: Output) -> String {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    String::from_utf8(run.stdout).unwrap()
+    String::from_utf8(run.stdout).expect("command stdout should be valid UTF-8")
 }
 
 #[tokio::test]

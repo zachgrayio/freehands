@@ -35,7 +35,7 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     assert!(
         screen
             .split_once("╭─ Turn changes")
-            .unwrap()
+            .expect("turn changes section")
             .1
             .contains("1 file · +1 −0"),
         "{screen}"
@@ -66,7 +66,7 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     let y = screen
         .lines()
         .position(|s| s.contains("╭─ Turn changes"))
-        .unwrap();
+        .expect("turn changes row");
     assert_eq!(t.backend().buffer()[(6, y as u16)].fg, p.muted);
     Ok(())
 }
@@ -126,7 +126,9 @@ async fn undoing_a_delete_can_bring_a_canceled_addition_back_into_the_turn_summa
         history::replay(&mut resumed.feed, &session.dir, &Default::default())?;
         assert_eq!(snapshot(&mut resumed, 80, 32), screen);
         assert_eq!(screen.matches("╭─ Turn changes").count(), 1);
-        let (inline, end) = screen.split_once("╭─ Turn changes").unwrap();
+        let (inline, end) = screen
+            .split_once("╭─ Turn changes")
+            .expect("turn changes section");
         assert!(inline.contains("Rejected"));
         assert!(
             end.contains("A a.txt")

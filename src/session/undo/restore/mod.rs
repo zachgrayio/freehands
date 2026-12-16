@@ -191,7 +191,9 @@ impl Snapshots {
                         Ok(())
                     })?;
                 }
-                Version::Object { .. } => checkout.entry(&step.source).or_default().push(&step.path),
+                Version::Object { .. } => {
+                    checkout.entry(&step.source).or_default().push(&step.path)
+                }
             }
         }
         for (id, paths) in checkout {

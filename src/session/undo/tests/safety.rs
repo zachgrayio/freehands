@@ -26,7 +26,10 @@ async fn changing_files_after_confirmation_and_overlapping_sessions_stop_restore
     p.write("a", "overlap");
     peer.finish().await?;
     let diff = turn.finish().await?;
-    let err = diff.actions["M a"].apply(&p.session).await.unwrap_err();
+    let err = diff.actions["M a"]
+        .apply(&p.session)
+        .await
+        .expect_err("overlapping session edit must fail");
     assert!(err.to_string().contains("overlapped"), "{err}");
     assert!(p.undo().await.is_err());
     assert_eq!(p.read("a"), "overlap");
@@ -46,7 +49,7 @@ async fn new_repository_above_deleted_file_aborts_before_writes() -> Result<()> 
 async fn check_new_repository_parent(old: &str) -> Result<()> {
     let p = Project::new()?;
     let inner = p.path("container/deep");
-    fs::create_dir_all(p.path(old).parent().unwrap())?;
+    fs::create_dir_all(p.path(old).parent().expect("parent directory of old file"))?;
     p.write(old, "old");
     let one = p.start().await?;
     fs::remove_file(p.path(old))?;

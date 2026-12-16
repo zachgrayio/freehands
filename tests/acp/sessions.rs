@@ -31,7 +31,8 @@ async fn invalid_frames_sessions_and_content_do_not_poison_stdio() {
 #[tokio::test]
 async fn tools_content_and_history_roundtrip_without_reexecution() {
     let (root, server, mut peer) = setup().await;
-    std::fs::write(root.path().join("AGENTS.md"), "UNTRUSTED_PROJECT").unwrap();
+    std::fs::write(root.path().join("AGENTS.md"), "UNTRUSTED_PROJECT")
+        .expect("failed to write AGENTS.md");
     peer.init().await;
     let id = peer.new_session(root.path(), json!([])).await;
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -53,7 +54,12 @@ async fn tools_content_and_history_roundtrip_without_reexecution() {
         parts[1]["image_url"],
         format!("data:image/png;base64,{png}")
     );
-    assert!(parts[0]["text"].as_str().unwrap().contains("file:///demo"));
+    assert!(
+        parts[0]["text"]
+            .as_str()
+            .expect("prompt part should contain text")
+            .contains("file:///demo")
+    );
     send(
         &mut ws,
         json!({"type":"response.reasoning_summary_text.delta","delta":"checking"}),
@@ -73,12 +79,12 @@ async fn tools_content_and_history_roundtrip_without_reexecution() {
         .updates
         .iter()
         .find(|v| v["sessionUpdate"] == "tool_call")
-        .unwrap();
+        .expect("updates should contain tool_call");
     let end = peer
         .updates
         .iter()
         .find(|v| v["status"] == "completed")
-        .unwrap();
+        .expect("updates should contain completed tool_call update");
     assert_eq!(start["toolCallId"], end["toolCallId"]);
     assert_eq!(
         peer.updates
@@ -115,8 +121,14 @@ async fn tools_content_and_history_roundtrip_without_reexecution() {
             .iter()
             .any(|u| u["sessionUpdate"] == "tool_call")
     );
-    assert_eq!(peer.updates.last().unwrap()["content"]["text"], "✓");
-    assert_eq!(std::fs::read(root.path().join("marker")).unwrap(), b"x");
+    assert_eq!(
+        peer.updates.last().expect("updates should not be empty")["content"]["text"],
+        "✓"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("marker")).expect("failed to read marker file"),
+        b"x"
+    );
     peer.close().await;
 }
 
@@ -186,7 +198,13 @@ async fn model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command() {
             .join(id)
             .join("events.jsonl"),
     )
-    .unwrap();
+    .expect("failed to read events.jsonl");
     assert!(events.contains("tool_call"));
-    assert!(events.lines().last().unwrap().contains("turn_interrupted"));
+    assert!(
+        events
+            .lines()
+            .last()
+            .expect("events.jsonl should contain at least one line")
+            .contains("turn_interrupted")
+    );
 }

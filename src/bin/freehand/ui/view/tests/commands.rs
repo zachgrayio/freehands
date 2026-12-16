@@ -12,10 +12,13 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     let mut rows = before
         .lines()
         .skip_while(|line| !line.contains("Inspect repo"));
-    let description = rows.next().unwrap();
-    let call = rows.next().unwrap();
+    let description = rows.next().expect("description row");
+    let call = rows.next().expect("command row");
     assert!(call.contains("▸ echo hello"));
-    assert!(call.find('▸').unwrap() > description.find("Inspect repo").unwrap());
+    assert!(
+        call.find('▸').expect("command disclosure arrow")
+            > description.find("Inspect repo").expect("description text")
+    );
     assert!(!before.contains("$ echo hello"));
     click(&mut ui, &before, "▸ echo hello");
     let running = snapshot(&mut ui, 80, 20);
@@ -26,7 +29,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
             .lines()
             .skip_while(|l| !l.contains("▾ echo hello"))
             .nth(1)
-            .unwrap()
+            .expect("running output row")
             .contains("Output · running")
     );
     ui.event(Update::ToolResult {
@@ -62,7 +65,7 @@ fn command_expands_in_place_independently_of_three_row_output() {
     click(&mut ui, &running, "+4 lines");
     ui.feed.tool_result(
         "List project files · exit 0 · 0.2s",
-        &("first\nsecond\nthird\n".to_owned() + &"more\n".repeat(100) + "last"),
+        &format!("first\nsecond\nthird\n{}last", "more\n".repeat(100)),
     );
     let preview = snapshot(&mut ui, 80, 24);
     assert!(preview.contains("echo done") && preview.contains("third"));
@@ -112,7 +115,7 @@ fn legacy_output_is_not_mistaken_for_a_command_and_long_lines_are_bounded() {
     ui.feed.tool("Old record", "");
     ui.feed.tool_result(
         "Old record",
-        &("$ not a command ".to_owned() + &"猫".repeat(800) + "end"),
+        &format!("$ not a command {}end", "猫".repeat(800)),
     );
     let closed = snapshot(&mut ui, 45, 18);
     assert!(!closed.contains("not a command"));
@@ -167,7 +170,13 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let screen = snapshot(&mut resumed, 80, 25);
     let mut lines = screen.lines().skip_while(|l| !l.contains("pwd"));
     for expected in ["▸ pwd", "▸ echo", "List files · exit 0", "▸ ls"] {
-        assert!(lines.next().unwrap().contains(expected), "{screen}");
+        assert!(
+            lines
+                .next()
+                .expect("replayed command row")
+                .contains(expected),
+            "{screen}"
+        );
     }
     click(&mut resumed, &screen, "▸ pwd");
     assert!(snapshot(&mut resumed, 80, 25).contains("Output · exit 1 · 0.2s"));

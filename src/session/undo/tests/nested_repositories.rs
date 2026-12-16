@@ -57,7 +57,7 @@ async fn separate_git_dir() -> Result<()> {
             "init",
             "-q",
             "--separate-git-dir",
-            storage.to_str().unwrap(),
+            storage.to_str().expect("UTF-8 storage path"),
         ],
     )
     .await?;
@@ -77,7 +77,7 @@ async fn linked_worktree() -> Result<()> {
             "add",
             "-qb",
             "inner-work",
-            inner.to_str().unwrap(),
+            inner.to_str().expect("UTF-8 inner path"),
         ],
     )
     .await?;
@@ -96,7 +96,7 @@ async fn submodule() -> Result<()> {
             "submodule",
             "add",
             "-q",
-            storage.to_str().unwrap(),
+            storage.to_str().expect("UTF-8 storage path"),
             "inner",
         ],
     )
@@ -124,7 +124,10 @@ async fn check_undo(p: &Project, one: Turn, changed: bool) -> Result<()> {
     if !changed {
         p.undo().await?;
     } else {
-        let err = p.undo().await.unwrap_err();
+        let err = p
+            .undo()
+            .await
+            .expect_err("undo must fail when nested HEAD changed");
         assert!(err.to_string().contains("nested Git repository"), "{err}");
         assert_eq!(p.read("a"), "after");
         assert_eq!(p.read("added"), "keep");
@@ -133,7 +136,7 @@ async fn check_undo(p: &Project, one: Turn, changed: bool) -> Result<()> {
             diff.actions
                 .values()
                 .find(|r| r.path == "inner")
-                .unwrap()
+                .expect("inner repo action")
                 .apply(&p.session)
                 .await
                 .is_err()

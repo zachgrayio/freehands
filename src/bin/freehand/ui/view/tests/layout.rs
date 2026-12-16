@@ -6,7 +6,7 @@ fn layout_fits_and_right_aligns_cost() {
     for w in [108, 80, 40] {
         let s = snapshot(&mut ui, w, 26);
         assert!(s.contains("╭─") && s.contains("╰─"));
-        let row = s.lines().find(|l| l.contains("42%")).unwrap();
+        let row = s.lines().find(|l| l.contains("42%")).expect("usage row");
         assert!(row.ends_with(if w >= 60 { "$0.023   " } else { "$0.023 " }));
     }
 }
@@ -36,19 +36,26 @@ fn code_has_flat_theme_background_and_usage_warns() {
         let p = theme.palette();
         for (pct, expected) in [(0, p.accent), (65, p.warn), (85, p.error)] {
             ui.percent = pct;
-            let mut t = Terminal::new(TestBackend::new(108, 30)).unwrap();
-            t.draw(|f| ui.render(f, None)).unwrap();
+            let mut t = Terminal::new(TestBackend::new(108, 30)).expect("test terminal");
+            t.draw(|f| ui.render(f, None)).expect("draw ui");
             let cells = &t.backend().buffer().content;
-            let code = cells.iter().find(|c| c.symbol() == "{").unwrap();
+            let code = cells
+                .iter()
+                .find(|c| c.symbol() == "{")
+                .expect("code brace");
             assert_eq!(code.bg, p.base);
             assert_eq!(code.fg, p.code);
             let keyword = cells
                 .windows(3)
                 .find(|c| c[0].symbol() == "f" && c[1].symbol() == "n" && c[2].symbol() == " ")
-                .unwrap();
+                .expect("fn keyword");
             assert_ne!(keyword[0].fg, code.fg, "Rust keyword should be highlighted");
             assert_eq!(
-                cells.iter().find(|c| c.symbol() == "%").unwrap().fg,
+                cells
+                    .iter()
+                    .find(|c| c.symbol() == "%")
+                    .expect("usage percent")
+                    .fg,
                 expected
             );
         }
@@ -115,7 +122,7 @@ fn paging_respects_wrapped_rows_and_resize() {
 fn cached_scrollback_and_draft_reflow_match_a_fresh_layout() {
     use crate::ui::feed::Scroll;
     let mut ui = Ui::default();
-    let long = "long text ".repeat(1500) + "tail";
+    let long = format!("{}tail", "long text ".repeat(1500));
     ui.feed.line(long.clone());
     ui.prompt.set("initial ");
     let original = snapshot(&mut ui, 60, 22);
@@ -149,8 +156,14 @@ second",
     for h in [16, 24, 32] {
         let screen = snapshot(&mut ui, 80, h);
         let rows: Vec<_> = screen.lines().collect();
-        let top = rows.iter().position(|row| row.contains("╭─")).unwrap();
-        let bottom = rows.iter().position(|row| row.contains("╰──")).unwrap();
+        let top = rows
+            .iter()
+            .position(|row| row.contains("╭─"))
+            .expect("composer top border");
+        let bottom = rows
+            .iter()
+            .position(|row| row.contains("╰──"))
+            .expect("composer bottom border");
         let padding = usize::from(h >= 24);
         assert!(rows[top + 1 + padding].contains("first"));
         assert!(rows[bottom - 1 - padding].contains("second"));
@@ -175,7 +188,10 @@ fn one_blank_row_before_users_even_after_disclosures() {
     let screen = snapshot(&mut ui, 80, 36);
     let lines: Vec<_> = screen.lines().collect();
     for (label, previous) in [("first", "ls"), ("second", "╰")] {
-        let i = lines.iter().position(|l| l.contains(label)).unwrap();
+        let i = lines
+            .iter()
+            .position(|l| l.contains(label))
+            .expect("user message row");
         assert!(
             lines[i - 1].trim().is_empty() && lines[i - 2].contains(previous),
             "{screen}"

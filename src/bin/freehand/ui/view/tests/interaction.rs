@@ -37,11 +37,11 @@ fn drag_copies_rendered_text_backwards_including_wide_characters() {
     let mut ui = Ui::default();
     ui.feed.line("alpha界beta");
     let s = snapshot(&mut ui, 40, 18);
-    let x = s.find("alpha").unwrap() as u16;
+    let x = s.find("alpha").expect("alpha text") as u16;
     mouse(&mut ui, MouseEventKind::Down(Left), x + 7, 0);
     mouse(&mut ui, MouseEventKind::Drag(Left), x + 3, 0);
-    let mut t = Terminal::new(TestBackend::new(40, 18)).unwrap();
-    t.draw(|f| ui.render(f, None)).unwrap();
+    let mut t = Terminal::new(TestBackend::new(40, 18)).expect("test terminal");
+    t.draw(|f| ui.render(f, None)).expect("draw ui");
     assert_eq!(
         t.backend().buffer()[(x + 3, 0)].bg,
         ui.theme.palette().accent
@@ -61,7 +61,7 @@ fn badge_stays_above_input_and_retains_last_timings_until_replaced() {
     assert!(
         idle.lines()
             .nth_back(1)
-            .unwrap()
+            .expect("lower footer row")
             .contains("~/projects/freehand")
             && idle.contains("● http2 —ms")
     );
@@ -72,9 +72,18 @@ fn badge_stays_above_input_and_retains_last_timings_until_replaced() {
         bytes: 1234,
     });
     let ready = snapshot(&mut ui, 80, 24);
-    let border = ready.lines().find(|row| row.contains('╭')).unwrap();
+    let border = ready
+        .lines()
+        .find(|row| row.contains('╭'))
+        .expect("composer top border");
     assert!(border.ends_with(" ● http2 45ms ─╮  "));
-    assert!(!ready.lines().nth_back(1).unwrap().contains("http2"));
+    assert!(
+        !ready
+            .lines()
+            .nth_back(1)
+            .expect("lower footer row")
+            .contains("http2")
+    );
     click(&mut ui, &ready, "http2 45ms");
     let stats = snapshot(&mut ui, 80, 24);
     for label in [
@@ -115,9 +124,9 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
     let (control, _rx) = Control::new();
     control.enqueue("queued question".into());
     for width in [80, 40] {
-        let mut t = Terminal::new(TestBackend::new(width, 28)).unwrap();
+        let mut t = Terminal::new(TestBackend::new(width, 28)).expect("test terminal");
         t.draw(|f| ui.render(f, Some((&control, Instant::now()))))
-            .unwrap();
+            .expect("draw ui");
         let rows: Vec<String> = t
             .backend()
             .buffer()
@@ -125,7 +134,10 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
             .chunks(width as usize)
             .map(|row| row.iter().map(|c| c.symbol()).collect())
             .collect();
-        let i = rows.iter().position(|row| row.contains("╭─")).unwrap();
+        let i = rows
+            .iter()
+            .position(|row| row.contains("╭─"))
+            .expect("composer top border");
         assert!(rows[i - 5].contains("Last response"), "{rows:?}");
         assert!(rows[i - 4].trim().is_empty());
         assert!(rows[i - 3].contains("queued question"));
@@ -136,7 +148,10 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
         assert!(rows[i + 2].contains("│   ▸ draft"));
         assert!(rows[i + 3].trim_matches([' ', '│']).is_empty());
         assert!(rows[i + 4].contains("╰─"));
-        let bar = rows.iter().position(|row| row.contains("42%")).unwrap();
+        let bar = rows
+            .iter()
+            .position(|row| row.contains("42%"))
+            .expect("usage bar row");
         assert!(rows[bar + 1].contains('🧠'));
         assert_eq!(bar + 3, rows.len());
         assert!(rows[bar + 2].trim().is_empty());

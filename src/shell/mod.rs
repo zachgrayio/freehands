@@ -2,9 +2,9 @@
 use anyhow::{Context, Result, ensure};
 #[cfg(unix)]
 use process_wrap::tokio::ProcessSession;
+use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
-use process_wrap::tokio::{CommandWrap, KillOnDrop};
 mod launcher;
 mod monitor;
 pub use monitor::Running;

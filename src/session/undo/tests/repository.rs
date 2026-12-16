@@ -53,7 +53,12 @@ async fn legacy_session_repository_and_unavailable_home() -> Result<()> {
     let own = p.session.dir.join("snapshots.git");
     project_git(
         &p.repo.root,
-        &["--git-dir", own.to_str().unwrap(), "init", "-q"],
+        &[
+            "--git-dir",
+            own.to_str().expect("UTF-8 git dir path"),
+            "init",
+            "-q",
+        ],
     )
     .await?;
     p.repo = Snapshots::new(&p.session)?;
@@ -64,7 +69,7 @@ async fn legacy_session_repository_and_unavailable_home() -> Result<()> {
     turn.finish().await?;
     p.undo().await?;
     assert_eq!(p.read("a"), "a1");
-    p.session.meta.cwd = std::env::home_dir().unwrap();
+    p.session.meta.cwd = std::env::home_dir().expect("resolve user home dir");
     assert!(Snapshots::new(&p.session).is_err());
     Ok(())
 }
@@ -176,7 +181,7 @@ async fn checkpoint_recovers_from_timeout_or_transient_failure_but_stops_after_t
         p.start()
             .await
             .err()
-            .unwrap()
+            .expect("snapshots disabled error")
             .to_string()
             .contains("off for this session")
     );

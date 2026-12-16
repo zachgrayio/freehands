@@ -43,8 +43,10 @@ impl Terminal {
         );
     }
     fn type_keys(&mut self, text: &str) {
-        self.input.write_all(text.as_bytes()).unwrap();
-        self.input.flush().unwrap();
+        self.input
+            .write_all(text.as_bytes())
+            .expect("failed to write keys to PTY");
+        self.input.flush().expect("failed to flush PTY input");
     }
 }
 
@@ -68,7 +70,7 @@ fn probe_console(pid: u32) {
         !pids[..n as usize].contains(&pid),
         "Bash shares the TUI console"
     );
-    fs::write("isolated", "").unwrap();
+    fs::write("isolated", "").expect("failed to write isolation marker");
 }
 
 async fn connect(server: &TcpListener) -> anyhow::Result<Socket> {
@@ -112,7 +114,9 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     #[cfg(windows)]
     let probe = format!(
         r#"FREEHAND_TEST_TUI_PID={} "$FREEHAND_TEST_PROBE" --exact terminal::typing_during_tools_preserves_the_draft"#,
-        term.child.process_id().unwrap()
+        term.child
+            .process_id()
+            .expect("TUI child should have a process ID")
     );
     #[cfg(unix)]
     let probe = "if ! { : </dev/tty; } 2>/dev/null; then : >isolated; fi";
@@ -143,10 +147,10 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     let next = recv(&mut ws).await;
     let result = next["input"]
         .as_array()
-        .unwrap()
+        .expect("next input should be an array")
         .iter()
         .find(|v| v["type"] == "function_call_output")
-        .unwrap();
+        .expect("next input should include function_call_output");
     assert!(
         dir.path().join("isolated").exists(),
         "Tool attached to terminal: {result:?}"
@@ -154,14 +158,18 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     assert!(
         result["output"]
             .as_str()
-            .unwrap()
+            .expect("tool output should be a string")
             .contains("\x1b[6n\x1b[?1003h\x1b[?1006h")
     );
     send(&mut ws, done("end", say("finished"))).await;
     term.until("finished").await;
     term.type_keys(" ok\r");
     let second = recv(&mut ws).await;
-    let last = second["input"].as_array().unwrap().last().unwrap();
+    let last = second["input"]
+        .as_array()
+        .expect("second input should be an array")
+        .last()
+        .expect("second input should not be empty");
     assert_eq!(last["content"][0]["text"], "literal [12;34R [200~draftZ ok");
     // Interrupt a second, running command, then submit the draft via a fresh
     // connection. No prior terminal report or stale input may appear in it.
@@ -172,7 +180,11 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     term.type_keys(" text\r");
     let mut ws = connect(&server).await?;
     let resumed = recv(&mut ws).await;
-    let last = resumed["input"].as_array().unwrap().last().unwrap();
+    let last = resumed["input"]
+        .as_array()
+        .expect("resumed input should be an array")
+        .last()
+        .expect("resumed input should not be empty");
     assert_eq!(last["content"][0]["text"], "retained text");
     send(&mut ws, done("answer", say("complete"))).await;
     term.until("complete").await;
@@ -185,7 +197,11 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     term.until("\x1b[?2004l").await;
     timeout(Duration::from_secs(8), async {
         loop {
-            if let Some(status) = term.child.try_wait().unwrap() {
+            if let Some(status) = term
+                .child
+                .try_wait()
+                .expect("failed to poll TUI child status")
+            {
                 assert!(status.success(), "{status:?}");
                 break;
             }
@@ -269,11 +285,18 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     let (server, mut term) = launch(dir.path(), home.path()).await?;
     // Hold the same private lock a second Freehand process would take.
     let root = dir.path().canonicalize()?;
-    let root = root.to_str().unwrap().trim_start_matches(r"\\?\");
+    let root = root
+        .to_str()
+        .expect("canonical temp dir should be valid UTF-8")
+        .trim_start_matches(r"\\?\");
     let key = format!("{:x}", Sha256::digest(root.as_bytes()));
     let store = home.path().join("snapshots").join(format!(
         "{}-{}",
-        dir.path().file_name().unwrap().to_str().unwrap(),
+        dir.path()
+            .file_name()
+            .expect("temp dir should have a file name")
+            .to_str()
+            .expect("temp dir file name should be valid UTF-8"),
         &key[..16]
     ));
     fs::create_dir_all(&store)?;
@@ -334,12 +357,18 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
         "the user undid the file changes",
         "put back their own changes to these files: keep.txt",
     ] {
-        assert!(request["input"].as_array().unwrap().iter().any(|i| {
-            i["role"] == "developer"
-                && i["content"][0]["text"]
-                    .as_str()
-                    .is_some_and(|s| s.contains(text))
-        }));
+        assert!(
+            request["input"]
+                .as_array()
+                .expect("request input should be an array")
+                .iter()
+                .any(|i| {
+                    i["role"] == "developer"
+                        && i["content"][0]["text"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(text))
+                })
+        );
     }
     send(&mut ws, done("end", say("Noted"))).await;
     term.until("Noted").await;
