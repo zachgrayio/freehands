@@ -31,6 +31,8 @@ pub struct Settings {
     pub http: Client,
     rotations: tokio_util::task::TaskTracker,
     pub context_window: u64,
+    /// Allow connection-local SELF continuation on the OpenAI WebSocket endpoint.
+    pub self_continuation: bool,
     #[cfg(test)]
     test_origin: Option<String>,
 }
@@ -115,6 +117,7 @@ impl Settings {
             auth,
             key: key.filter(|s| !s.is_empty()),
             context_window: 272_000,
+            self_continuation: false,
             http,
             rotations: Default::default(),
             #[cfg(test)]
@@ -139,6 +142,10 @@ impl Settings {
                 .is_ok_and(|m| m.is_file()));
         }
         self.plan(mode)
+    }
+    #[cfg(test)]
+    pub(crate) fn loopback(&mut self, url: String) {
+        self.test_origin = Some(url);
     }
     pub(crate) fn endpoint(&self, base: &str, path: &str) -> String {
         #[cfg(test)]

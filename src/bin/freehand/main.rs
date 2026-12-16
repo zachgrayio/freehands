@@ -48,6 +48,9 @@ struct Options {
         global = true
     )]
     memory: Mode,
+    /// Reuse the latest OpenAI WebSocket response in SELF mode (experimental).
+    #[arg(long, env = "FREEHAND_SELF_CONTINUATION", global = true)]
+    self_continuation: bool,
     #[arg(long, env = "OPENAI_MODEL", global = true)]
     model: Option<String>,
     #[arg(long, env = "OPENAI_REASONING_EFFORT", global = true)]
@@ -142,6 +145,7 @@ async fn start() -> Result<()> {
                 .unwrap_or(272000)
                 .max(1);
             s.context_window = window;
+            s.self_continuation = o.self_continuation;
             if matches!(action, Action::Acp) {
                 anyhow::ensure!(
                     !o.latest && o.resume.is_none(),

@@ -3,6 +3,7 @@ mod compaction;
 mod responses;
 mod steering;
 mod stored;
+mod terminal;
 
 use freehand::{
     agent::{Agent, Control},

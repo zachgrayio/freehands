@@ -1,7 +1,7 @@
 //! Serialize the wire view straight from a stable transcript snapshot. Local
 //! history retains provider IDs that must not be sent back on a new request.
 use super::{Mode, Session};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use async_openai::types::responses::IncludeEnum;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -28,6 +28,8 @@ enum Items {
 struct History {
     items: Arc<Vec<Value>>,
     local: bool,
+    anchor: Option<uuid::Uuid>,
+    start: usize,
     // Per-request editor bindings are neither prompt text nor persistent history.
     runner_context: Option<Value>,
     results: Option<Vec<usize>>,
@@ -44,6 +46,8 @@ impl Session {
             input: Items::History(History {
                 items: Arc::clone(&self.transcript.items),
                 local: !api,
+                anchor: self.transcript.anchor,
+                start: 0,
                 runner_context: (!runner_context.is_empty())
                     .then(|| super::message("developer", runner_context)),
                 results: None,
@@ -69,28 +73,79 @@ impl ModelInput {
         }
     }
 
+    // After encoding, transfer the exact wire identifiers to the response loop.
+    pub(crate) fn into_route(self) -> (String, Option<String>) {
+        (self.prompt_cache_key, self.previous_response_id)
+    }
+    pub(crate) fn can_resume(&self) -> bool {
+        matches!(&self.input,Items::History(h) if h.local && h.runner_context.is_none() && h.results.is_none())
+    }
+    pub(crate) fn resume(&mut self, anchor: uuid::Uuid, through: usize, id: String) -> bool {
+        let Items::History(h) = &mut self.input else {
+            return false;
+        };
+        if h.anchor != Some(anchor) || through >= h.items.len() {
+            return false;
+        }
+        h.start = through;
+        self.previous_response_id = Some(id);
+        true
+    }
+    pub(crate) fn full_len(&self) -> Option<usize> {
+        match &self.input {
+            Items::History(h)
+                if h.local && h.results.is_none() && self.previous_response_id.is_none() =>
+            {
+                Some(h.items.len())
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn continue_with(&mut self, parent: &str, required: &[String]) -> Result<()> {
         // Only send outputs requested on this socket, in stub order.
         let Items::History(input) = &mut self.input else {
             anyhow::bail!("Missing tool results")
         };
         ensure!(!required.is_empty(), "Missing pending stubs");
-        let results = required
+        let mut slots: std::collections::HashMap<_, _> = required
             .iter()
-            .map(|id| {
-                input
-                    .items
-                    .iter()
-                    .rposition(|v| v["type"] == "function_call_output" && v["call_id"] == *id)
-                    .context("Required tool result unavailable")
-            })
-            .collect::<Result<_>>()?;
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        ensure!(slots.len() == required.len(), "Duplicate pending stub");
+        let mut results = vec![0; required.len()];
+        for (i, item) in input.items.iter().enumerate().rev() {
+            if item["type"] == "function_call_output"
+                && let Some(slot) = item["call_id"].as_str().and_then(|id| slots.remove(id))
+            {
+                results[slot] = i;
+                if slots.is_empty() {
+                    break;
+                }
+            }
+        }
+        ensure!(slots.is_empty(), "Required tool result unavailable");
         input.results = Some(results);
         self.previous_response_id = Some(parent.into());
         Ok(())
     }
 }
 
+impl History {
+    fn sendable(&self) -> impl Iterator<Item = LocalItem<'_>> {
+        self.runner_context
+            .iter()
+            .chain(self.items[self.start..].iter())
+            .filter_map(|item| {
+                (item["type"] != "reasoning"
+                    || item["encrypted_content"]
+                        .as_str()
+                        .is_some_and(|v| !v.is_empty()))
+                .then_some(LocalItem(item))
+            })
+    }
+}
 impl Serialize for History {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let Some(indices) = &self.results {
@@ -99,18 +154,7 @@ impl Serialize for History {
         if !self.local {
             return self.items.serialize(serializer);
         }
-        serializer.collect_seq(
-            self.runner_context
-                .iter()
-                .chain(self.items.iter())
-                .filter_map(|item| {
-                    (item["type"] != "reasoning"
-                        || item["encrypted_content"]
-                            .as_str()
-                            .is_some_and(|v| !v.is_empty()))
-                    .then_some(LocalItem(item))
-                }),
-        )
+        serializer.collect_seq(self.sendable())
     }
 }
 

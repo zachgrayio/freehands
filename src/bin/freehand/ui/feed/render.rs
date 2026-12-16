@@ -109,7 +109,40 @@ pub(super) struct Viewport {
     height: usize,
     // Cumulative wrapped row ends. The feed is append-only between resets.
     ends: Vec<usize>,
+    // Wrapping a long line to skip its first several thousand rows can
+    // dominate each redraw. Cache just the visible cells of one such line.
+    clipped: Option<Clipped>,
 }
+#[derive(PartialEq)]
+struct ClipKey {
+    index: usize,
+    cut: usize,
+    palette: Palette,
+    rect: Rect,
+}
+struct Clipped {
+    key: ClipKey,
+    cells: Buffer,
+}
+impl Clipped {
+    fn capture(key: ClipKey, frame: &Buffer) -> Self {
+        let mut cells = Buffer::empty(key.rect);
+        Self::copy(key.rect, frame, &mut cells);
+        Self { key, cells }
+    }
+    fn copy_to(&self, frame: &mut Buffer) {
+        Self::copy(self.key.rect, &self.cells, frame);
+    }
+    fn copy(rect: Rect, source: &Buffer, target: &mut Buffer) {
+        let width = usize::from(rect.width);
+        for row in rect.rows() {
+            let src = source.index_of(row.x, row.y);
+            let dst = target.index_of(row.x, row.y);
+            target.content[dst..dst + width].clone_from_slice(&source.content[src..src + width]);
+        }
+    }
+}
+
 impl Viewport {
     fn total(&self) -> usize {
         self.ends.last().copied().unwrap_or(0)
@@ -192,10 +225,31 @@ impl Feed {
             if cut == 0 {
                 f.render_widget(prefix, Rect::new(area.x, y, indent, 1))
             }
-            f.render_widget(
-                body.scroll((cut as u16, 0)),
-                Rect::new(area.x + indent, y, area.width - indent, height),
-            );
+            let rect = Rect::new(area.x + indent, y, area.width - indent, height);
+            let body = body.scroll((cut.min(u16::MAX as usize) as u16, 0));
+            if cut >= 128
+                && !rect.is_empty()
+                && usize::from(rect.width) * usize::from(height) <= 8192
+            {
+                // The feed is append-only. A previously clipped row cannot
+                // change in place, even as more rows arrive below it.
+                let key = ClipKey {
+                    index,
+                    cut,
+                    palette: p,
+                    rect,
+                };
+                if let Some(cache) = &view.clipped
+                    && cache.key == key
+                {
+                    cache.copy_to(f.buffer_mut());
+                } else {
+                    f.render_widget(body, rect);
+                    view.clipped = Some(Clipped::capture(key, f.buffer_mut()));
+                }
+            } else {
+                f.render_widget(body, rect);
+            }
             y += height;
             cut = 0;
         }

@@ -17,6 +17,16 @@ struct Notification {
     params: SessionNotification,
 }
 
+impl Notification {
+    fn new(sid: SessionId, update: SessionUpdate) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: SessionNotification::new(sid, update),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Updates {
     out: Output,
@@ -41,11 +51,7 @@ impl Updates {
         Self { out, sid }
     }
     fn message(&self, update: SessionUpdate) -> Notification {
-        Notification {
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: SessionNotification::new(self.sid.clone(), update),
-        }
+        Notification::new(self.sid.clone(), update)
     }
     async fn tool(&self, update: Notification, cancel: &CancellationToken) -> anyhow::Result<()> {
         tokio::select! {
@@ -74,6 +80,9 @@ impl Updates {
             }
             _ => return Ok(()),
         };
+        self.deliver(update, size).await
+    }
+    async fn deliver(&self, update: SessionUpdate, size: usize) -> Result<(), Error> {
         let message = self.message(update);
         let data = if size < 64 << 10 {
             Output::encode(message)
@@ -86,6 +95,13 @@ impl Updates {
     }
     pub async fn replay(&self, dir: &Path) -> Result<(), Error> {
         use futures_util::StreamExt;
+        // Limit concurrent readers as well as queued bytes. A slow editor
+        // must not pin a maximum-size journal line for every open session.
+        static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let _permit = READERS
+            .acquire()
+            .await
+            .map_err(|_| Error::internal_error())?;
         let Some(mut lines) = journal::lines(dir)
             .await
             .map_err(|_| Error::internal_error())?
@@ -94,39 +110,47 @@ impl Updates {
         };
         while let Some(line) = lines.next().await {
             let line = line.map_err(|_| Error::internal_error())?;
-            let frames = if line.len() < 64 << 10 {
-                self.history(&line)
+            let size = line.len();
+            let row = if size < 64 << 10 {
+                Entry::decode(&line)
             } else {
-                let updates = self.clone();
-                crate::runtime::cpu(move || updates.history(&line))
+                crate::runtime::cpu(move || Entry::decode(&line))
                     .await
                     .map_err(|_| Error::internal_error())?
             };
-            for data in frames {
-                self.out.send_encoded(data).await?;
+            if let Some(row) = row {
+                self.history(row, size).await?;
             }
         }
         Ok(())
     }
-    fn history(&self, line: &str) -> Vec<Vec<u8>> {
-        let mut frames = Vec::new();
-        let Some(row) = Entry::decode(line) else {
-            return frames;
-        };
-        let mut add = |update| frames.push(Output::encode(self.message(update)));
+    async fn history(&self, row: Entry, size: usize) -> Result<(), Error> {
         let update = match row {
             Entry::User { text, images } => {
-                for url in images.into_iter().flatten() {
-                    if let Some((mime, data)) = url
-                        .strip_prefix("data:")
-                        .and_then(|s| s.split_once(";base64,"))
-                    {
-                        let image = ContentBlock::Image(ImageContent::new(data, mime));
-                        add(SessionUpdate::UserMessageChunk(ContentChunk::new(image)));
+                for mut url in images.into_iter().flatten() {
+                    let sid = self.sid.clone();
+                    let large = url.len() >= 64 << 10;
+                    let frame = move || {
+                        let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+                        let mime = mime.to_owned();
+                        url.drain(..url.len() - data.len());
+                        let image = ContentBlock::Image(ImageContent::new(url, mime));
+                        let update = SessionUpdate::UserMessageChunk(ContentChunk::new(image));
+                        Some(Output::encode(Notification::new(sid, update)))
+                    };
+                    let encoded = if large {
+                        crate::runtime::cpu(frame)
+                            .await
+                            .map_err(|_| Error::internal_error())?
+                    } else {
+                        frame()
+                    };
+                    if let Some(bytes) = encoded {
+                        self.out.send_encoded(bytes).await?;
                     }
                 }
                 if text.is_empty() {
-                    return frames;
+                    return Ok(());
                 }
                 SessionUpdate::UserMessageChunk(ContentChunk::new(text.into()))
             }
@@ -149,14 +173,14 @@ impl Updates {
                 })
             }
         };
-        add(update);
-        frames
+        self.deliver(update, size).await
     }
 }
 
 pub(super) struct Editor {
     pub updates: Updates,
     pub bindings: Bindings,
+    pub local: shell::Local,
 }
 impl shell::Runner for Editor {
     fn instructions(&self) -> &str {
@@ -190,7 +214,9 @@ impl shell::Runner for Editor {
                     fields,
                 )))
         };
-        let run = self.bindings.execute(args, cwd, session, output, cancel);
+        let run = self
+            .bindings
+            .execute(&mut self.local, args, cwd, session, output, cancel);
         tokio::pin!(run);
         // ACP tool content replaces the prior snapshot. Keep the on-disk file
         // authoritative and cap both polling frequency and preview size.

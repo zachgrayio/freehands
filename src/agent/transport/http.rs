@@ -1,10 +1,10 @@
 //! Plan requests use an HTTP/2 stream with a bounded SSE body.
+use super::sse::Events;
 use super::{
     Control, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transport, WRITE, correlate,
     decode, delta, failure, incomplete, progress,
 };
 use anyhow::{Context, Result, bail, ensure};
-use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use tokio::time::{Instant, timeout, timeout_at};
 
@@ -21,6 +21,7 @@ impl Transport {
             session,
             body,
             start,
+            ..
         } = request;
         let r = timeout(
             FIRST,
@@ -53,6 +54,7 @@ impl Transport {
             self.status = Some(status.as_u16());
             let bytes = timeout(WRITE, crate::auth::read_body(r, 64 << 10)).await??;
             let body = String::from_utf8_lossy(&bytes);
+            self.rejected = true;
             self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
             if self.refresh_reason.is_some() {
                 bail!("HTTP {status}: ChatGPT authentication failed")
@@ -65,45 +67,53 @@ impl Transport {
         // Enforce the byte budget upstream of SSE assembly, including
         // comments and events that never send a terminating blank line.
         let mut left = RESPONSE_BYTES;
-        let mut stream = r
-            .bytes_stream()
-            .map(move |chunk| -> Result<_> {
-                let bytes = chunk?;
-                left = left
-                    .checked_sub(bytes.len())
-                    .context("Model stream too large")?;
-                Ok(bytes)
-            })
-            .eventsource();
+        let mut stream = r.bytes_stream();
+        let mut events = Events::default();
         let mut active = None;
+        let mut first_event = true;
         let mut deadline = Instant::now() + FIRST;
-        while let Some(event) = timeout_at(deadline, stream.next())
+        'stream: while let Some(chunk) = timeout_at(deadline, stream.next())
             .await
             .context("No model progress")?
         {
             ensure!(Instant::now() < deadline, "No model progress");
-            let data = event?.data;
-            if data == "[DONE]" {
-                break;
-            }
-            let mut e = decode(data).await?;
-            correlate(&e, &mut active)?;
-            if progress(&e) {
-                deadline = Instant::now() + PROGRESS;
-            }
-            delta(&mut e, c, start, &mut self.ttft, &mut self.streamed_text).await;
-            match e["type"].as_str() {
-                Some("response.completed") => {
-                    return Ok(vec![Segment {
-                        response: e["response"].take(),
-                        before: None,
-                    }]);
+            let bytes = chunk?;
+            left = left
+                .checked_sub(bytes.len())
+                .context("Model stream too large")?;
+            for block in bytes.chunks(64 << 10) {
+                let mut rest = block;
+                while let Some(data) = events.next(&mut rest)? {
+                    ensure!(Instant::now() < deadline, "No model progress");
+                    if data == b"[DONE]" {
+                        break 'stream;
+                    }
+                    let mut e = decode(data).await?;
+                    correlate(&e, &mut active)?;
+                    let initial = std::mem::take(&mut first_event);
+                    if progress(&e) {
+                        deadline = Instant::now() + PROGRESS;
+                    }
+                    delta(&mut e, c, start, &mut self.ttft, &mut self.streamed_text).await;
+                    match e["type"].as_str() {
+                        Some("response.completed") => {
+                            return Ok(vec![Segment {
+                                response: e["response"].take(),
+                                before: None,
+                            }]);
+                        }
+                        Some("response.incomplete") => return Err(incomplete(&e)),
+                        Some("error" | "response.failed") => {
+                            self.rejected =
+                                initial && super::input_overflow(&e) && super::no_generation(&e);
+                            bail!("Response failed: {}", failure(&e))
+                        }
+                        _ => (),
+                    }
                 }
-                Some("response.incomplete") => return Err(incomplete(&e)),
-                Some("error" | "response.failed") => {
-                    bail!("Response failed: {}", failure(&e))
-                }
-                _ => (),
+                // A single HTTP chunk may contain thousands of short lines.
+                tokio::task::consume_budget().await;
+                ensure!(Instant::now() < deadline, "No model progress");
             }
         }
         bail!("HTTP stream ended without response.completed")

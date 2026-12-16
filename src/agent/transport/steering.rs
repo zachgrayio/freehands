@@ -18,6 +18,8 @@ impl Transport {
     pub(super) async fn prepare_steer(&mut self, parent: String, text: String) -> Result<String> {
         // An interrupted socket can drop this future while the typed encoder
         // still owns its input. Keep the original available for abort().
+        // Even rejected steering invalidates ordinary connection-local reuse.
+        self.continuation = Default::default();
         let event = ResponsesClientEvent::Steer(ResponseSteerEvent {
             previous_response_id: parent.clone(),
             input: ResponseSteerInput::Text(text.clone()),
@@ -107,17 +109,24 @@ impl Transport {
             .last()
             .context("Unexpected pending parent")?
             .response;
+        ensure!(
+            parent["id"] == s.parent && s.required.is_empty(),
+            "Unexpected pending parent"
+        );
+        let mut calls: std::collections::HashSet<_> = parent["output"]
+            .as_array()
+            .context("Missing output")?
+            .iter()
+            .filter(|v| v["type"] == "function_call")
+            .filter_map(|v| v["call_id"].as_str())
+            .collect();
         for stub in p.required_input {
             use async_openai::types::responses::websocket::ResponseSteerRequiredInput;
             let ResponseSteerRequiredInput::FunctionCallOutput(call) = stub else {
                 bail!("Unsupported tool result")
             };
             ensure!(
-                parent["id"] == s.parent
-                    && parent["output"].as_array().is_some_and(|items| items
-                        .iter()
-                        .any(|v| v["type"] == "function_call" && v["call_id"] == call.call_id))
-                    && !s.required.contains(&call.call_id),
+                calls.remove(call.call_id.as_str()),
                 "Unexpected required tool result"
             );
             s.required.push(call.call_id)

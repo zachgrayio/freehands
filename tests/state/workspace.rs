@@ -132,3 +132,32 @@ fn mcp_discovery_advertises_names_not_configuration() {
     assert!(!ctx.block.contains("private-header"));
     assert!(!ctx.block.contains("private-path"));
 }
+
+#[test]
+fn rescan_checks_content_even_when_length_and_timestamp_are_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let file = dir.join("changed");
+    fs::write(&file, "abcd").unwrap();
+    fs::write(dir.join("same"), "test").unwrap();
+    fs::write(dir.join("large"), vec![b'x'; (512 << 10) + 1]).unwrap();
+    let stamp = file.metadata().unwrap().modified().unwrap();
+    let before = workspace::snapshot(dir);
+    fs::write(&file, "dcba").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let after = workspace::rescan(dir, &stop, Some(&before));
+    assert_eq!(after.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(&before["same"], &after["same"]));
+    assert_eq!(
+        workspace::changes(&before, &after).summary,
+        "Edited 1 files · +1 -1"
+    );
+    stop.cancel();
+    assert!(workspace::scan(dir, &stop).is_empty());
+}

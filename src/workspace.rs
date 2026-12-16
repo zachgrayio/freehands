@@ -1,10 +1,12 @@
 //! Trust policy and shared workspace file access.
 mod changes;
 mod context;
+mod scan;
 use crate::{config, configure};
 use anyhow::Result;
-pub use changes::{Changes, Snapshot, changes, compare, files, git_diff, scan, snapshot};
+pub use changes::{Changes, changes, compare, git_diff};
 pub use context::Context;
+pub use scan::{Snapshot, files, rescan, scan, snapshot};
 use serde_json::json;
 use std::{
     fs,
@@ -18,18 +20,47 @@ pub fn root(cwd: &Path) -> PathBuf {
         .unwrap_or(cwd)
         .into()
 }
-pub fn trust(home: &Path, cwd: &Path) -> Result<Option<bool>> {
-    Ok(
-        match config(home)?["projects"][root(cwd).to_string_lossy().as_ref()].as_str() {
+/// One initialization snapshot. Do not retain trust or configuration across sessions.
+pub struct Project {
+    pub root: PathBuf,
+    pub trusted: Option<bool>,
+    pub(crate) servers: Vec<String>,
+}
+impl Project {
+    /// Save a decision for the exact root shown in the prompt.
+    pub fn decide(&mut self, home: &Path, cwd: &Path, on: bool) -> Result<()> {
+        anyhow::ensure!(root(cwd) == self.root, "Workspace root changed");
+        save_trust(home, &self.root, on)?;
+        self.trusted = Some(on);
+        Ok(())
+    }
+    pub fn new(cwd: &Path, settings: &serde_json::Value) -> Self {
+        let root = root(cwd);
+        let trusted = match settings["projects"][root.to_string_lossy().as_ref()].as_str() {
             Some("trusted") => Some(true),
             Some("untrusted") => Some(false),
             _ => None,
-        },
-    )
+        };
+        let servers = settings["mcp_servers"]
+            .as_object()
+            .map(|s| s.keys().cloned().collect())
+            .unwrap_or_default();
+        Self {
+            root,
+            trusted,
+            servers,
+        }
+    }
+}
+pub fn trust(home: &Path, cwd: &Path) -> Result<Option<bool>> {
+    Ok(Project::new(cwd, &config(home)?).trusted)
 }
 pub fn set_trust(home: &Path, cwd: &Path, on: bool) -> Result<()> {
+    save_trust(home, &root(cwd), on)
+}
+fn save_trust(home: &Path, project: &Path, on: bool) -> Result<()> {
     configure(home, |v| {
-        v["projects"][root(cwd).to_string_lossy().as_ref()] =
+        v["projects"][project.to_string_lossy().as_ref()] =
             json!(if on { "trusted" } else { "untrusted" })
     })
 }

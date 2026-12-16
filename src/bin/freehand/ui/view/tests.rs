@@ -156,3 +156,31 @@ fn paging_respects_wrapped_rows_and_resize() {
     ui.feed.scroll(Scroll::Latest);
     assert!(snapshot(&mut ui, 40, 18).contains("last"));
 }
+
+#[test]
+fn cached_scrollback_and_draft_reflow_match_a_fresh_layout() {
+    use crate::ui::feed::Scroll;
+    let mut ui = Ui::default();
+    let long = "long text ".repeat(1500) + "tail";
+    ui.feed.line(long.clone());
+    ui.prompt.set("initial ");
+    let original = snapshot(&mut ui, 60, 22);
+    assert!(original.contains("tail"));
+    assert_eq!(snapshot(&mut ui, 60, 22), original);
+    ui.feed.scroll(Scroll::PageUp);
+    assert!(!snapshot(&mut ui, 60, 22).contains("tail"));
+    ui.feed.scroll(Scroll::Latest);
+    ui.prompt
+        .input(crossterm::event::Event::Paste("draft ".repeat(30)));
+    let mut fresh = Ui::default();
+    fresh.feed.line(long);
+    fresh
+        .prompt
+        .set(&format!("initial {}", "draft ".repeat(30)));
+    for width in [60, 36, 90] {
+        assert_eq!(
+            snapshot(&mut ui, width, 22),
+            snapshot(&mut fresh, width, 22)
+        );
+    }
+}

@@ -34,9 +34,9 @@ pub(super) async fn open(
                 resume.as_ref().is_none_or(|id| id == &session.meta.id),
                 "Expected exact session ID"
             );
-            let trusted = workspace::trust(home, &cwd)? == Some(true);
-            let context = workspace::Context::discover(home, &cwd, trusted)?.block;
-            let bindings = servers::Bindings::new(home, &session, servers)?;
+            let project = workspace::Project::new(&cwd, &crate::config(home)?);
+            let context = project.context(home, &cwd)?.block;
+            let bindings = servers::Bindings::new(home, &session, servers, &project.servers)?;
             Ok((session, context, bindings))
         })
         .await
@@ -53,7 +53,11 @@ pub(super) async fn open(
     } else {
         session.save().await.map_err(|_| Error::internal_error())?;
     }
-    let editor = Editor { updates, bindings };
+    let editor = Editor {
+        updates,
+        bindings,
+        local: Default::default(),
+    };
     Ok(Box::new(Agent::with_runner(
         d.settings, session, context, editor,
     )))

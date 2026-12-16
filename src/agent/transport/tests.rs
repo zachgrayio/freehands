@@ -91,3 +91,46 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
     assert_eq!(c.queued(), ["followup"]);
     server.abort();
 }
+
+mod continuation;
+mod reference;
+
+#[tokio::test]
+async fn streamed_http_overflow_is_recoverable_only_before_progress() -> Result<()> {
+    use axum::{Router, routing::post};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", l.local_addr()?);
+    let failure = json!({"type":"response.failed","response":{"id":"r","status":"failed","output":[],"error":{"code":"context_length_exceeded"}}});
+    let start = json!({"type":"response.created","response":{"id":"r"}});
+    let early = format!(
+        "data: {failure}
+
+"
+    );
+    let late = format!(
+        "data: {start}
+
+{early}"
+    );
+    let app = Router::new()
+        .route("/early/responses", post(move || async move { early }))
+        .route("/late/responses", post(move || async move { late }));
+    let server = tokio::spawn(axum::serve(l, app).into_future());
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings::new(dir.path().into(), base.clone(), Auth::Api, None)?;
+    settings.http = reqwest::Client::builder().http2_prior_knowledge().build()?;
+    let mut transport = Transport::default();
+    for stage in ["early", "late"] {
+        settings.base = format!("{base}/{stage}");
+        let request = Request::summary("test".into(), "model".into(), "low".into(), "input".into());
+        let err = transport
+            .request(&settings, true, "fake", request, &Control::new().0)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("context_length_exceeded"));
+        assert_eq!(transport.rejected, stage == "early");
+    }
+    server.abort();
+    Ok(())
+}

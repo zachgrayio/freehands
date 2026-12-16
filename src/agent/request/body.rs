@@ -53,6 +53,16 @@ pub(in crate::agent) struct Request {
 }
 
 impl Request {
+    // Only compare fields that can vary on this fixed, local tool route.
+    pub(in crate::agent) fn signature(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in [&self.model, &self.instructions, &self.reasoning.effort] {
+            h.update(part.len().to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        h.finalize().into()
+    }
     pub(super) fn turn(
         session: &Session,
         instructions: String,

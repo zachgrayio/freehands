@@ -64,11 +64,11 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
     } else {
         let program = value(spec["command"].as_str().context("Missing command")?)?;
         let path = tokio::task::spawn_blocking(move || which::which(program)).await??;
-        let mut cmd = tokio::process::Command::new(path);
+        let mut process = crate::shell::command(path);
+        let cmd = process.command_mut();
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
-        crate::shell::isolate(&mut cmd);
         if let Some(args) = spec["args"].as_array() {
             for a in args {
                 cmd.arg(value(a.as_str().context("Expected string argument")?)?);
@@ -80,7 +80,7 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
             }
         }
         let (process, _) = tokio::task::spawn_blocking(move || {
-            TokioChildProcess::builder(cmd)
+            TokioChildProcess::builder(process)
                 .stderr(std::process::Stdio::null())
                 .max_line_length(10 << 20)
                 .spawn()
@@ -99,7 +99,9 @@ pub(crate) async fn invoke(service: &Client, cmd: &Command) -> Result<Value> {
             for _ in 0..64 {
                 let page = service.list_tools(params).await?;
                 let (values, bytes) = crate::runtime::cpu(move || -> Result<_> {
-                    let bytes = serde_json::to_vec(&page.tools)?.len();
+                    let mut size = crate::storage::Size::default();
+                    serde_json::to_writer(&mut size, &page.tools)?;
+                    let bytes = size.0;
                     Ok((serde_json::to_value(page.tools)?, bytes))
                 })
                 .await??;

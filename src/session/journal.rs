@@ -15,6 +15,22 @@ use tokio_util::{
 const JOURNAL: &str = "journal.jsonl";
 const MAX_LINE: usize = 32 << 20;
 
+// A JSON byte expands to at most six bytes. Only unusually large rows
+// need an exact count before opening the append-only file.
+async fn checked<T: Serialize + Send + 'static>(row: T, bytes: usize) -> Result<T> {
+    if bytes <= (MAX_LINE - 256) / 6 {
+        return Ok(row);
+    }
+    crate::runtime::cpu(move || {
+        let mut size = crate::storage::Size::default();
+        serde_json::to_writer(&mut size, &row)?;
+        // Include the timestamp added by Session::append and final newline.
+        ensure!(size.0 + 32 <= MAX_LINE, "Journal entry too large");
+        Ok(row)
+    })
+    .await?
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -72,7 +88,20 @@ impl Session {
         data: T,
         view: fn(&T) -> Entry<&str, &[String]>,
     ) -> Result<T> {
-        Ok(self.append(JOURNAL, Row { data, view }).await?.data)
+        let row = Row { data, view };
+        let bytes = match view(&row.data) {
+            Entry::User { text, images } => {
+                text.len()
+                    + images
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|s| s.len() + 3)
+                        .sum::<usize>()
+            }
+            Entry::Assistant { text } => text.len(),
+            Entry::Tool { text, output, .. } => text.len() + output.len(),
+        };
+        Ok(self.append(JOURNAL, checked(row, bytes).await?).await?.data)
     }
 
     /// Append a text-only entry, including custom display roles.
@@ -82,14 +111,12 @@ impl Session {
             role: String,
             text: String,
         }
-        self.append(
-            JOURNAL,
-            Note {
-                role: role.into(),
-                text: text.into(),
-            },
-        )
-        .await?;
+        let note = Note {
+            role: role.into(),
+            text: text.into(),
+        };
+        let bytes = role.len() + text.len();
+        self.append(JOURNAL, checked(note, bytes).await?).await?;
         Ok(())
     }
 

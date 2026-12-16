@@ -1,5 +1,7 @@
 //! Responses routing, per-connection state and common event semantics.
+mod continuation;
 mod http;
+mod sse;
 mod steering;
 #[cfg(test)]
 mod tests;
@@ -48,6 +50,7 @@ fn progress(e: &Value) -> bool {
 #[derive(Default)]
 pub(super) struct Transport {
     socket: Option<(Socket, Instant)>,
+    route: Option<[u8; 32]>,
     steer: Option<Steer>,
     pub status: Option<u16>,
     // A successor is not a commit. Keep every in-flight instruction across
@@ -57,6 +60,13 @@ pub(super) struct Transport {
     pub refresh_reason: Option<&'static str>,
     pub ttft: Option<f32>,
     pub streamed_text: bool,
+    pub request_bytes: usize,
+    full_size: Option<(usize, usize)>,
+    continuation: continuation::Cache,
+    pub incremental: bool,
+    pub cache_miss: bool,
+    // Only a definitive pre-generation rejection can enter generic recovery.
+    pub rejected: bool,
 }
 
 pub(super) struct Segment {
@@ -85,6 +95,7 @@ struct Submission<'a> {
     token: &'a str,
     session: String,
     body: String,
+    parent: Option<String>,
     start: std::time::Instant,
 }
 
@@ -124,6 +135,7 @@ impl Transport {
     }
     pub async fn abort(&mut self, c: &Control) {
         self.socket = None;
+        self.continuation = Default::default();
         if let Some(s) = self.steer.take() {
             self.unrecorded.push(s.text);
         }
@@ -147,6 +159,9 @@ impl Transport {
         c: &Control,
     ) -> Result<Vec<Segment>> {
         self.status = None;
+        self.rejected = false;
+        self.incremental = false;
+        self.cache_miss = false;
         ensure!(!self.unrecorded(), "Unrecorded steering input");
         self.refresh_reason = None;
         self.ttft = None;
@@ -157,11 +172,22 @@ impl Transport {
             !plan || !self.pending(),
             "Cannot switch transports mid-steer"
         );
+        if !plan {
+            self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
+        }
+        self.incremental = self.select_input(settings, plan, &mut body);
         if let Some(s) = &self.steer {
             s.continue_with(&mut body)?;
         }
         // Finish the non-abortable encoder before interrupt() can mutate the
         // transcript. Dropping its join handle would force a full COW copy.
+        // Retain only a bounded capacity prediction. Standalone, stored and
+        // continuation requests never inherit a full transcript allocation.
+        let full = body.history.full_len();
+        let capacity = match (full, self.full_size) {
+            (Some(now), Some((before, bytes))) if now >= before => (bytes + 8192).min(8 << 20),
+            _ => 4096,
+        };
         let encoder = crate::runtime::spawn_cpu(move || -> Result<_> {
             let wire = if plan {
                 Wire::Http {
@@ -175,19 +201,25 @@ impl Transport {
                     body: &body,
                 }
             };
-            let encoded = serde_json::to_string(&wire)?;
-            Ok((body.history.prompt_cache_key, encoded))
+            let mut out = Vec::with_capacity(capacity);
+            serde_json::to_writer(&mut out, &wire)?;
+            Ok((body.history.into_route(), String::from_utf8(out)?))
         });
         let job = tokio::select! {
             biased;
             _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
             job = encoder => job?,
         };
-        let (session, body) = job.await??;
+        let ((session, parent), body) = job.await??;
+        self.request_bytes = body.len();
+        if let Some(len) = full {
+            self.full_size = Some((len, body.len()));
+        }
         let request = Submission {
             url,
             token,
             session,
+            parent,
             body,
             start,
         };
@@ -211,6 +243,13 @@ fn correlate<'a>(e: &Value, active: &'a mut Option<String>) -> Result<Option<&'a
     // Some endpoints omit created. Bind the first supplied ID, reject
     // any subsequent change and never reuse a terminal on this socket.
     let kind = e["type"].as_str().unwrap_or_default();
+    if kind == "response.completed" {
+        let r = &e["response"];
+        ensure!(
+            r["error"].is_null() && r.get("status").is_none_or(|v| v == "completed"),
+            "Contradictory response completion"
+        );
+    }
     let created = kind == "response.created";
     ensure!(!created || active.is_none(), "Overlapping responses");
     for id in [e.get("response_id"), e["response"].get("id")]
@@ -237,6 +276,23 @@ fn incomplete(e: &Value) -> anyhow::Error {
         _ => anyhow::anyhow!("Incomplete response: {}", failure(e)),
     }
 }
+// Providers can assign an ID even to an input rejected before generation.
+// Only a structured rejection with no output can override the ID guard.
+fn input_overflow(e: &Value) -> bool {
+    e["type"] == "response.failed" && e["response"]["error"]["code"] == "context_length_exceeded"
+}
+
+fn no_generation(e: &Value) -> bool {
+    let response = &e["response"];
+    response.get("status").is_none_or(|s| s == "failed")
+        && response
+            .get("output")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        && response["usage"]
+            .get("output_tokens")
+            .is_none_or(|n| n == 0)
+}
+
 fn failure(e: &Value) -> &str {
     for code in [
         &e["error"]["code"],

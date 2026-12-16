@@ -30,6 +30,8 @@ pub enum LogEvent {
         effort: String,
         mode: Mode,
         tool_calls: usize,
+        incremental: bool,
+        request_bytes: usize,
         ttft_s: Option<f32>,
         duration_s: f32,
         usage: Value,
@@ -48,6 +50,7 @@ pub enum LogEvent {
         tokens_before: u64,
     },
     CompactionUsage {
+        request_bytes: usize,
         model: String,
         usage: Value,
         cost_usd: f64,

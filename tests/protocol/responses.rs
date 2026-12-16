@@ -133,6 +133,9 @@ async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
     for status in [400, 422] {
         let (dir, listener, mut agent) = setup(Mode::Local).await;
         agent.session.meta.model = "gpt-5-mini".into();
+        if status == 422 {
+            agent.context = "x".repeat(150_000);
+        }
         let path = agent.session.dir.join("transcript.json");
         let server = tokio::spawn(async move {
             let mut ws = accept_async(listener.accept().await.unwrap().0)
@@ -251,4 +254,73 @@ async fn wrong_response_never_runs_tools_or_advances_history() {
         assert!(!dir.path().join("marker").exists());
         assert_eq!(a.session.meta.calls, 1);
     }
+}
+
+#[tokio::test]
+async fn duplicate_or_missing_call_ids_reject_the_whole_batch_before_bash() {
+    for id in [json!("c1"), json!(""), Value::Null] {
+        let (tmp, listener, mut agent) = setup(Mode::Local).await;
+        let server = tokio::spawn(async move {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            recv(&mut ws).await;
+            let mut calls = tool();
+            let mut invalid = tool()[0].take();
+            invalid["call_id"] = id;
+            calls.as_array_mut().unwrap().push(invalid);
+            send(&mut ws, done("untrusted", calls)).await;
+        });
+        let err = agent.turn("run", &Control::new().0).await.unwrap_err();
+        server.await.unwrap();
+        assert!(matches!(
+            err.to_string().as_str(),
+            "Duplicate tool call" | "Missing call_id"
+        ));
+        assert!(!tmp.path().join("marker").exists());
+        assert!(!agent.session.input().to_string().contains("function_call"));
+    }
+}
+
+#[tokio::test]
+async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
+    let (_tmp, listener, mut agent) = setup(Mode::Local).await;
+    agent
+        .session
+        .push(freehand::session::message("user", "original"));
+    agent.session.save().await.unwrap();
+    freehand::atomic(
+        &agent.session.dir.join("transcript.json"),
+        &[freehand::session::message("user", "edit")],
+    )
+    .unwrap();
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let body = recv(&mut ws).await;
+        assert_eq!(body["input"][0]["content"][0]["text"], "edit");
+        send(
+            &mut ws,
+            json!({"type":"response.output_text.delta","delta":"started"}),
+        )
+        .await;
+        send(
+            &mut ws,
+            json!({"type":"error","status":422,"error":{"message":"rejected"}}),
+        )
+        .await;
+    };
+    let client = async {
+        assert!(agent.turn("ask", &Control::new().0).await.is_err());
+        assert_eq!(
+            agent.session.input()["input"][0]["content"][0]["text"],
+            "edit"
+        );
+    };
+    timeout(Duration::from_secs(6), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
 }

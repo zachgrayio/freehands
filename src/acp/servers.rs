@@ -28,6 +28,7 @@ struct Slot {
 }
 pub(super) struct Bindings {
     slots: BTreeMap<String, Slot>,
+    names: String,
     home: PathBuf,
     pub instructions: String,
 }
@@ -37,10 +38,14 @@ impl Bindings {
             .into_values()
             .filter_map(|s| s.client.into_inner())
     }
-    pub fn new(home: &Path, session: &Session, servers: Vec<McpServer>) -> Result<Self> {
+    pub fn new(
+        home: &Path,
+        session: &Session,
+        servers: Vec<McpServer>,
+        globals: &[String],
+    ) -> Result<Self> {
         ensure!(servers.len() <= 64, "Too many MCP servers");
         let mut slots = BTreeMap::new();
-        let globals = mcp::names(home)?;
         for server in servers {
             let (name, spec) = match server {
                 McpServer::Stdio(s) => {
@@ -104,13 +109,14 @@ impl Bindings {
                 },
             );
         }
+        let names = slots
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
         let mut instructions = String::new();
         if mcp::reserve_names(&session.dir, slots.keys().cloned())? {
-            let names = slots
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let names = names.replace(',', ", ");
             let exe = std::env::current_exe()?
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/")
@@ -121,12 +127,14 @@ impl Bindings {
         }
         Ok(Self {
             slots,
+            names,
             home: home.into(),
             instructions,
         })
     }
     pub async fn execute(
         &self,
+        shell: &mut shell::Local,
         args: &shell::Args,
         cwd: &Path,
         dir: &Path,
@@ -135,21 +143,13 @@ impl Bindings {
     ) -> Result<(String, i32)> {
         let mut env = vec![("FREEHAND_HOME", self.home.as_os_str())];
         if self.slots.is_empty() {
-            return shell::run_with_env(args, cwd, dir, path, cancel, &env).await;
+            return shell.run_with_env(args, cwd, dir, path, cancel, &env).await;
         }
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let nonce = uuid::Uuid::new_v4().to_string();
-        let endpoint = format!(
-            "{}:{nonce}:{}",
-            listener.local_addr()?.port(),
-            self.slots
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(",")
-        );
+        let endpoint = format!("{}:{nonce}:{}", listener.local_addr()?.port(), self.names);
         env.push((shell::MCP_BRIDGE, endpoint.as_ref()));
-        let run = shell::run_with_env(args, cwd, dir, path, cancel, &env);
+        let run = shell.run_with_env(args, cwd, dir, path, cancel, &env);
         tokio::pin!(run);
         let mut calls = FuturesUnordered::new();
         loop {

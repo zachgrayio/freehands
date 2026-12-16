@@ -53,7 +53,7 @@ pub struct Agent<R = shell::Local> {
 }
 impl Agent {
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
-        Self::with_runner(settings, session, context, shell::Local)
+        Self::with_runner(settings, session, context, shell::Local::default())
     }
 }
 impl<R: shell::Runner> Agent<R> {

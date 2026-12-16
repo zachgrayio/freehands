@@ -125,7 +125,12 @@ impl Ui {
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
         let worker = stop.clone();
-        let mut index = tokio::task::spawn_blocking(move || workspace::files(&cwd, &worker));
+        let mut index = tokio::task::spawn_blocking(move || {
+            workspace::files(&cwd, &worker)
+                .into_iter()
+                .map(Into::into)
+                .collect()
+        });
         let mut indexing = true;
         let mut models = tokio::task::JoinSet::new();
         loop {

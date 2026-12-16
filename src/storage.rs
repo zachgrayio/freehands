@@ -9,6 +9,19 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Count encoded bytes without materializing a second JSON document.
+#[derive(Default)]
+pub(crate) struct Size(pub usize);
+impl Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

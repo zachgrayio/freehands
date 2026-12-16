@@ -1,29 +1,31 @@
 //! Session history and the clean checkpoint used to resume a conversation.
 pub mod compaction;
+mod discovery;
 mod document;
 mod events;
 mod input;
 pub mod journal;
 mod metadata;
+mod pending;
 mod store;
 #[cfg(test)]
 mod tests;
 
+pub use discovery::list;
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
-pub use store::list;
 
 use anyhow::Result;
 use compaction::Plan;
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
+use std::{fs, path::PathBuf, sync::Arc};
 
 // A result must consume exactly one earlier call, even across an edit boundary.
 #[derive(Default)]
 struct ToolPairs<'a> {
-    seen: HashSet<&'a str>,
-    pending: Vec<&'a str>,
+    // Keep insertion order for interruption repair. Never remove a consumed ID.
+    calls: indexmap::IndexMap<&'a str, bool>,
 }
 impl<'a> ToolPairs<'a> {
     fn accept(&mut self, item: &'a Value) -> bool {
@@ -31,16 +33,16 @@ impl<'a> ToolPairs<'a> {
         match item["type"].as_str() {
             Some("function_call") => {
                 let Some(id) = id else { return false };
-                if !self.seen.insert(id) {
-                    return false;
-                }
-                self.pending.push(id);
-            }
-            Some("function_call_output") => {
-                let Some(i) = self.pending.iter().position(|p| Some(*p) == id) else {
+                let indexmap::map::Entry::Vacant(entry) = self.calls.entry(id) else {
                     return false;
                 };
-                self.pending.remove(i);
+                entry.insert(false);
+            }
+            Some("function_call_output") => {
+                let Some(done) = id.and_then(|id| self.calls.get_mut(id)) else {
+                    return false;
+                };
+                return !std::mem::replace(done, true);
             }
             _ => (),
         }
@@ -48,15 +50,16 @@ impl<'a> ToolPairs<'a> {
     }
     fn valid(mut items: impl Iterator<Item = &'a Value>) -> bool {
         let mut pairs = Self::default();
-        items.all(|v| pairs.accept(v)) && pairs.pending.is_empty()
+        items.all(|v| pairs.accept(v)) && pairs.calls.values().all(|&done| done)
     }
     fn repair(items: &mut Vec<Value>) {
         let mut pairs = ToolPairs::default();
         let keep: Vec<_> = items.iter().map(|item| pairs.accept(item)).collect();
         let missing: Vec<_> = pairs
-            .pending
+            .calls
             .into_iter()
-            .map(|id| tool_output(id, "[interrupted before completion]"))
+            .filter(|(_, done)| !done)
+            .map(|(id, _)| tool_output(id, "[interrupted before completion]"))
             .collect();
         let mut keep = keep.into_iter();
         items.retain(|_| keep.next().unwrap());
@@ -79,7 +82,11 @@ struct Transcript {
     items: Arc<Vec<Value>>,
     // The on-disk prefix is immutable between saves. Appending does not copy it.
     saved_len: usize,
+    // In-memory proof that the accepted prefix still belongs to this history.
+    anchor: Option<uuid::Uuid>,
     fingerprint: Option<document::Fingerprint>,
+    // Only a completed mirrored save can authorize a pending suffix.
+    mirrored: bool,
     fallback: Option<Fallback>,
     // Invalidate whenever the append-only prefix is rewritten.
     checkpoint: Option<(String, usize, u64)>,
@@ -89,11 +96,14 @@ impl Transcript {
         Arc::make_mut(&mut self.items).push(item);
     }
     fn repair(&mut self) {
+        self.anchor = None;
+        self.checkpoint = None;
         ToolPairs::repair(Arc::make_mut(&mut self.items));
         self.saved_len = self.saved_len.min(self.items.len());
         self.fingerprint = None;
     }
     fn adopt(&mut self, mut edit: Vec<Value>) {
+        self.anchor = None;
         let tail = edit.len();
         let old = Arc::make_mut(&mut self.items);
         edit.extend(old.drain(self.saved_len..));
@@ -152,10 +162,20 @@ pub fn tool_output(id: &str, text: impl Into<String>) -> Value {
     item
 }
 
+// A concurrent fork can keep the open file description alive until exec.
+// Unlock when the last session or publishing worker drops its guard, rather
+// than relying on the last OS descriptor to close at that exact point.
+struct SessionLock(fs::File);
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Session {
     pub dir: PathBuf,
     pub meta: Meta,
-    lock: Arc<fs::File>,
+    lock: Arc<SessionLock>,
     transcript: Transcript,
     previous: Option<String>,
 }
@@ -171,6 +191,11 @@ impl Session {
             self.push(message("developer", context))
         }
     }
+    pub(crate) fn mark_prefix(&mut self) -> uuid::Uuid {
+        let anchor = uuid::Uuid::new_v4();
+        self.transcript.anchor = Some(anchor);
+        anchor
+    }
     pub(crate) fn items(&self) -> &[Value] {
         &self.transcript.items
     }
@@ -183,6 +208,7 @@ impl Session {
             }
             self.transcript = Transcript::default();
         } else {
+            self.transcript.anchor = None;
             self.transcript.fallback = None;
             // The provider measured the input prefix. Estimate only subsequent items.
             self.transcript.checkpoint = (self.meta.measured && self.meta.context > 0).then(|| {

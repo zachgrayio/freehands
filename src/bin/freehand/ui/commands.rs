@@ -155,7 +155,8 @@ impl Ui {
             let _guard = stop.clone().drop_guard();
             self.wait(keys, term, async move {
                 Ok(tokio::task::spawn_blocking(move || {
-                    workspace::compare(&base, &workspace::scan(&dir, &stop), &stop).text
+                    workspace::compare(&base, &workspace::rescan(&dir, &stop, Some(&base)), &stop)
+                        .text
                 })
                 .await?)
             })

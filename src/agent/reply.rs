@@ -21,6 +21,39 @@ pub(super) enum Step {
     Finished(Outcome),
 }
 
+fn validate_batch(segments: &[Segment], history: &[Value]) -> Result<()> {
+    // Validate the whole batch before accepting output or running the first
+    // side effect. A duplicate call cannot be paired with two results.
+    let mut ids = std::collections::HashSet::new();
+    for segment in segments {
+        let output = segment.response["output"]
+            .as_array()
+            .context("Missing output")?;
+        for item in output {
+            ensure!(item.is_object(), "Invalid response item");
+            if item["type"] == "function_call" {
+                let id = item["call_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .context("Missing call_id")?;
+                ensure!(ids.insert(id), "Duplicate tool call");
+            }
+            ensure!(
+                item["type"] != "function_call_output",
+                "Unexpected tool output"
+            );
+        }
+    }
+    if !ids.is_empty() {
+        ensure!(
+            !history.iter().any(|v| v["type"] == "function_call"
+                && v["call_id"].as_str().is_some_and(|id| ids.contains(id))),
+            "Reused tool call ID"
+        );
+    }
+    Ok(())
+}
+
 impl<R: shell::Runner> Agent<R> {
     pub(super) async fn record_reply(
         &mut self,
@@ -28,6 +61,8 @@ impl<R: shell::Runner> Agent<R> {
         t: Instant,
         c: &Control,
     ) -> Result<Step> {
+        validate_batch(&segments, self.session.items())?;
+        let mut parent = None;
         let n = segments.len();
         let mut calls = vec![];
         let mut retry_empty = false;
@@ -110,7 +145,12 @@ impl<R: shell::Runner> Agent<R> {
             let last = i + 1 == n && calls.is_empty();
             retry_empty = last && !answered;
             if !retry_empty {
+                let eligible =
+                    n == 1 && segment.before.is_none() && self.transport.reproducible(&output);
                 s.accept(&id, output, last);
+                if eligible {
+                    parent = Some(id.clone());
+                }
             } else if s.meta.mode == Mode::Api && (compacted || i > 0 || segment.before.is_some()) {
                 // Continue from the committed steer or compaction, never resend its input.
                 s.accept(&id, output, false);
@@ -125,6 +165,13 @@ impl<R: shell::Runner> Agent<R> {
                 effort: s.meta.effort.clone(),
                 mode: s.meta.mode,
                 tool_calls: calls.len(),
+                incremental: i == 0 && self.transport.incremental,
+                // Steered successors share one response.create submission.
+                request_bytes: if i == 0 {
+                    self.transport.request_bytes
+                } else {
+                    0
+                },
                 ttft_s: self.transport.ttft,
                 duration_s: t.elapsed().as_secs_f32(),
                 usage: r["usage"].take(),
@@ -140,6 +187,9 @@ impl<R: shell::Runner> Agent<R> {
             self.session.save().await?;
         } else {
             self.session.save_before_tools().await?;
+        }
+        if let Some(id) = parent {
+            self.transport.remember(&mut self.session, id);
         }
         self.transport.recorded();
         if retry_empty {

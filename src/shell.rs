@@ -42,7 +42,11 @@ pub trait Runner {
     ) -> impl Future<Output = Result<(String, i32)>> + Send;
 }
 
-pub struct Local;
+#[derive(Default)]
+pub struct Local {
+    executable: Option<PathBuf>,
+}
+
 impl Runner for Local {
     async fn execute(
         &mut self,
@@ -52,15 +56,35 @@ impl Runner for Local {
         output: &Path,
         cancel: &CancellationToken,
     ) -> Result<(String, i32)> {
-        run(args, cwd, session, output, cancel).await
+        self.run_with_env(args, cwd, session, output, cancel, &[])
+            .await
     }
 }
 
 pub(crate) const MCP_BRIDGE: &str = "FREEHAND_ACP_BRIDGE";
 
-/// Strip parent-only credentials and routing before applying explicit child settings.
-pub(crate) fn isolate(cmd: &mut tokio::process::Command) {
-    cmd.env_remove("OPENAI_API_KEY").env_remove(MCP_BRIDGE);
+/// Noninteractive tools must not share the UI's controlling terminal. Redirecting
+/// stdio alone still allows a child to access the console or open `/dev/tty`.
+/// Callers opt into files or pipes and explicit environment overrides as needed.
+pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
+    let mut cmd = CommandWrap::with_new(program, |c| {
+        c.env_remove("OPENAI_API_KEY")
+            .env_remove(MCP_BRIDGE)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    });
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        // JobObject adjusts creation flags. Use its companion wrapper so the
+        // console setting survives the suspended spawn and job assignment.
+        cmd.wrap(CreationFlags(CREATE_NO_WINDOW)).wrap(JobObject);
+    }
+    #[cfg(unix)]
+    cmd.wrap(ProcessSession); // setsid also creates the group used for cancellation.
+    cmd.wrap(KillOnDrop);
+    cmd
 }
 
 fn is_wsl_stub(path: &Path) -> bool {
@@ -71,9 +95,6 @@ fn is_wsl_stub(path: &Path) -> bool {
     path.ends_with("/system32/bash.exe") || path.ends_with("/windowsapps/bash.exe")
 }
 fn bash() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("FREEHAND_BASH").filter(|v| !v.is_empty()) {
-        return Ok(path.into());
-    }
     #[cfg(windows)]
     if let Ok(git) = which::which("git")
         && let Some(root) = git.parent().and_then(Path::parent)
@@ -90,6 +111,7 @@ fn bash() -> Result<PathBuf> {
     );
     Ok(path)
 }
+#[cfg(test)]
 async fn run(
     args: &Args,
     cwd: &Path,
@@ -97,72 +119,91 @@ async fn run(
     path: &Path,
     cancel: &CancellationToken,
 ) -> Result<(String, i32)> {
-    run_with_env(args, cwd, dir, path, cancel, &[]).await
+    Local::default()
+        .run_with_env(args, cwd, dir, path, cancel, &[])
+        .await
 }
 
-pub(crate) async fn run_with_env(
-    args: &Args,
-    cwd: &Path,
-    dir: &Path,
-    path: &Path,
-    cancel: &CancellationToken,
-    env: &[(&str, &std::ffi::OsStr)],
-) -> Result<(String, i32)> {
-    let secs = args.timeout_s.unwrap_or(120);
-    ensure!((1..=86400).contains(&secs), "Invalid timeout");
-    ensure!(!cancel.is_cancelled(), "Interrupted");
-    let executable = tokio::task::spawn_blocking(bash).await??;
-    let file = tokio::fs::File::create(path).await?.into_std().await;
-    let err = file.try_clone()?;
-    let mut cmd = CommandWrap::with_new(executable, |c| {
-        isolate(c);
-        c.arg(if cfg!(windows) { "-c" } else { "-lc" })
+impl Local {
+    // PATH discovery is pinned per runner, not per process. Explicit overrides
+    // always win. Never cache a failed lookup or retry a submitted command.
+    async fn executable(&mut self) -> Result<PathBuf> {
+        if let Some(path) = std::env::var_os("FREEHAND_BASH").filter(|v| !v.is_empty()) {
+            return Ok(path.into());
+        }
+        if let Some(path) = &self.executable
+            && tokio::fs::try_exists(path).await?
+        {
+            return Ok(path.clone());
+        }
+        self.executable = None;
+        let path = tokio::task::spawn_blocking(bash).await??;
+        if path.is_absolute() {
+            self.executable = Some(path.clone());
+        }
+        Ok(path)
+    }
+    pub(crate) async fn run_with_env(
+        &mut self,
+        args: &Args,
+        cwd: &Path,
+        dir: &Path,
+        path: &Path,
+        cancel: &CancellationToken,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Result<(String, i32)> {
+        let secs = args.timeout_s.unwrap_or(120);
+        ensure!((1..=86400).contains(&secs), "Invalid timeout");
+        ensure!(!cancel.is_cancelled(), "Interrupted");
+        let executable = self.executable().await?;
+        let file = tokio::fs::File::create(path).await?.into_std().await;
+        let err = file.try_clone()?;
+        let mut cmd = command(executable);
+        cmd.command_mut()
+            .arg(if cfg!(windows) { "-c" } else { "-lc" })
             .arg(&args.command)
             .current_dir(cwd)
             .env("ASSISTANT_SESSION", dir)
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
             .stdout(file)
             .stderr(err);
-    });
-    #[cfg(windows)]
-    cmd.wrap(JobObject);
-    #[cfg(unix)]
-    cmd.wrap(ProcessGroup::leader());
-    let stop = cancel.clone();
-    let mut child = tokio::task::spawn_blocking(move || -> Result<_> {
-        ensure!(!stop.is_cancelled(), "Interrupted");
-        Ok(cmd.wrap(KillOnDrop).spawn()?)
-    })
-    .await??;
-    let status = tokio::select! {
-        // The wrapper waits for the entire group. A compiler cache or other
-        // background helper may outlive a successful foreground command.
-        r = child.inner_mut().wait() => Some(r?),
-        _ = cancel.cancelled() => None,
-        _ = tokio::time::sleep(Duration::from_secs(secs)) => None
-    };
-    let (code, label) = if let Some(s) = status {
-        // Keep the leader's status, but don't leave its helpers behind.
-        #[cfg(windows)]
-        drop(child); // closing the job with KillOnDrop terminates remaining members
-        #[cfg(unix)]
-        let _ = child.start_kill();
-        (s.code().unwrap_or(-1), "exit")
-    } else {
-        child.start_kill()?;
-        tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
-        (
-            124,
-            if cancel.is_cancelled() {
-                "interrupted"
-            } else {
-                "timeout"
-            },
-        )
-    };
-    let out = preview(path, 40_000).await?;
-    Ok((format!("{out}\n[{label} {code}]"), code))
+        let stop = cancel.clone();
+        let mut child = tokio::task::spawn_blocking(move || -> Result<_> {
+            ensure!(!stop.is_cancelled(), "Interrupted");
+            Ok(cmd.spawn()?)
+        })
+        .await??;
+        let status = tokio::select! {
+            // The wrapper waits for the entire group. A compiler cache or other
+            // background helper may outlive a successful foreground command.
+            r = child.inner_mut().wait() => Some(r?),
+            _ = cancel.cancelled() => None,
+            _ = tokio::time::sleep(Duration::from_secs(secs)) => None
+        };
+        let (code, label) = if let Some(s) = status {
+            // Keep the leader's status, but don't leave its helpers behind.
+            #[cfg(windows)]
+            drop(child); // closing the job with KillOnDrop terminates remaining members
+            #[cfg(unix)]
+            let _ = child.start_kill();
+            (s.code().unwrap_or(-1), "exit")
+        } else {
+            child.start_kill()?;
+            tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+            (
+                124,
+                if cancel.is_cancelled() {
+                    "interrupted"
+                } else {
+                    "timeout"
+                },
+            )
+        };
+        let mut out = preview(path, 40_000).await?;
+        use std::fmt::Write;
+        write!(out, "\n[{label} {code}]")?;
+        Ok((out, code))
+    }
 }
 
 // Keep both ends without reading an arbitrarily large file into memory.
@@ -172,38 +213,42 @@ async fn preview(path: &Path, limit: usize) -> Result<String> {
     let bound = limit * 4;
     let mut buf = vec![];
     (&mut file).take(bound as u64).read_to_end(&mut buf).await?;
-    let head = String::from_utf8_lossy(&buf);
-    let (tail, omitted) = if bytes > bound as u64 {
+    use std::fmt::Write;
+    let head = String::from_utf8(buf)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let mut end = Vec::new();
+    let tail;
+    let (last, omitted) = if bytes > bound as u64 {
         file.seek(std::io::SeekFrom::End(-((bound / 2) as i64)))
             .await?;
-        let mut end = vec![];
         file.take((bound / 2) as u64).read_to_end(&mut end).await?;
-        (
-            String::from_utf8_lossy(&end).into_owned(),
-            "middle".to_string(),
-        )
+        tail = String::from_utf8_lossy(&end);
+        (tail.as_ref(), String::from("middle"))
     } else {
         let count = head.chars().count();
         if count <= limit {
-            return Ok(head.into_owned());
+            return Ok(head);
         }
-        (head.to_string(), format!("{} chars", count - limit))
+        (head.as_str(), format!("{} chars", count - limit))
     };
-    let first: String = head.chars().take(limit / 2).collect();
-    let last: String = tail
-        .chars()
+    let cut = head
+        .char_indices()
+        .nth(limit / 2)
+        .map_or(head.len(), |(i, _)| i);
+    let start = last
+        .char_indices()
         .rev()
-        .take(limit - limit / 2)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    Ok(format!(
-        "{first}
-[{omitted} truncated; full output: {}]
-{last}",
+        .nth(limit - limit / 2 - 1)
+        .map_or(0, |(i, _)| i);
+    let mut text = String::with_capacity(cut + last.len() - start + 128);
+    writeln!(
+        text,
+        "{}\n[{omitted} truncated; full output: {}]",
+        &head[..cut],
         path.display()
-    ))
+    )?;
+    text.push_str(&last[start..]);
+    Ok(text)
 }
 
 #[cfg(test)]

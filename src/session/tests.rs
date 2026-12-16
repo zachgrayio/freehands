@@ -245,3 +245,42 @@ async fn interrupted_batch_is_repaired_without_exposing_calls_to_the_editor() {
         fs::read(resumed.dir.join("last_good.json")).unwrap()
     );
 }
+
+#[tokio::test]
+async fn escaped_journal_payload_cannot_break_subsequent_replay() -> anyhow::Result<()> {
+    use futures_util::StreamExt;
+    let tmp = tempfile::tempdir()?;
+    let s = local(tmp.path());
+    s.record_user("before".into(), vec!["data:image/png;base64,AA==".into()])
+        .await?;
+    let before = fs::read(s.dir.join("journal.jsonl"))?;
+    assert!(s.record_answer("\0".repeat(6 << 20)).await.is_err());
+    assert_eq!(fs::read(s.dir.join("journal.jsonl"))?, before);
+    s.record_answer("after".into()).await?;
+    let mut lines = journal::lines(&s.dir).await?.unwrap();
+    assert!(
+        matches!(journal::Entry::decode(&lines.next().await.unwrap()?),Some(journal::Entry::User { text, images: Some(images) }) if text == "before" && images == ["data:image/png;base64,AA=="])
+    );
+    assert!(
+        matches!(journal::Entry::decode(&lines.next().await.unwrap()?),Some(journal::Entry::Assistant { text }) if text == "after")
+    );
+    assert!(lines.next().await.is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn last_writer_releases_session_even_if_an_unrelated_descriptor_survives() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let session = local(tmp.path());
+    let path = session.dir.join("session.lock");
+    // A process launched on a different thread can retain a duplicate open
+    // file description until exec, despite close-on-exec being set.
+    let _descriptor = session.lock.0.try_clone()?;
+    let writer = Arc::clone(&session.lock);
+    drop(session);
+    assert!(crate::storage::try_lock(&path)?.is_none());
+    drop(writer);
+    assert!(crate::storage::try_lock(&path)?.is_some());
+    Ok(())
+}

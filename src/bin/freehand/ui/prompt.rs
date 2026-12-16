@@ -1,6 +1,8 @@
+mod mentions;
 use super::{feed::Scroll, theme::Theme};
 use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseEventKind};
+pub(super) use mentions::Candidate;
 use ratatui::prelude::*;
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::BTreeMap, time::Duration};
@@ -63,13 +65,27 @@ pub struct Prompt {
     pub help: bool,
     pub quit_until: Option<Instant>,
     pub commands: BTreeMap<String, String>,
-    pub files: Vec<String>,
+    pub files: Vec<Candidate>,
+    pub(super) layout: Option<(u16, usize)>,
     pub models: Vec<String>,
     pub sessions: Vec<String>,
     pub menu: Vec<String>,
     pub index: usize,
 }
 impl Prompt {
+    pub fn rows(&mut self, width: u16) -> usize {
+        if let Some((w, rows)) = self.layout
+            && w == width
+        {
+            return rows;
+        }
+        use ratatui::widgets::{Paragraph, Wrap};
+        let rows = Paragraph::new(self.area.lines().join("\n") + " ")
+            .wrap(Wrap { trim: false })
+            .line_count(width);
+        self.layout = Some((width, rows));
+        rows
+    }
     pub fn quit_armed(&self) -> bool {
         self.quit_until
             .is_some_and(|deadline| Instant::now() < deadline)
@@ -85,6 +101,7 @@ impl Prompt {
     }
 
     pub fn set(&mut self, text: &str) {
+        self.layout = None;
         self.area = TextArea::default();
         self.area.set_wrap_mode(WrapMode::WordOrGlyph);
         self.area
@@ -111,33 +128,7 @@ impl Prompt {
     pub fn suggest(&mut self) {
         self.close();
         if let Some(q) = self.mention() {
-            let q = q.to_lowercase();
-            let mut found: Vec<_> = self
-                .files
-                .iter()
-                .filter_map(|path| {
-                    let p = path.to_lowercase();
-                    let name = p.rsplit('/').next()?;
-                    let score = if name == q {
-                        0
-                    } else if name.starts_with(&q) {
-                        1
-                    } else if name.contains(&q) {
-                        2
-                    } else if p.contains(&q) {
-                        3
-                    } else {
-                        return None;
-                    };
-                    Some((score, path))
-                })
-                .collect();
-            found.sort();
-            self.menu = found
-                .into_iter()
-                .take(20)
-                .map(|(_, p)| format!("@{p}"))
-                .collect();
+            self.menu = mentions::top(&self.files, q);
         } else if let [text] = self.area.lines()
             && let Some(cmd) = text.strip_prefix('/')
         {
@@ -209,12 +200,14 @@ impl Prompt {
                 };
             }
             Event::Paste(text) => {
+                self.layout = None;
                 self.area.insert_str(text);
                 self.suggest();
                 return Input::None;
             }
             _ => return Input::None,
         };
+        self.layout = None;
         let empty = self.area.lines().len() == 1 && self.area.lines()[0].is_empty();
         let menu = !self.menu.is_empty();
         match k.code {

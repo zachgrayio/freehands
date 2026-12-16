@@ -71,34 +71,16 @@ fn encode(writer: impl Write, items: Items<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) struct Checkpoint {
-    good: NamedTempFile,
-    live: Option<(NamedTempFile, Fingerprint)>,
+pub(super) enum Checkpoint {
+    Pending(NamedTempFile),
+    Full {
+        good: NamedTempFile,
+        live: NamedTempFile,
+        hash: Fingerprint,
+    },
 }
 
 impl Checkpoint {
-    // Publish only the private checkpoint before executing a batch. A crash
-    // leaves the calls available for repair but never exposes them to editing.
-    pub(super) fn pending(dir: &Path, items: &[Value]) -> Result<Self> {
-        #[derive(Serialize)]
-        struct Pending<'a> {
-            pending_tools: bool,
-            items: &'a [Value],
-        }
-        let mut good = NamedTempFile::new_in(dir)?;
-        let mut writer = BufWriter::new(good.as_file_mut());
-        serde_json::to_writer_pretty(
-            &mut writer,
-            &Pending {
-                pending_tools: true,
-                items,
-            },
-        )?;
-        writer.flush()?;
-        drop(writer);
-        Ok(Self { good, live: None })
-    }
-
     pub(super) fn stage(dir: &Path, items: &[Value], fallback: Option<&Fallback>) -> Result<Self> {
         let mut live = NamedTempFile::new_in(dir)?;
         let mut good = NamedTempFile::new_in(dir)?;
@@ -115,18 +97,20 @@ impl Checkpoint {
         };
         encode(&mut writer, Items(items, &[]))?;
         let hash = writer.hash.finalize().into();
-        Ok(Self {
-            good,
-            live: Some((live, hash)),
-        })
+        Ok(Self::Full { good, live, hash })
     }
     pub(super) fn commit(self, dir: &Path) -> Result<Option<Fingerprint>> {
         // The recovery file must be durable before publishing the live file.
-        publish(&dir.join("last_good.json"), self.good)?;
-        let Some((live, hash)) = self.live else {
-            return Ok(None);
+        let (good, live, hash) = match self {
+            Self::Pending(delta) => {
+                publish(&dir.join(super::pending::FILE), delta)?;
+                return Ok(None);
+            }
+            Self::Full { good, live, hash } => (good, live, hash),
         };
+        publish(&dir.join("last_good.json"), good)?;
         publish(&dir.join("transcript.json"), live)?;
+        super::pending::clear(dir)?;
         Ok(Some(hash))
     }
 }

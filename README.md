@@ -27,6 +27,8 @@ Freehand reads `.env` then `.env.local` in the user data directory (`~/.freehand
 
 With both credentials configured, use `/mode api` for API-key WebSockets and `/mode self` to return to ChatGPT in auto mode. Each switch starts a new session. Use `--auth api --memory self` for WebSockets with editable local history.
 
+Local memory sends the full current context by default. To try shorter requests, use `--auth api --memory self --self-continuation` or export `FREEHAND_SELF_CONTINUATION=true`. On the default OpenAI WebSocket endpoint this lets the next request reuse a response cached on the same connection, without enabling storage. The transcript stays local and editable. An edit, reconnect, or unavailable parent requires the full context again. This option does not change ChatGPT HTTP/2, custom endpoints, or `api` memory. It can reduce upload bytes, not necessarily token charges.
+
 | Credentials | Transport | Memory | Enter during generation |
 |---|---|---|---|
 | API key | Persistent Responses WebSocket | `self` or `api` | Steer the active response. A rejected steer goes to the queue. |

@@ -1,0 +1,271 @@
+//! Exercise the real connection state machine, overriding only the network origin.
+use super::*;
+use crate::{
+    agent::Agent,
+    auth::BASE,
+    session::{Mode, Session, message},
+};
+use tokio::{net::TcpStream, sync::oneshot};
+use tokio_tungstenite::{WebSocketStream, accept_async};
+type Peer = WebSocketStream<TcpStream>;
+async fn recv(ws: &mut Peer) -> Value {
+    let msg = ws.next().await.unwrap().unwrap();
+    let body: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+    assert_eq!(body["store"], false);
+    assert_eq!(body["stream_id"], "main");
+    assert!(body["instructions"].is_string());
+    body
+}
+pub(super) async fn send(ws: &mut Peer, event: Value) {
+    ws.send(Message::text(event.to_string())).await.unwrap()
+}
+pub(super) fn done(id: &str) -> Value {
+    json!({"type":"response.completed","response":{"id":id,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}})
+}
+fn miss() -> Value {
+    json!({"type":"error","status":400,"stream_id":"main","error":{"code":"previous_response_not_found","param":"previous_response_id"}})
+}
+
+pub(super) async fn setup(
+    incremental: bool,
+) -> Result<(tempfile::TempDir, tokio::net::TcpListener, Agent)> {
+    let dir = tempfile::tempdir()?;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut settings = Settings::new(
+        dir.path().into(),
+        BASE.into(),
+        Auth::Api,
+        Some("fake".into()),
+    )?;
+    settings.loopback(format!("http://{}", l.local_addr()?));
+    if incremental {
+        settings.self_continuation = true;
+    }
+    let s = Session::open(
+        dir.path(),
+        dir.path(),
+        Mode::Local,
+        "m".into(),
+        "low".into(),
+        None,
+    )?;
+
+    Ok((dir, l, Agent::new(settings, s, "context".into())))
+}
+
+#[tokio::test]
+async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -> Result<()> {
+    let (dir, l, mut a) = setup(true).await?;
+    let path = a.session.dir.join("transcript.json");
+    let (stop, wait) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let first = recv(&mut ws).await;
+        assert!(first.get("previous_response_id").is_none());
+        send(&mut ws,json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"command":"echo once >> marker","description":"count"}).to_string()}]}})).await;
+        let delta = recv(&mut ws).await;
+        assert_eq!(delta["previous_response_id"], "one");
+        assert_eq!(delta["input"].as_array().unwrap().len(), 2);
+        assert_eq!(delta["input"][0]["call_id"], "c");
+        send(&mut ws, miss()).await;
+        let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
+        let retry = recv(&mut ws).await;
+        assert!(retry.get("previous_response_id").is_none());
+        assert_eq!(
+            &retry["input"].as_array().unwrap()[3..],
+            delta["input"].as_array().unwrap()
+        );
+        send(&mut ws, done("two")).await;
+        let user = recv(&mut ws).await;
+        assert_eq!(user["previous_response_id"], "two");
+        assert_eq!(user["input"], json!([message("user", "next")]));
+        send(&mut ws, done("three")).await;
+        let edit = recv(&mut ws).await;
+        assert!(edit.get("previous_response_id").is_none());
+        assert_eq!(edit["input"][0], message("user", "edited"));
+        send(&mut ws, done("four")).await;
+        assert_eq!(recv(&mut ws).await["previous_response_id"], "four");
+        send(
+            &mut ws,
+            json!({"type":"response.created","response":{"id":"five"}}),
+        )
+        .await;
+        send(&mut ws, miss()).await;
+        tokio::select! {_ = wait=>(), _ = l.accept()=>panic!("retried after progress")}
+    });
+    timeout(Duration::from_secs(10), async {
+        let c = Control::new().0;
+        a.turn("run", &c).await?;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("marker"))?.trim(),
+            "once"
+        );
+        a.turn("next", &c).await?;
+        crate::atomic(&path, &[message("user", "edited")])?;
+        a.turn("new", &c).await?;
+        assert!(a.turn("after progress", &c).await.is_err());
+        let _ = stop.send(());
+        server.await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() -> Result<()> {
+    let mut wrong = done("wrong");
+    wrong["response"]["previous_response_id"] = json!("foreign");
+    let mut failed = done("failed");
+    failed["response"]["status"] = json!("failed");
+    let mut other_lane = miss();
+    other_lane["stream_id"] = json!("other");
+    let mut wrong_field = miss();
+    wrong_field["error"]["param"] = json!("model");
+    let mut wrong_code = miss();
+    wrong_code["status"] = json!(500);
+    let mut identified = miss();
+    identified["response_id"] = json!("started");
+    for events in [
+        vec![], // close after submission
+        vec![wrong],
+        vec![failed],
+        vec![other_lane],
+        vec![wrong_field],
+        vec![wrong_code],
+        vec![identified],
+        vec![done("parent")],
+        vec![
+            json!({"type":"response.created","response":{"id":"new","previous_response_id":"foreign"}}),
+        ],
+        vec![
+            json!({"type":"response.output_text.delta","delta":"started"}),
+            miss(),
+        ],
+        vec![
+            json!({"type":"error","status":400,"error":{"message":"previous_response_not_found"}}),
+        ],
+    ] {
+        let (_dir, l, mut agent) = setup(true).await?;
+        let c = Control::new().0;
+        let server = async {
+            let mut ws = accept_async(l.accept().await?.0).await?;
+            recv(&mut ws).await;
+            send(&mut ws, done("parent")).await;
+            assert_eq!(recv(&mut ws).await["previous_response_id"], "parent");
+            for event in events {
+                send(&mut ws, event).await;
+            }
+            drop(ws);
+            let mut ws = accept_async(l.accept().await?.0).await?;
+            let next = recv(&mut ws).await;
+            assert!(next.get("previous_response_id").is_none());
+            assert_eq!(
+                next["input"].as_array().unwrap().last(),
+                Some(&message("user", "manual"))
+            );
+            send(&mut ws, done("fresh")).await;
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            agent.turn("first", &c).await?;
+            assert!(agent.turn("second", &c).await.is_err());
+            assert_eq!(agent.session.meta.calls, 1);
+            agent.turn("manual", &c).await
+        };
+        timeout(Duration::from_secs(6), async {
+            tokio::try_join!(server, client)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn continuation_requires_the_same_socket_settings_and_replayable_output() -> Result<()> {
+    let (_dir, l, mut agent) = setup(true).await?;
+    let c = Control::new().0;
+    let server = async {
+        let mut ws = accept_async(l.accept().await?.0).await?;
+        for index in 0..10 {
+            let parent = (index == 3).then_some("2");
+            if matches!(index, 5 | 6) {
+                ws = accept_async(l.accept().await?.0).await?;
+            }
+            let request = recv(&mut ws).await;
+            assert_eq!(
+                request["previous_response_id"].as_str(),
+                parent,
+                "request {index}"
+            );
+            if parent.is_none() {
+                assert_eq!(request["input"][1], message("user", "start"));
+            }
+            let mut event = done(&index.to_string());
+            if index == 3 {
+                event["response"]["output"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"reasoning","summary":[]}));
+            }
+            send(&mut ws, event).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        agent.turn("start", &c).await?;
+        agent.session.meta.effort = "medium".into();
+        agent.turn("effort", &c).await?;
+        agent.session.meta.model = "other".into();
+        agent.turn("model", &c).await?;
+        agent.turn("eligible", &c).await?;
+        agent.turn("filtered reasoning", &c).await?;
+        agent.transport.socket.as_mut().unwrap().1 -= IDLE_LIMIT;
+        agent.turn("expired", &c).await?;
+        agent.settings.key = Some("other-test-key".into());
+        agent.turn("rotated", &c).await?;
+        agent.settings.self_continuation = false;
+        agent.turn("off", &c).await?;
+        agent.settings.self_continuation = true;
+        agent.turn("on", &c).await?;
+        agent.settings.base = "http://127.0.0.1:1234".into();
+        agent.turn("custom", &c).await
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_delta_requires_fresh_full_input() -> Result<()> {
+    let (_dir, listener, mut agent) = setup(true).await?;
+    let c = Control::new().0;
+    let server = async {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("parent")).await;
+        assert_eq!(recv(&mut ws).await["previous_response_id"], "parent");
+        c.cancel.cancel();
+        let mut fresh = accept_async(listener.accept().await?.0).await?;
+        let body = recv(&mut fresh).await;
+        assert!(body.get("previous_response_id").is_none());
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input[1], message("user", "first"));
+        assert_eq!(input[3], message("user", "interrupted"));
+        assert_eq!(input.last().unwrap(), &message("user", "resume"));
+        send(&mut fresh, done("fresh")).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        agent.turn("first", &c).await?;
+        assert!(agent.turn("interrupted", &c).await.is_err());
+        agent.turn("resume", &Control::new().0).await
+    };
+    timeout(Duration::from_secs(6), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
+}

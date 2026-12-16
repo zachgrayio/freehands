@@ -3,8 +3,7 @@ use super::{Feed, Input, Prompt, Terminal, Theme, Ui, next_event, view};
 use anyhow::Result;
 use clap::ValueEnum;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    EventStream,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EventStream,
 };
 use freehand::{
     agent::Agent,
@@ -13,8 +12,22 @@ use freehand::{
         Session,
         journal::{self, Role},
     },
-    workspace::{self, Changes, Context},
+    workspace::{self, Changes},
 };
+
+// Keep reporting modes scoped to this frontend, including error returns and
+// cancellation. Ratatui's restore only covers raw mode and the alternate screen.
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
+        ratatui::restore();
+    }
+}
 
 pub(crate) async fn start(
     settings: Settings,
@@ -23,39 +36,31 @@ pub(crate) async fn start(
     resume: bool,
 ) -> Result<()> {
     let mut term = ratatui::init();
-    let r = launch(&mut term, settings, session, window, resume).await;
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        DisableMouseCapture,
-        DisableBracketedPaste
-    );
-    ratatui::restore();
-    r
-}
-async fn launch(
-    term: &mut Terminal,
-    settings: Settings,
-    session: Session,
-    window: u64,
-    resume: bool,
-) -> Result<()> {
+    let _guard = TerminalGuard;
+    #[cfg(windows)]
+    let mouse = crossterm::event::EnableMouseCapture;
+    // On ANSI terminals, request wheel/button events with SGR coordinates.
+    // EnableMouseCapture would also report every pointer movement (1003).
+    #[cfg(not(windows))]
+    let mouse = crossterm::style::Print("\x1b[?1000h\x1b[?1006h");
+    crossterm::execute!(std::io::stdout(), EnableBracketedPaste, mouse)?;
     use crossterm::event::{Event, KeyCode, KeyModifiers};
-    crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let mut keys = EventStream::new();
     let home = settings.home.clone();
     let cwd = session.meta.cwd.clone();
-    let (theme, trust, root) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let theme = freehand::config(&home)?["theme"]
+    let (theme, mut project) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let config = freehand::config(&home)?;
+        let theme = config["theme"]
             .as_str()
             .and_then(|s| Theme::from_str(s, true).ok())
             .unwrap_or_default();
-        Ok((theme, workspace::trust(&home, &cwd)?, workspace::root(&cwd)))
+        Ok((theme, workspace::Project::new(&cwd, &config)))
     })
     .await??;
     let home = settings.home.clone();
     let cwd = session.meta.cwd.clone();
     let mut prompt = Prompt::default();
-    let trusted = if let Some(t) = trust {
+    let trusted = if let Some(t) = project.trusted {
         t
     } else {
         loop {
@@ -63,7 +68,7 @@ async fn launch(
                 view::trust(
                     f,
                     theme.palette(),
-                    &root.display().to_string(),
+                    &project.root.display().to_string(),
                     prompt.quit_armed(),
                 )
             })?;
@@ -91,10 +96,10 @@ async fn launch(
         }
     };
     let ctx = tokio::task::spawn_blocking(move || {
-        if trust.is_none() {
-            workspace::set_trust(&home, &cwd, trusted)?;
+        if project.trusted.is_none() {
+            project.decide(&home, &cwd, trusted)?;
         }
-        Context::discover(&home, &cwd, trusted)
+        project.context(&home, &cwd)
     })
     .await??;
     let host = reqwest::Url::parse(&settings.base)?
@@ -114,13 +119,13 @@ async fn launch(
         ..Default::default()
     };
     ui.prompt.set("");
-    if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, term).await {
+    if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, &mut term).await {
         if ui.quitting {
             return Ok(());
         }
         return Err(e);
     }
-    ui.run(agent, &mut keys, term).await
+    ui.run(agent, &mut keys, &mut term).await
 }
 
 impl Ui {

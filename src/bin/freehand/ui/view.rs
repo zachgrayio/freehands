@@ -54,9 +54,7 @@ impl Ui {
             vertical: u16::from(screen.height >= 14),
         });
         let input_width = area.width.saturating_sub(6).max(1);
-        let rows = Paragraph::new(self.prompt.area.lines().join("\n") + " ")
-            .wrap(Wrap { trim: false })
-            .line_count(input_width);
+        let rows = self.prompt.rows(input_width);
         let h = rows.clamp(1, 8.min((area.height as usize / 3).max(1))) as u16;
         let activity = self.activity(busy, p);
         let reserved = h + 3 + activity.len() as u16;

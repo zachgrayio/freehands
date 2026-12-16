@@ -1,6 +1,5 @@
 //! Assemble the instruction block and command index for a workspace.
-use super::{read, root};
-use crate::mcp;
+use super::{Project, read};
 use anyhow::Result;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -12,8 +11,17 @@ pub struct Context {
 }
 impl Context {
     pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
-        let project = root(cwd);
-        let mut ctx = Self::default();
+        let mut project = Project::new(cwd, &crate::config(home)?);
+        project.trusted = Some(trusted);
+        project.context(home, cwd)
+    }
+}
+impl Project {
+    pub fn context(&self, home: &Path, cwd: &Path) -> Result<Context> {
+        let project = self.root.as_path();
+        let trusted = self.trusted == Some(true);
+        anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
+        let mut ctx = Context::default();
         let shell = if cfg!(windows) {
             "Git Bash (bash -c)"
         } else {
@@ -36,7 +44,7 @@ impl Context {
         if trusted {
             let mut ancestors: Vec<_> = cwd
                 .ancestors()
-                .take_while(|p| p.starts_with(&project))
+                .take_while(|p| p.starts_with(project))
                 .collect();
             ancestors.reverse();
             for p in ancestors {
@@ -51,7 +59,7 @@ impl Context {
                     }
                 }
             }
-            for p in [&project, cwd] {
+            for p in [project, cwd] {
                 skills.push(p.join(".agents/skills"));
                 for base in [".assistant1", ".freehand"] {
                     skills.push(p.join(base).join("skills"));
@@ -61,7 +69,8 @@ impl Context {
         }
         ctx.block.push_str("<skills>\n");
         for (paths, is_skill) in [(skills, true), (commands, false)] {
-            for dir in paths {
+            let mut seen = std::collections::HashSet::new();
+            for dir in paths.iter().filter(|p| seen.insert(p.as_path())) {
                 let Ok(entries) = fs::read_dir(dir) else {
                     continue;
                 };
@@ -124,7 +133,7 @@ impl Context {
             }
         }
         ctx.block.push_str("</skills>\n");
-        let servers = mcp::names(home)?;
+        let servers = &self.servers;
         if !servers.is_empty() {
             ctx.block.push_str(&format!("<mcp_servers>{}. Use '{}' mcp tools SERVER or mcp call SERVER TOOL JSON via bash.</mcp_servers>\n",servers.join(", "),std::env::current_exe()?.to_string_lossy().replace(std::path::MAIN_SEPARATOR,"/")))
         }

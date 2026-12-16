@@ -55,6 +55,7 @@ impl<R: shell::Runner> Agent<R> {
     ) -> Result<Vec<Segment>> {
         self.compact(c, false).await?;
         let mut recovered = false;
+        let mut replayed = false;
         let mode = self.session.meta.mode;
         let mut retry: Option<(String, &'static str)> = None;
         loop {
@@ -103,6 +104,19 @@ impl<R: shell::Runner> Agent<R> {
                         })
                         .await?;
                     if self.transport.pending() || self.transport.unrecorded() {
+                        return Err(e);
+                    }
+                    if self.transport.cache_miss && !replayed {
+                        replayed = true;
+                        c.emit(Event::Retry(
+                            "WebSocket context unavailable. Sending local history.".into(),
+                        ))
+                        .await;
+                        continue;
+                    }
+                    if !self.transport.rejected
+                        || status.is_some_and(|code| !(400..500).contains(&code))
+                    {
                         return Err(e);
                     }
                     if compaction::overflow(status, &e.to_string()) {

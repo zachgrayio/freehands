@@ -16,29 +16,10 @@ use std::{
 };
 use uuid::Uuid;
 
-pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
-    let dir = home.join("sessions");
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
-    let mut rows = vec![];
-    for e in fs::read_dir(dir)?.flatten() {
-        if let Ok(f) = fs::read(e.path().join("session.json"))
-            && let Ok(m) = serde_json::from_slice::<Meta>(&f)
-            && m.cwd == cwd
-            && e.file_name() == m.id.as_str()
-        {
-            rows.push(m)
-        }
-    }
-    rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
-    Ok(rows)
-}
-
 fn read_items(path: &Path) -> Result<Vec<Value>> {
     parse_items(&fs::read(path)?)
 }
-fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
+pub(super) fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
     Ok(parse_document(bytes)?.0)
 }
 fn parse_document(bytes: &[u8]) -> Result<(Vec<Value>, bool)> {
@@ -63,7 +44,10 @@ fn load_transcript(dir: &Path) -> Result<Transcript> {
             let items = parse_items(&bytes).ok()?;
             Some((items, Sha256::digest(bytes).into()))
         });
-    let (mut items, fingerprint, fallback) = if let Some((items, hash)) = live {
+    let pending = super::pending::recover(dir, live.as_ref().map(|(items, _)| items.as_slice()))?;
+    let (mut items, fingerprint, fallback) = if let Some(items) = pending {
+        (items, live.map(|(_, hash)| hash), None)
+    } else if let Some((items, hash)) = live {
         // Both files normally have identical bytes. Only parse the second
         // one when it can provide an independent recovery prefix.
         let good = document::changed(&recovery, Some(hash))
@@ -95,6 +79,8 @@ fn load_transcript(dir: &Path) -> Result<Transcript> {
         saved_len,
         fallback,
         checkpoint: None,
+        anchor: None,
+        mirrored: false,
     })
 }
 
@@ -108,17 +94,7 @@ impl Session {
         resume: Option<&str>,
     ) -> Result<Self> {
         let mut meta = if let Some(prefix) = resume {
-            let mut matches = list(home, cwd)?
-                .into_iter()
-                .filter(|m| m.id.starts_with(prefix));
-            let m = matches
-                .next()
-                .context("No matching session in this folder")?;
-            ensure!(
-                prefix.is_empty() || matches.next().is_none(),
-                "Ambiguous session prefix"
-            );
-            m
+            super::discovery::find(home, cwd, prefix)?
         } else {
             Meta {
                 id: Uuid::new_v4().to_string(),
@@ -151,7 +127,9 @@ impl Session {
         let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
         let transcript = if resume.is_some()
             && meta.mode == Mode::Local
-            && (dir.join("transcript.json").exists() || dir.join("last_good.json").exists())
+            && (dir.join("transcript.json").exists()
+                || dir.join("last_good.json").exists()
+                || dir.join(super::pending::FILE).exists())
         {
             load_transcript(&dir)?
         } else {
@@ -161,7 +139,7 @@ impl Session {
             dir,
             previous: meta.clean.clone(),
             meta,
-            lock: Arc::new(guard),
+            lock: Arc::new(super::SessionLock(guard)),
             transcript,
         })
     }
@@ -285,11 +263,14 @@ impl Session {
         let checkpoint = if self.meta.mode == Mode::Local {
             let items = Arc::clone(&t.items);
             let fallback = t.fallback.clone();
+            let base = t.fingerprint.filter(|_| t.mirrored);
+            let through = t.saved_len;
             let dir = dir.clone();
             Some(
                 crate::runtime::cpu(move || {
                     if pending_tools {
-                        document::Checkpoint::pending(&dir, &items)
+                        super::pending::stage(&dir, base, through, &items)
+                            .map(document::Checkpoint::Pending)
                     } else {
                         document::Checkpoint::stage(&dir, &items, fallback.as_ref())
                     }
@@ -313,6 +294,7 @@ impl Session {
         })
         .await??;
         if let Some(hash) = published {
+            t.mirrored = t.fallback.is_none();
             t.fingerprint = Some(hash);
             t.saved_len = t.items.len();
         }

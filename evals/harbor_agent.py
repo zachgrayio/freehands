@@ -16,6 +16,14 @@ REMOTE = '/tmp/.assistant1'
 TRANSCRIPT = REMOTE + '/transcript.json'
 
 
+def _digest(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        while chunk := source.read(128 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class RustAgent(BaseAgent):
     SUPPORTS_ATIF = False
     capabilities = AgentCapabilities(reasoning_effort=True)
@@ -41,7 +49,7 @@ class RustAgent(BaseAgent):
         start = time.monotonic()
         local = folder / 'transcript.json'
         if self.mode == 'self':
-            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+            digest = await asyncio.to_thread(_digest, local)
             if digest != self.digest:
                 await env.upload_file(local, TRANSCRIPT)
                 self.digest = digest
@@ -72,7 +80,7 @@ class RustAgent(BaseAgent):
                     await env.download_file(TRANSCRIPT, staged)
                     if staged.is_symlink() or not staged.is_file():
                         raise ValueError('Invalid transcript file')
-                    self.digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+                    self.digest = await asyncio.to_thread(_digest, staged)
                     staged.replace(local)
                     self.edits += 1
         self.sync_seconds += before - start + (time.monotonic() - after)

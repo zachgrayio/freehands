@@ -89,6 +89,12 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
 }
 #[tokio::test]
 async fn overflow_after_tool_retries_only_request() {
+    for id in [None, Some("resp_rejected")] {
+        overflow_after_tool(id).await;
+    }
+}
+
+async fn overflow_after_tool(id: Option<&'static str>) {
     let (temp, l, mut a) = seeded().await;
     let server = tokio::spawn(async move {
         let mut ws = connect(&l).await;
@@ -100,7 +106,13 @@ async fn overflow_after_tool_retries_only_request() {
                 .to_string()
                 .contains("function_call_output")
         );
-        send(&mut ws,json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"too large"}}})).await;
+        let mut failure = json!({"type":"response.failed","response":{
+            "error":{"code":"context_length_exceeded","message":"too large"}
+        }});
+        if let Some(id) = id {
+            failure["response"]["id"] = json!(id);
+        }
+        send(&mut ws, failure).await;
         let mut ws = connect(&l).await;
         for id in ["summary", "task"] {
             assert_eq!(recv(&mut ws).await["tools"], json!([]));
@@ -206,4 +218,41 @@ async fn failed_summary_keeps_original_and_billed_usage() {
             .unwrap()
             .contains("compaction_failed")
     );
+}
+
+#[tokio::test]
+async fn overflow_with_generation_evidence_never_replays() {
+    for evidence in ["delta", "output", "usage"] {
+        let (_temp, listener, mut agent) = seeded().await;
+        let server = async {
+            let mut ws = connect(&listener).await;
+            recv(&mut ws).await;
+            let mut response = json!({"id":"started", "status":"failed",
+                "error":{"code":"context_length_exceeded"}});
+            if evidence == "delta" {
+                send(&mut ws, json!({"type":"response.output_text.delta","response_id":"started","delta":"partial"})).await;
+            } else if evidence == "output" {
+                response["output"] = say("partial");
+            } else {
+                response.as_object_mut().unwrap().remove("id");
+                response["usage"] = json!({"output_tokens":1});
+            }
+            send(
+                &mut ws,
+                json!({"type":"response.failed","response":response}),
+            )
+            .await;
+        };
+        let client = async {
+            let error = agent.turn("ask", &Control::new().0).await.unwrap_err();
+            assert!(error.to_string().contains("context_length_exceeded"));
+            let events = fs::read_to_string(agent.session.dir.join("events.jsonl")).unwrap();
+            assert!(!events.contains("compaction_start"));
+        };
+        timeout(Duration::from_secs(6), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+    }
 }

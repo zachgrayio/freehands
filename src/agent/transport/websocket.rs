@@ -20,6 +20,23 @@ pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(60);
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 impl Transport {
+    // A pooled WebSocket authenticates once, unlike an HTTP connection.
+    // Never send the next session or bearer on the previous route's socket.
+    pub(super) fn bind_socket(&mut self, url: &str, session: &str, token: &str) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for field in [url, session, token] {
+            hash.update(field.len().to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        let route = hash.finalize().into();
+        if self.route != Some(route) {
+            ensure!(!self.pending(), "Cannot switch WebSocket route mid-steer");
+            self.socket = None;
+            self.route = Some(route);
+        }
+        Ok(())
+    }
     async fn connect(&mut self, url: &str, session: &str, token: &str) -> Result<Socket> {
         // A long command can outlive an idle socket. Replace it *before* sending
         // anything, never replay an ambiguous request. A pending steer, however,
@@ -31,6 +48,11 @@ impl Transport {
             return Ok(ws);
         }
         ensure!(!self.pending(), "Lost pending steer connection");
+        // The idle deadline can pass during encoding. Nothing was sent.
+        if self.incremental {
+            self.cache_miss = true;
+            bail!("Continuation socket expired before submission");
+        }
         self.completed.clear();
         let mut req = url.replacen("http", "ws", 1).into_client_request()?;
         req.headers_mut()
@@ -55,6 +77,7 @@ impl Transport {
             url,
             token,
             session,
+            parent,
             body,
             start,
         } = request;
@@ -69,6 +92,7 @@ impl Transport {
         let mut segments: Vec<Segment> = vec![];
         let mut before = None;
         let mut rejected = false;
+        let mut first_event = true;
         loop {
             ensure!(Instant::now() < deadline, "No model progress");
             let frame = tokio::select! {
@@ -102,6 +126,33 @@ impl Transport {
                 e.get("stream_id").is_none_or(|id| id == "main"),
                 "Unexpected model stream"
             );
+            // A cache miss is safe to replay only as the first event in
+            // direct response to our incremental create. Never infer it from text.
+            if first_event
+                && self.incremental
+                && e["type"] == "error"
+                && e["error"]["code"] == "previous_response_not_found"
+                && e["status"] == 400
+                && e.get("response_id").is_none()
+                && e.get("response").is_none()
+                && e["error"]
+                    .get("param")
+                    .is_none_or(|p| p == "previous_response_id")
+            {
+                self.cache_miss = true;
+                self.status = Some(400);
+                bail!("WebSocket previous_response_not_found");
+            }
+            let initial = std::mem::take(&mut first_event);
+            if self.incremental
+                && segments.is_empty()
+                && let Some(echo) = e["response"].get("previous_response_id")
+            {
+                ensure!(
+                    echo.as_str() == parent.as_deref(),
+                    "Wrong continuation parent"
+                );
+            }
             let id = correlate(&e, &mut active)?;
             ensure!(
                 id.is_none_or(|id| !self.completed.contains(id)),
@@ -149,7 +200,13 @@ impl Transport {
                     }
                 }
                 Some("error" | "response.failed") => {
-                    self.status = e["status"].as_u64().map(|s| s as u16);
+                    // Validate lane, parent and response identity before authorizing
+                    // recovery. Never replay a delta or a failure after progress.
+                    self.rejected = initial
+                        && !self.incremental
+                        && super::no_generation(&e)
+                        && (id.is_none() || super::input_overflow(&e));
+                    self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
                     bail!("Response failed: {}", failure(&e))
                 }
                 _ => (),

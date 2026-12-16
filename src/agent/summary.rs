@@ -36,6 +36,7 @@ impl<R: shell::Runner> Agent<R> {
         let cost = m.cost - before;
         self.session
             .log_event(LogEvent::CompactionUsage {
+                request_bytes: self.transport.request_bytes,
                 model: self.session.meta.model.clone(),
                 usage: response
                     .get_mut("usage")
@@ -54,6 +55,9 @@ impl<R: shell::Runner> Agent<R> {
         }
         let window = self.settings.context_window;
         let (limit, keep) = m.compaction.budgets(&m.model, window);
+        if !forced && limit.is_none() {
+            return Ok(false);
+        }
         let size = self.session.context_size().await?;
         if !forced && limit.is_none_or(|n| size <= n) {
             return Ok(false);

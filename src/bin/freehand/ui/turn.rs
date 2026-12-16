@@ -15,7 +15,7 @@ struct WorkspaceUpdate {
     before: Snapshot,
     after: Snapshot,
     edits: Changes,
-    files: Vec<String>,
+    files: Vec<super::prompt::Candidate>,
 }
 
 struct CompletedTurn {
@@ -30,6 +30,7 @@ async fn run_turn(
     text: String,
     turn: Control,
     previous: Option<Snapshot>,
+    baseline: Option<Arc<Snapshot>>,
 ) -> Result<CompletedTurn> {
     let cwd = agent.session.meta.cwd.clone();
     let before = match previous {
@@ -37,7 +38,8 @@ async fn run_turn(
         None => {
             let dir = cwd.clone();
             let stop = turn.cancel.clone();
-            tokio::task::spawn_blocking(move || workspace::scan(&dir, &stop)).await?
+            tokio::task::spawn_blocking(move || workspace::rescan(&dir, &stop, baseline.as_deref()))
+                .await?
         }
     };
     if turn.cancel.is_cancelled() {
@@ -54,9 +56,9 @@ async fn run_turn(
         if stop.is_cancelled() {
             return None;
         }
-        let after = workspace::scan(&cwd, &stop);
+        let after = workspace::rescan(&cwd, &stop, Some(&before));
         let edits = workspace::compare(&before, &after, &stop);
-        let files = after.keys().cloned().collect::<Vec<_>>();
+        let files = after.keys().cloned().map(Into::into).collect();
         (!stop.is_cancelled()).then_some(WorkspaceUpdate {
             before,
             after,
@@ -148,7 +150,13 @@ impl Ui {
             self.feed.user(&text);
             self.feed.bytes = 0;
             self.feed.phase = "Recording workspace".into();
-            let mut job = tokio::spawn(run_turn(a, text, control.clone(), previous.take()));
+            let mut job = tokio::spawn(run_turn(
+                a,
+                text,
+                control.clone(),
+                previous.take(),
+                self.baseline.clone(),
+            ));
             let CompletedTurn {
                 agent,
                 changes,
