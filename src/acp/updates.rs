@@ -52,7 +52,7 @@ impl Updates {
             return self.out.send(self.message(update)).await;
         }
         let updates = self.clone();
-        let data = crate::cpu(move || Output::encode(updates.message(update)))
+        let data = crate::runtime::cpu(move || Output::encode(updates.message(update)))
             .await
             .map_err(|_| Error::internal_error())?;
         self.out.send_encoded(data).await
@@ -72,7 +72,7 @@ impl Updates {
             let frames = if line.len() < 64 << 10 {
                 self.history(&line)
             } else {
-                crate::cpu(move || updates.history(&line))
+                crate::runtime::cpu(move || updates.history(&line))
                     .await
                     .map_err(|_| Error::internal_error())?
             };

@@ -1,0 +1,134 @@
+//! Assemble the instruction block and command index for a workspace.
+use super::{read, root};
+use crate::mcp;
+use anyhow::Result;
+use serde_json::Value;
+use std::{collections::BTreeMap, fs, path::Path};
+
+#[derive(Default)]
+pub struct Context {
+    pub block: String,
+    pub commands: BTreeMap<String, String>,
+}
+impl Context {
+    pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
+        let project = root(cwd);
+        let mut ctx = Self::default();
+        let shell = if cfg!(windows) {
+            "Git Bash (bash -c)"
+        } else {
+            "bash -lc"
+        };
+        ctx.block = format!(
+            "<context>\n<environment>cwd: {}\nos: {}\nshell: {shell}</environment>\n",
+            cwd.display(),
+            std::env::consts::OS
+        );
+        if let Some(text) = read(&home.join("AGENTS.md"), 32000) {
+            ctx.block
+                .push_str(&format!("<user_instructions>{text}</user_instructions>\n"));
+        }
+        let mut skills = vec![home.join("skills")];
+        if let Some(user) = std::env::home_dir() {
+            skills.push(user.join(".agents/skills"))
+        }
+        let mut commands = vec![home.join("commands")];
+        if trusted {
+            let mut ancestors: Vec<_> = cwd
+                .ancestors()
+                .take_while(|p| p.starts_with(&project))
+                .collect();
+            ancestors.reverse();
+            for p in ancestors {
+                for name in ["AGENTS.md", "CLAUDE.md"] {
+                    if ctx.block.len() < 96000
+                        && let Some(text) = read(&p.join(name), 32000)
+                    {
+                        ctx.block.push_str(&format!(
+                            "<project_instructions path=\"{}\">{text}</project_instructions>\n",
+                            p.join(name).display()
+                        ))
+                    }
+                }
+            }
+            for p in [&project, cwd] {
+                skills.push(p.join(".agents/skills"));
+                for base in [".assistant1", ".freehand"] {
+                    skills.push(p.join(base).join("skills"));
+                    commands.push(p.join(base).join("commands"));
+                }
+            }
+        }
+        ctx.block.push_str("<skills>\n");
+        for (paths, is_skill) in [(skills, true), (commands, false)] {
+            for dir in paths {
+                let Ok(entries) = fs::read_dir(dir) else {
+                    continue;
+                };
+                let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                files.sort();
+                for entry in files {
+                    let path = if is_skill {
+                        entry.join("SKILL.md")
+                    } else {
+                        entry
+                    };
+                    if path.extension().is_none_or(|e| e != "md") || !path.is_file() {
+                        continue;
+                    }
+                    let Some(text) = read(&path, 128000) else {
+                        continue;
+                    };
+                    let text = text.replace("\r\n", "\n");
+                    let (meta, body) = text
+                        .strip_prefix("---\n")
+                        .and_then(|t| t.split_once("\n---\n"))
+                        .map(|(h, b)| (serde_yaml_ng::from_str::<Value>(h).unwrap_or_default(), b))
+                        .unwrap_or((Value::Null, text.as_str()));
+                    let default = if is_skill {
+                        path.parent().and_then(Path::file_name)
+                    } else {
+                        path.file_stem()
+                    };
+                    let Some(name) = meta["name"].as_str().or_else(|| default?.to_str()) else {
+                        continue;
+                    };
+                    if ctx.commands.contains_key(name) {
+                        continue;
+                    }
+                    let prompt = if is_skill {
+                        let disabled = &meta["disable-model-invocation"];
+                        if disabled != true
+                            && !disabled.as_str().is_some_and(|s| {
+                                ["true", "yes", "on", "1"]
+                                    .iter()
+                                    .any(|word| s.eq_ignore_ascii_case(word))
+                            })
+                            && meta["model_invocation"] != false
+                        {
+                            let description = meta["description"].as_str().unwrap_or_default();
+                            ctx.block.push_str(&format!(
+                                "- {name}: {description} ({})\n",
+                                path.display()
+                            ))
+                        }
+                        format!(
+                            "Read {} and follow the skill instructions. $ARGUMENTS",
+                            path.display()
+                        )
+                    } else {
+                        body.into()
+                    };
+                    ctx.commands.insert(name.to_owned(), prompt);
+                }
+            }
+        }
+        ctx.block.push_str("</skills>\n");
+        let servers = mcp::names(home)?;
+        if !servers.is_empty() {
+            ctx.block.push_str(&format!("<mcp_servers>{}. Use '{}' mcp tools SERVER or mcp call SERVER TOOL JSON via bash.</mcp_servers>\n",servers.join(", "),std::env::current_exe()?.to_string_lossy().replace(std::path::MAIN_SEPARATOR,"/")))
+        }
+        ctx.block.push_str("</context>");
+        Ok(ctx)
+    }
+}

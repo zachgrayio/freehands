@@ -1,0 +1,90 @@
+use super::websocket::IDLE_LIMIT;
+use futures_util::{SinkExt, StreamExt};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::*;
+use crate::auth::Auth;
+#[tokio::test]
+async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dir = tempfile::tempdir()?;
+    let settings = Settings::new(
+        dir.path().into(),
+        format!("http://{}", listener.local_addr()?),
+        Auth::Api,
+        None,
+    )?;
+    let server = tokio::spawn(async move {
+        for expected in ["first", "next"] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(body["input"], expected);
+            ws.send(Message::text(
+                json!({"type":"response.completed","response":{"id":expected}}).to_string(),
+            ))
+            .await
+            .unwrap();
+            ws.close(None).await.unwrap();
+        }
+    });
+    let mut t = Transport::default();
+    let (control, _) = Control::new();
+    for input in ["first", "next"] {
+        let body = json!({"input":input,"prompt_cache_key":"test"});
+        let r = timeout(
+            Duration::from_secs(5),
+            t.request(&settings, false, "fake", move || body, &control),
+        )
+        .await??;
+        assert_eq!(r[0].response["id"], input);
+        t.socket.as_mut().unwrap().1 -= IDLE_LIMIT;
+    }
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
+    use axum::{Json, Router, http::Version, routing::post};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let app = Router::new().route(
+        "/responses",
+        post(|v: Version, Json(body): Json<Value>| async move {
+            assert_eq!(v, Version::HTTP_2);
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["store"], false);
+            format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"type":"response.output_text.delta","delta":"hello"}),
+                json!({"type":"response.completed","response":{"id":"ok"}})
+            )
+        }),
+    );
+    let server = tokio::spawn(axum::serve(l, app).into_future());
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Settings::new(dir.path().into(), base, Auth::Api, None).unwrap();
+    s.http = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .unwrap();
+    let (c, mut rx) = Control::new();
+    c.enqueue("followup".into());
+    let r = Transport::default()
+        .request(
+            &s,
+            true,
+            "fake",
+            || json!({"store":false,"prompt_cache_key":"id"}),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r[0].response["id"], "ok");
+    assert!(matches!(rx.try_recv(),Ok(Event::Text(s)) if s=="hello"));
+    assert_eq!(c.queued(), ["followup"]);
+    server.abort();
+}

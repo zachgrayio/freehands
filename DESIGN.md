@@ -1,6 +1,20 @@
 # Design and iteration notes
 
-This is a native port of `assistant1`, not a Python subprocess wrapper. One Cargo package contains a reusable library and a thin CLI/TUI binary. `src/agent.rs` owns one turn, `session.rs` owns history and checkpoints, `transport.rs` owns the connection, and `src/ui/` owns terminal state. Split these into separate crates only if independent consumers require different build or release boundaries.
+Freehand is a native Rust port of `assistant1`. One Cargo package builds a library, a CLI and a Harbor example. The binary and example depend on the library, never the reverse.
+
+## Code map
+
+| Entry point | Responsibility |
+| --- | --- |
+| [`src/lib.rs`](src/lib.rs) | Public modules and re-exports. `runtime` and `storage` hold shared implementation details. |
+| [`src/agent.rs`](src/agent.rs) | Owns the turn loop. `request` prepares and retries requests; `reply` records the response and selects the next step; `tools` executes an ordered batch. HTTP, WebSocket and steering state are private to the agent. |
+| [`src/session.rs`](src/session.rs) | Owns history and rollback. `metadata` accounts for usage, `store` persists checkpoints, and `compaction` plans history changes without making network calls. |
+| [`src/auth.rs`](src/auth.rs) | Chooses the provider route. Interactive login and credential rotation live in separate modules. |
+| [`src/acp.rs`](src/acp.rs) | Serves editor sessions. The dispatcher hands work to the engine; the editor runner adapts tool execution to ACP. `mcp` owns client connections and child-side bridge routing. Neither `shell` nor `mcp` depends on ACP. |
+| [`src/bin/freehand/main.rs`](src/bin/freehand/main.rs) | Parses arguments and starts a frontend. Terminal input, rendering, slash commands and environment loading belong to the binary. |
+| [`examples/harbor.rs`](examples/harbor.rs) | Uses the library with a different implementation of `shell::Runner`. |
+
+Module entry files sit next to directories of the same name. Keep helpers private unless another module consumes them. Integration suites use a `main.rs` per directory so adding a test module does not add another test executable.
 
 ## 1. Turn engine and the design mistakes to avoid
 

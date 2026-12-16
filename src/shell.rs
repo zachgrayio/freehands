@@ -1,3 +1,4 @@
+//! Runner interface and the local Bash implementation.
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::*;
 use std::{
@@ -44,6 +45,13 @@ impl Runner for Local {
     ) -> Result<(String, i32)> {
         run(args, cwd, session, output, cancel).await
     }
+}
+
+pub(crate) const MCP_BRIDGE: &str = "FREEHAND_ACP_BRIDGE";
+
+/// Strip parent-only credentials and routing before applying explicit child settings.
+pub(crate) fn isolate(cmd: &mut tokio::process::Command) {
+    cmd.env_remove("OPENAI_API_KEY").env_remove(MCP_BRIDGE);
 }
 
 fn is_wsl_stub(path: &Path) -> bool {
@@ -98,11 +106,10 @@ pub(crate) async fn run_with_env(
     let file = tokio::fs::File::create(path).await?.into_std().await;
     let err = file.try_clone()?;
     let mut cmd = CommandWrap::with_new(executable, |c| {
+        isolate(c);
         c.arg(if cfg!(windows) { "-c" } else { "-lc" })
             .arg(&args.command)
             .current_dir(cwd)
-            .env_remove("OPENAI_API_KEY")
-            .env_remove(crate::acp::servers::BRIDGE)
             .env("ASSISTANT_SESSION", dir)
             .envs(env.iter().copied())
             .stdin(Stdio::null())
@@ -191,70 +198,4 @@ async fn preview(path: &Path, limit: usize) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn timeout_stops_child_and_preserves_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path();
-        let args = Args {
-            command: "echo before; sleep 10; echo after".into(),
-            description: String::new(),
-            timeout_s: Some(1),
-        };
-        let (text, code) = run(&args, p, p, &p.join("out"), &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(code, 124);
-        assert!(text.contains("before"));
-        assert!(!text.contains("after"));
-    }
-}
-
-#[test]
-fn rejects_windows_bash_stubs() {
-    for p in [
-        "C:/Windows/System32/bash.exe",
-        "C:/Users/name/WindowsApps/bash.exe",
-    ] {
-        assert!(is_wsl_stub(Path::new(p)))
-    }
-    assert!(!is_wsl_stub(Path::new("C:/Git/bin/bash.exe")));
-}
-#[tokio::test]
-async fn preview_preserves_both_ends() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("text");
-    for n in [10, 100, 100000] {
-        let raw = "a".repeat(n) + &"b".repeat(n);
-        tokio::fs::write(&p, &raw).await.unwrap();
-        let text = preview(&p, 50).await.unwrap();
-        if n == 10 {
-            assert_eq!(text, raw)
-        } else {
-            assert!(text.starts_with(&"a".repeat(25)));
-            assert!(text.ends_with(&"b".repeat(25)));
-            if n == 100 {
-                assert!(text.contains("150 chars truncated"))
-            }
-        }
-    }
-}
-#[tokio::test]
-async fn invalid_timeouts_never_start_a_command() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    for secs in [0, 86401] {
-        let args = Args {
-            command: "echo invalid".into(),
-            description: String::new(),
-            timeout_s: Some(secs),
-        };
-        assert!(
-            run(&args, p, p, &p.join("out"), &CancellationToken::new())
-                .await
-                .is_err()
-        );
-        assert!(!p.join("out").exists())
-    }
-}
+mod tests;

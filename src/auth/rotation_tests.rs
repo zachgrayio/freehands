@@ -1,18 +1,21 @@
 //! Fake OAuth and HTTP/2 Responses endpoints. All credentials and state are local fixtures.
+mod requests;
+
 use super::*;
 use crate::{
     agent::{Agent, Control},
+    atomic, now,
     session::Session,
 };
 use axum::{
-    Form, Json,
+    Form, Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
-    routing::post,
+    routing::{get, post},
 };
 use serde_json::json;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -165,112 +168,6 @@ async fn rejected_bearer_can_only_rotate_once_concurrently() -> Result<()> {
     assert_eq!(x?, "access-1");
     assert_eq!(y?, "access-1");
     assert_eq!(f.log.lock().unwrap().refreshes, ["refresh-0"]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn reactive_refresh_replays_same_input_once_without_counting_failed_call() -> Result<()> {
-    for (code, body) in [
-        (400, ""),
-        (400, r#"{"error":{"message":"Access token expired"}}"#),
-        (401, "unauthorized"),
-    ] {
-        let mut f = Fixture::new(vec![(code, body)]).await?;
-        f.agent.turn("test", &Control::new().0).await?;
-        let h = f.log.lock().unwrap();
-        assert_eq!(h.bearers, ["Bearer access-0", "Bearer access-1"]);
-        assert_eq!(h.inputs[0], h.inputs[1]);
-        assert_eq!(f.agent.session.meta.calls, 1);
-        let events = f.events()?;
-        assert!(events.contains(if code == 400 {
-            "400_bad_request"
-        } else {
-            "401_unauthorized"
-        }));
-        assert!(!events.contains("access-0") && !events.contains("refresh-0"));
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn mixed_400_and_401_share_a_single_retry_budget() -> Result<()> {
-    let mut f = Fixture::new(vec![(400, ""), (401, "expired")]).await?;
-    assert!(f.agent.turn("test", &Control::new().0).await.is_err());
-    let h = f.log.lock().unwrap();
-    assert_eq!(h.refreshes, ["refresh-0"]);
-    assert_eq!(h.bearers.len(), 2);
-    Ok(())
-}
-
-#[tokio::test]
-async fn validation_and_token_limit_errors_do_not_rotate() -> Result<()> {
-    for message in [
-        "unsupported model",
-        "too many tokens",
-        "invalid max_output_tokens",
-    ] {
-        let mut f = Fixture::new(vec![(400, message)]).await?;
-        let err = f.agent.turn("test", &Control::new().0).await.unwrap_err();
-        assert!(err.to_string().contains(message));
-        assert!(f.log.lock().unwrap().refreshes.is_empty());
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
-    let mut f = Fixture::new(vec![(400, ""), (400, "")]).await?;
-    let s = &mut f.agent.session;
-    s.push(crate::session::message("user", "original"));
-    s.save().await?;
-    atomic(
-        &s.dir.join("transcript.json"),
-        &json!({"items":[crate::session::message("user","edited")]}),
-    )?;
-    f.agent.turn("continue", &Control::new().0).await?;
-    let h = f.log.lock().unwrap();
-    assert_eq!(
-        h.bearers,
-        ["Bearer access-0", "Bearer access-0", "Bearer access-1"]
-    );
-    assert_eq!(h.inputs[0][0]["content"][0]["text"], "edited");
-    assert_eq!(h.inputs[1][0]["content"][0]["text"], "original");
-    assert_eq!(h.inputs[1], h.inputs[2]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn model_picker_uses_the_same_rotation_policy() -> Result<()> {
-    let f = Fixture::new(vec![]).await?;
-    assert_eq!(f.agent.settings.models(Mode::Local).await?, ["test"]);
-    assert_eq!(f.log.lock().unwrap().refreshes, ["refresh-0"]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn compaction_on_gateway_overflow_does_not_rotate_or_drain_queue() -> Result<()> {
-    let mut fixture = Fixture::new(vec![(
-        400,
-        r#"{"error":{"code":"context_length_exceeded","message":"input too large"}}"#,
-    )])
-    .await?;
-    let s = &mut fixture.agent.session;
-    s.meta.compaction.keep_recent_tokens = 1;
-    s.begin("workspace");
-    s.push(crate::session::message(
-        "user",
-        &"previous request".repeat(300),
-    ));
-    let (c, _) = Control::new();
-    c.enqueue("later".to_owned());
-    fixture.agent.turn("latest", &c).await?;
-    let history = fixture.log.lock().unwrap();
-    assert!(history.refreshes.is_empty());
-    assert_eq!(history.inputs.len(), 3);
-    assert!(history.inputs[1].to_string().contains("previous request"));
-    assert!(!history.inputs[1].to_string().contains("latest"));
-    assert!(history.inputs[2].to_string().contains("latest"));
-    assert_eq!(c.queued(), ["later"]);
     Ok(())
 }
 

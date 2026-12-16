@@ -1,0 +1,53 @@
+//! Loopback-only Responses tests. Never use a real API key or external service.
+mod compaction;
+mod responses;
+mod steering;
+mod stored;
+
+use freehand::{
+    agent::{Agent, Control},
+    auth::{Auth, Settings},
+    session::{Mode, Session},
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::{Duration, timeout},
+};
+use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
+
+type Socket = WebSocketStream<TcpStream>;
+async fn recv(ws: &mut Socket) -> Value {
+    let msg = timeout(Duration::from_secs(6), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+}
+async fn send(ws: &mut Socket, event: Value) {
+    ws.send(Message::text(event.to_string())).await.unwrap()
+}
+fn say(text: &str) -> Value {
+    json!([{"type":"message","role":"assistant","id":"msg","content":[{"type":"output_text","text":text}]}])
+}
+fn done(id: &str, output: Value) -> Value {
+    json!({"type":"response.completed","response":{"id":id,"output":output,"usage":{"input_tokens":8,"output_tokens":5,"input_tokens_details":{"cached_tokens":4}}}})
+}
+async fn setup(mode: Mode) -> (tempfile::TempDir, TcpListener, Agent) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let settings = Settings::new(home.clone(), url, Auth::Api, Some("test-key".into())).unwrap();
+    let s = Session::open(&home, temp.path(), mode, "model".into(), "low".into(), None).unwrap();
+    (
+        temp,
+        listener,
+        Agent::new(settings, s, "test context".into()),
+    )
+}
+fn tool() -> Value {
+    json!([{"type":"function_call","id":"fc_1","call_id":"c1","name":"bash","arguments":json!({"command":"echo hello >> marker; echo output","description":"write once"}).to_string()}])
+}

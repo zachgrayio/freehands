@@ -8,13 +8,13 @@ Run `cargo test --locked` locally. The Rust suite uses temporary files, Bash and
 
 | Reference tests (partial matches) | Rust coverage |
 | --- | --- |
-| `runtime`, `empty_replies`, `failures`, `transport`, `steering`, `tool_descriptions` | `tests/protocol.rs`: WebSocket create/steer/commit, tool boundary, no duplicate execution, rejection, empty answer budget and reset, refusal, malformed arguments, encrypted reasoning replay, cache affinity, accounting, rollback, stored cancellation. `src/transport.rs`: HTTP/2 SSE and queue retention. |
-| `runtime`, `hardening`, `invalid_session_metadata`, `pricing_display` | `tests/state.rs`: malformed and bare-list edits, image item replay, resume repair, lock exclusion, interrupted save, metadata isolation, known and unknown costs. |
-| `auth`, `model_discovery`, `trust`, `inputs`, `file_index_paths`, `usercommands`, `skill_disable_model_invocation` | `tests/state.rs`: login routing and hints, plan visibility and API model lists, root-scoped trust, ignored files, Unicode/spaces, manual skill flags, command frontmatter. |
-| `runtime`, `hardening` | `src/shell.rs`: actual timeout, bounds, shell discovery, bounded preview with head and tail. |
-| `terminal_safety`, `tui*`, `queue_withdrawal`, `wrap` | `src/ui/` and `tests/state.rs`: terminal escape removal, split Markdown fences, completion at cursor, Esc priority, FIFO and newest-message recall. Not arbitrary withdrawal by ID. |
-| `acp`, `acp_mcp` | `tests/acp.rs`: real stdio CLI, validation, model, command and MCP cancellation, concurrent sessions, EOF cleanup, media replay, isolated HTTP and reusable stdio MCP. |
-| `mcp` | `tests/mcp.rs` and `tests/state.rs`: real CLI config round trip and discovery without server credentials. Not server interoperability. |
+| `runtime`, `empty_replies`, `failures`, `transport`, `steering`, `tool_descriptions` | `tests/protocol/`: WebSocket create/steer/commit, tool boundary, no duplicate execution, rejection, empty answer budget and reset, refusal, malformed arguments, encrypted reasoning replay, cache affinity, accounting, rollback, stored cancellation. `src/agent/transport/tests.rs`: HTTP/2 SSE and queue retention. |
+| `runtime`, `hardening`, `invalid_session_metadata`, `pricing_display` | `tests/state/`: malformed and bare-list edits, image item replay, resume repair, lock exclusion, interrupted save, metadata isolation, known and unknown costs. |
+| `auth`, `model_discovery`, `trust`, `inputs`, `file_index_paths`, `usercommands`, `skill_disable_model_invocation` | `tests/state/`: login routing and hints, plan visibility and API model lists, root-scoped trust, ignored files, Unicode/spaces, manual skill flags, command frontmatter. |
+| `runtime`, `hardening` | `src/shell/tests.rs`: actual timeout, bounds, shell discovery, bounded preview with head and tail. |
+| `terminal_safety`, `tui*`, `queue_withdrawal`, `wrap` | `src/bin/freehand/ui/` and `tests/state/`: terminal escape removal, split Markdown fences, completion at cursor, Esc priority, FIFO and newest-message recall. Not arbitrary withdrawal by ID. |
+| `acp`, `acp_mcp` | `tests/acp/`: real stdio CLI, validation, model, command and MCP cancellation, concurrent sessions, EOF cleanup, media replay, isolated HTTP and reusable stdio MCP. |
+| `mcp` | `tests/mcp.rs` and `tests/state/`: real CLI config round trip and discovery without server credentials. Not server interoperability. |
 
 ## Next local cases (no provider account needed)
 

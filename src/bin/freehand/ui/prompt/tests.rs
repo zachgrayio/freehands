@@ -1,0 +1,66 @@
+use super::*;
+fn key(code: Key) -> Event {
+    Event::Key(crossterm::event::KeyEvent::new(code, Mod::NONE))
+}
+#[test]
+fn interrupt_then_quit_survives_turn_cleanup() {
+    let mut p = Prompt::default();
+    p.set("/he");
+    p.suggest();
+    let ctrl = |kind| {
+        Event::Key(crossterm::event::KeyEvent::new_with_kind(
+            Key::Char('c'),
+            Mod::CONTROL,
+            kind,
+        ))
+    };
+    assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Cancel));
+    assert!(p.menu.is_empty() && p.quit_armed());
+    assert_eq!(p.area.lines(), &["/he"]);
+    p.set("restored draft");
+    for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+        assert!(matches!(p.input(ctrl(kind)), Input::None));
+    }
+    assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Quit));
+}
+#[tokio::test]
+async fn expired_interrupt_rearms_instead_of_quitting() {
+    let mut p = Prompt::default();
+    let ctrl = |c| Event::Key(crossterm::event::KeyEvent::new(Key::Char(c), Mod::CONTROL));
+    p.quit_until = Some(Instant::now());
+    assert!(matches!(p.input(ctrl('c')), Input::Cancel));
+    p.quit_until = Some(Instant::now());
+    p.expire_quit().await;
+    assert!(p.quit_until.is_none());
+    assert!(matches!(p.input(ctrl('q')), Input::Quit));
+}
+#[test]
+fn inline_mention_preserves_suffix_and_unicode() {
+    let mut p = Prompt {
+        files: vec!["src/main.rs".into()],
+        ..Default::default()
+    };
+    p.set("λ @ma end");
+    for _ in 0..4 {
+        p.input(key(Key::Left));
+    }
+    assert_eq!(p.menu, ["@src/main.rs"]);
+    p.input(key(Key::Tab));
+    assert_eq!(p.area.lines(), ["λ @src/main.rs  end"]);
+}
+#[test]
+fn exact_name_wins_over_longer_prefix() {
+    let mut p = Prompt::default();
+    p.set("/mode");
+    p.suggest();
+    assert!(matches!(p.input(key(Key::Enter)),Input::Submit(s) if s=="/mode"));
+}
+#[test]
+fn escape_closes_menu_before_interrupting() {
+    let mut p = Prompt::default();
+    p.set("/mod");
+    p.suggest();
+    assert!(!p.menu.is_empty());
+    assert!(matches!(p.input(key(Key::Esc)), Input::None));
+    assert!(matches!(p.input(key(Key::Esc)), Input::Cancel));
+}

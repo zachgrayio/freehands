@@ -1,0 +1,147 @@
+//! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local Bash.
+mod mcp;
+mod sessions;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    net::{TcpListener, TcpStream},
+    process::{Child, ChildStdout, Command},
+    time::timeout,
+};
+use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
+
+const WAIT: Duration = Duration::from_secs(12);
+struct Peer {
+    child: Child,
+    reader: Lines<BufReader<ChildStdout>>,
+    updates: Vec<Value>,
+}
+impl Peer {
+    fn start(root: &Path, server: &TcpListener) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_freehand"))
+            .current_dir(root)
+            .env("FREEHAND_HOME", root.join("home"))
+            .env("OPENAI_API_KEY", "dummy")
+            .env(
+                "OPENAI_BASE_URL",
+                format!("http://{}/v1", server.local_addr().unwrap()),
+            )
+            .args(["--auth", "api", "--memory", "self", "acp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self {
+            child,
+            reader,
+            updates: vec![],
+        }
+    }
+    async fn write(&mut self, line: &str) {
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    async fn read(&mut self) -> Value {
+        let line = timeout(WAIT, self.reader.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("unexpected ACP EOF");
+        let msg: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(msg["jsonrpc"], "2.0");
+        msg
+    }
+    async fn send(&mut self, id: u32, method: &str, params: Value) {
+        self.write(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string())
+            .await;
+    }
+    async fn reply(&mut self, id: u32) -> Value {
+        loop {
+            let msg = self.read().await;
+            if msg["method"] == "session/update" {
+                self.updates.push(msg["params"]["update"].clone());
+            } else {
+                assert_eq!(msg["id"], id, "{msg}");
+                return msg;
+            }
+        }
+    }
+    async fn init(&mut self) {
+        self.send(1, "initialize", json!({"protocolVersion":1}))
+            .await;
+        let r = self.reply(1).await;
+        assert_eq!(r["result"]["agentCapabilities"]["loadSession"], true, "{r}");
+    }
+    async fn new_session(&mut self, cwd: &Path, servers: Value) -> String {
+        self.send(2, "session/new", json!({"cwd":cwd,"mcpServers":servers}))
+            .await;
+        let r = self.reply(2).await;
+        assert!(r.get("error").is_none(), "{r}");
+        r["result"]["sessionId"].as_str().unwrap().to_owned()
+    }
+    async fn ask(&mut self, id: u32, sid: &str) {
+        self.send(
+            id,
+            "session/prompt",
+            json!({"sessionId":sid,"prompt":[{"type":"text","text":"task"}]}),
+        )
+        .await;
+    }
+    async fn cancel(&mut self, sid: &str) {
+        self.write(
+            &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}})
+                .to_string(),
+        )
+        .await;
+    }
+    async fn close(mut self) {
+        drop(self.child.stdin.take());
+        assert!(
+            timeout(WAIT, self.child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
+type Ws = WebSocketStream<TcpStream>;
+async fn accept(server: &TcpListener) -> Ws {
+    timeout(WAIT, async {
+        accept_async(server.accept().await.unwrap().0)
+            .await
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+async fn request(ws: &mut Ws) -> Value {
+    let msg = timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap();
+    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+}
+async fn send(ws: &mut Ws, event: Value) {
+    ws.send(Message::text(event.to_string())).await.unwrap();
+}
+async fn finish(ws: &mut Ws, text: &str) {
+    send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}})).await;
+}
+async fn bash(ws: &mut Ws, command: &str) {
+    let args = json!({"command":command,"description":"example"});
+    send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"function_call","name":"bash","call_id":"one","arguments":args.to_string()}]}})).await;
+}
+async fn setup() -> (tempfile::TempDir, TcpListener, Peer) {
+    let root = tempfile::tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer = Peer::start(root.path(), &server);
+    (root, server, peer)
+}

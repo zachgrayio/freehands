@@ -1,13 +1,13 @@
 //! Session MCP connections live in the agent, not the short-lived CLI child.
 //! Each Bash invocation gets a fresh authenticated loopback endpoint. Dropping
 //! the invocation drops pending requests; only idle clients return to the pool.
-use crate::{atomic, mcp, session::Session, shell};
+use crate::{mcp, session::Session, shell};
 use agent_client_protocol_schema::v1::McpServer;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,10 +21,7 @@ use tokio_util::{
     sync::CancellationToken,
 };
 
-pub(crate) const BRIDGE: &str = "FREEHAND_ACP_BRIDGE";
-const RESERVED: &str = "acp_names.json";
 const DEADLINE: Duration = Duration::from_secs(110);
-type Names = BTreeSet<String>;
 struct Slot {
     spec: Value,
     client: Mutex<Option<mcp::Client>>,
@@ -33,13 +30,6 @@ pub(super) struct Bindings {
     slots: BTreeMap<String, Slot>,
     home: PathBuf,
     pub instructions: String,
-}
-fn reserved(dir: &Path) -> Result<Names> {
-    let path = dir.join(RESERVED);
-    if !path.try_exists()? {
-        return Ok(Names::new());
-    }
-    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 impl Bindings {
     pub fn clients(self) -> impl Iterator<Item = mcp::Client> {
@@ -114,11 +104,8 @@ impl Bindings {
                 },
             );
         }
-        let mut known = reserved(&session.dir)?;
-        known.extend(slots.keys().cloned());
         let mut instructions = String::new();
-        if !known.is_empty() {
-            atomic(&session.dir.join(RESERVED), &known)?;
+        if mcp::reserve_names(&session.dir, slots.keys().cloned())? {
             let names = slots.keys().cloned().collect::<Vec<_>>().join(", ");
             let exe = std::env::current_exe()?
                 .to_string_lossy()
@@ -153,7 +140,7 @@ impl Bindings {
             listener.local_addr()?.port(),
             self.slots.keys().cloned().collect::<Vec<_>>().join(",")
         );
-        env.push((BRIDGE, endpoint.as_ref()));
+        env.push((shell::MCP_BRIDGE, endpoint.as_ref()));
         let run = shell::run_with_env(args, cwd, dir, path, cancel, &env);
         tokio::pin!(run);
         let mut calls = FuturesUnordered::new();
@@ -194,45 +181,4 @@ impl Bindings {
         wire.send(serde_json::to_string(&result)?).await?;
         Ok(())
     }
-}
-
-pub(crate) fn names() -> Result<Option<(Names, Names)>> {
-    let Some(dir) = std::env::var_os("ASSISTANT_SESSION") else {
-        return Ok(None);
-    };
-    let reserved = reserved(Path::new(&dir))?;
-    let active = std::env::var(BRIDGE)
-        .ok()
-        .and_then(|s| {
-            s.split(':')
-                .nth(2)
-                .map(|list| list.split(',').map(String::from).collect())
-        })
-        .unwrap_or_default();
-    Ok(Some((reserved, active)))
-}
-
-pub(crate) async fn forward(name: &str, cmd: &mcp::Command) -> Result<Option<Value>> {
-    let Some((reserved, active)) = names()? else {
-        return Ok(None);
-    };
-    if !active.contains(name) {
-        ensure!(!reserved.contains(name), "Editor MCP server disconnected");
-        return Ok(None);
-    }
-    let endpoint = std::env::var(BRIDGE)?;
-    let mut parts = endpoint.split(':');
-    let port = parts.next().context("Missing port")?.parse::<u16>()?;
-    let key = parts.next().context("Missing token")?;
-    timeout(Duration::from_secs(115), async {
-        let socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-        let mut wire = Framed::new(socket, LinesCodec::new_with_max_length(16 << 20));
-        wire.send(serde_json::to_string(&(key, cmd))?).await?;
-        let reply = wire
-            .next()
-            .await
-            .context("Editor server busy or unavailable")??;
-        Ok(Some(serde_json::from_str(&reply)?))
-    })
-    .await?
 }
