@@ -1,5 +1,5 @@
 mod footer;
-use super::{Ui, theme::Palette};
+use super::{DOT, Ui, theme::Palette};
 use freehand::agent::Control;
 use ratatui::{
     prelude::*,
@@ -163,7 +163,7 @@ impl Ui {
         } else {
             self.feed.phase.clone()
         };
-        let mut line = Line::from(vec![" ● ".fg(p.accent), phase.fg(p.text)]);
+        let mut line = Line::from(vec![format!(" {DOT} ").fg(p.accent), phase.fg(p.text)]);
         let elapsed = start.elapsed().as_secs();
         let stop = if self.feed.search.is_some() {
             " · Ctrl+C stop"

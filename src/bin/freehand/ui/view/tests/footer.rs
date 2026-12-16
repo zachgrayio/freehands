@@ -27,10 +27,10 @@ fn live_usage_can_fall_while_cost_increases() {
 #[test]
 fn effort_circles_use_the_foreground_in_the_banner_and_footer() {
     for (level, circles) in [
-        ("low", "●○○○"),
-        ("medium", "●●○○"),
-        ("high", "●●●○"),
-        ("xhigh", "●●●●"),
+        ("low", "•◦◦◦"),
+        ("medium", "••◦◦"),
+        ("high", "•••◦"),
+        ("xhigh", "••••"),
     ] {
         let label = || ModelLabel::new("model", level);
         let mut ui = Ui {
@@ -46,7 +46,7 @@ fn effort_circles_use_the_foreground_in_the_banner_and_footer() {
             // Match the whole meter, not the single connection dot.
             let mut meters = cells
                 .windows(4)
-                .filter(|group| group.iter().all(|cell| matches!(cell.symbol(), "●" | "○")));
+                .filter(|group| group.iter().all(|cell| matches!(cell.symbol(), "•" | "◦")));
             for _ in 0..2 {
                 let meter = meters.next().expect("effort meter");
                 assert!(meter.iter().all(|c| c.fg == theme.palette().text));
@@ -115,7 +115,7 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
             .trim_start()
             .starts_with("? keys     ~/projects/freehand")
     );
-    assert!(!idle.contains("CPU") && !idle.contains("● cargo"));
+    assert!(!idle.contains("CPU") && !idle.contains("• cargo"));
     ui.running = Some(freehand::shell::Running::new(
         "\x1b]52;c;secret\x07cargo test --offline --locked --all-targets".into(),
         Some(25.0),
@@ -138,7 +138,7 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
         .expect("RAM label");
     let dot = lower
         .iter()
-        .position(|c| c.symbol() == "●")
+        .position(|c| c.symbol() == "•")
         .expect("running indicator");
     assert_eq!(cpu, dot);
     assert_eq!(ram, cpu + 41);
@@ -153,7 +153,7 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
     }
     let bottom: String = lower.iter().map(|c| c.symbol()).collect();
     assert!(
-        bottom.contains("~/projects/freehand  ● cargo test --offline --locked --all-targets"),
+        bottom.contains("~/projects/freehand  • cargo test --offline --locked --all-targets"),
         "{bottom}"
     );
     assert!(!bottom.contains("secret"));
@@ -202,15 +202,15 @@ fn footer_fits_command_and_usage_on_smaller_terminals() {
             top.contains("F3 search") && bottom.contains("? keys") && top.contains("42%  $0.023")
         );
         if width < 90 {
-            assert!(!top.contains("CPU") && !top.contains("RAM") && !bottom.contains("● cargo"));
+            assert!(!top.contains("CPU") && !top.contains("RAM") && !bottom.contains("• cargo"));
             continue;
         }
         assert!(top.contains("CPU ━") && top.contains("RAM ━"));
-        let (path, command) = bottom.split_once('●').expect("running indicator separator");
+        let (path, command) = bottom.split_once('•').expect("running indicator separator");
         assert_eq!(path.contains('…'), width < 120);
         assert_eq!(command.contains('…'), width < 120);
         assert!(
-            bottom.contains("freehand_rust  ● cargo") && bottom.contains("self-managed context 🧠")
+            bottom.contains("freehand_rust  • cargo") && bottom.contains("self-managed context 🧠")
         );
         assert_eq!(
             unicode_width::UnicodeWidthStr::width(top.split_once("CPU").expect("CPU label").0),

@@ -25,6 +25,9 @@ pub(super) use startup::start;
 use std::time::{Duration, Instant};
 use theme::Theme;
 
+const DOT: char = '•';
+const EMPTY_DOT: char = '◦';
+
 #[derive(Default)]
 struct Ui {
     theme: Theme,
@@ -78,16 +81,22 @@ struct ModelLabel {
 impl ModelLabel {
     fn new(name: &str, effort: &str) -> Self {
         // Keep four cells reserved so changing effort doesn't shift the shortcuts.
-        let effort = match effort {
-            "low" => "●○○○",
-            "medium" => "●●○○",
-            "high" => "●●●○",
-            "xhigh" => "●●●●",
-            other => other,
+        let filled = match effort {
+            "low" => Some(1),
+            "medium" => Some(2),
+            "high" => Some(3),
+            "xhigh" => Some(4),
+            _ => None,
+        };
+        let effort = match filled {
+            Some(n) => (0..4)
+                .map(|i| if i < n { DOT } else { EMPTY_DOT })
+                .collect(),
+            None => feed::clean(effort),
         };
         Self {
             name: feed::clean(name),
-            effort: feed::clean(effort),
+            effort,
         }
     }
 }

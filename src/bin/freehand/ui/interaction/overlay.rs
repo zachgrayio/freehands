@@ -1,6 +1,6 @@
 //! Render the connection badge, drag selection, notifications and modal dialogs.
 use super::{Drag, Notice, Ui};
-use crate::ui::theme::Palette;
+use crate::ui::{DOT, theme::Palette};
 use ratatui::{
     prelude::*,
     widgets::{Block, Clear, Paragraph},
@@ -70,7 +70,11 @@ impl Ui {
             Some(first) => format!(" {}ms ", first.as_millis()).fg(p.muted),
             None => " —ms ".fg(p.muted),
         };
-        let mut badge = Line::from(vec![" ● ".fg(dot), protocol.fg(p.muted), latency]);
+        let mut badge = Line::from(vec![
+            format!(" {DOT} ").fg(dot),
+            protocol.fg(p.muted),
+            latency,
+        ]);
         if let Some(fps) = self.draw_rate.fps(std::time::Instant::now()) {
             let rate = format!("· {fps} fps ").fg(p.muted);
             if badge.width() + rate.width() + 20 <= usize::from(input.width) {

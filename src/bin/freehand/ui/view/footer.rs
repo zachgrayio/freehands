@@ -1,4 +1,4 @@
-use super::{Color, Frame, Line, Palette, QUIT_HINT, Rect, Stylize, Ui};
+use super::{Color, DOT, Frame, Line, Palette, QUIT_HINT, Rect, Stylize, Ui};
 use crate::ui::feed::clean;
 use unicode_width::UnicodeWidthStr;
 
@@ -119,7 +119,7 @@ impl Ui {
                 column(x + cpu + 2, ram)[0],
             );
             let [_, mut label] = column(x, middle);
-            let line = Line::from(format!("● {}", clean(&run.command))).fg(yellow);
+            let line = Line::from(format!("{DOT} {}", clean(&run.command))).fg(yellow);
             if line.width() > middle {
                 label.width -= 1;
                 f.render_widget(

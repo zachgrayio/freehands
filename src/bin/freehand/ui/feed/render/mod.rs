@@ -1,6 +1,6 @@
 //! Row layout, wrapped viewport cache and scroll anchoring.
 use super::{Feed, Fold, Kind, Row, Scroll};
-use crate::ui::{prompt::Slash, theme::Palette};
+use crate::ui::{DOT, prompt::Slash, theme::Palette};
 use clap::ValueEnum;
 mod cache;
 mod layout;
@@ -43,7 +43,10 @@ impl Row {
         let prefix = match self.kind {
             Kind::Fold(_) => unreachable!("folds have their own layout"),
             Kind::Resume => {
-                let mut divider = Line::from(vec!["── ".fg(p.edge), "● Resumed".fg(p.good).bold()]);
+                let mut divider = Line::from(vec![
+                    "── ".fg(p.edge),
+                    format!("{DOT} Resumed").fg(p.good).bold(),
+                ]);
                 for field in &self.line.spans {
                     if divider.width() + field.width() + 6 > width as usize {
                         continue;

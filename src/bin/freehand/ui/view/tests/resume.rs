@@ -99,11 +99,11 @@ fn resume_divider_is_padded_and_shrinks_without_wrapping() {
         let rows = text.lines().collect::<Vec<_>>();
         let i = rows
             .iter()
-            .position(|row| row.contains("● Resumed"))
+            .position(|row| row.contains("• Resumed"))
             .expect("resumed divider row");
         assert!(rows[i - 1].trim().is_empty() && rows[i + 1].trim().is_empty());
         assert!(rows[i - 2].contains("earlier") && rows[i + 2].contains("later"));
-        assert_eq!(rows[i].contains("18 calls · model ●●●○ · 42%"), width == 80);
+        assert_eq!(rows[i].contains("18 calls · model •••◦ · 42%"), width == 80);
     }
 }
 
