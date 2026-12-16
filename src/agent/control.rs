@@ -25,11 +25,26 @@ struct Inbox {
     queue: Mutex<VecDeque<String>>,
     ready: Notify,
 }
+pub(crate) trait Observer: Send + Sync {
+    fn emit<'a>(
+        &'a self,
+        event: Event,
+        cancel: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, ()>;
+}
+
+// The common channel path needs neither dynamic dispatch nor a boxed
+// future per delta. Only a custom, asynchronous observer erases its type.
+#[derive(Clone)]
+enum Delivery {
+    Channel(mpsc::Sender<Event>),
+    Observer(Arc<dyn Observer>),
+}
 #[derive(Clone)]
 pub struct Control {
     inbox: Arc<Inbox>,
     pub cancel: CancellationToken,
-    emit: Arc<dyn Fn(Event) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>,
+    delivery: Delivery,
 }
 impl Control {
     /// Drain the bounded receiver concurrently with the turn, or drop it
@@ -37,21 +52,17 @@ impl Control {
     pub fn new() -> (Self, mpsc::Receiver<Event>) {
         let (tx, rx) = mpsc::channel(128);
         (
-            Self::observed(CancellationToken::new(), move |event| {
-                let tx = tx.clone();
-                async move {
-                    let _ = tx.send(event).await;
-                }
-            }),
+            Self {
+                inbox: Arc::default(),
+                cancel: CancellationToken::new(),
+                delivery: Delivery::Channel(tx),
+            },
             rx,
         )
     }
-    pub(crate) fn observed<F: Future<Output = ()> + Send + 'static>(
-        cancel: CancellationToken,
-        emit: impl Fn(Event) -> F + Send + Sync + 'static,
-    ) -> Self {
+    pub(crate) fn observed(cancel: CancellationToken, observer: impl Observer + 'static) -> Self {
         Self {
-            emit: Arc::new(move |event| Box::pin(emit(event))),
+            delivery: Delivery::Observer(Arc::new(observer)),
             inbox: Arc::default(),
             cancel,
         }
@@ -66,6 +77,7 @@ impl Control {
     pub fn pop(&self) -> Option<String> {
         self.inbox.queue.lock().unwrap().pop_front()
     }
+    /// Owned snapshot for inspection. Use `pop` or `recall` to consume input.
     pub fn queued(&self) -> Vec<String> {
         self.inbox.queue.lock().unwrap().iter().cloned().collect()
     }
@@ -92,7 +104,12 @@ impl Control {
     pub(super) async fn emit(&self, e: Event) {
         tokio::select! {
             biased;
-            _ = (self.emit)(e) => (),
+            _ = async {
+                match &self.delivery {
+                    Delivery::Channel(tx) => { let _ = tx.send(e).await; },
+                    Delivery::Observer(observer) => observer.emit(e, &self.cancel).await,
+                }
+            } => (),
             _ = self.cancel.cancelled() => (),
         }
     }

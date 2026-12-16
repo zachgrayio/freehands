@@ -12,8 +12,8 @@ use std::{
 };
 
 struct WorkspaceUpdate {
-    before: Arc<Snapshot>,
-    after: Arc<Snapshot>,
+    before: Snapshot,
+    after: Snapshot,
     edits: Changes,
     files: Vec<String>,
 }
@@ -29,14 +29,16 @@ async fn run_turn(
     mut agent: Agent,
     text: String,
     turn: Control,
-    previous: Option<Arc<Snapshot>>,
+    previous: Option<Snapshot>,
 ) -> Result<CompletedTurn> {
     let cwd = agent.session.meta.cwd.clone();
-    let dir = cwd.clone();
-    let stop = turn.cancel.clone();
     let before = match previous {
         Some(snapshot) => snapshot,
-        None => Arc::new(tokio::task::spawn_blocking(move || workspace::scan(&dir, &stop)).await?),
+        None => {
+            let dir = cwd.clone();
+            let stop = turn.cancel.clone();
+            tokio::task::spawn_blocking(move || workspace::scan(&dir, &stop)).await?
+        }
     };
     if turn.cancel.is_cancelled() {
         turn.restore(text);
@@ -46,13 +48,13 @@ async fn run_turn(
             result: Err(anyhow::anyhow!("Interrupted")),
         });
     }
-    let result = agent.turn(&text, &turn).await;
+    let result = agent.turn(text, &turn).await;
     let stop = turn.cancel;
     let changes = tokio::task::spawn_blocking(move || {
         if stop.is_cancelled() {
             return None;
         }
-        let after = Arc::new(workspace::scan(&cwd, &stop));
+        let after = workspace::scan(&cwd, &stop);
         let edits = workspace::compare(&before, &after, &stop);
         let files = after.keys().cloned().collect::<Vec<_>>();
         (!stop.is_cancelled()).then_some(WorkspaceUpdate {
@@ -108,7 +110,11 @@ impl Ui {
         for _ in 0..128 {
             let Ok(event) = events.try_recv() else { break };
             if let Update::Text(delta) = event {
-                text.push_str(&delta);
+                if text.is_empty() {
+                    text = delta;
+                } else {
+                    text.push_str(&delta);
+                }
             } else {
                 if !text.is_empty() {
                     self.event(Update::Text(std::mem::take(&mut text)));
@@ -168,11 +174,12 @@ impl Ui {
                             Input::Cancel => control.cancel.cancel(),
                             Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
-                            Input::Submit(s) if !s.is_empty() => if let Some(t) = self.expand(&s) {
-                                control.enqueue(t)
-                            } else {
-                                self.feed.line("Commands unavailable during a turn");
-                                self.prompt.set(&s)
+                            Input::Submit(s) if !s.is_empty() => match self.expand(s) {
+                                Ok(t) => control.enqueue(t),
+                                Err(s) => {
+                                    self.feed.line("Commands unavailable during a turn");
+                                    self.prompt.set(&s)
+                                }
                             },
                             _ => ()
                         }
@@ -198,7 +205,7 @@ impl Ui {
                 files,
             }) = changes
             {
-                self.baseline.get_or_insert(before);
+                self.baseline.get_or_insert_with(|| Arc::new(before));
                 previous = Some(after);
                 self.prompt.files = files;
                 if !edits.summary.is_empty() {
@@ -215,9 +222,16 @@ impl Ui {
                         .map(|e| format!("{e:#}"))
                         .unwrap_or_else(|| "Interrupted".into())
                 ));
-                let mut restore = control.queued();
-                restore.extend(self.prompt.area.lines().iter().cloned());
-                self.prompt.set(restore.join("\n").trim_end());
+                let mut restore = String::new();
+                while let Some(s) = control.pop() {
+                    restore.push_str(&s);
+                    restore.push('\n');
+                }
+                for line in self.prompt.area.lines() {
+                    restore.push_str(line);
+                    restore.push('\n');
+                }
+                self.prompt.set(restore.trim_end());
                 break;
             }
             self.feed.line(format!(

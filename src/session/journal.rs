@@ -1,0 +1,183 @@
+//! Append-only display history. The editable model transcript is independent.
+use super::Session;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read},
+    path::Path,
+};
+use tokio_util::{
+    codec::{FramedRead, LinesCodec},
+    sync::CancellationToken,
+};
+
+const JOURNAL: &str = "journal.jsonl";
+const MAX_LINE: usize = 32 << 20;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+    #[serde(untagged)]
+    Other(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+pub(crate) enum Entry<Text = String, Images = Vec<String>> {
+    User {
+        #[serde(default)]
+        text: Text,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        images: Option<Images>,
+    },
+    Assistant {
+        text: Text,
+    },
+    Tool {
+        text: Text,
+        #[serde(default)]
+        exit: i32,
+        // Legacy tool summaries may have no captured output.
+        #[serde(default)]
+        output: Text,
+    },
+}
+
+impl Entry {
+    pub(crate) fn decode(line: &str) -> Option<Self> {
+        serde_json::from_str(line).ok()
+    }
+}
+
+// The worker owns the original buffers and serializes a borrowed view.
+// Returning T avoids downcasting the enum or copying payloads after a write.
+struct Row<T> {
+    data: T,
+    view: fn(&T) -> Entry<&str, &[String]>,
+}
+
+impl<T> Serialize for Row<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.view)(&self.data).serialize(serializer)
+    }
+}
+
+impl Session {
+    async fn record<T: Send + 'static>(
+        &self,
+        data: T,
+        view: fn(&T) -> Entry<&str, &[String]>,
+    ) -> Result<T> {
+        Ok(self.append(JOURNAL, Row { data, view }).await?.data)
+    }
+
+    /// Append a text-only entry, including custom display roles.
+    pub async fn journal(&self, role: &str, text: &str) -> Result<()> {
+        #[derive(Serialize)]
+        struct Note {
+            role: String,
+            text: String,
+        }
+        self.append(
+            JOURNAL,
+            Note {
+                role: role.into(),
+                text: text.into(),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_answer(&self, text: String) -> Result<String> {
+        self.record(text, |text| Entry::Assistant { text }).await
+    }
+
+    pub(crate) async fn record_steer(&self, text: String) -> Result<String> {
+        self.record(text, |text| Entry::User { text, images: None })
+            .await
+    }
+
+    pub(crate) async fn record_user(
+        &self,
+        text: String,
+        images: Vec<String>,
+    ) -> Result<(String, Vec<String>)> {
+        self.record((text, images), |(text, images)| Entry::User {
+            text,
+            images: Some(images),
+        })
+        .await
+    }
+
+    pub(crate) async fn record_tool(
+        &self,
+        text: String,
+        exit: i32,
+        output: String,
+    ) -> Result<(String, String)> {
+        let (text, _, output) = self
+            .record((text, exit, output), |(text, exit, output)| Entry::Tool {
+                text,
+                exit: *exit,
+                output,
+            })
+            .await?;
+        Ok((text, output))
+    }
+}
+
+/// Replay just the display text on a blocking worker. Ignore attachments and
+/// tool bodies without allocating them, and borrow unescaped text from the line.
+pub fn replay_text(
+    dir: &Path,
+    stop: &CancellationToken,
+    mut display: impl FnMut(Role, &str),
+) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Line<'a> {
+        role: Role,
+        #[serde(default, borrow)]
+        text: std::borrow::Cow<'a, str>,
+    }
+    let file = match fs::File::open(dir.join(JOURNAL)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    while !stop.is_cancelled() {
+        line.clear();
+        let n = reader
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        ensure!(n <= MAX_LINE, "Journal entry too large");
+        if let Ok(row) = serde_json::from_slice::<Line>(&line) {
+            display(row.role, &row.text);
+        }
+    }
+    Ok(())
+}
+
+/// Keep reads asynchronous for consumers that apply backpressure between rows.
+pub(crate) async fn lines(
+    dir: &Path,
+) -> std::io::Result<Option<FramedRead<tokio::fs::File, LinesCodec>>> {
+    match tokio::fs::File::open(dir.join(JOURNAL)).await {
+        Ok(file) => Ok(Some(FramedRead::new(
+            file,
+            LinesCodec::new_with_max_length(MAX_LINE),
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}

@@ -47,7 +47,7 @@ pub(super) async fn open(
                 "Check cwd, session ID, session lock and MCP servers",
             )
         })?;
-    let updates = Updates::new(out, session.meta.id.clone());
+    let updates = Updates::new(out, SessionId::new(session.meta.id.as_str()));
     if load {
         updates.replay(&session.dir).await?;
     } else {

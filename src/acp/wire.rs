@@ -98,14 +98,13 @@ impl Output {
             monitor,
         )
     }
-    pub fn encode(value: Value) -> Vec<u8> {
+    pub fn encode(value: impl serde::Serialize) -> Vec<u8> {
         let mut data = serde_json::to_vec(&value).expect("JSON value");
         data.push(b'\n');
         data
     }
-    pub fn preview(&self, value: Value) {
+    pub fn preview(&self, data: Vec<u8>) {
         // A preview is replaceable; the terminal tool update is not.
-        let data = Self::encode(value);
         if let Ok(slot) = self.updates.clone().try_acquire_owned()
             && let Ok(bytes) = self
                 .budget
@@ -118,9 +117,6 @@ impl Output {
                 _slot: Some(slot),
             });
         }
-    }
-    pub async fn send(&self, value: Value) -> Result<(), Error> {
-        self.send_encoded(Self::encode(value)).await
     }
     pub async fn send_encoded(&self, data: Vec<u8>) -> Result<(), Error> {
         if data.len() > 60 << 20 {

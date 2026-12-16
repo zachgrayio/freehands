@@ -23,6 +23,8 @@ struct Defaults {
     model: String,
     effort: String,
 }
+// Keep the full agent (including its socket) stationary while moving a
+// lane between the idle table, the turn future and the completion queue.
 type Lane = Box<Agent<Editor>>;
 struct Finished {
     id: RequestId,

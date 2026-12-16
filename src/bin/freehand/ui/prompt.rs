@@ -98,15 +98,18 @@ impl Prompt {
         self.index = 0;
         self.help = false;
     }
-    fn mention(&self) -> Option<String> {
+    fn mention(&self) -> Option<&str> {
         let cur = self.area.cursor();
-        let left: String = self.area.lines()[cur.0].chars().take(cur.1).collect();
-        let word = left.rsplit(char::is_whitespace).next()?;
-        Some(word.strip_prefix('@')?.into())
+        let (row, col) = (cur.0, cur.1);
+        let line = &self.area.lines()[row];
+        let end = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
+        line[..end]
+            .rsplit(char::is_whitespace)
+            .next()?
+            .strip_prefix('@')
     }
     pub fn suggest(&mut self) {
         self.close();
-        let text = self.area.lines().join("\n");
         if let Some(q) = self.mention() {
             let q = q.to_lowercase();
             let mut found: Vec<_> = self
@@ -135,41 +138,39 @@ impl Prompt {
                 .take(20)
                 .map(|(_, p)| format!("@{p}"))
                 .collect();
-        } else if let Some(cmd) = text.strip_prefix('/') {
+        } else if let [text] = self.area.lines()
+            && let Some(cmd) = text.strip_prefix('/')
+        {
             let mut items = match cmd.split_once(' ') {
                 None => Slash::value_variants()
                     .iter()
-                    .map(|s| s.name())
+                    .map(|s| format!("/{}", s.name()))
                     .chain(
                         self.commands
                             .keys()
                             .filter(|name| Slash::from_str(name, false).is_err())
-                            .cloned(),
+                            .map(|s| format!("/{s}")),
                     )
-                    .map(|s| format!("/{s}"))
                     .collect::<Vec<_>>(),
                 Some((name, _)) => {
-                    let opts = match name {
-                        "theme" => Theme::value_variants()
-                            .iter()
-                            .map(|t| t.name().to_string())
-                            .collect(),
-                        "mode" => vec!["self".into(), "api".into()],
-                        "effort" => EFFORTS.map(String::from).to_vec(),
-                        "model" => self.models.clone(),
-                        "resume" => self.sessions.clone(),
-                        "trust" => vec!["on".into(), "off".into()],
-                        "diff" => vec!["all".into(), "git".into()],
-                        _ => vec![],
-                    };
-                    opts.into_iter()
-                        .map(|arg| format!("/{name} {arg}"))
-                        .collect()
+                    let mut choices = Vec::new();
+                    let mut add = |arg: &str| choices.push(format!("/{name} {arg}"));
+                    match name {
+                        "theme" => Theme::value_variants().iter().for_each(|t| add(t.name())),
+                        "mode" => ["self", "api"].into_iter().for_each(add),
+                        "effort" => EFFORTS.into_iter().for_each(add),
+                        "model" => self.models.iter().for_each(|s| add(s)),
+                        "resume" => self.sessions.iter().for_each(|s| add(s)),
+                        "trust" => ["on", "off"].into_iter().for_each(add),
+                        "diff" => ["all", "git"].into_iter().for_each(add),
+                        _ => (),
+                    }
+                    choices
                 }
             };
-            items.retain(|s| s.starts_with(&text));
+            items.retain(|s| s.starts_with(text));
             // /mode is a prefix of /model. Enter must submit the exact match.
-            items.sort_by_key(|item| item != &text);
+            items.sort_by_key(|item| item != text);
             items.dedup();
             self.menu = items;
         }
@@ -261,12 +262,16 @@ impl Prompt {
             }
             Key::Enter if !empty => {
                 let s = if menu {
-                    self.menu[self.index].clone()
+                    self.menu.swap_remove(self.index)
                 } else {
                     self.area.lines().join("\n")
                 };
                 self.set("");
-                return Input::Submit(s.trim().into());
+                return Input::Submit(if s.len() == s.trim().len() {
+                    s
+                } else {
+                    s.trim().into()
+                });
             }
             Key::Enter => (),
             _ => {

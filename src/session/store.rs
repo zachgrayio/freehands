@@ -1,12 +1,13 @@
-//! Session discovery, exclusive access, journal writes and transcript persistence.
+//! Session discovery, exclusive access and transcript persistence.
 use super::{
-    Meta, Mode, Session, Transcript,
+    Fallback, Meta, Mode, Session, ToolPairs, Transcript,
     compaction::{Plan, Policy},
+    document,
 };
-use crate::{atomic, lock, now};
+use crate::{lock, now, storage::replace};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     fs,
     io::Write,
@@ -47,6 +48,45 @@ fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
     };
     ensure!(items.iter().all(Value::is_object), "Expected objects");
     Ok(items)
+}
+
+fn load_transcript(dir: &Path) -> Result<Transcript> {
+    use sha2::{Digest, Sha256};
+    let recovery = dir.join("last_good.json");
+    let live = fs::read(dir.join("transcript.json"))
+        .ok()
+        .and_then(|bytes| {
+            let items = parse_items(&bytes).ok()?;
+            Some((items, Sha256::digest(bytes).into()))
+        });
+    let (mut items, fingerprint, fallback) = if let Some((items, hash)) = live {
+        // Both files normally have identical bytes. Only parse the second
+        // one when it can provide an independent recovery prefix.
+        let good = document::changed(&recovery, Some(hash))
+            .ok()
+            .flatten()
+            .and_then(|bytes| parse_items(&bytes).ok())
+            .filter(|good| good != &items);
+        (items, Some(hash), good)
+    } else {
+        (read_items(&recovery)?, None, None)
+    };
+    ToolPairs::repair(&mut items);
+    let saved_len = items.len();
+    let fallback = fallback.map(|mut good| {
+        ToolPairs::repair(&mut good);
+        Fallback {
+            prefix: Arc::new(good),
+            tail: saved_len,
+        }
+    });
+    Ok(Transcript {
+        items: Arc::new(items),
+        fingerprint,
+        saved_len,
+        fallback,
+        checkpoint: None,
+    })
 }
 
 impl Session {
@@ -100,19 +140,13 @@ impl Session {
         let dir = home.join("sessions").join(&meta.id);
         fs::create_dir_all(dir.join("outputs"))?;
         let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
-        let mut transcript = Transcript::default();
-        if resume.is_some() && meta.mode == Mode::Local && dir.join("transcript.json").exists() {
-            let path = dir.join("last_good.json");
-            let items = read_items(&dir.join("transcript.json")).or_else(|_| read_items(&path))?;
-            transcript.saved_len = items.len();
-            transcript.items = Arc::new(items);
-            if let Ok(good) = read_items(&path)
-                && good != *transcript.items
+        let transcript =
+            if resume.is_some() && meta.mode == Mode::Local && dir.join("transcript.json").exists()
             {
-                transcript.fallback = Some(Arc::new(good))
-            }
-            transcript.repair();
-        }
+                load_transcript(&dir)?
+            } else {
+                Transcript::default()
+            };
         Ok(Self {
             dir,
             previous: meta.clean.clone(),
@@ -121,27 +155,33 @@ impl Session {
             transcript,
         })
     }
-    pub async fn log(&self, kind: &str, data: Value) -> Result<()> {
-        self.append("events", json!({"ts":now(),"kind":kind,"data":data}))
-            .await
-    }
-    pub async fn journal(&self, role: &str, text: &str) -> Result<()> {
-        self.append("journal", json!({"ts":now(),"role":role,"text":text}))
-            .await
-    }
-    pub(crate) async fn append(&self, name: &str, v: Value) -> Result<()> {
-        let path = self.dir.join(format!("{name}.jsonl"));
-        let guard = self.lock.clone();
+    // Both JSONL files share the timestamp envelope. Only the blocking task
+    // owns the payload during serialization. Return its buffers after flush.
+    pub(super) async fn append<T: Serialize + Send + 'static>(
+        &self,
+        file: &str,
+        content: T,
+    ) -> Result<T> {
+        #[derive(Serialize)]
+        struct Record<T> {
+            ts: u64,
+            #[serde(flatten)]
+            content: T,
+        }
+        let row = Record { ts: now(), content };
+        let path = self.dir.join(file);
+        let guard = Arc::clone(&self.lock);
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let mut data = serde_json::to_vec(&v)?;
-            data.push(b'\n');
-            fs::OpenOptions::new()
+            let file = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(path)?
-                .write_all(&data)?;
-            Ok(())
+                .open(path)?;
+            let mut writer = std::io::BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &row)?;
+            writeln!(writer)?;
+            writer.flush()?;
+            Ok(row.content)
         })
         .await?
     }
@@ -151,18 +191,18 @@ impl Session {
         plan: Plan,
         notes: Vec<String>,
     ) -> Result<PathBuf> {
-        let snapshot = self.transcript.items.clone();
+        let snapshot = Arc::clone(&self.transcript.items);
         let dir = self.dir.clone();
         let (archive, new) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let new = plan.finish(&snapshot, &notes)?;
             let path = dir.join("transcript.json");
             let archive = dir.join(format!("outputs/compaction-{}.json", Uuid::new_v4()));
             fs::copy(path, &archive)?;
+            let archived = read_items(&archive)?;
             ensure!(
-                read_items(&archive)? == *snapshot,
+                archived == *snapshot,
                 "Transcript changed during compaction"
             );
-            Ok((archive, new))
+            Ok((archive, plan.finish(archived, &notes)?))
         })
         .await??;
         ensure!(
@@ -181,14 +221,17 @@ impl Session {
             return Ok(None);
         }
         let path = self.dir.join("transcript.json");
-        let bytes = match tokio::fs::read(path).await {
-            Ok(bytes) => bytes,
+        let t = &mut self.transcript;
+        let items = Arc::clone(&t.items);
+        let prefix = t.saved_len;
+        let saved = t.fingerprint;
+        let bytes = tokio::task::spawn_blocking(move || document::changed(&path, saved)).await?;
+        let bytes = match bytes {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let t = &mut self.transcript;
-        let items = t.items.clone();
-        let prefix = t.saved_len;
         match crate::runtime::cpu(move || {
             let v = parse_items(&bytes)?;
             if v == items[..prefix] {
@@ -218,39 +261,30 @@ impl Session {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let m = self.meta.clone();
+        let meta = serde_json::to_vec_pretty(&self.meta)?;
         let dir = self.dir.clone();
         let t = &mut self.transcript;
-        let encoded = if m.mode == Mode::Local {
-            let items = t.items.clone();
+        let checkpoint = if self.meta.mode == Mode::Local {
+            let items = Arc::clone(&t.items);
             let fallback = t.fallback.clone();
+            let dir = dir.clone();
             Some(
-                crate::runtime::cpu(move || -> Result<_> {
-                    #[derive(Serialize)]
-                    struct Document<'a> {
-                        items: &'a [Value],
-                    }
-                    let encode = |items: &[Value]| serde_json::to_vec_pretty(&Document { items });
-                    let data = encode(&items)?;
-                    let good = fallback.map(|v| encode(&v)).transpose()?;
-                    Ok((data, good))
+                crate::runtime::cpu(move || {
+                    document::Checkpoint::stage(&dir, &items, fallback.as_ref())
                 })
                 .await??,
             )
         } else {
             None
         };
-        // Aborting the async owner cannot abort a write already in flight.
-        // Keep exclusive access until the last rename is complete.
-        let guard = self.lock.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        // No CPU permit during fsync and rename. Keep the session lock
+        // through publication even if the caller stops waiting.
+        let guard = Arc::clone(&self.lock);
+        t.fingerprint = tokio::task::spawn_blocking(move || -> Result<_> {
             let _guard = guard;
-            if let Some((data, good)) = encoded {
-                let stable = good.as_deref().unwrap_or(&data);
-                crate::storage::replace(&dir.join("last_good.json"), |f| Ok(f.write_all(stable)?))?;
-                crate::storage::replace(&dir.join("transcript.json"), |f| Ok(f.write_all(&data)?))?;
-            }
-            atomic(&dir.join("session.json"), &m)
+            let fingerprint = checkpoint.map(|c| c.commit(&dir)).transpose()?;
+            replace(&dir.join("session.json"), |f| Ok(f.write_all(&meta)?))?;
+            Ok(fingerprint)
         })
         .await??;
         t.saved_len = t.items.len();

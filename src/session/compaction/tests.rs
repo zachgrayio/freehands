@@ -40,7 +40,7 @@ fn reject_invalid_policy() {
 fn no_cut_for_single_request_or_oversized_tail() {
     let mut items = vec![
         message("developer", "rules"),
-        message("user", &"x".repeat(5000)),
+        message("user", "x".repeat(5000)),
     ];
     assert!(Plan::build(&items, 0, 0).is_none());
     items.push(message("user", "latest"));
@@ -53,7 +53,7 @@ fn parallel() -> Vec<Value> {
         json!({"type":"reasoning","encrypted_content":"signature"}),
         json!({"type":"function_call","call_id":"1"}),
         json!({"type":"function_call","call_id":"2"}),
-        tool_output("2", &"x".repeat(6000)),
+        tool_output("2", "x".repeat(6000)),
         tool_output("1", "ok"),
     ]
 }
@@ -65,9 +65,9 @@ fn split_task_preserves_parallel_group_with_reasoning() {
     assert_eq!(plan.prompts.len(), 2);
     assert!(plan.prompts[1].contains("current task"));
     let out = plan
-        .finish(&items, &["history".into(), "progress".into()])
+        .finish(items, &["history".into(), "progress".into()])
         .unwrap();
-    assert_eq!(out[1..], items[2..]);
+    assert_eq!(out[1..], parallel()[2..]);
 }
 #[test]
 fn invalid_tool_graph_aborts_planning() {
@@ -89,16 +89,16 @@ fn older_results_are_limited_and_reasoning_not_forwarded() {
 #[test]
 fn rolling_replaces_instead_of_stacking() {
     let mut items = vec![
-        message("user", &format!("{HEADER}prior")),
+        message("user", format!("{HEADER}prior")),
         message("user", "recent"),
     ];
     assert!(Plan::build(&items, 1, 0).is_none());
-    items.insert(1, message("assistant", &"progress".repeat(200)));
+    items.insert(1, message("assistant", "progress".repeat(200)));
     let p = Plan::build(&items, 1, 0).unwrap();
     assert!(p.prompts[0].contains("prior"));
-    let new = p.finish(&items, &["combined".into()]).unwrap();
+    let new = p.finish(items, &["combined".into()]).unwrap();
     assert_eq!(new.len(), 2);
-    assert_eq!(new[1], items[2]);
+    assert_eq!(new[1], message("user", "recent"));
 }
 #[test]
 fn growing_summary_rejected() {
@@ -107,7 +107,7 @@ fn growing_summary_rejected() {
     assert!(
         Plan::build(&items, 1, 0)
             .unwrap()
-            .finish(&items, &["big".repeat(5000)])
+            .finish(items, &["big".repeat(5000)])
             .is_err()
     );
 }

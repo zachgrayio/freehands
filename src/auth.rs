@@ -6,6 +6,7 @@ mod rotation_tests;
 
 use crate::{session::Mode, storage::try_lock};
 use anyhow::{Context, Result, bail, ensure};
+use bytes::{Bytes, BytesMut};
 pub(crate) use refresh::{Credentials, refresh_reason};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -51,16 +52,32 @@ struct Token {
 
 const FINITE: Duration = Duration::from_secs(30);
 
-pub(crate) async fn read_body(mut r: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+pub(crate) async fn read_body(mut r: reqwest::Response, limit: usize) -> Result<Bytes> {
+    // Keep the network buffer for single-chunk responses. Only allocate
+    // contiguous storage if the JSON document spans multiple chunks.
+    let Some(first) = r.chunk().await? else {
+        return Ok(Bytes::new());
+    };
+    ensure!(first.len() <= limit, "Response exceeds size limit");
+    let Some(second) = r.chunk().await? else {
+        return Ok(first);
+    };
+    ensure!(
+        second.len() <= limit - first.len(),
+        "Response exceeds size limit"
+    );
+    let mut body = BytesMut::with_capacity(first.len() + second.len());
+    body.extend_from_slice(&first);
+    body.extend_from_slice(&second);
+    drop((first, second));
     while let Some(chunk) = r.chunk().await? {
         ensure!(
-            chunk.len() <= limit - bytes.len(),
+            chunk.len() <= limit - body.len(),
             "Response exceeds size limit"
         );
-        bytes.extend_from_slice(&chunk);
+        body.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    Ok(body.freeze())
 }
 
 impl Settings {

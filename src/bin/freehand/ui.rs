@@ -169,23 +169,22 @@ impl Ui {
                     models.abort_all();
                     models.spawn(async move { (id, settings.models(mode).await) });
                 }
-                Input::Submit(s) if !s.is_empty() => {
-                    if let Some(text) = self.expand(&s) {
+                Input::Submit(s) if !s.is_empty() => match self.expand(s) {
+                    Ok(text) => {
                         stop.cancel();
                         let quit;
                         (a, quit) = self.busy(a, keys, term, text).await?;
                         if quit {
                             break;
                         }
-                    } else {
-                        match self.command(&mut a, &s, keys, term).await {
-                            Ok(true) => break,
-                            Ok(false) => self.status(&a).await?,
-                            Err(_) if self.quitting => break,
-                            Err(e) => self.feed.line(format!("Error: {e:#}")),
-                        }
                     }
-                }
+                    Err(s) => match self.command(&mut a, &s, keys, term).await {
+                        Ok(true) => break,
+                        Ok(false) => self.status(&a).await?,
+                        Err(_) if self.quitting => break,
+                        Err(e) => self.feed.line(format!("Error: {e:#}")),
+                    },
+                },
                 _ => (),
             }
         }

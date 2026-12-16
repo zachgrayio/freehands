@@ -91,7 +91,7 @@ async fn compaction_on_gateway_overflow_does_not_rotate_or_drain_queue() -> Resu
     s.begin("workspace");
     s.push(crate::session::message(
         "user",
-        &"previous request".repeat(300),
+        "previous request".repeat(300),
     ));
     let (c, _) = Control::new();
     c.enqueue("later".to_owned());

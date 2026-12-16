@@ -8,13 +8,25 @@ Freehand is a native Rust port of `assistant1`. One Cargo package builds a libra
 | --- | --- |
 | [`src/lib.rs`](src/lib.rs) | Public modules and re-exports. `runtime` and `storage` hold shared implementation details. |
 | [`src/agent.rs`](src/agent.rs) | Owns the turn loop. `request` prepares and retries requests; `reply` records the response and selects the next step; `tools` executes an ordered batch. HTTP, WebSocket and steering state are private to the agent. |
-| [`src/session.rs`](src/session.rs) | Owns history and rollback. `metadata` accounts for usage, `store` persists checkpoints, and `compaction` plans history changes without making network calls. |
+| [`src/session.rs`](src/session.rs) | Owns history and rollback. `metadata` accounts for usage, `input` serializes the request view, `journal` owns display history, `events` defines telemetry, `store` and `document` persist checkpoints, and `compaction` plans history changes without making network calls. |
 | [`src/auth.rs`](src/auth.rs) | Chooses the provider route. Interactive login and credential rotation live in separate modules. |
 | [`src/acp.rs`](src/acp.rs) | Serves editor sessions. The dispatcher hands work to the engine; the editor runner adapts tool execution to ACP. `mcp` owns client connections and child-side bridge routing. Neither `shell` nor `mcp` depends on ACP. |
 | [`src/bin/freehand/main.rs`](src/bin/freehand/main.rs) | Parses arguments and starts a frontend. Terminal input, rendering, slash commands and environment loading belong to the binary. |
 | [`examples/harbor.rs`](examples/harbor.rs) | Uses the library with a different implementation of `shell::Runner`. |
 
 Module entry files sit next to directories of the same name. Keep helpers private unless another module consumes them. Integration suites use a `main.rs` per directory so adding a test module does not add another test executable.
+
+### Ownership and memory
+
+Borrow data during inspection. Move owned values across task boundaries and return them from a writer if the next step needs them. For example, image URLs move from the prompt through the journal writer into the transcript. `Session::input()` creates an independent JSON value for inspection; the transport instead serializes a filtered view of the transcript directly into its wire buffer.
+
+A blocking task can outlive its caller. Such tasks share a transcript snapshot or the session lock, not the agent. Cancellation can stop admission to the request encoder. Once admitted, the encoder finishes before interruption repair mutates history. Local tool batches refer to positions in the append-only history. Stored sessions move calls into the batch because they discard the response items.
+
+Use Serde types for the records and requests the harness constructs. The journal uses `role` to select each entry type. Telemetry uses `kind` to select its `data` payload. The model request has a typed body and transport envelope. Generate the Bash parameter schema from `shell::Args` once. Keep JSON values at open boundaries, such as editable history items and provider-specific usage details, so unknown fields survive a round trip.
+
+The session journal defines the JSONL format once. The terminal reads only roles and display text. ACP also reads attachments, exit codes and tool output. Both frontends render records without running tools. The separate event log uses the same append writer, not the display schema.
+
+A pending edit keeps the prior prefix and shares the live suffix until acceptance or rollback. Checkpoint encoding streams to staged files and hashes the live bytes. An unchanged file needs a bounded read, not another parsed history. The writer publishes the recovery file first and holds the session lock through the final rename.
 
 ## 1. Turn engine and the design mistakes to avoid
 

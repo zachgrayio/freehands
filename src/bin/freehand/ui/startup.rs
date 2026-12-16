@@ -1,6 +1,6 @@
 //! Terminal setup, trust prompt and loading a session into a fresh feed.
 use super::{Feed, Input, Prompt, Terminal, Theme, Ui, next_event, view};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::ValueEnum;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -9,10 +9,12 @@ use crossterm::event::{
 use freehand::{
     agent::Agent,
     auth::Settings,
-    session::Session,
+    session::{
+        Session,
+        journal::{self, Role},
+    },
     workspace::{self, Changes, Context},
 };
-use serde_json::Value;
 
 pub(crate) async fn start(
     settings: Settings,
@@ -131,7 +133,7 @@ impl Ui {
         term: &mut Terminal,
     ) -> Result<()> {
         let s = &a.session;
-        let path = s.dir.join("journal.jsonl");
+        let dir = s.dir.clone();
         let cwd = s.meta.cwd.clone();
         let home = a.settings.home.clone();
         let route = Self::route(a).await?.1;
@@ -140,33 +142,15 @@ impl Ui {
         let mut feed = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || -> Result<Feed> {
-                    use std::io::{BufRead, BufReader, Read};
                     let mut feed = Feed::default();
                     feed.banner(&route, &cwd.display().to_string(), trusted);
-                    if resume && let Ok(file) = std::fs::File::open(path) {
-                        let mut reader = BufReader::new(file);
-                        let mut line = Vec::new();
-                        while !stop.is_cancelled() {
-                            line.clear();
-                            let n = reader
-                                .by_ref()
-                                .take((32 << 20) + 1)
-                                .read_until(b'\n', &mut line)?;
-                            if n == 0 {
-                                break;
-                            }
-                            ensure!(n <= 32 << 20, "Journal entry too large");
-                            let Ok(row) = serde_json::from_slice::<Value>(&line) else {
-                                continue;
-                            };
-                            let text = row["text"].as_str().unwrap_or_default();
-                            match row["role"].as_str() {
-                                Some("assistant") => feed.markdown(text),
-                                Some("user") => feed.user(text),
-                                Some("tool") => feed.tool(text),
-                                _ => feed.line(text),
-                            }
-                        }
+                    if resume {
+                        journal::replay_text(&dir, &stop, |role, text| match role {
+                            Role::Assistant => feed.markdown(text),
+                            Role::User => feed.user(text),
+                            Role::Tool => feed.tool(text),
+                            Role::Other(_) => feed.line(text),
+                        })?;
                     }
                     Ok(feed)
                 })

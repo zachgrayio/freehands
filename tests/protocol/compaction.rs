@@ -9,7 +9,7 @@ async fn seeded() -> (tempfile::TempDir, TcpListener, Agent) {
     agent.session.begin("pinned workspace");
     agent
         .session
-        .push(message("user", &"old history ".repeat(500)));
+        .push(message("user", "old history ".repeat(500)));
     agent.session.push(message("assistant", "completed"));
     (temp, listener, agent)
 }

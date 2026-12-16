@@ -8,10 +8,19 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Args {
     pub command: String,
+    /// Describe this command in 5-10 words
     pub description: String,
+    /// The default timeout is 120 seconds.
+    #[schemars(
+        with = "u64",
+        default,
+        skip_serializing_if = "Option::is_none",
+        range(min = 1, max = 86400)
+    )]
     pub timeout_s: Option<u64>,
 }
 /// The model always sees a single Bash tool. A runner controls where commands

@@ -8,9 +8,12 @@ use ratatui::{
 };
 
 impl Row {
-    fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'static>) {
-        let mut text = self.line.clone();
-        for span in &mut text.spans {
+    fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'_>) {
+        let mut text = Line::default().style(self.line.style);
+        text.alignment = self.line.alignment;
+        text.spans.reserve(self.line.spans.len());
+        for source in &self.line.spans {
+            let mut span = Span::styled(source.content.as_ref(), source.style);
             span.style.fg = span.style.fg.map(|c| match c {
                 Color::Cyan => p.code,
                 Color::Blue => p.accent,
@@ -19,6 +22,7 @@ impl Row {
                 Color::Red => p.error,
                 _ => p.text,
             });
+            text.push_span(span);
         }
         let mut style = Style::new().fg(p.text);
         let prefix = match self.kind {

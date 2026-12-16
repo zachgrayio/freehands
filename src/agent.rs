@@ -8,13 +8,13 @@ mod transport;
 
 use crate::{
     auth::Settings,
-    session::{Session, message},
+    session::{LogEvent, Session, message, user_message},
     shell,
 };
 use anyhow::{Result, ensure};
+pub(crate) use control::Observer;
 pub use control::{Control, Event};
 use reply::Step;
-use serde_json::{Value, json};
 use std::time::Instant;
 use transport::Transport;
 
@@ -72,8 +72,8 @@ impl<R: shell::Runner> Agent<R> {
         self.runner
     }
 
-    pub async fn turn(&mut self, text: &str, c: &Control) -> Result<()> {
-        self.turn_with_images(text.to_owned(), Vec::new(), c)
+    pub async fn turn(&mut self, text: impl Into<String>, c: &Control) -> Result<()> {
+        self.turn_with_images(text.into(), Vec::new(), c)
             .await
             .map(|_| ())
     }
@@ -89,7 +89,9 @@ impl<R: shell::Runner> Agent<R> {
             self.session.interrupt();
             self.session.save().await?;
             self.session
-                .log("turn_interrupted", json!({"error":e.to_string()}))
+                .log_event(LogEvent::TurnInterrupted {
+                    error: e.to_string(),
+                })
                 .await?;
         }
         r
@@ -105,22 +107,8 @@ impl<R: shell::Runner> Agent<R> {
         let started = Instant::now();
         self.edits(c).await?;
         self.session.begin(&self.context);
-        let (input, row) = crate::runtime::cpu(move || {
-            let mut input = message("user", &text);
-            for url in &images {
-                input["content"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"type":"input_image", "image_url":url}));
-            }
-            let mut row = json!({"ts":crate::now(),"role":"user"});
-            row["text"] = Value::String(text);
-            row["images"] = Value::Array(images.into_iter().map(Value::String).collect());
-            (input, row)
-        })
-        .await?;
-        self.session.push(input);
-        self.session.append("journal", row).await?;
+        let (text, images) = self.session.record_user(text, images).await?;
+        self.session.push(user_message(text, images));
         self.session.save().await?;
         let mut empty_count = 0;
         let mut refreshed = false;
@@ -143,7 +131,7 @@ impl<R: shell::Runner> Agent<R> {
                 }
                 Step::Tools(calls) => {
                     empty_count = 0;
-                    self.execute_tools(&calls, started, c).await?;
+                    self.execute_tools(calls, started, c).await?;
                 }
             }
         }

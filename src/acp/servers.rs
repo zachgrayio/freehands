@@ -106,7 +106,11 @@ impl Bindings {
         }
         let mut instructions = String::new();
         if mcp::reserve_names(&session.dir, slots.keys().cloned())? {
-            let names = slots.keys().cloned().collect::<Vec<_>>().join(", ");
+            let names = slots
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
             let exe = std::env::current_exe()?
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/")
@@ -138,7 +142,11 @@ impl Bindings {
         let endpoint = format!(
             "{}:{nonce}:{}",
             listener.local_addr()?.port(),
-            self.slots.keys().cloned().collect::<Vec<_>>().join(",")
+            self.slots
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
         );
         env.push((shell::MCP_BRIDGE, endpoint.as_ref()));
         let run = shell::run_with_env(args, cwd, dir, path, cancel, &env);

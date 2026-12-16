@@ -1,0 +1,100 @@
+//! Responses request fields shared by the HTTP and WebSocket transports.
+use crate::{
+    compaction,
+    session::{Mode, ModelInput, Session},
+    shell,
+};
+use async_openai::types::responses::{
+    ContextManagementParamType, FunctionTool, ReasoningSummary, Tool,
+};
+use schemars::JsonSchema;
+use serde::Serialize;
+use std::sync::LazyLock;
+
+// The model sees exactly the arguments the runner deserializes. Generate
+// the schema once; the SDK accepts arbitrary JSON Schema at this boundary.
+static TOOLS: LazyLock<[Tool; 1]> = LazyLock::new(|| {
+    let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
+    [Tool::Function(FunctionTool {
+        name: "bash".into(),
+        description: Some("Run one bash command in the workspace. The tool returns combined stdout and stderr with the exit code. The tool stops the process group after timeout_s seconds.".into()),
+        parameters: Some(parameters.to_value()),
+        strict: Some(false),
+        ..Default::default()
+    })]
+});
+
+#[derive(Serialize)]
+struct Reasoning {
+    effort: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<ReasoningSummary>,
+}
+
+// The session policy supports thresholds wider than the SDK's u32.
+#[derive(Serialize)]
+struct ContextManagement {
+    r#type: ContextManagementParamType,
+    compact_threshold: u64,
+}
+
+#[derive(Serialize)]
+pub(in crate::agent) struct Request {
+    #[serde(flatten)]
+    pub(in crate::agent) history: ModelInput,
+    model: String,
+    instructions: String,
+    reasoning: Reasoning,
+    tools: &'static [Tool],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_management: Option<[ContextManagement; 1]>,
+}
+
+impl Request {
+    pub(super) fn turn(session: &Session, instructions: String, window: u64) -> Self {
+        let m = &session.meta;
+        let threshold = match m.mode {
+            Mode::Api => m.compaction.budgets(&m.model, window).0,
+            Mode::Local => None,
+        };
+        Self {
+            history: session.model_input(),
+            model: m.model.clone(),
+            instructions,
+            reasoning: Reasoning {
+                effort: m.effort.clone(),
+                summary: Some(ReasoningSummary::Auto),
+            },
+            tools: &*TOOLS,
+            parallel_tool_calls: Some(true),
+            context_management: threshold.map(|compact_threshold| {
+                [ContextManagement {
+                    r#type: ContextManagementParamType::Compaction,
+                    compact_threshold,
+                }]
+            }),
+        }
+    }
+
+    pub(in crate::agent) fn summary(
+        key: String,
+        model: String,
+        effort: String,
+        prompt: String,
+    ) -> Self {
+        Self {
+            history: ModelInput::standalone(key, prompt),
+            model,
+            instructions: compaction::INSTRUCTIONS.into(),
+            reasoning: Reasoning {
+                effort,
+                summary: None,
+            },
+            tools: &[],
+            parallel_tool_calls: None,
+            context_management: None,
+        }
+    }
+}

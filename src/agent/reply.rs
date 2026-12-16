@@ -1,16 +1,23 @@
 //! Account for every response segment before deciding what the turn does next.
 use super::{Agent, Control, Event, Outcome, transport::Segment};
 use crate::{
-    session::{Mode, message},
+    session::{LogEvent, Mode, message},
     shell,
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Instant;
+
+// Local calls stay in the append-only transcript until the entire batch runs.
+// Stored sessions discard their response, so the batch owns those calls.
+pub(super) enum Call {
+    Local(usize),
+    Stored(Value),
+}
 
 pub(super) enum Step {
     RetryEmpty,
-    Tools(Vec<Value>),
+    Tools(Vec<Call>),
     Finished(Outcome),
 }
 
@@ -27,38 +34,59 @@ impl<R: shell::Runner> Agent<R> {
         let mut outcome = Outcome::Answer;
         for (i, segment) in segments.into_iter().enumerate() {
             let s = &mut self.session;
-            if let Some(ref text) = segment.before {
-                s.journal("user", text).await?;
-                s.log("steered_message", json!({"text":text})).await?;
+            if let Some(index) = segment.before {
+                let instruction = self.transport.instruction(index);
+                let text = s.record_steer(instruction.to_owned()).await?;
+                s.log_event(LogEvent::SteeredMessage { text }).await?;
                 if s.meta.mode == Mode::Local {
-                    s.push(message("user", text))
+                    s.push(message("user", instruction))
                 }
             }
-            let r = segment.response;
-            let output = r["output"].as_array().context("Missing output")?;
-            let id = r["id"].as_str().context("Missing response ID")?;
+            let mut r = segment.response;
+            let mut output = std::mem::take(
+                r.get_mut("output")
+                    .and_then(Value::as_array_mut)
+                    .context("Missing output")?,
+            );
+            let Some(Value::String(id)) = r.get_mut("id").map(Value::take) else {
+                anyhow::bail!("Missing response ID")
+            };
             let mut answered = false;
-            for v in output {
+            for (index, v) in output.iter_mut().enumerate() {
                 if v["type"] == "function_call" {
-                    calls.push(v.clone())
+                    calls.push(match s.meta.mode {
+                        Mode::Local => Call::Local(s.items().len() + index),
+                        Mode::Api => Call::Stored(v.take()),
+                    })
                 } else if v["type"] == "message"
                     && v["role"] != "user"
-                    && let Some(parts) = v["content"].as_array()
+                    && let Some(parts) = v.get_mut("content").and_then(Value::as_array_mut)
                 {
-                    for p in parts {
-                        if let Some(text) = p["text"]
-                            .as_str()
-                            .or(p["refusal"].as_str())
-                            .filter(|t| !t.trim().is_empty())
-                        {
-                            answered = true;
-                            if p["refusal"].is_string() {
-                                outcome = Outcome::Refusal;
-                            }
-                            if !self.transport.streamed_text {
-                                c.emit(Event::UnstreamedText(text.to_owned())).await;
-                            }
-                            s.journal("assistant", text).await?
+                    for part in parts {
+                        let refused = part["refusal"].is_string();
+                        let key = if part["text"].is_string() {
+                            "text"
+                        } else {
+                            "refusal"
+                        };
+                        let Some(Value::String(text)) = part.get_mut(key) else {
+                            continue;
+                        };
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        answered = true;
+                        if refused {
+                            outcome = Outcome::Refusal;
+                        }
+                        *text = s.record_answer(std::mem::take(text)).await?;
+                        if !self.transport.streamed_text {
+                            // A local transcript and a queued UI event have independent lifetimes.
+                            let display = match s.meta.mode {
+                                Mode::Local => text.clone(),
+                                Mode::Api => std::mem::take(text),
+                            };
+                            c.emit(Event::UnstreamedText(display)).await;
                         }
                     }
                 }
@@ -82,24 +110,27 @@ impl<R: shell::Runner> Agent<R> {
             let last = i + 1 == n && calls.is_empty();
             retry_empty = last && !answered;
             if !retry_empty {
-                s.accept(id, output, last);
+                s.accept(&id, output, last);
             } else if s.meta.mode == Mode::Api && (compacted || i > 0 || segment.before.is_some()) {
                 // Continue from the committed steer or compaction, never resend its input.
-                s.accept(id, output, false);
+                s.accept(&id, output, false);
                 s.push(message(
                     "developer",
                     "Continue and provide the final answer.",
                 ));
             }
-            s.log(
-                "api_response",
-                json!({
-                    "id": id, "model": s.meta.model, "effort": s.meta.effort,
-                    "mode": s.meta.mode, "tool_calls": calls.len(),
-                    "ttft_s": self.transport.ttft, "duration_s": t.elapsed().as_secs_f32(),
-                    "usage": r["usage"], "cost_usd": s.meta.cost, "server_compacted":compacted
-                }),
-            )
+            s.log_event(LogEvent::ApiResponse {
+                id,
+                model: s.meta.model.clone(),
+                effort: s.meta.effort.clone(),
+                mode: s.meta.mode,
+                tool_calls: calls.len(),
+                ttft_s: self.transport.ttft,
+                duration_s: t.elapsed().as_secs_f32(),
+                usage: r["usage"].take(),
+                cost_usd: s.meta.cost,
+                server_compacted: compacted,
+            })
             .await?;
         }
         self.session.save().await?;

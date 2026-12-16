@@ -110,7 +110,7 @@ impl Transport {
             if progress(&e) {
                 deadline = Instant::now() + PROGRESS;
             }
-            delta(&e, c, start, &mut self.ttft, &mut self.streamed_text).await;
+            delta(&mut e, c, start, &mut self.ttft, &mut self.streamed_text).await;
             match e["type"].as_str() {
                 Some("response.created") => {
                     before = self.successor(&e, !segments.is_empty(), c).await?;

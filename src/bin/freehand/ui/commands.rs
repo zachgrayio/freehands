@@ -6,24 +6,25 @@ use crossterm::event::EventStream;
 use freehand::{
     agent::Agent,
     mcp,
-    session::{Mode, Session},
+    session::{LogEvent, Mode, Session},
     workspace::{self, Context},
 };
 use serde_json::json;
 
 impl Ui {
-    pub(super) fn expand(&self, s: &str) -> Option<String> {
+    pub(super) fn expand(&self, s: String) -> Result<String, String> {
         let Some(raw) = s.strip_prefix('/') else {
-            return Some(s.into());
+            return Ok(s);
         };
         let (name, args) = raw.split_once(' ').unwrap_or((raw, ""));
         if Slash::from_str(name, false).is_ok() {
-            return None;
+            return Err(s);
         }
         self.prompt
             .commands
             .get(name)
             .map(|t| t.replace("$ARGUMENTS", args))
+            .ok_or(s)
     }
 
     pub(super) async fn command(
@@ -41,7 +42,10 @@ impl Ui {
             bail!("Unknown command /{name}")
         };
         a.session
-            .log("slash_command", json!({"name":name,"args":arg}))
+            .log_event(LogEvent::SlashCommand {
+                name: name.into(),
+                args: arg.into(),
+            })
             .await?;
         let home = &a.settings.home;
         let m = &a.session.meta;
@@ -88,7 +92,7 @@ impl Ui {
                 self.prompt
                     .commands
                     .keys()
-                    .cloned()
+                    .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
@@ -143,7 +147,8 @@ impl Ui {
         let text = if arg == "git" {
             self.wait(keys, term, workspace::git_diff(cwd)).await?
         } else if arg != "all" && !self.last.text.is_empty() {
-            self.last.text.clone()
+            self.feed.line(&self.last.text);
+            return Ok(());
         } else if let Some(base) = self.baseline.clone() {
             let dir = cwd.to_owned();
             let stop = tokio_util::sync::CancellationToken::new();

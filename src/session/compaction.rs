@@ -145,7 +145,7 @@ impl Plan {
             if block.is_empty() {
                 continue;
             }
-            let text = render(block, label);
+            let mut text = render(block, label);
             let width = window.saturating_mul(3) as usize;
             if window > 0
                 && let Some((split, _)) = text.char_indices().nth(width)
@@ -153,8 +153,9 @@ impl Plan {
                 if window < 512 || text[split..].chars().count() > width {
                     return None;
                 }
-                prompts.push(text[..split].to_owned());
-                prompts.push(text[split..].to_owned());
+                let rest = text.split_off(split);
+                prompts.push(text);
+                prompts.push(rest);
             } else {
                 prompts.push(text);
             }
@@ -165,16 +166,14 @@ impl Plan {
             prompts,
         })
     }
-    pub fn finish(self, items: &[Value], notes: &[String]) -> Result<Vec<Value>> {
-        let summary = message("user", &format!("{HEADER}{}", notes.join("\n\n")));
+    pub fn finish(self, mut items: Vec<Value>, notes: &[String]) -> Result<Vec<Value>> {
+        let summary = message("user", format!("{HEADER}{}", notes.join("\n\n")));
         ensure!(
             tokens(std::slice::from_ref(&summary)) < tokens(&items[self.pinned..self.cut]),
             "Summary did not reduce context"
         );
-        let mut out = items[..self.pinned].to_vec();
-        out.push(summary);
-        out.extend_from_slice(&items[self.cut..]);
-        Ok(out)
+        items.splice(self.pinned..self.cut, [summary]);
+        Ok(items)
     }
 }
 

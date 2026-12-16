@@ -5,6 +5,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::auth::Auth;
+use serde_json::json;
 #[tokio::test]
 async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -21,7 +22,9 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
             let frame = ws.next().await.unwrap().unwrap();
             let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-            assert_eq!(body["input"], expected);
+            assert_eq!(body["input"][0]["content"][0]["text"], expected);
+            assert_eq!(body["type"], "response.create");
+            assert!(body.get("stream").is_none());
             ws.send(Message::text(
                 json!({"type":"response.completed","response":{"id":expected}}).to_string(),
             ))
@@ -33,10 +36,10 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
     let mut t = Transport::default();
     let (control, _) = Control::new();
     for input in ["first", "next"] {
-        let body = json!({"input":input,"prompt_cache_key":"test"});
+        let body = Request::summary("test".into(), "model".into(), "low".into(), input.into());
         let r = timeout(
             Duration::from_secs(5),
-            t.request(&settings, false, "fake", move || body, &control),
+            t.request(&settings, false, "fake", body, &control),
         )
         .await??;
         assert_eq!(r[0].response["id"], input);
@@ -78,7 +81,7 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
             &s,
             true,
             "fake",
-            || json!({"store":false,"prompt_cache_key":"id"}),
+            Request::summary("id".into(), "model".into(), "low".into(), "hello".into()),
             &c,
         )
         .await

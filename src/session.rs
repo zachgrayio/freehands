@@ -1,10 +1,16 @@
 //! Session history and the clean checkpoint used to resume a conversation.
 pub mod compaction;
+mod document;
+mod events;
+mod input;
+pub mod journal;
 mod metadata;
 mod store;
 #[cfg(test)]
 mod tests;
 
+pub use events::LogEvent;
+pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
 pub use store::list;
 
@@ -15,23 +21,23 @@ use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
 
 // A result must consume exactly one earlier call, even across an edit boundary.
 #[derive(Default)]
-struct ToolPairs {
-    seen: HashSet<String>,
-    pending: Vec<String>,
+struct ToolPairs<'a> {
+    seen: HashSet<&'a str>,
+    pending: Vec<&'a str>,
 }
-impl ToolPairs {
-    fn accept(&mut self, item: &Value) -> bool {
+impl<'a> ToolPairs<'a> {
+    fn accept(&mut self, item: &'a Value) -> bool {
         let id = item["call_id"].as_str().filter(|id| !id.is_empty());
         match item["type"].as_str() {
             Some("function_call") => {
                 let Some(id) = id else { return false };
-                if !self.seen.insert(id.to_owned()) {
+                if !self.seen.insert(id) {
                     return false;
                 }
-                self.pending.push(id.to_owned());
+                self.pending.push(id);
             }
             Some("function_call_output") => {
-                let Some(i) = self.pending.iter().position(|p| Some(p.as_str()) == id) else {
+                let Some(i) = self.pending.iter().position(|p| Some(*p) == id) else {
                     return false;
                 };
                 self.pending.remove(i);
@@ -40,67 +46,110 @@ impl ToolPairs {
         }
         true
     }
-    fn valid<'a>(mut items: impl Iterator<Item = &'a Value>) -> bool {
+    fn valid(mut items: impl Iterator<Item = &'a Value>) -> bool {
         let mut pairs = Self::default();
         items.all(|v| pairs.accept(v)) && pairs.pending.is_empty()
     }
     fn repair(items: &mut Vec<Value>) {
-        let mut pairs = Self::default();
-        items.retain(|v| pairs.accept(v));
-        for id in pairs.pending {
-            items.push(tool_output(&id, "[interrupted before completion]"));
-        }
+        let mut pairs = ToolPairs::default();
+        let keep: Vec<_> = items.iter().map(|item| pairs.accept(item)).collect();
+        let missing: Vec<_> = pairs
+            .pending
+            .into_iter()
+            .map(|id| tool_output(id, "[interrupted before completion]"))
+            .collect();
+        let mut keep = keep.into_iter();
+        items.retain(|_| keep.next().unwrap());
+        items.extend(missing);
     }
+}
+
+// An edit forks the saved prefix, not the unsaved results. Both versions
+// end in items[tail..] until the provider accepts one of them.
+#[derive(Clone)]
+struct Fallback {
+    prefix: Arc<Vec<Value>>,
+    tail: usize,
 }
 
 #[derive(Default)]
 struct Transcript {
+    // Blocking jobs must own a stable snapshot even if the caller goes
+    // away. Normally their handles drop before the next append.
     items: Arc<Vec<Value>>,
     // The on-disk prefix is immutable between saves. Appending does not copy it.
     saved_len: usize,
-    fallback: Option<Arc<Vec<Value>>>,
+    fingerprint: Option<document::Fingerprint>,
+    fallback: Option<Fallback>,
     // Invalidate whenever the append-only prefix is rewritten.
     checkpoint: Option<(String, usize, u64)>,
 }
 impl Transcript {
     fn push(&mut self, item: Value) {
-        if let Some(v) = &mut self.fallback {
-            Arc::make_mut(v).push(item.clone())
-        }
         Arc::make_mut(&mut self.items).push(item);
     }
     fn repair(&mut self) {
         ToolPairs::repair(Arc::make_mut(&mut self.items));
-        if let Some(fallback) = &mut self.fallback {
-            ToolPairs::repair(Arc::make_mut(fallback));
-        }
         self.saved_len = self.saved_len.min(self.items.len());
+        self.fingerprint = None;
     }
     fn adopt(&mut self, mut edit: Vec<Value>) {
-        let prefix = edit.len();
-        edit.extend_from_slice(&self.items[self.saved_len..]);
-        self.saved_len = prefix;
-        self.fallback.get_or_insert_with(|| self.items.clone());
+        let tail = edit.len();
+        let old = Arc::make_mut(&mut self.items);
+        edit.extend(old.drain(self.saved_len..));
+        if let Some(fallback) = &mut self.fallback {
+            // On a second edit, the already-saved part of the common suffix
+            // belongs to the original recovery history, not the new edit.
+            Arc::make_mut(&mut fallback.prefix).extend(old.drain(fallback.tail..));
+            fallback.tail = tail;
+        } else {
+            self.fallback = Some(Fallback {
+                prefix: std::mem::take(&mut self.items),
+                tail,
+            });
+        }
+        self.saved_len = tail;
+        self.fingerprint = None;
         self.checkpoint = None;
         self.items = Arc::new(edit);
     }
     fn rollback(&mut self) -> bool {
-        if let Some(v) = self.fallback.take() {
-            self.checkpoint = None;
-            self.saved_len = v.len();
-            self.items = v;
-            true
-        } else {
-            false
-        }
+        let Some(mut fallback) = self.fallback.take() else {
+            return false;
+        };
+        Arc::make_mut(&mut fallback.prefix)
+            .extend(Arc::make_mut(&mut self.items).drain(fallback.tail..));
+        self.items = fallback.prefix;
+        self.checkpoint = None;
+        self.fingerprint = None;
+        self.saved_len = self.items.len();
+        true
     }
 }
 
-pub fn message(role: &str, text: &str) -> Value {
-    json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]})
+// Editable transcript items are the JSON boundary. Move owned strings into
+// the document: serde_json::to_value would copy text and base64 payloads.
+pub fn message(role: &str, text: impl Into<String>) -> Value {
+    let mut item = json!({"type":"message","role":role,"content":[{"type":"input_text"}]});
+    item["content"][0]["text"] = Value::String(text.into());
+    item
 }
-pub fn tool_output(id: &str, text: &str) -> Value {
-    json!({"type":"function_call_output","call_id":id,"output":text})
+pub(crate) fn user_message(text: String, images: Vec<String>) -> Value {
+    let mut input = message("user", text);
+    let parts = input["content"]
+        .as_array_mut()
+        .expect("message content array");
+    parts.extend(images.into_iter().map(|url| {
+        let mut part = json!({"type":"input_image"});
+        part["image_url"] = Value::String(url);
+        part
+    }));
+    input
+}
+pub fn tool_output(id: &str, text: impl Into<String>) -> Value {
+    let mut item = json!({"type":"function_call_output","call_id":id});
+    item["output"] = Value::String(text.into());
+    item
 }
 
 pub struct Session {
@@ -122,43 +171,10 @@ impl Session {
             self.push(message("developer", context))
         }
     }
-    pub fn input(&self) -> Value {
-        self.input_builder()()
+    pub(crate) fn items(&self) -> &[Value] {
+        &self.transcript.items
     }
-    pub(crate) fn input_builder(&self) -> impl FnOnce() -> Value + Send + 'static + use<> {
-        let api = self.meta.mode == Mode::Api;
-        let id = self.meta.id.clone();
-        let previous = self.previous.clone();
-        let snapshot = self.transcript.items.clone();
-        move || {
-            let mut items = snapshot.as_ref().clone();
-            if !api {
-                items.retain(|x| {
-                    x["type"] != "reasoning"
-                        || x["encrypted_content"]
-                            .as_str()
-                            .is_some_and(|v| !v.is_empty())
-                });
-                for v in &mut items {
-                    if matches!(
-                        v["type"].as_str(),
-                        Some("message" | "reasoning" | "function_call")
-                    ) {
-                        v.as_object_mut().unwrap().remove("id");
-                    }
-                }
-            }
-            let mut body = json!({"store":api,"prompt_cache_key":id});
-            body["input"] = Value::Array(items);
-            if !api {
-                body["include"] = json!(["reasoning.encrypted_content"])
-            } else if let Some(id) = &previous {
-                body["previous_response_id"] = json!(id)
-            }
-            body
-        }
-    }
-    pub fn accept(&mut self, id: &str, output: &[Value], finished: bool) {
+    pub fn accept(&mut self, id: &str, output: impl Into<Vec<Value>>, finished: bool) {
         if self.meta.mode == Mode::Api {
             self.previous = Some(id.to_owned());
             if finished {
@@ -176,9 +192,7 @@ impl Session {
                     self.meta.context,
                 )
             });
-            for v in output {
-                self.push(v.clone())
-            }
+            Arc::make_mut(&mut self.transcript.items).append(&mut output.into());
         }
     }
 
@@ -189,11 +203,11 @@ impl Session {
             .as_ref()
             .filter(|(model, _, _)| model == &self.meta.model)
             .map_or((0, 0), |(_, len, count)| (*len, *count));
-        let items = t.items.clone();
+        let items = Arc::clone(&t.items);
         crate::runtime::cpu(move || count.saturating_add(compaction::tokens(&items[start..]))).await
     }
     pub(crate) async fn plan(&self, keep: u64, window: u64) -> Result<Option<Plan>> {
-        let snapshot = self.transcript.items.clone();
+        let snapshot = Arc::clone(&self.transcript.items);
         crate::runtime::cpu(move || Plan::build(&snapshot, keep, window)).await
     }
 

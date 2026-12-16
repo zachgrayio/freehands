@@ -136,16 +136,13 @@ impl Settings {
             let _ = webbrowser::open(url.as_str());
         })
         .await?;
-        let q=tokio::time::timeout(Duration::from_secs(180),async {
+        let mut q=tokio::time::timeout(Duration::from_secs(180),async {
             tokio::select! {
                 r = axum::serve(listener,app).into_future() => {r?; bail!("Login listener stopped")},
                 q = rx.recv() => q.context("Login stopped"),
             }
         }).await??;
-        let client_id = q
-            .get("client_id")
-            .context("Missing issued client ID")?
-            .clone();
+        let client_id = q.remove("client_id").context("Missing issued client ID")?;
         ensure!(
             !client_id.is_empty() && client_id != "dynamic_agent_client",
             "Invalid registration"

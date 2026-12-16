@@ -43,7 +43,11 @@ impl Prompt {
                 _ => return Err(Error::invalid_params()),
             }
         }
-        prompt.text = lines.join("\n");
+        prompt.text = if lines.len() == 1 {
+            lines.pop().unwrap()
+        } else {
+            lines.join("\n")
+        };
         if prompt.text.trim().is_empty() && prompt.images.is_empty() {
             return Err(Error::invalid_params());
         }

@@ -117,3 +117,88 @@ async fn resume_repairs_orphans_even_when_last_good_is_corrupt() {
     assert_eq!(input["input"][1], tool_output("valid", "keep"));
     assert_eq!(input["input"][2], message("user", "continue"));
 }
+
+#[tokio::test]
+async fn successive_edits_keep_one_recovery_history_with_new_input() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = local(home.path());
+    let path = s.dir.join("transcript.json");
+    s.push(message("user", "original"));
+    s.push(json!({"type":"function_call","call_id":"a"}));
+    s.save().await.unwrap();
+    s.push(tool_output("a", "result"));
+    atomic(&path, &json!([{"type":"function_call","call_id":"a"}])).unwrap();
+    s.edits().await.unwrap();
+    s.save().await.unwrap();
+    s.push(message("user", "follow-up"));
+    atomic(&path, &[message("user", "replacement")]).unwrap();
+    s.edits().await.unwrap();
+    assert_eq!(
+        s.items(),
+        [message("user", "replacement"), message("user", "follow-up")]
+    );
+    s.save().await.unwrap();
+    assert!(s.rollback());
+    assert_eq!(
+        s.items(),
+        [
+            message("user", "original"),
+            json!({"type":"function_call","call_id":"a"}),
+            tool_output("a", "result"),
+            message("user", "follow-up"),
+        ]
+    );
+    let good: Value =
+        serde_json::from_slice(&fs::read(s.dir.join("last_good.json")).unwrap()).unwrap();
+    assert_eq!(good["items"].as_array().unwrap(), s.items());
+}
+
+#[tokio::test]
+async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_text() {
+    use journal::Role;
+    let home = tempfile::tempdir().unwrap();
+    let s = local(home.path());
+    let path = s.dir.join("journal.jsonl");
+    fs::write(
+        &path,
+        "{\"role\":\"user\",\"text\":\"previous\"}\ninvalid\n",
+    )
+    .unwrap();
+    assert!(
+        matches!(journal::Entry::decode(r#"{"role":"tool","text":"legacy"}"#),
+        Some(journal::Entry::Tool { exit: 0, output, .. }) if output.is_empty())
+    );
+    s.record_tool("build".into(), 1, "long output".into())
+        .await
+        .unwrap();
+    s.record_answer("line one\nline two".into()).await.unwrap();
+    s.journal("note", "extra").await.unwrap();
+
+    let rows = fs::read_to_string(&path).unwrap();
+    let tool: Value = serde_json::from_str(rows.lines().nth(2).unwrap()).unwrap();
+    assert!(tool["ts"].is_u64());
+    assert_eq!(tool["exit"], 1);
+    assert_eq!(tool["output"], "long output");
+    assert!(tool.get("images").is_none());
+
+    let mut seen = Vec::new();
+    journal::replay_text(&s.dir, &Default::default(), |role, text| {
+        let name = match role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+            Role::Other(ref name) => name,
+        };
+        seen.push(format!("{name}: {text}"));
+    })
+    .unwrap();
+    assert_eq!(
+        seen,
+        [
+            "user: previous",
+            "tool: build",
+            "assistant: line one\nline two",
+            "note: extra"
+        ]
+    );
+}

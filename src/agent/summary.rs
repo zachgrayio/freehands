@@ -1,40 +1,50 @@
 //! Orchestrate isolated summary requests and commit a successful plan.
-use super::{Agent, Control, Event};
+use super::{Agent, Control, Event, request::Request};
 use crate::{
     compaction,
-    session::{Mode, message},
+    session::{LogEvent, Mode},
     shell,
 };
 use anyhow::{Result, bail, ensure};
-use serde_json::json;
 use std::time::Instant;
 
 impl<R: shell::Runner> Agent<R> {
     async fn summarize(&mut self, c: &Control, prompt: String) -> Result<String> {
         let credentials = self.credentials(Mode::Local, None, c).await?;
-        let meta = self.session.meta.clone();
-        let build = move || {
-            json!({"model":meta.model,"reasoning":{"effort":meta.effort},
-            "input":[message("user",&prompt)],"instructions":compaction::INSTRUCTIONS,
-            "tools":[],"store":false,"prompt_cache_key":meta.id})
-        };
+        let meta = &self.session.meta;
+        let body = Request::summary(
+            meta.id.clone(),
+            meta.model.clone(),
+            meta.effort.clone(),
+            prompt,
+        );
         // Never deliver summary deltas to the UI or let a steer target this request.
         let (quiet, _) = Control::new();
         let start = Instant::now();
         let mut segments = tokio::select! {
             biased;
             _=c.cancel.cancelled()=>bail!("Interrupted"),
-            r=self.transport.request(&self.settings,credentials.plan,&credentials.token,build,&quiet)=>r?,
+            r=self.transport.request(&self.settings,credentials.plan,&credentials.token,body,&quiet)=>r?,
         };
         ensure!(segments.len() == 1, "Unexpected summary response count");
-        let response = segments.pop().unwrap().response;
+        let mut response = segments.pop().unwrap().response;
         let m = &mut self.session.meta;
         let before = m.cost;
         let context = m.context;
         m.account(&response["usage"]);
         m.context = context;
         let cost = m.cost - before;
-        self.session.log("compaction_usage",json!({"model":self.session.meta.model,"usage":response["usage"],"cost_usd":cost,"duration_s":start.elapsed().as_secs_f32()})).await?;
+        self.session
+            .log_event(LogEvent::CompactionUsage {
+                model: self.session.meta.model.clone(),
+                usage: response
+                    .get_mut("usage")
+                    .map(serde_json::Value::take)
+                    .unwrap_or_default(),
+                cost_usd: cost,
+                duration_s: start.elapsed().as_secs_f32(),
+            })
+            .await?;
         compaction::notes(&response)
     }
     pub(super) async fn compact(&mut self, c: &Control, forced: bool) -> Result<bool> {
@@ -61,10 +71,10 @@ impl<R: shell::Runner> Agent<R> {
         c.emit(Event::Line(format!("Compacting older context ({reason})…")))
             .await;
         self.session
-            .log(
-                "compaction_start",
-                json!({"reason":reason,"tokens_before":size}),
-            )
+            .log_event(LogEvent::CompactionStart {
+                reason,
+                tokens_before: size,
+            })
             .await?;
         let result = async {
             let mut notes = Vec::with_capacity(plan.prompts.len());
@@ -78,7 +88,14 @@ impl<R: shell::Runner> Agent<R> {
         match result {
             Ok(archive) => {
                 let after = self.session.meta.context;
-                self.session.log("compaction",json!({"archive":archive,"reason":reason,"tokens_before":size,"estimated_tokens_after":after})).await?;
+                self.session
+                    .log_event(LogEvent::Compaction {
+                        archive,
+                        reason,
+                        tokens_before: size,
+                        estimated_tokens_after: after,
+                    })
+                    .await?;
                 c.emit(Event::Line(format!(
                     "Compacted context to ~{after} tokens."
                 )))
@@ -88,10 +105,10 @@ impl<R: shell::Runner> Agent<R> {
             Err(e) => {
                 self.edits(c).await?;
                 self.session
-                    .log(
-                        "compaction_failed",
-                        json!({"reason":reason,"error":e.to_string()}),
-                    )
+                    .log_event(LogEvent::CompactionFailed {
+                        reason,
+                        error: e.to_string(),
+                    })
                     .await?;
                 ensure!(!c.cancel.is_cancelled(), "Interrupted");
                 c.emit(Event::Line(format!("Context not compacted: {e}")))

@@ -1,37 +1,63 @@
 use super::{servers::Bindings, wire::Output};
-use crate::{agent::Event, shell};
+use crate::{
+    agent::Event,
+    session::journal::{self, Entry},
+    shell,
+};
 use agent_client_protocol_schema::v1::*;
-use serde_json::{Value, json};
-use std::{io::ErrorKind, path::Path, time::Duration};
+use serde_json::json;
+use std::{path::Path, time::Duration};
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
+
+#[derive(serde::Serialize)]
+struct Notification {
+    jsonrpc: &'static str,
+    method: &'static str,
+    params: SessionNotification,
+}
 
 #[derive(Clone)]
 pub(super) struct Updates {
     out: Output,
     sid: SessionId,
 }
+impl crate::agent::Observer for Updates {
+    fn emit<'a>(
+        &'a self,
+        event: Event,
+        cancel: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.event(event).await.is_err() {
+                cancel.cancel();
+            }
+        })
+    }
+}
+
 impl Updates {
-    pub fn new(out: Output, sid: String) -> Self {
-        Self {
-            out,
-            sid: SessionId::new(sid),
+    pub fn new(out: Output, sid: SessionId) -> Self {
+        Self { out, sid }
+    }
+    fn message(&self, update: SessionUpdate) -> Notification {
+        Notification {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: SessionNotification::new(self.sid.clone(), update),
         }
     }
-    fn message(&self, update: SessionUpdate) -> Value {
-        json!({"jsonrpc":"2.0","method":"session/update","params":SessionNotification::new(self.sid.clone(),update)})
-    }
-    async fn tool(&self, update: Value, cancel: &CancellationToken) -> anyhow::Result<()> {
+    async fn tool(&self, update: Notification, cancel: &CancellationToken) -> anyhow::Result<()> {
         tokio::select! {
             biased;
-            result = self.out.send(update) => result.map_err(|_| {
+            result = self.out.send_encoded(Output::encode(update)) => result.map_err(|_| {
                 cancel.cancel();
                 anyhow::anyhow!("ACP output stalled")
             }),
             _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
         }
     }
-    pub async fn event(&self, event: Event) -> Result<(), Error> {
+    async fn event(&self, event: Event) -> Result<(), Error> {
         let size = match &event {
             Event::Text(s) | Event::UnstreamedText(s) | Event::Thinking(s) | Event::Retry(s) => {
                 s.len()
@@ -48,30 +74,30 @@ impl Updates {
             }
             _ => return Ok(()),
         };
-        if size < 64 << 10 {
-            return self.out.send(self.message(update)).await;
-        }
-        let updates = self.clone();
-        let data = crate::runtime::cpu(move || Output::encode(updates.message(update)))
-            .await
-            .map_err(|_| Error::internal_error())?;
+        let message = self.message(update);
+        let data = if size < 64 << 10 {
+            Output::encode(message)
+        } else {
+            crate::runtime::cpu(move || Output::encode(message))
+                .await
+                .map_err(|_| Error::internal_error())?
+        };
         self.out.send_encoded(data).await
     }
     pub async fn replay(&self, dir: &Path) -> Result<(), Error> {
-        let file = match tokio::fs::File::open(dir.join("journal.jsonl")).await {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(Error::internal_error()),
-        };
         use futures_util::StreamExt;
-        use tokio_util::codec::{FramedRead, LinesCodec};
-        let mut lines = FramedRead::new(file, LinesCodec::new_with_max_length(32 << 20));
+        let Some(mut lines) = journal::lines(dir)
+            .await
+            .map_err(|_| Error::internal_error())?
+        else {
+            return Ok(());
+        };
         while let Some(line) = lines.next().await {
             let line = line.map_err(|_| Error::internal_error())?;
-            let updates = self.clone();
             let frames = if line.len() < 64 << 10 {
                 self.history(&line)
             } else {
+                let updates = self.clone();
                 crate::runtime::cpu(move || updates.history(&line))
                     .await
                     .map_err(|_| Error::internal_error())?
@@ -84,22 +110,19 @@ impl Updates {
     }
     fn history(&self, line: &str) -> Vec<Vec<u8>> {
         let mut frames = Vec::new();
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
+        let Some(row) = Entry::decode(line) else {
             return frames;
         };
         let mut add = |update| frames.push(Output::encode(self.message(update)));
-        let text = row["text"].as_str().unwrap_or_default();
-        let update = match row["role"].as_str() {
-            Some("user") => {
-                if let Some(images) = row["images"].as_array() {
-                    for url in images.iter().filter_map(Value::as_str) {
-                        if let Some((mime, data)) = url
-                            .strip_prefix("data:")
-                            .and_then(|s| s.split_once(";base64,"))
-                        {
-                            let image = ContentBlock::Image(ImageContent::new(data, mime));
-                            add(SessionUpdate::UserMessageChunk(ContentChunk::new(image)));
-                        }
+        let update = match row {
+            Entry::User { text, images } => {
+                for url in images.into_iter().flatten() {
+                    if let Some((mime, data)) = url
+                        .strip_prefix("data:")
+                        .and_then(|s| s.split_once(";base64,"))
+                    {
+                        let image = ContentBlock::Image(ImageContent::new(data, mime));
+                        add(SessionUpdate::UserMessageChunk(ContentChunk::new(image)));
                     }
                 }
                 if text.is_empty() {
@@ -107,9 +130,11 @@ impl Updates {
                 }
                 SessionUpdate::UserMessageChunk(ContentChunk::new(text.into()))
             }
-            Some("assistant") => SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into())),
-            Some("tool") => {
-                let status = if row["exit"].as_i64().unwrap_or_default() == 0 {
+            Entry::Assistant { text } => {
+                SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
+            }
+            Entry::Tool { text, exit, output } => {
+                let status = if exit == 0 {
                     ToolCallStatus::Completed
                 } else {
                     ToolCallStatus::Failed
@@ -117,13 +142,12 @@ impl Updates {
                 let call = ToolCall::new(uuid::Uuid::new_v4().to_string(), text)
                     .kind(ToolKind::Execute)
                     .status(status);
-                SessionUpdate::ToolCall(if let Some(output) = row["output"].as_str() {
+                SessionUpdate::ToolCall(if !output.is_empty() {
                     call.content(vec![output.into()])
                 } else {
                     call
                 })
             }
-            _ => return frames,
         };
         add(update);
         frames
@@ -178,7 +202,9 @@ impl shell::Runner for Editor {
                 _=tokio::time::sleep(Duration::from_millis(200)), if preview.len()<40_000=>{
                     if reader.is_none(){reader=tokio::fs::File::open(output).await.ok().map(|f|f.take(40_000));}
                     if let Some(file)=reader.as_mut() && let Ok(1..)=file.read_to_end(&mut preview).await {
-                        self.updates.out.preview(update(ToolCallUpdateFields::new().content(vec![String::from_utf8_lossy(&preview).into_owned().into()])));
+                        let text = String::from_utf8_lossy(&preview);
+                        let frame = update(ToolCallUpdateFields::new().content(vec![text.into_owned().into()]));
+                        self.updates.out.preview(Output::encode(frame));
                     }
                 }
             }

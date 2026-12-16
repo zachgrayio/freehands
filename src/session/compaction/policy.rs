@@ -45,8 +45,7 @@ impl Policy {
         let Some(value) = cfg.get("compaction") else {
             return Ok(Self::default());
         };
-        let policy: Self =
-            serde_json::from_value(value.clone()).context("Invalid compaction settings")?;
+        let policy: Self = Self::deserialize(value).context("Invalid compaction settings")?;
         let valid = |threshold: Option<NonZeroU64>, reserve: u64, keep: u64| {
             threshold.map_or(0, NonZeroU64::get).max(reserve).max(keep) < (1 << 53)
         };

@@ -4,6 +4,14 @@ use anyhow::Result;
 /// Acquire before submission, not on a blocking thread. A cancelled caller must
 /// not release capacity while its non-preemptible work is still running.
 pub(crate) async fn cpu<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    Ok(spawn_cpu(job).await?.await?)
+}
+
+/// Separating admission lets a caller cancel while waiting for capacity
+/// and still join an admitted job before reusing its input.
+pub(crate) async fn spawn_cpu<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<tokio::task::JoinHandle<T>> {
     use std::sync::LazyLock;
     use tokio::sync::Semaphore;
     static SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
@@ -14,8 +22,7 @@ pub(crate) async fn cpu<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'sta
     Ok(tokio::task::spawn_blocking(move || {
         let _permit = permit;
         job()
-    })
-    .await?)
+    }))
 }
 
 /// The terminal/dispatcher stays on the calling thread. Tokio defaults to

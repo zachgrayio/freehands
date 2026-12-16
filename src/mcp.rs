@@ -36,10 +36,12 @@ pub enum Command {
     },
 }
 pub fn names(home: &Path) -> Result<Vec<String>> {
-    Ok(config(home)?["mcp_servers"]
-        .as_object()
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default())
+    Ok(
+        match config(home)?.get_mut("mcp_servers").map(Value::take) {
+            Some(Value::Object(servers)) => servers.into_iter().map(|(name, _)| name).collect(),
+            _ => Vec::new(),
+        },
+    )
 }
 
 pub async fn run(home: &Path, cmd: Command) -> Result<()> {

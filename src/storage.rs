@@ -28,6 +28,10 @@ pub fn atomic(path: &Path, data: &impl serde::Serialize) -> Result<()> {
 pub(crate) fn replace(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     write(tmp.as_file_mut())?;
+    publish(path, tmp)
+}
+
+pub(crate) fn publish(path: &Path, mut tmp: tempfile::NamedTempFile) -> Result<()> {
     tmp.as_file().sync_all()?;
     // Windows scanners/readers can briefly deny replacement. Retry the same
     // staged file, never the OAuth exchange that produced its contents.

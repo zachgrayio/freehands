@@ -111,24 +111,16 @@ impl Dispatcher {
             }
             "session/prompt" => {
                 let request: PromptRequest = params(args)?;
-                let sid = request.session_id.to_string();
-                if self.busy.contains_key(&sid) {
+                let sid = request.session_id.0.as_ref();
+                if self.busy.contains_key(sid) {
                     return Err(busy());
                 }
-                let mut lane = self.ready.remove(&sid).ok_or_else(Error::invalid_params)?;
+                let mut lane = self.ready.remove(sid).ok_or_else(Error::invalid_params)?;
                 let cancel = self.out.closed.child_token();
-                self.busy.insert(sid.clone(), cancel.clone());
-                let updates = Updates::new(self.out.clone(), sid);
+                self.busy.insert(sid.to_owned(), cancel.clone());
+                let updates = Updates::new(self.out.clone(), request.session_id.clone());
                 self.jobs.spawn(async move {
-                    let control = Control::observed(cancel.clone(), move |event| {
-                        let updates = updates.clone();
-                        let cancel = cancel.clone();
-                        async move {
-                            if updates.event(event).await.is_err() {
-                                cancel.cancel();
-                            }
-                        }
-                    });
+                    let control = Control::observed(cancel, updates);
                     let result = turn(&mut lane, request, &control).await;
                     Finished {
                         id,

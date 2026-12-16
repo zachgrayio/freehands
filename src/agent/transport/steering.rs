@@ -5,9 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 use async_openai::types::responses::websocket::{
     ResponseSteerEvent, ResponseSteerInput, ResponseSteerPendingEvent, ResponsesClientEvent,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
-#[derive(Clone)]
 pub(super) struct Steer {
     pub(super) text: String,
     parent: String,
@@ -17,6 +16,8 @@ pub(super) struct Steer {
 
 impl Transport {
     pub(super) async fn prepare_steer(&mut self, parent: String, text: String) -> Result<String> {
+        // An interrupted socket can drop this future while the typed encoder
+        // still owns its input. Keep the original available for abort().
         let event = ResponsesClientEvent::Steer(ResponseSteerEvent {
             previous_response_id: parent.clone(),
             input: ResponseSteerInput::Text(text.clone()),
@@ -35,7 +36,7 @@ impl Transport {
         e: &Value,
         has_parent: bool,
         c: &Control,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<usize>> {
         ensure!(e["response"]["id"].is_string(), "Missing response ID");
         if let Some(s) = &self.steer {
             ensure!(
@@ -49,9 +50,11 @@ impl Transport {
                 "Wrong successor parent"
             );
             let s = self.steer.take().unwrap();
-            self.unrecorded.push(s.text.clone());
-            c.emit(Event::Line(format!("↳ {}", s.text))).await;
-            return Ok(Some(s.text));
+            let index = self.unrecorded.len();
+            self.unrecorded.push(s.text);
+            c.emit(Event::Line(format!("↳ {}", self.unrecorded[index])))
+                .await;
+            return Ok(Some(index));
         }
         Ok(None)
     }
@@ -133,23 +136,7 @@ impl Transport {
 }
 
 impl Steer {
-    pub(super) fn continue_with(&self, body: &mut Value) -> Result<()> {
-        // Even store=false can reference the hot socket's parent. Never resend the steer.
-        let items = body["input"].as_array().context("Missing tool results")?;
-        let mut results = vec![];
-        for id in &self.required {
-            results.push(
-                items
-                    .iter()
-                    .rev()
-                    .find(|v| v["type"] == "function_call_output" && v["call_id"] == *id)
-                    .context("Required tool result unavailable")?
-                    .clone(),
-            );
-        }
-        ensure!(!results.is_empty(), "Missing pending stubs");
-        body["input"] = Value::Array(results);
-        body["previous_response_id"] = json!(self.parent);
-        Ok(())
+    pub(super) fn continue_with(&self, body: &mut super::Request) -> Result<()> {
+        body.history.continue_with(&self.parent, &self.required)
     }
 }

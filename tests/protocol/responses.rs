@@ -16,10 +16,13 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             spec["parameters"]["required"],
             json!(["command", "description"])
         );
-        assert_eq!(
-            spec["parameters"]["properties"]["timeout_s"]["type"],
-            "integer"
-        );
+        let parameters = &spec["parameters"];
+        assert_eq!(parameters["additionalProperties"], false);
+        assert_eq!(parameters["required"], json!(["command", "description"]));
+        let timeout = &parameters["properties"]["timeout_s"];
+        assert_eq!(timeout["type"], "integer");
+        assert_eq!(timeout["minimum"].as_f64(), Some(1.0));
+        assert_eq!(timeout["maximum"].as_f64(), Some(86400.0));
         assert!(
             first["instructions"]
                 .as_str()

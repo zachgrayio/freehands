@@ -5,10 +5,11 @@ mod steering;
 mod tests;
 mod websocket;
 
-use super::{Control, Event, Limit};
+use super::{Control, Event, Limit, request::Request};
 use crate::auth::Settings;
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::time::Duration;
 use steering::Steer;
 use tokio::time::Instant;
@@ -60,7 +61,23 @@ pub(super) struct Transport {
 
 pub(super) struct Segment {
     pub response: Value,
-    pub before: Option<String>,
+    pub before: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Wire<'a> {
+    Http {
+        stream: bool,
+        #[serde(flatten)]
+        body: &'a Request,
+    },
+    WebSocket {
+        r#type: &'static str,
+        stream_id: &'static str,
+        #[serde(flatten)]
+        body: &'a Request,
+    },
 }
 
 struct Submission<'a> {
@@ -72,26 +89,32 @@ struct Submission<'a> {
 }
 
 async fn delta(
-    e: &Value,
+    e: &mut Value,
     c: &Control,
     start: std::time::Instant,
     ttft: &mut Option<f32>,
     streamed: &mut bool,
 ) {
-    let Some(d) = e["delta"].as_str() else { return };
+    let Some(Value::String(d)) = e.get_mut("delta") else {
+        return;
+    };
+    let d = std::mem::take(d);
     ttft.get_or_insert_with(|| start.elapsed().as_secs_f32());
     match e["type"].as_str() {
         Some("response.output_text.delta" | "response.refusal.delta") => {
             *streamed = true;
-            c.emit(Event::Text(d.into())).await
+            c.emit(Event::Text(d)).await
         }
-        Some("response.reasoning_summary_text.delta") => c.emit(Event::Thinking(d.into())).await,
+        Some("response.reasoning_summary_text.delta") => c.emit(Event::Thinking(d)).await,
         _ => (),
     }
 }
 impl Transport {
     pub fn pending(&self) -> bool {
         self.steer.is_some()
+    }
+    pub fn instruction(&self, index: usize) -> &str {
+        &self.unrecorded[index]
     }
     pub fn unrecorded(&self) -> bool {
         !self.unrecorded.is_empty()
@@ -120,7 +143,7 @@ impl Transport {
         settings: &Settings,
         plan: bool,
         token: &str,
-        build: impl FnOnce() -> Value + Send + 'static,
+        mut body: Request,
         c: &Control,
     ) -> Result<Vec<Segment>> {
         self.status = None;
@@ -134,26 +157,33 @@ impl Transport {
             !plan || !self.pending(),
             "Cannot switch transports mid-steer"
         );
-        let pending = self.steer.clone();
-        let (session, body) = crate::runtime::cpu(move || -> Result<_> {
-            let mut body = build();
-            let session = body["prompt_cache_key"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            if plan {
-                body["stream"] = json!(true);
-            } else {
-                body["type"] = json!("response.create");
-                body["stream_id"] = json!("main");
-                if let Some(s) = pending {
-                    s.continue_with(&mut body)?;
+        if let Some(s) = &self.steer {
+            s.continue_with(&mut body)?;
+        }
+        // Finish the non-abortable encoder before interrupt() can mutate the
+        // transcript. Dropping its join handle would force a full COW copy.
+        let encoder = crate::runtime::spawn_cpu(move || -> Result<_> {
+            let wire = if plan {
+                Wire::Http {
+                    stream: true,
+                    body: &body,
                 }
-            }
-            Ok((session, serde_json::to_string(&body)?))
-        })
-        .await??;
-        ensure!(!c.cancel.is_cancelled(), "Interrupted");
+            } else {
+                Wire::WebSocket {
+                    r#type: "response.create",
+                    stream_id: "main",
+                    body: &body,
+                }
+            };
+            let encoded = serde_json::to_string(&wire)?;
+            Ok((body.history.prompt_cache_key, encoded))
+        });
+        let job = tokio::select! {
+            biased;
+            _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
+            job = encoder => job?,
+        };
+        let (session, body) = job.await??;
         let request = Submission {
             url,
             token,
@@ -161,11 +191,18 @@ impl Transport {
             body,
             start,
         };
-        if plan {
-            self.socket = None;
-            self.http(&settings.http, request, c).await
-        } else {
-            self.websocket(request, c).await
+        let send = async {
+            if plan {
+                self.socket = None;
+                self.http(&settings.http, request, c).await
+            } else {
+                self.websocket(request, c).await
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
+            result = send => result,
         }
     }
 }

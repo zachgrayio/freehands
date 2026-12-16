@@ -1,25 +1,18 @@
 //! Model request construction and retry policy. Never replay tool execution.
+mod body;
 use super::{Agent, Control, Event, transport::Segment};
 use crate::{
     compaction,
-    session::{Mode, message},
+    session::{LogEvent, Mode, message},
     shell,
 };
 use anyhow::{Result, bail};
-use serde_json::{Value, json};
+pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
-    fn body(&self) -> impl FnOnce() -> Value + Send + 'static + use<R> {
+    fn body(&self) -> Request {
         let s = &self.session;
-        let input = s.input_builder();
-        let mut body = json!({});
         let m = &s.meta;
-        // Stored chaining preserves history; it does not opt in to compaction.
-        if m.mode == Mode::Api
-            && let (Some(limit), _) = m.compaction.budgets(&m.model, self.settings.context_window)
-        {
-            body["context_management"] = json!([{"type":"compaction","compact_threshold":limit}]);
-        }
         let mut instructions = String::from(
             "You are a coding assistant. Use bash to inspect and change the workspace. \
              The harness adds a usage report after each group of tool results. \
@@ -34,34 +27,7 @@ impl<R: shell::Runner> Agent<R> {
             ));
         }
         instructions.push_str(self.runner.instructions());
-        body["instructions"] = json!(instructions);
-        body["model"] = json!(m.model);
-        body["reasoning"] = json!({"effort":m.effort,"summary":"auto"});
-        body["parallel_tool_calls"] = json!(true);
-        body["tools"] = json!([{
-            "type": "function",
-            "name": "bash",
-            "description": "Run one bash command in the workspace. The tool returns combined stdout and stderr with the exit code. The tool stops the process group after timeout_s seconds.",
-            "strict": false,
-            "parameters": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["command", "description"],
-                "properties": {
-                    "command": {"type": "string"},
-                    "description": {"type": "string", "description": "Describe this command in 5-10 words"},
-                    "timeout_s": {"description": "The default timeout is 120 seconds.", "type": "integer", "minimum": 1, "maximum": 86400}
-                }
-            }
-        }]);
-        move || {
-            let mut request = input();
-            request
-                .as_object_mut()
-                .unwrap()
-                .append(body.as_object_mut().unwrap());
-            request
-        }
+        Request::turn(s, instructions, self.settings.context_window)
     }
     pub(super) async fn credentials(
         &self,
@@ -98,7 +64,7 @@ impl<R: shell::Runner> Agent<R> {
             self.plan_digest = current;
             if let Some((_, reason)) = retry.take() {
                 self.session
-                    .log("auth_refresh", json!({"reason":reason}))
+                    .log_event(LogEvent::AuthRefresh { reason })
                     .await?;
                 c.emit(Event::Retry(
                     "Retrying with refreshed ChatGPT credentials.".into(),
@@ -106,22 +72,29 @@ impl<R: shell::Runner> Agent<R> {
                 .await;
             } else if credentials.rotated || changed {
                 self.session
-                    .log("auth_refresh", json!({"reason":"proactive_refresh"}))
+                    .log_event(LogEvent::AuthRefresh {
+                        reason: "proactive_refresh",
+                    })
                     .await?;
             }
             c.emit(Event::Waiting).await;
             let body = self.body();
-            let result = tokio::select! {
-                biased;
-                _ = c.cancel.cancelled() => bail!("Interrupted"),
-                r = self.transport.request(&self.settings, plan, &token, body, c) => r,
-            };
+            let result = self
+                .transport
+                .request(&self.settings, plan, &token, body, c)
+                .await;
+            if result.is_err() && c.cancel.is_cancelled() {
+                bail!("Interrupted");
+            }
             match result {
                 Ok(r) => return Ok(r),
                 Err(e) => {
                     let status = self.transport.status;
                     self.session
-                        .log("api_error", json!({"status":status,"error":e.to_string()}))
+                        .log_event(LogEvent::ApiError {
+                            status,
+                            error: e.to_string(),
+                        })
                         .await?;
                     if self.transport.pending() || self.transport.unrecorded() {
                         return Err(e);
@@ -138,7 +111,9 @@ impl<R: shell::Runner> Agent<R> {
                             let note = "Rejected transcript edit. Restored prior context.";
                             c.emit(Event::Retry(note.into())).await;
                             self.session.push(message("developer", note));
-                            self.session.log("transcript_recover", json!({})).await?;
+                            self.session
+                                .log_event(LogEvent::TranscriptRecover {})
+                                .await?;
                             self.session.save().await?
                         }
                         (_, Some(reason)) if plan && !*refreshed => {
