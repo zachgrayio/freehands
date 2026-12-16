@@ -13,7 +13,7 @@ impl<R: shell::Runner> Agent<R> {
     // Freehand v2, Appendix B: https://arxiv.org/html/2612.02442v2#A2
     fn local_instructions(&self) -> String {
         format!(
-            include_str!("request/prompt.txt"),
+            include_str!("prompt.txt"),
             transcript_path = self.runner.transcript(&self.session.dir).display(),
             image_part = "an input_image part",
         )

@@ -232,7 +232,11 @@ impl Ui {
                     }
                 }
             };
-            self.running = None;
+            // Short commands can finish between paints. Keep the last sample
+            // across model-only turns without retaining a running monitor.
+            if let Some(last) = process.borrow_and_update().as_ref() {
+                self.running = Some(last.clone());
+            }
             a = agent;
             if let Some(error) = draw_error {
                 return Err(error);

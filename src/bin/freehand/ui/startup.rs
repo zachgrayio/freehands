@@ -191,6 +191,7 @@ impl Ui {
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;
+        self.running = None;
         self.project = super::feed::clean(&s.meta.cwd.display().to_string());
         if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
             && start > 0

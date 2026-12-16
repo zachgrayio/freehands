@@ -147,7 +147,7 @@ Instead of running `git stash push` / `git apply` (which fails on untracked file
 * **Why object trees win here:** Zero diff-parsing fragility, exact binary and permission preservation, sub-10ms execution for typical edits, and works identically on Windows and Unix.
 
 #### Step 4: Preserve `/undo` History Across the Move
-Look at `src/session/undo.rs:126-137`:
+Look at `src/session/undo/mod.rs:126-137`:
 * Each worktree has its own private snapshot store `$FREEHAND_HOME/snapshots/<name>-<sha256(resolved_cwd)[..16]>`, while the turn index `$FREEHAND_HOME/sessions/<id>/snapshots.json` lives inside the session directory.
 * To keep every pre-move `/undo` checkpoint valid after `session.meta.cwd` moves to `<new_worktree>`:
   1. Initialize `new_snapshots` (`Snapshots::new` for `<new_worktree>`).
@@ -291,7 +291,7 @@ flowchart LR
 
 ### 6.4 TUI Status & Footer Polish
 * Display the active branch name in the header/footer when inside a linked worktree (e.g. `repo · wt: feat/auth`, computed in-process via `git2`, zero subprocess overhead).
-* Keep `src/shell/monitor.rs` (CPU/RAM live meters from `d38a8d3`) unchanged — because `bash` runs in the updated `session.meta.cwd`, subprocess tracking works identically inside worktrees.
+* Keep `src/shell/monitor/mod.rs` (CPU/RAM live meters from `d38a8d3`) unchanged — because `bash` runs in the updated `session.meta.cwd`, subprocess tracking works identically inside worktrees.
 
 ---
 
@@ -335,7 +335,7 @@ Both specs depend on fast, in-process Git primitives. Factor a small shared `git
 | File | Changes |
 | --- | --- |
 | `src/session/undo/embedded.rs` | Expose `git2::Odb` commit/tree/blob transfer (`migrate_commits(from_git, to_git, &[String])` with `git fetch` fallback) and `materialize_diff(from_git, base_tree, target_tree, paths, dest_dir)` for writing added/modified blobs + modes and removing deleted files. |
-| `src/session/undo.rs` | Add `Snapshots::migrate_session(&self, dest_root: &Path, scope: TransferScope) -> Result<MigrationReport>` coordinating snapshot capture, object copy, target materialization, target `HEAD`/index init, and verified rollback of transferred files in `old_cwd`. |
+| `src/session/undo/mod.rs` | Add `Snapshots::migrate_session(&self, dest_root: &Path, scope: TransferScope) -> Result<MigrationReport>` coordinating snapshot capture, object copy, target materialization, target `HEAD`/index init, and verified rollback of transferred files in `old_cwd`. |
 
 **Tests:**
 * Integration tests verifying tracked edits, untracked files, binary files, executable modes, and deletions transfer cleanly to a linked worktree.
@@ -364,7 +364,7 @@ Both specs depend on fast, in-process Git primitives. Factor a small shared `git
 
 | File | Changes |
 | --- | --- |
-| `src/session/undo.rs`, `src/peer.rs` | When migrating a peered session, scope edit transfer to session-owned blobs only (excluding `peer_blobs`), leave old peer bus cleanly (`bye` + release claims), and join new worktree's peer bus. |
+| `src/session/undo/mod.rs`, `src/peer.rs` | When migrating a peered session, scope edit transfer to session-owned blobs only (excluding `peer_blobs`), leave old peer bus cleanly (`bye` + release claims), and join new worktree's peer bus. |
 | `src/workspace/worktree.rs` | Have `merge_back` check `$FREEHAND_HOME/peers/<main-hash>/claims.json` and refuse merging into a main worktree with active peer edit claims; have `remove` check `peers/<wt-hash>/members/*.lock`. |
 
 **Tests:**

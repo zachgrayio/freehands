@@ -14,7 +14,13 @@ async fn timeout_stops_child_and_preserves_output() {
         .execute(&args, p, p, &p.join("out"), &CancellationToken::new())
         .await
         .unwrap();
-    assert!(state.has_changed().unwrap() && state.borrow().is_none());
+    assert!(state.has_changed().unwrap());
+    assert!(
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.finished && s.command == args.command)
+    );
     assert_eq!(code, 124);
     assert!(text.contains("before"));
     assert!(!text.contains("after"));
@@ -70,7 +76,7 @@ async fn invalid_timeouts_never_start_a_command() {
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn monitor_counts_a_busy_child_while_bash_waits_and_clears_on_cancel() -> Result<()> {
+async fn monitor_counts_a_busy_child_and_retains_its_last_reading_on_cancel() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let output = root.join("out");
@@ -105,7 +111,41 @@ async fn monitor_counts_a_busy_child_while_bash_waits_and_clears_on_cancel() -> 
     };
     let (result, ()) = tokio::join!(run, observe);
     assert_eq!(result?.1, 124);
-    assert!(state.borrow().is_none());
+    assert!(
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.finished && s.cpu.is_some() && s.ram.is_some())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn short_commands_replace_the_previous_finished_sample_without_a_redraw() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let mut local = Local::default();
+    let state = local.watch_process();
+    for command in ["echo one", "echo two"] {
+        let args = Args {
+            command: command.into(),
+            description: String::new(),
+            timeout_s: None,
+        };
+        local
+            .execute(
+                &args,
+                root,
+                root,
+                &root.join("out"),
+                &CancellationToken::new(),
+            )
+            .await?;
+        let snapshot = state.borrow();
+        let last = snapshot.as_ref().unwrap();
+        assert!(last.finished);
+        assert_eq!(last.command, command);
+    }
     Ok(())
 }
 

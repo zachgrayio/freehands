@@ -1,0 +1,208 @@
+use super::*;
+
+#[tokio::test]
+async fn shared_objects_leave_project_staged_and_dirty_files_alone() -> Result<()> {
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    commit_file(root, "initial").await?;
+    p.write("other", "staged");
+    project_git(root, &["add", "other"]).await?;
+    p.write("other", "unstaged");
+    let index = fs::read(p.path(".git/index"))?;
+    let head = project_git(root, &["rev-parse", "HEAD"]).await?;
+    let one = p.start().await?;
+    one.finish().await?;
+    let alt = fs::read_to_string(p.repo.git.join("objects/info/alternates"))?;
+    assert_eq!(resolved(Path::new(alt.trim_end()))?, p.path(".git/objects"));
+    let blob = project_git(root, &["rev-parse", "HEAD:tracked"]).await?;
+    assert!(
+        !p.repo
+            .git
+            .join("objects")
+            .join(&blob[..2])
+            .join(blob[2..].trim())
+            .exists()
+    );
+    let s = Session::open(
+        p._tmp.path(),
+        root,
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    let b = Snapshots::new(&s)?;
+    assert_eq!(p.repo.git, b.git);
+    let two = b.clone().checkpoint("second").await?;
+    p.write("tracked", "edited");
+    two.finish().await?;
+    let plan = b.preview(None).await?;
+    b.undo(&plan, false).await?;
+    assert_eq!(p.read("tracked"), "initial");
+    assert_eq!(p.read("other"), "unstaged");
+    assert_eq!(fs::read(p.path(".git/index"))?, index);
+    assert_eq!(project_git(root, &["rev-parse", "HEAD"]).await?, head);
+    assert_eq!(entries(&p.session.dir)?.len(), 1);
+    assert!(entries(&s.dir)?.is_empty());
+    Ok(())
+}
+#[tokio::test]
+async fn legacy_session_repository_and_unavailable_home() -> Result<()> {
+    let mut p = Project::new()?;
+    let own = p.session.dir.join("snapshots.git");
+    project_git(
+        &p.repo.root,
+        &["--git-dir", own.to_str().unwrap(), "init", "-q"],
+    )
+    .await?;
+    p.repo = Snapshots::new(&p.session)?;
+    assert_eq!(p.repo.git, resolved(&own)?);
+    p.write("a", "a1");
+    let turn = p.start().await?;
+    p.write("a", "a2");
+    turn.finish().await?;
+    p.undo().await?;
+    assert_eq!(p.read("a"), "a1");
+    p.session.meta.cwd = std::env::home_dir().unwrap();
+    assert!(Snapshots::new(&p.session).is_err());
+    Ok(())
+}
+#[tokio::test]
+async fn ignore_rules_large_literals_and_unborn_nested_repos() -> Result<()> {
+    let p = Project::new()?;
+    init(&p.path("docs")).await?;
+    p.write("docs/notes", "draft");
+    init(&p.path("lib")).await?;
+    commit_file(&p.path("lib"), "original").await?;
+    fs::create_dir(p.path("node_modules"))?;
+    p.write("node_modules/file", "generated");
+    p.write("data [1].bin", vec![0; (1 << 20) + 1]);
+    p.write("code", "v1");
+    let turn = p.start().await?;
+    assert_eq!(
+        p.repo
+            .git(&["ls-tree", "-r", "--name-only", &turn.start])
+            .await?,
+        "code\nlib\n"
+    );
+    init(&p.path("fresh")).await?;
+    p.write("fresh/draft", "preserve");
+    p.write("docs/notes", "edited");
+    p.write("data [1].bin", "small now");
+    p.write("data 1.bin", "other");
+    p.write("code", "v2");
+    let diff = turn.finish().await?;
+    assert_eq!(diff.actions.len(), 2, "{}", diff.text);
+    p.undo().await?;
+    assert_eq!(p.read("data [1].bin"), "small now");
+    assert!(!p.path("data 1.bin").exists());
+    assert_eq!(p.read("code"), "v1");
+    assert_eq!(p.read("fresh/draft"), "preserve");
+    assert_eq!(p.read("docs/notes"), "edited");
+    Ok(())
+}
+#[tokio::test]
+async fn filesystem_case_rules_and_case_only_rename() -> Result<()> {
+    let p = Project::new()?;
+    p.write("Foo.txt", "keep me");
+    assert_eq!(git::ignores_case(&p.repo.root), p.path("fOO.TXT").exists());
+    assert!(!git::ignores_case(&p.path("missing")));
+    let turn = p.start().await?;
+    p.repo.git(&["config", "core.ignorecase", "false"]).await?;
+    fs::rename(p.path("Foo.txt"), p.path("tmp"))?;
+    fs::rename(p.path("tmp"), p.path("foo.txt"))?;
+    turn.finish().await?;
+    p.undo().await?;
+    assert_eq!(p.read("Foo.txt"), "keep me");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_index_lock_only_cleared_under_exclusive_lock() -> Result<()> {
+    let p = Project::new()?;
+    p.write("a", "before");
+    let lock = p.repo.lock().await?;
+    let stale = p.repo.git.join("index.lock");
+    fs::write(&stale, "")?;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), p.start())
+            .await
+            .is_err()
+    );
+    assert!(stale.exists());
+    drop(lock);
+    let t = p.start().await?;
+    assert!(!stale.exists());
+    p.write("a", "after");
+    t.finish().await?;
+    fs::write(&stale, "")?;
+    assert!(p.repo.changes(false, "").await?.contains("+after"));
+    fs::write(&stale, "")?;
+    p.undo().await?;
+    assert_eq!(p.read("a"), "before");
+    Ok(())
+}
+
+#[tokio::test]
+async fn checkpoint_recovers_from_timeout_or_transient_failure_but_stops_after_two_timeouts()
+-> Result<()> {
+    let p = Project::new()?;
+    p.write("file", "initial");
+    let turn = p.start().await?;
+    turn.finish().await?;
+    let timeout = || async {
+        let mut repo = Snapshots::new(&p.session)?;
+        repo.timeout = std::time::Duration::ZERO;
+        let err = repo
+            .checkpoint("slow")
+            .await
+            .err()
+            .context("Expected timeout")?;
+        ensure!(err.is::<tokio::time::error::Elapsed>(), "{err}");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout().await?;
+    p.start().await?.finish().await?;
+    timeout().await?;
+    let lock = p.repo.git.join("HEAD.lock");
+    fs::write(&lock, "")?;
+    assert!(p.start().await.is_err());
+    fs::remove_file(lock)?;
+    timeout().await?;
+    timeout().await?;
+    assert!(
+        p.start()
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("off for this session")
+    );
+    assert_eq!(entries(&p.session.dir)?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn diff_reports_current_workspace_and_literal_paths_without_rewriting_history() -> Result<()>
+{
+    let p = Project::new()?;
+    fs::create_dir(p.path("folder"))?;
+    let a = p.start().await?;
+    p.write("first", "1");
+    a.finish().await?;
+    let b = p.start().await?;
+    p.write("folder/[1]", "2");
+    let saved = b.finish().await?;
+    p.write("folder/[1]", "3");
+    p.write("folder/1", "other");
+    assert!(saved.text.contains("+2\n"));
+    let one = p.repo.changes(false, "folder/[1]").await?;
+    assert!(one.contains("+3\n") && !one.contains("other"));
+    assert!(p.repo.changes(true, "folder").await?.contains("other"));
+    assert!(p.repo.changes(true, "").await?.contains("A first"));
+    assert!(!p.repo.changes(false, "").await?.contains("A first"));
+    assert_eq!(entries(&p.session.dir)?.len(), 2);
+    Ok(())
+}

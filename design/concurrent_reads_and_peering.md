@@ -51,7 +51,7 @@ flowchart TD
 
 ## 3. Part A: Edit-Intent Contract & Concurrent Read Waves
 
-### 3.1 Tool Schema Change (`src/shell.rs`, `src/agent/request/body.rs`)
+### 3.1 Tool Schema Change (`src/shell/mod.rs`, `src/agent/request/body.rs`)
 
 Extend `shell::Args` with an optional structured field:
 
@@ -104,7 +104,7 @@ Two normalized paths `a` and `b` **overlap** if and only if:
 * `a == "."` or `b == "."`, OR
 * One is a directory prefix of the other (`a.starts_with(format!("{b}/"))` or vice versa).
 
-### 3.3 `shell::Runner` Trait Evolution (`src/shell.rs`, `src/acp/updates.rs`, `examples/harbor.rs`)
+### 3.3 `shell::Runner` Trait Evolution (`src/shell/mod.rs`, `src/acp/updates.rs`, `examples/harbor.rs`)
 
 Currently `Runner::execute(&mut self, ...)` forces exclusive access per runner. Change to shared access with an explicit concurrency cap:
 
@@ -129,7 +129,7 @@ pub trait Runner: Sync {
 ```
 
 Implementations:
-* **`shell::Local` (`src/shell.rs`):** Change `executable: Option<PathBuf>` to `executable: tokio::sync::RwLock<Option<PathBuf>>`. Return `max_concurrency()` = `4` (overridable via `FREEHAND_MAX_PARALLEL_READS`, clamped to `1..=16`).
+* **`shell::Local` (`src/shell/mod.rs`):** Change `executable: Option<PathBuf>` to `executable: tokio::sync::RwLock<Option<PathBuf>>`. Return `max_concurrency()` = `4` (overridable via `FREEHAND_MAX_PARALLEL_READS`, clamped to `1..=16`).
 * **`acp::updates::Editor` (`src/acp/updates.rs`):** Already assigns a unique `ToolCallId` per call and uses `&self` on `Updates` and `Bindings`. Once `Local::run_with_env` takes `&self`, `Editor::max_concurrency()` delegates to `self.local.max_concurrency()`.
 * **`Harbor` (`examples/harbor.rs` + `evals/harbor_agent.py`):** Upgrade the Harbor NDJSON bridge (we own both sides) so benchmarks can run and A/B-test parallel reads (`max_parallel_reads=1` vs `4`):
   * **Wire multiplexing:** Add a monotonic `id: u64` field to `"op": "bash"` requests and their replies (`{"id": 1, "code": 0, "text": "..."}`). Replace `harbor.rs`'s lockstep `send(); receive()` with a single stdin reader dispatching replies into `Mutex<HashMap<u64, oneshot::Sender<Value>>>` and a locked stdout writer.
@@ -237,7 +237,7 @@ ToolResult {
 },
 ```
 
-In `src/bin/freehand/ui/feed.rs` and `ui/turn.rs`:
+In `src/bin/freehand/ui/feed/mod.rs` and `ui/turn.rs`:
 * Track active tool rows by `id` (a small `Vec` / `IndexMap` in feed state) so 2–4 concurrent reads show together as running and each resolves in place as its `ToolResult { id, .. }` arrives.
 * Phase text reflects count when >1 command is active (e.g. `"Running 3 commands"`).
 
@@ -320,7 +320,7 @@ $FREEHAND_HOME/peers/<name>-<sha256(resolved_cwd)[..16]>/
     {
       "session_id": "a1b2c3d4-...",
       "claim_id": "7f9e...",
-      "paths": ["src/auth.rs", "src/agent/transport/http.rs"],
+      "paths": ["src/auth/mod.rs", "src/agent/transport/http.rs"],
       "description": "Move http_builder to transport/http.rs",
       "acquired_at": 1797411205
     }
@@ -337,7 +337,7 @@ All events share `{ "v": 1, "ts": <unix_secs>, "session_id": "<uuid>", "kind": .
    ```json
    {
      "v": 1, "ts": 1797411210, "session_id": "a1b2...", "kind": "edited",
-     "files": ["src/auth.rs", "src/agent/transport/http.rs"],
+     "files": ["src/auth/mod.rs", "src/agent/transport/http.rs"],
      "before": "9f3a...40hex",
      "after": "4c1b...40hex",
      "summary": "Edited 2 files · +15 -15"
@@ -374,12 +374,12 @@ Before executing a `bash` call in `Agent::tool()`:
         * **Case 1 — Peer releases claim cleanly *without* modifying any overlapping file:** Re-attempt claim and run normally.
         * **Case 2 — Peer finishes and *did* modify an overlapping file during our wait (or since our last turn started):** **Do NOT blindly run our stale edit.** Return a structured tool result directly to the model:
           ```text
-          [conflict] Peer session a1b2 just modified src/auth.rs while this command waited.
+          [conflict] Peer session a1b2 just modified src/auth/mod.rs while this command waited.
           Re-read the affected file(s) before applying your edit.
           ```
         * **Case 3 — Peer still holds the claim after `CLAIM_WAIT`:** Return:
           ```text
-          [conflict] Peer session a1b2 is currently editing src/auth.rs ("Moving http_builder").
+          [conflict] Peer session a1b2 is currently editing src/auth/mod.rs ("Moving http_builder").
           Coordinate via `freehand peer say`, work on another file, or retry shortly.
           ```
 
@@ -392,29 +392,29 @@ sequenceDiagram
     participant E as events.jsonl (notify)
     participant B as Session B (c3d4)
 
-    Note over A: Tool call: editing=["src/auth.rs"]
-    A->>C: Lock, prune dead locks, claim ["src/auth.rs"]
+    Note over A: Tool call: editing=["src/auth/mod.rs"]
+    A->>C: Lock, prune dead locks, claim ["src/auth/mod.rs"]
     C-->>A: ClaimGuard acquired
 
     Note over B: Concurrent read: editing=[] ("rg timeout src/ui.rs")
     Note over B: Empty editing -> skips claims entirely, runs immediately!
 
-    Note over B: Next tool call: editing=["src/auth.rs"]
-    B->>C: Check overlap for ["src/auth.rs"]
+    Note over B: Next tool call: editing=["src/auth/mod.rs"]
+    B->>C: Check overlap for ["src/auth/mod.rs"]
     C-->>B: Conflict with live peer a1b2
     Note over B: UI shows "Waiting for peer a1b2..." (up to CLAIM_WAIT)
 
     Note over A: bash finishes + live.finish() commits snapshot
-    A->>E: Append {"kind":"edited","files":["src/auth.rs"],"before":S1,"after":S2}
+    A->>E: Append {"kind":"edited","files":["src/auth/mod.rs"],"before":S1,"after":S2}
     A->>C: Drop ClaimGuard (removes claim)
 
-    E-->>B: notify wakes B (src/auth.rs modified by a1b2)
+    E-->>B: notify wakes B (src/auth/mod.rs modified by a1b2)
     C-->>B: notify wakes B (claim released)
     Note over B: File changed during wait -> do NOT run stale edit!
-    B-->>B: Return "[conflict] Peer a1b2 modified src/auth.rs; re-read first" to model
+    B-->>B: Return "[conflict] Peer a1b2 modified src/auth/mod.rs; re-read first" to model
 ```
 
-### 4.4 Observed Edit Attribution & Undo Integration (`src/agent/live.rs`, `src/session/undo.rs`)
+### 4.4 Observed Edit Attribution & Undo Integration (`src/agent/live.rs`, `src/session/undo/mod.rs`)
 
 Because `undo.rs` keys its private Git store by `resolved_cwd`, all concurrent sessions in the same folder share the same Git object database.
 
@@ -425,12 +425,12 @@ Because `undo.rs` keys its private Git store by `resolved_cwd`, all concurrent s
    * Peer B tracks a map of peer-authored file states: `peer_blobs: HashMap<NormalizedPath, PeerEdit { session_id, before, after, blob_oid }>`.
    * When Peer B computes a live preview or end-of-turn diff (`Turn::command` / `Turn::finish`), classify each changed file `p` by comparing its blob OID in the `after` tree against `peer_blobs[p].blob_oid` in-process via `git2::Tree::get_path` (zero `git` subprocesses):
      * **Session-only:** Normal diff + undo checkpoint in Peer B.
-     * **Peer-only** (`p`'s `after` blob matches Peer A's reported `after` blob and Peer B did not edit `p`): **exclude `p` from Peer B's undoable patch** and render a **1-line collapsed attribution note** (`Peer a1b2 edited src/auth.rs`).
+     * **Peer-only** (`p`'s `after` blob matches Peer A's reported `after` blob and Peer B did not edit `p`): **exclude `p` from Peer B's undoable patch** and render a **1-line collapsed attribution note** (`Peer a1b2 edited src/auth/mod.rs`).
      * **Both-edited** (*both* Peer A and Peer B modified `p` during the same window): keep `p` visible in Peer B's diff with an explicit marker (`Modified by both this session and peer a1b2`) — and in `design/worktree.md`, peered `/worktree` uses this same check to refuse auto-reverting `p` in `main`.
-3. **Safer `/undo` messaging (`src/session/undo/restore.rs`):**
-   * `restore.rs` already refuses to overwrite a file whose current contents no longer match the checkpoint's `after` blob. When that check fails, look up `peer_blobs`—if a peer owns the newer blob, surface `"Undo refused: src/auth.rs was subsequently edited by peer a1b2"` instead of a generic external-change message.
+3. **Safer `/undo` messaging (`src/session/undo/restore/mod.rs`):**
+   * `restore.rs` already refuses to overwrite a file whose current contents no longer match the checkpoint's `after` blob. When that check fails, look up `peer_blobs`—if a peer owns the newer blob, surface `"Undo refused: src/auth/mod.rs was subsequently edited by peer a1b2"` instead of a generic external-change message.
 
-### 4.5 Ephemeral Peer Context & Automatic Cleanup (`src/session/input.rs`, `src/agent/request.rs`)
+### 4.5 Ephemeral Peer Context & Automatic Cleanup (`src/session/input.rs`, `src/agent/request/mod.rs`)
 
 This is the core mechanism for letting peers share working context *and* cleanly erasing that context when a peer exits.
 
@@ -494,7 +494,7 @@ stateDiagram-v2
 3. **Automatic zero-token cleanup on peer exit:** `peer_context` is synthesized fresh before every model call from the peer bus's live in-memory state. The moment Peer A exits (`bye` or lock drop):
    * Peer A is removed from the active peer table.
    * If Peer A **never edited any file** overlapping this session's touched/claimed files, Peer A disappears completely (**0 tokens** on the next call).
-   * If Peer A **did edit files** in this workspace, emit a single 1-line tombstone for **one** subsequent turn (`[peer a1b2 exited after editing: src/auth.rs]`), then drop it completely on the turn after—so Peer B knows the workspace changed without carrying A's coordination chatter forever.
+   * If Peer A **did edit files** in this workspace, emit a single 1-line tombstone for **one** subsequent turn (`[peer a1b2 exited after editing: src/auth/mod.rs]`), then drop it completely on the turn after—so Peer B knows the workspace changed without carrying A's coordination chatter forever.
 
 #### Rendered Format of `peer_context` (hard-capped to ~2,000 chars)
 Only emitted when at least one other peer is active (or a 1-turn exit tombstone is pending):
@@ -502,8 +502,8 @@ Only emitted when at least one other peer is active (or a 1-turn exit tombstone 
 ```text
 [harness · concurrent peer sessions in this workspace]
 Peer a1b2c3d4 (running): "Tune HTTP/2 keepalive"
-  claiming: src/auth.rs
-  edited: src/auth.rs, src/agent/transport/http.rs
+  claiming: src/auth/mod.rs
+  edited: src/auth/mod.rs, src/agent/transport/http.rs
   note: "Moved client_builder to transport/http.rs; read_timeout is 185s"
   transcript (read-only): /path/to/.freehand/sessions/a1b2c3d4/transcript.json  # only if share_transcript=true
 
@@ -556,7 +556,7 @@ Mirrors `freehand mcp ...` in `src/bin/freehand/main.rs` so the model can invoke
 | File | Changes |
 | --- | --- |
 | `Cargo.toml`, `src/shell/classify.rs` | Add `brush-parser = "0.5"` (~133 KiB crate, ~0.5–1.5 MB binary) and implement `is_parallel_read_safe(cmd: &str) -> bool` with 2 KiB fast-reject cap, recursive pipeline/chain walk, `2>&1`/`2>/dev/null` redirect allowance, and fail-closed ~25-command read allowlist (<0.1 ms). |
-| `src/shell.rs` | Add `editing: Vec<String>` to `Args` (parsed unconditionally, only advertised in `TOOLS_ADVISORY` when peered); change `Runner::execute` to `&self`; add `Runner::max_concurrency(&self) -> usize`; switch `Local::executable` to `tokio::sync::RwLock<Option<PathBuf>>`. |
+| `src/shell/mod.rs` | Add `editing: Vec<String>` to `Args` (parsed unconditionally, only advertised in `TOOLS_ADVISORY` when peered); change `Runner::execute` to `&self`; add `Runner::max_concurrency(&self) -> usize`; switch `Local::executable` to `tokio::sync::RwLock<Option<PathBuf>>`. |
 | `src/agent/request/body.rs` | Keep `TOOLS_BASE` (exact Freehand v2 schema, used for all solo runs even with `--parallel-reads`) and `TOOLS_ADVISORY` (adds optional writes-only `editing?: string[]`, promoted & latched only when peered); keep `prompt.txt` unchanged. |
 | `src/bin/freehand/main.rs` | Add `--parallel-reads [N]` (`FREEHAND_PARALLEL_READS`, default off) alongside `--self-continuation`. |
 | `src/acp/updates.rs` | Update `Editor` `Runner` impl to `&self`; delegate `max_concurrency()` to `local`. |
@@ -580,13 +580,13 @@ Mirrors `freehand mcp ...` in `src/bin/freehand/main.rs` so the model can invoke
 | --- | --- |
 | `src/peer.rs`, `src/peer/{store,claims,events,paths}.rs` | New module: workdir hash resolution, OS-locked member presence (`members/<id>.lock` + `.json`), normalized path overlap matcher (case-aware on Windows/macOS), atomic `claims.json` check-and-claim with RAII `ClaimGuard`, stale-lock pruning, `notify`-backed event watcher. |
 | `src/lib.rs` | Expose `pub mod peer;`. |
-| `src/agent.rs`, `src/agent/tools.rs`, `src/acp/session.rs` | Attach `PeerHandle` to `Agent` for both TUI (`Agent::new`) and ACP (`acp::session::open`, while keeping ACP `session/load` strictly exact-`cwd`); run pre-exec claim/wait/conflict check when `!args.editing.is_empty()`; release via RAII guard on exit/cancel. |
+| `src/agent/mod.rs`, `src/agent/tools.rs`, `src/acp/session.rs` | Attach `PeerHandle` to `Agent` for both TUI (`Agent::new`) and ACP (`acp::session::open`, while keeping ACP `session/load` strictly exact-`cwd`); run pre-exec claim/wait/conflict check when `!args.editing.is_empty()`; release via RAII guard on exit/cancel. |
 
 **Tests:**
-* Multi-process / multi-handle test: Peer A claims `src/auth.rs`, Peer B attempts concurrent edit to `src/auth.rs` → blocks/conflicts; Peer B read or edit to `src/ui.rs` proceeds immediately without waiting.
+* Multi-process / multi-handle test: Peer A claims `src/auth/mod.rs`, Peer B attempts concurrent edit to `src/auth/mod.rs` → blocks/conflicts; Peer B read or edit to `src/ui.rs` proceeds immediately without waiting.
 * ACP + TUI peering test: an ACP session and a TUI session on the same `cwd` discover each other on `src/peer/` and enforce overlapping file claims across both frontends.
 * Crash-recovery test: drop/kill Peer A's lock file handle without sending `bye` → Peer B prunes Peer A's stale claim automatically on next check.
-* Windows case-insensitivity & directory-prefix overlap tests (`src/` vs `src/auth.rs`, `src/Auth.rs` vs `src/auth.rs`).
+* Windows case-insensitivity & directory-prefix overlap tests (`src/` vs `src/auth/mod.rs`, `src/Auth.rs` vs `src/auth/mod.rs`).
 
 ---
 
@@ -596,13 +596,13 @@ Mirrors `freehand mcp ...` in `src/bin/freehand/main.rs` so the model can invoke
 | File | Changes |
 | --- | --- |
 | `src/session/input.rs` | Add `peer_context: Option<Value>` serialized at the tail of `History::sendable()`; update `can_resume()` so `--self-continuation` never pins stale peer context. |
-| `src/agent/request/body.rs`, `src/agent/request.rs` | Pass synthesized ephemeral `peer_context` into `Request::turn(...)` (for `Mode::Local`) or emit compact delta developer messages (for `Mode::Api`). |
+| `src/agent/request/body.rs`, `src/agent/request/mod.rs` | Pass synthesized ephemeral `peer_context` into `Request::turn(...)` (for `Mode::Local`) or emit compact delta developer messages (for `Mode::Api`). |
 | `src/peer.rs` | Maintain live peer summary, unread notes, and 1-turn exit tombstones; enforce ~2,000-char render budget; drop exited peers cleanly. |
 
 **Tests:**
 * Wire-serialization test verifying `peer_context` appears at the tail of `input`, leaves earlier items byte-identical (prefix cache preserved), and is absent from `transcript.json`.
 * Cleanup test: Peer A joins → appears in Peer B's next request; Peer A exits cleanly (no overlapping edits) → Peer B's next request has `peer_context == None` (0 extra tokens).
-* Tombstone test: Peer A edits `src/auth.rs` and exits → Peer B sees 1-turn tombstone, then 0 tokens on the following turn.
+* Tombstone test: Peer A edits `src/auth/mod.rs` and exits → Peer B sees 1-turn tombstone, then 0 tokens on the following turn.
 
 ---
 
@@ -611,8 +611,8 @@ Mirrors `freehand mcp ...` in `src/bin/freehand/main.rs` so the model can invoke
 
 | File | Changes |
 | --- | --- |
-| `src/agent/live.rs`, `src/session/undo.rs` | Broadcast `edited` events (`files`, `before`, `after`, `summary`) after `live.finish()` / `Turn::finish()`; skip redundant `Turn::boundary()` when no watcher/peer change occurred since the previous commit. |
-| `src/session/undo.rs`, `src/session/undo/embedded.rs`, `src/session/undo/restore.rs` | Compare changed file blob OIDs in-process via `git2::Tree::get_path` against `peer_blobs` to render peer-only edits as 1-line collapsed notes (`Peer a1b2 edited <path>`), flag both-edited files explicitly (`Modified by both this session and peer a1b2`), and enrich `/undo` refusal messages with `"edited by peer <id>"`. |
+| `src/agent/live.rs`, `src/session/undo/mod.rs` | Broadcast `edited` events (`files`, `before`, `after`, `summary`) after `live.finish()` / `Turn::finish()`; skip redundant `Turn::boundary()` when no watcher/peer change occurred since the previous commit. |
+| `src/session/undo/mod.rs`, `src/session/undo/embedded.rs`, `src/session/undo/restore/mod.rs` | Compare changed file blob OIDs in-process via `git2::Tree::get_path` against `peer_blobs` to render peer-only edits as 1-line collapsed notes (`Peer a1b2 edited <path>`), flag both-edited files explicitly (`Modified by both this session and peer a1b2`), and enrich `/undo` refusal messages with `"edited by peer <id>"`. |
 | `src/bin/freehand/main.rs`, `src/bin/freehand/ui/{commands,view,startup}.rs` | Add `freehand peer list|say|diff` CLI subcommands; add `/peers` TUI slash command and status-bar peer count badge. |
 
 **Tests:**

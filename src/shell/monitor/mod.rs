@@ -18,6 +18,9 @@ pub struct Running {
     pub command: String,
     pub cpu: Option<f64>,
     pub ram: Option<f64>,
+    /// Final display sample, not a live process. Retain even commands that
+    /// finish between two terminal paints.
+    pub finished: bool,
 }
 
 struct Reading {
@@ -29,12 +32,16 @@ struct Reading {
 struct Active<'a>(&'a watch::Sender<Option<Running>>);
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        self.0.send_replace(None);
+        self.0.send_modify(|state| {
+            if let Some(command) = state {
+                command.finished = true;
+            }
+        });
     }
 }
 
 // Build the sampler before borrowing the child mutably to wait. The future is
-// scoped to that wait; even cancellation or a failed wait clears the display.
+// scoped to that wait; cancellation and failed waits also end sampling.
 pub(super) fn observe<'a>(
     tx: Option<&'a watch::Sender<Option<Running>>>,
     command: &str,
@@ -45,6 +52,7 @@ pub(super) fn observe<'a>(
             command: crate::session::journal::tool_title(command).collect(),
             cpu: None,
             ram: None,
+            finished: false,
         }));
         (Active(tx), Sampler::new(child))
     });

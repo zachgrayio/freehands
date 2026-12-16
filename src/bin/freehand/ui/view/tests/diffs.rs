@@ -1,0 +1,152 @@
+use super::*;
+
+#[test]
+fn per_file_disclosures_and_highlights_survive_live_saves() {
+    let mut ui = Ui::default();
+    let first = "M docs/grove.svg +1 -1
+@@ -50,2 +50,2 @@
+ <text unchanged>
+-<text old>
++<text new>abcdefghijklmnopqrstuvwxyzΩ
+";
+    let second = "A another file +2 -0
+@@ -0,0 +1,2 @@
++one
++two
+";
+    let patch = first.to_owned() + second;
+    ui.feed.tool("Update preview", "generate");
+    ui.event(Update::Workspace(first.to_owned().into()));
+    let before = snapshot(&mut ui, 80, 26);
+    assert!(
+        before.contains("┃  1 file · +1 −1")
+            && !before.contains("During command")
+            && before.contains("-<text old>")
+            && before.contains("+<text new>")
+    );
+    assert!(!before.contains("unchanged"));
+    click(&mut ui, &before, "Show more");
+    ui.event(Update::Workspace(patch.clone().into()));
+    let live = snapshot(&mut ui, 80, 32);
+    assert!(live.contains("┃  2 files · +3 −1") && !live.contains("During command"));
+    assert!(live.contains("unchanged") && !live.contains("+one"));
+    ui.feed.tool_result("Updated", "");
+    ui.feed.diff("Turn changes", patch.into(), false);
+    let summary = snapshot(&mut ui, 80, 38);
+    assert_eq!(summary.matches("2 files · +3 −1").count(), 2);
+    assert!(summary.contains("╭─ Turn changes") && summary.contains("−1 ─╮"));
+    assert!(!summary.contains("Expand all"));
+    for theme in [Theme::Slate, Theme::Grove, Theme::Paper] {
+        ui.theme = theme;
+        let p = theme.palette();
+        let mut t = Terminal::new(TestBackend::new(32, 38)).unwrap();
+        t.draw(|f| ui.render(f, None)).unwrap();
+        let cells = &t.backend().buffer().content;
+        let tail = cells.iter().find(|c| c.symbol() == "Ω").unwrap();
+        assert_eq!(tail.fg, p.good);
+        assert_ne!(tail.bg, p.base);
+        assert!(cells.iter().any(|c| c.symbol() == "┃" && c.fg == p.warn));
+    }
+}
+
+#[test]
+fn diff_links_survive_reflow_and_scrolling_to_the_last_line() {
+    use crate::ui::feed::Scroll;
+    let mut ui = Ui::default();
+    let patch = "M src/lib.rs +2 -1
+@@ -1 +1 @@
+-old
++new
+"
+    .to_owned()
+        + &" context
+"
+        .repeat(100)
+        + "+end";
+    ui.feed.diff("Edited", patch.into(), false);
+    let before = snapshot(&mut ui, 80, 20);
+    assert!(before.contains("src/lib.rs") && !before.contains("+new"));
+    click(&mut ui, &before, "src/lib.rs");
+    assert!(snapshot(&mut ui, 80, 20).contains("@@ -1 +1 @@"));
+    ui.feed.scroll(Scroll::Latest);
+    let end = snapshot(&mut ui, 40, 15);
+    assert!(end.contains("+end"));
+    click(&mut ui, &end, "Collapse");
+    assert_eq!(snapshot(&mut ui, 80, 20), before);
+}
+
+#[test]
+fn inline_preview_shows_three_changes_and_expands_without_a_title() {
+    let mut ui = Ui::default();
+    let first = "M src/main.rs +3 -1\n@@ -2,2 +2,4 @@\n untouched\n-old\n+one\n+two\n+three\n";
+    ui.feed.inline_diff(first.to_owned().into());
+    let short = snapshot(&mut ui, 70, 26);
+    for word in ["-old", "+one", "+two", "Show more"] {
+        assert!(short.contains(word));
+    }
+    for word in ["During command", "+three", "untouched", "@@"] {
+        assert!(!short.contains(word));
+    }
+    click(&mut ui, &short, "Show more");
+    let full = snapshot(&mut ui, 70, 26);
+    assert!(full.contains("+three") && full.contains("untouched"));
+    let mut t = Terminal::new(TestBackend::new(70, 26)).unwrap();
+    t.draw(|f| ui.render(f, None)).unwrap();
+    let cells = &t.backend().buffer().content;
+    let arrow = cells.iter().position(|c| c.symbol() == "▴").unwrap();
+    assert!(cells[arrow].modifier.contains(Modifier::UNDERLINED));
+    assert!(
+        cells[arrow - 3..arrow]
+            .iter()
+            .all(|c| !c.modifier.contains(Modifier::UNDERLINED))
+    );
+    click(&mut ui, &full, "Collapse");
+    assert_eq!(snapshot(&mut ui, 70, 26), short);
+    ui.feed
+        .inline_diff(format!("{first}A notes +1 -0\n+more\n").into());
+    let multi = snapshot(&mut ui, 70, 26);
+    assert!(multi.contains("▸ M src/main.rs") && multi.contains("▸ A notes"));
+    assert!(!multi.contains("+one") && !multi.contains("Show more") && !multi.contains("+more"));
+}
+
+#[test]
+fn collapse_all_only_closes_the_clicked_diff_and_not_on_disclaimer_clicks() {
+    let mut ui = Ui::default();
+    ui.feed.diff(
+        "Turn changes",
+        "@@ older @@\n+keep open\n".to_owned().into(),
+        true,
+    );
+    ui.feed.diff(
+        "Changes",
+        "M first +1 -0\n+one\nM second +1 -0\n+two\n"
+            .to_owned()
+            .into(),
+        true,
+    );
+    let open = snapshot(&mut ui, 90, 38);
+    let footer = open
+        .lines()
+        .find(|row| row.contains("Collapse all"))
+        .unwrap();
+    assert!(
+        footer.contains("│  ▴ Collapse all") && footer.trim_end().ends_with("other processes  │"),
+        "{footer}"
+    );
+    click(&mut ui, &open, "other processes");
+    assert_eq!(snapshot(&mut ui, 90, 38), open);
+    let narrow = snapshot(&mut ui, 35, 38);
+    click(&mut ui, &narrow, "Collapse all");
+    let closed = snapshot(&mut ui, 90, 38);
+    assert!(
+        closed.contains("+keep open")
+            && closed.contains("▸ M first")
+            && closed.contains("▸ M second")
+    );
+    assert!(
+        !closed.contains("Collapse all") && !closed.contains("+one") && !closed.contains("+two")
+    );
+    click(&mut ui, &closed, "M second");
+    let second = snapshot(&mut ui, 90, 38);
+    assert!(second.contains("+two") && !second.contains("+one") && second.contains("Collapse all"));
+}

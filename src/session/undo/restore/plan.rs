@@ -1,0 +1,211 @@
+//! Read the recorded trees, check session overlap and plan each reverse merge.
+use super::*;
+use std::collections::BTreeSet;
+
+fn same_folder(dir: &Path, root: &Path) -> bool {
+    [("session.json", "cwd"), ("config.json", "workdir")]
+        .into_iter()
+        .any(|(file, key)| {
+            fs::read(dir.join(file))
+                .ok()
+                .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+                .and_then(|v| resolved(Path::new(v[key].as_str()?)).ok())
+                .is_some_and(|p| p == root)
+        })
+}
+
+impl Snapshots {
+    fn check_overlap(&self, range: &[Entry]) -> Result<()> {
+        let first = &range[0];
+        let end = range
+            .last()
+            .unwrap()
+            .end_time
+            .context("Missing turn end time")?;
+        for item in fs::read_dir(self.session.parent().unwrap())? {
+            let dir = item?.path();
+            if dir == self.session
+                || !dir.join("snapshots.json").exists()
+                || !same_folder(&dir, &self.root)
+            {
+                continue;
+            }
+            for other in entries(&dir)? {
+                if Some(other.owner.as_ref()) != dir.file_name()
+                    || range.iter().any(|e| e.commit == other.commit)
+                {
+                    continue;
+                }
+                ensure!(
+                    other.time >= end || other.end_time.is_some_and(|t| t <= first.time),
+                    "Another session overlapped this turn in the same folder. Authorship is ambiguous."
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn tree(&self, id: &str, paths: &[&str]) -> Result<HashMap<String, Version>> {
+        valid_id(id)?;
+        let mut result = HashMap::new();
+        for chunk in paths.chunks(200) {
+            let mut args = vec![
+                "--literal-pathspecs",
+                "ls-tree",
+                "-r",
+                "-z",
+                "--full-tree",
+                id,
+                "--",
+            ];
+            args.extend_from_slice(chunk);
+            for row in self.git(&args).await?.split_terminator('\0') {
+                let (meta, path) = row.split_once('\t').context("Invalid tree record")?;
+                let mut fields = meta.split_whitespace();
+                let mode = fields.next().context("Missing file mode")?;
+                let id = fields.nth(1).context("Missing object ID")?;
+                result.insert(
+                    path.into(),
+                    Object {
+                        mode: mode.into(),
+                        id: id.into(),
+                    },
+                );
+            }
+        }
+        Ok(result)
+    }
+    async fn text(&self, v: &Version) -> Result<Option<Vec<u8>>> {
+        let bytes = match v {
+            Object { mode, id } if matches!(mode.as_str(), "100644" | "100755") => {
+                self.bytes(&["cat-file", "blob", id]).await?
+            }
+            Merged(data) => data.clone(),
+            _ => return Ok(None),
+        };
+        Ok((!bytes.contains(&0)).then_some(bytes))
+    }
+    pub(super) async fn merged(
+        &self,
+        ours: &Version,
+        base: &Version,
+        theirs: &Version,
+    ) -> Result<Option<Vec<u8>>> {
+        let (Some(ours), Some(base), Some(theirs)) = (
+            self.text(ours).await?,
+            self.text(base).await?,
+            self.text(theirs).await?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(self.merge(&ours, &base, &theirs).await.ok())
+    }
+    pub(super) async fn plan(&self, range: &[Entry], only: &[String]) -> Result<Plan> {
+        ensure!(
+            !range.is_empty() && range.iter().all(|e| e.end.is_some()),
+            "No recorded turn end. Review the changes in Git instead."
+        );
+        self.check_overlap(range)?;
+        let mut paths = BTreeSet::new();
+        for e in range {
+            let end = e.end.as_ref().unwrap();
+            valid_id(&e.commit)?;
+            valid_id(end)?;
+            for name in self
+                .git(&[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    &e.commit,
+                    end,
+                    "--",
+                ])
+                .await?
+                .split_terminator('\0')
+            {
+                if only.is_empty() || only.iter().any(|p| p == name) {
+                    paths.insert(name.to_owned());
+                }
+            }
+        }
+        let now = self.commit("before safe restore").await?;
+        let names: Vec<_> = paths.iter().map(String::as_str).collect();
+        let mut trees = HashMap::new();
+        for id in std::iter::once(&now).chain(
+            range
+                .iter()
+                .flat_map(|e| [&e.commit, e.end.as_ref().unwrap()]),
+        ) {
+            trees.insert(id, self.tree(id, &names).await?);
+        }
+        let start = &range[0].commit;
+        let mut steps = Vec::new();
+        for path in names {
+            let get = |id: &String| trees[id].get(path).unwrap_or(&Missing);
+            let current = get(&now);
+            let mut result = current.clone();
+            let mut source = &now;
+            let mut conflict = false;
+            let mut kept = false;
+            for e in range.iter().rev() {
+                let (before, after) = (get(&e.commit), get(e.end.as_ref().unwrap()));
+                if before == after {
+                    continue;
+                }
+                if &result == after {
+                    result = before.clone();
+                    source = &e.commit;
+                    continue;
+                }
+                if let Some(merged) = self.merged(&result, after, before).await? {
+                    result = Merged(merged);
+                    kept = true;
+                    continue;
+                }
+                conflict = true;
+                source = start;
+                result = get(start).clone();
+                break;
+            }
+            if &result == current
+                || matches!(&result,Merged(bytes) if self.text(current).await?.as_ref()==Some(bytes))
+            {
+                continue;
+            }
+            self.check_path(path)?;
+            for version in [current, &result] {
+                ensure!(
+                    !matches!(version,Object{mode,..} if mode=="160000"),
+                    "Cannot restore nested Git repository at {path}"
+                );
+            }
+            let status = match (current, &result) {
+                (Missing, _) => 'D',
+                (_, Missing) => 'A',
+                _ => 'M',
+            };
+            steps.push(Step {
+                path: path.into(),
+                status,
+                conflict,
+                kept,
+                current: current.clone(),
+                result,
+                source: if source == &now {
+                    String::new()
+                } else {
+                    source.clone()
+                },
+            });
+        }
+        Ok(Plan {
+            steps,
+            start: start.clone(),
+            label: range[0].label.clone(),
+            now,
+        })
+    }
+}

@@ -1,0 +1,192 @@
+//! Paint the visible portion of a laid-out diff without changing disclosure state.
+use super::super::{Palette, preview_line, push_text, segment};
+use super::{Action, COLLAPSE_ALL, Counts, Diff, File};
+use ratatui::prelude::*;
+
+impl Diff {
+    pub(in crate::ui::feed::fold) fn draw(
+        &self,
+        frame: &mut Frame,
+        rect: Rect,
+        cut: usize,
+        p: Palette,
+        title: &str,
+    ) {
+        let Some(last) = self.files.last() else {
+            return;
+        };
+        let bottom = last.row + last.height();
+        for (i, row) in (cut..).zip(rect.rows()) {
+            frame.render_widget(" │".fg(p.edge), row);
+            if row.width < 10 || self.inline && (i == 0 || i == bottom) {
+                continue;
+            }
+            let edge = Rect::new(row.x + 4, row.y, row.width - 4, 1);
+            let at = |x, w| Rect::new(edge.x + x, edge.y, w, 1);
+            let w = edge.width;
+            let file = self
+                .file_at(i)
+                .filter(|_| i < bottom)
+                .map(|idx| &self.files[idx]);
+            let border = if self.rejected == self.files.len()
+                || file.is_some_and(|f| matches!(f.action, Some(Action::Rejected)))
+            {
+                p.muted
+            } else {
+                p.warn
+            };
+            if self.inline {
+                frame.render_widget("┃".fg(border), edge);
+            } else if i == 0 || i == bottom + 1 {
+                let (a, b) = if i == 0 {
+                    ("╭", "╮")
+                } else {
+                    ("╰", "╯")
+                };
+                frame.render_widget(
+                    format!("{a}{}{b}", "─".repeat(w as usize - 2)).fg(border),
+                    edge,
+                );
+            } else {
+                frame.render_widget("│".fg(border), edge);
+                frame.render_widget("│".fg(border), at(w - 1, 1));
+            }
+            let inner = at(2, w - 4);
+            if i == usize::from(self.inline) {
+                let n = if self.inline {
+                    self.files.len()
+                } else {
+                    self.files.len() - self.rejected
+                };
+                let noun = if n == 1 { "file" } else { "files" };
+                let mut stats = Line::from(format!(" {n} {noun} · ").fg(p.muted));
+                self.total.append(&mut stats, p);
+                if self.inline {
+                    frame.render_widget(stats, inner);
+                    continue;
+                }
+                let label = if last.counts.is_none() || matches!(title, "Changes" | "Last turn") {
+                    title
+                } else {
+                    "Turn changes"
+                };
+                let line = Line::from(format!(" {label} ").fg(p.text).bold());
+                if last.counts.is_some() {
+                    stats.push_span(" ");
+                    if stats.width() <= inner.width as usize {
+                        let used = stats.width();
+                        frame.render_widget(stats.right_aligned(), inner);
+                        if line.width() + used > inner.width as usize {
+                            continue;
+                        }
+                    }
+                }
+                frame.render_widget(line, inner);
+            } else if !self.inline && i == bottom && last.counts.is_some() {
+                let mut available = inner.width;
+                if let Some(button) = self.collapse_button(inner) {
+                    frame.render_widget(COLLAPSE_ALL.fg(p.accent).underlined(), button);
+                    available = available.saturating_sub(button.width + 2);
+                }
+                for note in [
+                    "May include edits from other processes ",
+                    "May include external edits ",
+                    "External edits possible ",
+                ] {
+                    if note.len() <= usize::from(available) {
+                        frame.render_widget(Line::from(note.fg(p.muted)).right_aligned(), inner);
+                        break;
+                    }
+                }
+            } else if let Some(file) = file {
+                file.draw(frame, inner, i, p);
+            }
+        }
+    }
+}
+
+impl Counts {
+    fn append(self, line: &mut Line<'_>, p: Palette) {
+        line.push_span(format!("+{}", self.plus).fg(p.good));
+        line.push_span(format!(" −{}", self.minus).fg(p.error));
+    }
+}
+
+impl File {
+    fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette) {
+        let offset = i - self.row;
+        let mut line = Line::default();
+        if offset == 0 {
+            line.push_span(if self.open { " ▾ " } else { " ▸ " }.fg(p.accent));
+            if let (Some(action), Some(button)) = (&self.action, self.button(row)) {
+                let label = match action {
+                    Action::Undo(_) => "Undo".fg(p.accent).underlined(),
+                    Action::Rejected => "Rejected".fg(p.muted).bold(),
+                };
+                frame.render_widget(label, button);
+                row.width -= button.width + 2;
+            }
+            let mut width = row.width;
+            if let Some(counts) = self.counts
+                && !matches!(self.action, Some(Action::Rejected))
+            {
+                let mut stats = Line::default();
+                counts.append(&mut stats, p);
+                stats.push_span(" ");
+                if width as usize >= stats.width() + self.name.len().min(20) + 5 {
+                    width -= stats.width() as u16 + 1;
+                    frame.render_widget(stats.right_aligned(), row);
+                }
+            }
+            let name = if self.name.is_empty() {
+                "Patch"
+            } else {
+                self.name()
+            };
+            preview_line(&mut line, name, width, p.text);
+        } else if offset > self.starts.len() {
+            line.push_span("   ");
+            let label = if self.open {
+                "▴ Collapse"
+            } else {
+                "▸ Show more"
+            };
+            line.push_span(label.fg(p.accent).underlined());
+        } else {
+            let text = self.body();
+            let start = self.starts[offset - 1];
+            let first = text[..start].rfind('\n').map_or(0, |n| n + 1);
+            let color = match text.as_bytes()[first] {
+                b'+' => p.good,
+                b'-' => p.error,
+                b'@' => p.accent,
+                _ => p.muted,
+            };
+            if color == p.good || color == p.error {
+                frame
+                    .buffer_mut()
+                    .set_style(row, Style::new().bg(tint(p.base, color)));
+            }
+            line.push_span("  ");
+            if self.open {
+                push_text(&mut line, segment(text, &self.starts, offset - 1), color);
+            } else {
+                preview_line(
+                    &mut line,
+                    text[start..].lines().next().unwrap_or_default(),
+                    row.width,
+                    color,
+                );
+            }
+        }
+        frame.render_widget(line, row);
+    }
+}
+
+fn tint(base: Color, ink: Color) -> Color {
+    let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (base, ink) else {
+        return base;
+    };
+    let mix = |a: u8, b: u8| ((u16::from(a) * 7 + u16::from(b)) / 8) as u8;
+    Color::Rgb(mix(r, x), mix(g, y), mix(b, z))
+}

@@ -8,7 +8,7 @@ See [development checks](README.md#development-checks) for focused and full test
 
 | Reference tests (partial matches) | Rust coverage |
 | --- | --- |
-| `runtime`, `empty_replies`, `failures`, `transport`, `steering`, `tool_descriptions` | `tests/protocol/`: WebSocket create/steer/commit, tool boundary, no duplicate execution, rejection, empty answer budget and reset, refusal, malformed arguments, encrypted reasoning replay, cache affinity, accounting, rollback, stored cancellation. `src/agent/transport/tests.rs`: HTTP/2 SSE and queue retention. |
+| `runtime`, `empty_replies`, `failures`, `transport`, `steering`, `tool_descriptions` | `tests/protocol/`: WebSocket create/steer/commit, tool boundary, no duplicate execution, rejection, empty answer budget and reset, refusal, malformed arguments, encrypted reasoning replay, cache affinity, accounting, rollback, stored cancellation. `src/agent/transport/tests/mod.rs`: HTTP/2 SSE and queue retention. |
 | `runtime`, `hardening`, `invalid_session_metadata`, `pricing_display` | `tests/state/`: malformed and bare-list edits, image item replay, resume repair, lock exclusion, interrupted save, metadata isolation, known and unknown costs. |
 | `auth`, `model_discovery`, `trust`, `inputs`, `file_index_paths`, `usercommands`, `skill_disable_model_invocation` | `tests/state/`: login routing and hints, plan visibility and API model lists, root-scoped trust, ignored files, Unicode/spaces, manual skill flags, command frontmatter. |
 | `runtime`, `hardening` | `src/shell/tests.rs`: actual timeout, bounds, shell discovery, bounded preview with head and tail. |

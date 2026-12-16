@@ -46,39 +46,30 @@ impl Ui {
         } else {
             format!("  {}", self.footer)
         };
-        let suffix = cost.width() + 5; // gap, 100%, cost
         let width = usize::from(area.width);
-        let min_context = (suffix + 8).min(width.saturating_sub(14)).max(suffix);
-        if quitting && width < left.width() + min_context + 2 {
+        let labels = if self.api_context {
+            ["API-managed context 🧠", "API 🧠"]
+        } else {
+            ["self-managed context 🧠", "self 🧠"]
+        };
+        // Use the label itself as the meter width. Reserve three digits so
+        // neither the bar nor its neighbours move at 10% and 100%.
+        let suffix = cost.width() + 5;
+        let context = labels[0]
+            .width()
+            .min(width.saturating_sub(17))
+            .max(suffix + 6)
+            .min(width);
+        let right = width - context;
+        let room = right.saturating_sub(2);
+        if quitting && room < left.width() {
             f.render_widget(left, area);
             self.project_row(f, project, p);
             return;
         }
-        let room = width.saturating_sub(min_context + 2);
         if left.width() > room && !self.feed.is_scrolled() {
             left = Line::from(self.model.name.as_str().fg(p.muted));
         }
-        let name = left.width().max(self.project.width().min(28)).min(room);
-        // Reserve the ends first. Each optional column costs two separator
-        // cells. At narrow widths retain actual readings before shortcuts.
-        let mut extra = room - name;
-        let active = self.running.is_some();
-        let mut stats = if active && extra >= 12 { 10 } else { 0 };
-        extra -= span(stats);
-        let mut cmd = if active && extra >= 9 { 7 } else { 0 };
-        extra -= span(cmd);
-        let keys = if extra >= 11 { 9 } else { 0 };
-        extra -= span(keys);
-        let mut context = min_context;
-        grow(&mut context, 23, &mut extra);
-        if stats > 0 {
-            grow(&mut stats, 18, &mut extra);
-        }
-        if cmd > 0 {
-            grow(&mut cmd, 32, &mut extra);
-        }
-        grow(&mut context, suffix + 32, &mut extra);
-
         let column = |x: usize, len: usize| {
             [area, project].map(|row| Rect {
                 x: row.x.saturating_add(x as u16),
@@ -86,42 +77,63 @@ impl Ui {
                 ..row
             })
         };
-        let [top, bottom] = column(0, name);
+        let keys = "F3 search";
+        let start = if room >= keys.len() + 2 + left.width() {
+            let [top, bottom] = column(0, keys.len());
+            f.render_widget(keys.fg(p.muted), top);
+            f.render_widget("? keys".fg(p.muted), bottom);
+            keys.len() + 2
+        } else {
+            0
+        };
+        // Shrink the path and the two bars together. Below three bar cells
+        // per resource, hide the process as a unit and return room to the path.
+        let available = room - start;
+        let min_process = 2 * 13 + 2;
+        let name = if available >= left.width() + 2 + min_process {
+            let spare = available - left.width() - 2 - min_process;
+            self.project
+                .width()
+                .clamp(left.width(), left.width() + spare / 2)
+        } else {
+            available
+        };
+        let [top, bottom] = column(start, name);
         f.render_widget(left, top);
         self.project_row(f, bottom, p);
-        let mut x = name + 2;
-        if keys > 0 {
-            let [top, bottom] = column(x, keys);
-            f.render_widget("F3 search".fg(p.muted), top);
-            f.render_widget("? keys".fg(p.muted), bottom);
-            x += span(keys);
-        }
-        if let Some(run) = &self.running {
-            if cmd > 0 {
-                let [_, bottom] = column(x, cmd);
-                let text = clean(&run.command);
-                let line = Line::from(vec!["⚙ ".fg(p.muted), text.fg(p.text)]);
-                let mut label = bottom;
-                if line.width() > cmd {
-                    label.width -= 1;
-                    f.render_widget(
-                        "…".fg(p.muted),
-                        Rect {
-                            x: label.right(),
-                            width: 1,
-                            ..bottom
-                        },
-                    );
-                }
-                f.render_widget(line, label);
+        let x = start + name + 2;
+        let middle = room.saturating_sub(x);
+        if let Some(run) = &self.running
+            && middle >= min_process
+        {
+            let cpu = (middle - 2) / 2;
+            let ram = middle - 2 - cpu;
+            let yellow = if run.finished { p.muted } else { p.warn };
+            let green = if run.finished { p.muted } else { p.good };
+            f.render_widget(
+                resource("CPU", run.cpu, cpu, yellow, p.edge),
+                column(x, cpu)[0],
+            );
+            f.render_widget(
+                resource("RAM", run.ram, ram, green, p.edge),
+                column(x + cpu + 2, ram)[0],
+            );
+            let [_, mut label] = column(x, middle);
+            let line = Line::from(format!("● {}", clean(&run.command))).fg(yellow);
+            if line.width() > middle {
+                label.width -= 1;
+                f.render_widget(
+                    "…".fg(yellow),
+                    Rect {
+                        x: label.right(),
+                        width: 1,
+                        ..label
+                    },
+                );
             }
-            if stats > 0 {
-                let [top, bottom] = column(width - context - 2 - stats, stats);
-                f.render_widget(resource("CPU", run.cpu, stats, p.warn, p.edge), top);
-                f.render_widget(resource("RAM", run.ram, stats, p.good, p.edge), bottom);
-            }
+            f.render_widget(line, label);
         }
-        let [top, bottom] = column(width.saturating_sub(context), context.min(width));
+        let [top, bottom] = column(right, context);
         let pct = self.percent.min(100);
         let color = match pct {
             0..65 => p.accent,
@@ -129,48 +141,28 @@ impl Ui {
             _ => p.error,
         };
         let mut meter = Line::default();
-        let cells = context - suffix;
+        let cells = context.saturating_sub(suffix);
         if cells >= 6 {
             bar(&mut meter, cells, pct as f64, color, p.edge);
         }
-        meter.push_span(format!("{pct}%").bold().fg(color));
+        meter.push_span(format!("{pct:>3}%").bold().fg(color));
         meter.push_span(cost.fg(p.good));
         f.render_widget(meter.right_aligned(), top);
-        let labels = if self.api_context {
-            ["API-managed context 🧠", "API 🧠"]
-        } else {
-            ["self-managed context 🧠", "self 🧠"]
-        };
-        if let Some(label) = labels
-            .into_iter()
-            .find(|s| s.width() <= bottom.width as usize)
-        {
+        if let Some(label) = labels.into_iter().find(|s| s.width() <= context) {
             f.render_widget(Line::from(label.fg(p.muted)).right_aligned(), bottom);
         }
     }
 
-    fn project_row(&self, f: &mut Frame, area: Rect, p: Palette) {
-        f.render_widget(
-            Line::from(self.project.as_str().fg(p.warn)).alignment(
-                if self.project.width() > area.width as usize {
-                    Alignment::Right
-                } else {
-                    Alignment::Left
-                },
-            ),
-            area,
-        );
+    fn project_row(&self, f: &mut Frame, mut area: Rect, p: Palette) {
+        let mut path = Line::from(self.project.as_str().fg(p.warn));
+        if !area.is_empty() && self.project.width() > usize::from(area.width) {
+            f.render_widget("…".fg(p.warn), Rect { width: 1, ..area });
+            area.x += 1;
+            area.width -= 1;
+            path = path.right_aligned();
+        }
+        f.render_widget(path, area);
     }
-}
-
-fn span(cells: usize) -> usize {
-    if cells == 0 { 0 } else { cells + 2 }
-}
-
-fn grow(width: &mut usize, target: usize, extra: &mut usize) {
-    let n = target.saturating_sub(*width).min(*extra);
-    *width += n;
-    *extra -= n;
 }
 
 fn bar(line: &mut Line<'static>, cells: usize, pct: f64, color: Color, edge: Color) {
@@ -188,9 +180,7 @@ fn resource(
     edge: Color,
 ) -> Line<'static> {
     let mut line = Line::from(vec![label.fg(color), " ".into()]);
-    if width >= 14 {
-        bar(&mut line, width - 10, pct.unwrap_or(0.0), color, edge);
-    }
+    bar(&mut line, width - 10, pct.unwrap_or(0.0), color, edge);
     let text = match pct {
         None => "—".into(),
         Some(p) if p > 0.0 && p < 0.05 => "<0.1%".into(),
