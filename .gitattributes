@@ -1,1 +1,2 @@
 /src/agent/request/prompt.txt text eol=lf
+/tools/check.sh text eol=lf

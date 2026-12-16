@@ -317,96 +317,137 @@ async fn changing_files_after_confirmation_and_overlapping_sessions_stop_restore
     Ok(())
 }
 
-#[tokio::test]
-async fn nested_repositories_block_the_whole_plan_but_not_selective_undo() -> Result<()> {
-    for kind in [
-        "added",
-        "advanced",
-        "gitfile",
-        "worktree",
-        "submodule",
-        "unchanged",
-    ] {
+// Each case owns a fresh workspace so the runner can schedule real Git
+// worktrees, submodules and ordinary repositories independently.
+mod nested_repositories {
+    use super::*;
+
+    async fn outer() -> Result<Project> {
         let p = Project::new()?;
+        init(&p.repo.root).await?;
+        Ok(p)
+    }
+
+    async fn ordinary() -> Result<Project> {
+        let p = outer().await?;
         let inner = p.path("inner");
-        let storage = p._tmp.path().join("storage");
-        if kind != "added" {
-            init(&p.repo.root).await?;
-        }
-        match kind {
-            "worktree" | "submodule" => {
-                init(&storage).await?;
-                commit_file(&storage, "original").await?;
-                if kind == "worktree" {
-                    project_git(
-                        &storage,
-                        &[
-                            "worktree",
-                            "add",
-                            "-qb",
-                            "inner-work",
-                            inner.to_str().unwrap(),
-                        ],
-                    )
-                    .await?;
-                } else {
-                    project_git(
-                        &p.repo.root,
-                        &[
-                            "-c",
-                            "protocol.file.allow=always",
-                            "submodule",
-                            "add",
-                            "-q",
-                            storage.to_str().unwrap(),
-                            "inner",
-                        ],
-                    )
-                    .await?;
-                }
-            }
-            "gitfile" => {
-                fs::create_dir(&inner)?;
-                project_git(
-                    &inner,
-                    &[
-                        "init",
-                        "-q",
-                        "--separate-git-dir",
-                        storage.to_str().unwrap(),
-                    ],
-                )
-                .await?;
-                commit_file(&inner, "original").await?;
-            }
-            "added" => (),
-            _ => {
-                init(&inner).await?;
-                commit_file(&inner, "original").await?;
-            }
-        }
+        init(&inner).await?;
+        commit_file(&inner, "original").await?;
+        Ok(p)
+    }
+
+    async fn storage(p: &Project) -> Result<PathBuf> {
+        let dir = p._tmp.path().join("storage");
+        init(&dir).await?;
+        commit_file(&dir, "original").await?;
+        Ok(dir)
+    }
+
+    #[tokio::test]
+    async fn added_after_checkpoint() -> Result<()> {
+        let p = Project::new()?;
         p.write("a", "before");
         let one = p.start().await?;
-        if kind == "added" {
-            init(&inner).await?;
-        }
-        if kind != "unchanged" {
-            commit_file(&inner, "local commit").await?;
-        }
+        let inner = p.path("inner");
+        init(&inner).await?;
+        commit_file(&inner, "local commit").await?;
+        check_undo(&p, one, true).await
+    }
+
+    #[tokio::test]
+    async fn advanced_head() -> Result<()> {
+        advance(ordinary().await?).await
+    }
+
+    #[tokio::test]
+    async fn unchanged_head_allows_undo() -> Result<()> {
+        let p = ordinary().await?;
+        p.write("a", "before");
+        let one = p.start().await?;
+        check_undo(&p, one, false).await
+    }
+
+    #[tokio::test]
+    async fn separate_git_dir() -> Result<()> {
+        let p = outer().await?;
+        let inner = p.path("inner");
+        let storage = p._tmp.path().join("storage");
+        fs::create_dir(&inner)?;
+        project_git(
+            &inner,
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                storage.to_str().unwrap(),
+            ],
+        )
+        .await?;
+        commit_file(&inner, "original").await?;
+        advance(p).await
+    }
+
+    #[tokio::test]
+    async fn linked_worktree() -> Result<()> {
+        let p = outer().await?;
+        let storage = storage(&p).await?;
+        let inner = p.path("inner");
+        project_git(
+            &storage,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "inner-work",
+                inner.to_str().unwrap(),
+            ],
+        )
+        .await?;
+        advance(p).await
+    }
+
+    #[tokio::test]
+    async fn submodule() -> Result<()> {
+        let p = outer().await?;
+        let storage = storage(&p).await?;
+        project_git(
+            &p.repo.root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                storage.to_str().unwrap(),
+                "inner",
+            ],
+        )
+        .await?;
+        advance(p).await
+    }
+
+    async fn advance(p: Project) -> Result<()> {
+        p.write("a", "before");
+        let one = p.start().await?;
+        commit_file(&p.path("inner"), "local commit").await?;
+        check_undo(&p, one, true).await
+    }
+
+    // Changing the nested HEAD must block the whole plan, but not a
+    // selective undo of an unrelated file. Dirt alone must not block it.
+    async fn check_undo(p: &Project, one: Turn, changed: bool) -> Result<()> {
+        let inner = p.path("inner");
         p.write("inner/tracked", "uncommitted");
         p.write("inner/draft", "untracked");
         p.write("a", "after");
         p.write("added", "keep");
         let diff = one.finish().await?;
         let head = project_git(&inner, &["rev-parse", "HEAD"]).await?;
-        if kind == "unchanged" {
+        if !changed {
             p.undo().await?;
         } else {
             let err = p.undo().await.unwrap_err();
-            assert!(
-                err.to_string().contains("nested Git repository"),
-                "{kind}: {err}"
-            );
+            assert!(err.to_string().contains("nested Git repository"), "{err}");
             assert_eq!(p.read("a"), "after");
             assert_eq!(p.read("added"), "keep");
             assert!(p.repo.preview(Some(&one.start)).await.is_err());
@@ -426,37 +467,43 @@ async fn nested_repositories_block_the_whole_plan_but_not_selective_undo() -> Re
         assert_eq!(p.read("inner/tracked"), "uncommitted");
         assert_eq!(p.read("inner/draft"), "untracked");
         assert_eq!(project_git(&inner, &["rev-parse", "HEAD"]).await?, head);
+        Ok(())
     }
-    Ok(())
 }
+
 #[tokio::test]
-async fn directory_replacements_and_new_repository_parents_abort_before_writes() -> Result<()> {
-    for old in ["container", "container/deep/old"] {
-        let p = Project::new()?;
-        let inner = p.path("container/deep");
-        if old != "container" {
-            fs::create_dir_all(&inner)?;
-        }
-        p.write(old, "old");
-        let one = p.start().await?;
-        fs::remove_file(p.path(old))?;
-        p.write("added", "keep this");
-        init(&inner).await?;
-        commit_file(&inner, "original").await?;
-        if p.repo.ignore_case {
-            fs::rename(inner.join(".git"), inner.join(".GIT"))?;
-        }
-        let diff = one.finish().await?;
-        assert!(
-            diff.actions[&format!("D {old}")]
-                .apply(&p.session)
-                .await
-                .is_err()
-        );
-        assert!(p.undo().await.is_err());
-        assert_eq!(p.read("added"), "keep this");
-        assert_eq!(p.read("container/deep/tracked"), "original");
+async fn directory_replacing_file_aborts_before_writes() -> Result<()> {
+    check_new_repository_parent("container").await
+}
+
+#[tokio::test]
+async fn new_repository_above_deleted_file_aborts_before_writes() -> Result<()> {
+    check_new_repository_parent("container/deep/old").await
+}
+
+async fn check_new_repository_parent(old: &str) -> Result<()> {
+    let p = Project::new()?;
+    let inner = p.path("container/deep");
+    fs::create_dir_all(p.path(old).parent().unwrap())?;
+    p.write(old, "old");
+    let one = p.start().await?;
+    fs::remove_file(p.path(old))?;
+    p.write("added", "keep this");
+    init(&inner).await?;
+    commit_file(&inner, "original").await?;
+    if p.repo.ignore_case {
+        fs::rename(inner.join(".git"), inner.join(".GIT"))?;
     }
+    let diff = one.finish().await?;
+    assert!(
+        diff.actions[&format!("D {old}")]
+            .apply(&p.session)
+            .await
+            .is_err()
+    );
+    assert!(p.undo().await.is_err());
+    assert_eq!(p.read("added"), "keep this");
+    assert_eq!(p.read("container/deep/tracked"), "original");
     Ok(())
 }
 #[cfg(unix)]

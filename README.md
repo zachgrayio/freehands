@@ -96,13 +96,20 @@ The user config supplies global `mcp_servers`. ACP clients can also supply sessi
 
 The user directory contains plaintext OAuth state and private session data. Protect it like credentials. Under `sessions/<id>/`, `session.json` records settings and usage, `journal.jsonl` records display history, and `events.jsonl` records tool calls and API telemetry. `outputs/` contains full command output. Self-managed sessions also have `transcript.json` and `last_good.json`. Do not publish these files. Removing `OPENAI_API_KEY` from Bash's environment **does not** stop commands from reading other secrets on disk.
 
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
+### Development checks
 
-Tests use temporary directories, local Bash and loopback servers. They do not use provider credentials. See [design notes](DESIGN.md) for transport decisions, remaining gaps and [the Harbor evaluation](EVAL_RESULTS.md).
+Run `cargo fetch --locked` once on each platform. The [check script](tools/check.sh) runs offline. Full suites prefer [cargo-nextest](https://nexte.st/) when installed and otherwise use `cargo test --locked --offline --all-targets`. CI still uses Cargo. Tests use temporary workspaces, real Git, Bash and loopback servers, not provider credentials.
+
+Choose the smallest check for the work in progress. **Do not run each tier in sequence**: the final check already includes the suite.
+
+| When | Command | Scope |
+| --- | --- | --- |
+| Iterating | `bash tools/check.sh fast --bin freehand ui::view` | One target and optional test-name filter. Also try `fast --lib session::undo` or `fast --test protocol stored::`. |
+| Feature ready | `bash tools/check.sh suite` | All local test targets, once. |
+| Before commit | `bash tools/check.sh full` | Formatting, whitespace, strict Clippy and the local suite. |
+| Before commit on Windows with WSL | `bash tools/check.sh full Debian` | Instead of `full`: run host and guest checks concurrently, once per platform. Replace `Debian` with your distribution. |
+
+On Windows the host uses `target/windows-check` unless `CARGO_TARGET_DIR` is set. The WSL check uses `$HOME/.cache/freehand-rust-target`. `verify` runs only strict Clippy and the suite on one platform. For performance-sensitive changes, also measure the affected workload separately; see [design notes](DESIGN.md) and [the Harbor evaluation](EVAL_RESULTS.md).
 
 ## Local context safety
 

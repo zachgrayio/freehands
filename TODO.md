@@ -2,7 +2,7 @@
 
 Reference: upstream Freehand at `e1ba24d`, not `assistant1`. The reference has 151 `tests/test_*.py` files and 1,395 `def test_...` definitions before parametrization. This is an inventory, not a pytest run or a line-coverage percentage. The original comparison expanded the Rust suite from 16 to 36 passing tests. Some cover multiple Python assertions. **This is not full parity.**
 
-Run `cargo test --locked` locally. The Rust suite uses temporary files, Bash and loopback servers. It does not need real accounts, Docker, a browser or paid model calls.
+See [development checks](README.md#development-checks) for focused and full test commands. The Rust suite uses temporary files, Bash and loopback servers. It does not need real accounts, Docker, a browser or paid model calls.
 
 ## Shared behaviors covered locally
 
