@@ -41,7 +41,11 @@ impl Feed {
             content,
         });
     }
+    // Journal replay always delivers one start/result pair at a time.
     pub fn tool(&mut self, title: &str, command: &str) {
+        self.start_tool(String::new(), title, command);
+    }
+    pub fn start_tool(&mut self, id: String, title: &str, command: &str) {
         self.end_response();
         // Replay supplies the completed summary, live calls just the title.
         let description = title
@@ -58,7 +62,7 @@ impl Feed {
         if command.text.is_empty() {
             command.text.push_str("Details");
         }
-        self.running = Some(self.lines.len());
+        self.running.push((id, self.lines.len()));
         self.fold(
             title,
             Content::Bash {
@@ -70,9 +74,24 @@ impl Feed {
         );
     }
     pub fn tool_result(&mut self, summary: &str, output: &str) {
-        let Some(row) = self.running.take() else {
+        self.finish_tool("", summary, output);
+    }
+    pub fn end_tools(&mut self) {
+        // Cancellation may discard progress events if the UI channel was full.
+        self.running.clear();
+    }
+    pub fn tool_phase(&mut self) {
+        self.phase = match self.running.len() {
+            0 => "Recording workspace".into(),
+            1 => "Running command".into(),
+            n => format!("Running {n} commands"),
+        };
+    }
+    pub fn finish_tool(&mut self, call_id: &str, summary: &str, output: &str) {
+        let Some(i) = self.running.iter().position(|(id, _)| id == call_id) else {
             return;
         };
+        let (_, row) = self.running.swap_remove(i);
         let Kind::Fold(id) = self.lines[row].kind else {
             unreachable!()
         };

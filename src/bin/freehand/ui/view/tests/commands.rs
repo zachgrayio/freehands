@@ -5,6 +5,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     let mut ui = Ui::default();
     ui.feed.user("inspect");
     ui.event(Update::Tool {
+        id: "first".into(),
         title: "Inspect repo".into(),
         command: "echo hello".into(),
     });
@@ -33,10 +34,12 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
             .contains("Output · running")
     );
     ui.event(Update::ToolResult {
+        id: "first".into(),
         summary: "Inspect repo · exit 0".into(),
         output: "\x1b]52;c;secret\x07hello\nlast line".into(),
     });
     ui.event(Update::Tool {
+        id: "first".into(),
         title: "Second".into(),
         command: "pwd".into(),
     });
@@ -181,4 +184,35 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     click(&mut resumed, &screen, "▸ pwd");
     assert!(snapshot(&mut resumed, 80, 25).contains("Output · exit 1 · 0.2s"));
     Ok(())
+}
+
+#[test]
+fn concurrent_calls_complete_in_their_original_rows() {
+    let mut ui = Ui::default();
+    for id in ["first", "second"] {
+        ui.event(Update::Tool {
+            id: id.into(),
+            title: id.into(),
+            command: "pwd".into(),
+        });
+    }
+    assert_eq!(ui.feed.phase, "Running 2 commands");
+    ui.event(Update::ToolResult {
+        id: "second".into(),
+        summary: "second completed".into(),
+        output: "b".into(),
+    });
+    assert_eq!(ui.feed.phase, "Running command");
+    let middle = snapshot(&mut ui, 80, 20);
+    assert!(middle.contains("first") && middle.contains("second completed"));
+    ui.event(Update::ToolResult {
+        id: "first".into(),
+        summary: "first completed".into(),
+        output: "a".into(),
+    });
+    let done = snapshot(&mut ui, 80, 20);
+    assert!(
+        done.find("first completed").expect("first row")
+            < done.find("second completed").expect("second row")
+    );
 }

@@ -1,6 +1,7 @@
 //! Python Freehand's private per-worktree Git store and per-session turn index.
 //! Patches are display data only; restore always uses Git objects.
 mod embedded;
+mod evidence;
 mod git;
 mod restore;
 #[cfg(test)]
@@ -9,7 +10,7 @@ use super::Session;
 use crate::storage;
 use anyhow::{Context, Result, ensure};
 use embedded::Boundary;
-use git::resolved;
+pub(crate) use git::{ignores_case, resolved};
 pub use restore::{Plan, Recovery, Rejection, Restore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,6 +43,8 @@ struct Entry {
     time: f64,
     #[serde(default)]
     owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<evidence::Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,11 +107,18 @@ pub struct Diff {
     pub text: Arc<String>,
     /// Undoable per-file actions keyed by diff header line.
     pub actions: Checkpoints,
+    paths: Vec<String>,
+    offsets: Vec<usize>,
 }
 impl Diff {
     /// Create a diff payload from rendered patch text and undo actions.
     pub fn new(text: Arc<String>, actions: Checkpoints) -> Self {
-        Self { text, actions }
+        Self {
+            text,
+            actions,
+            paths: Vec::new(),
+            offsets: vec![],
+        }
     }
 }
 impl Snapshots {
@@ -170,6 +180,10 @@ impl Snapshots {
     }
     /// Record a pre-turn workspace checkpoint and return a handle for the active turn.
     pub async fn checkpoint(self, label: &str) -> Result<Turn> {
+        self.checkpoint_for(label, false).await
+    }
+    /// Start a turn with durable per-command attribution for participating agents.
+    pub async fn checkpoint_for(self, label: &str, coordinated: bool) -> Result<Turn> {
         ensure!(
             self.timeouts.load(Relaxed) < 2,
             "Undo is off for this session after two checkpoint timeouts"
@@ -197,6 +211,7 @@ impl Snapshots {
                 .context("Missing session directory name")?
                 .to_string_lossy()
                 .into_owned(),
+            evidence: coordinated.then(evidence::Evidence::new),
             end: None,
             end_time: None,
         });
@@ -210,7 +225,15 @@ impl Snapshots {
         let entry = if all { list.first() } else { list.last() }
             .context("Nothing to compare yet. Send a message first.")?;
         let end = self.commit("now").await?;
-        let diff = self.diff(&entry.commit, &end, None, path).await?;
+        let mut diff = self.diff(&entry.commit, &end, None, path).await?;
+        if let Some(mut ev) = entry.evidence.clone() {
+            if all {
+                for e in list.iter().skip(1) {
+                    ev.extend(e);
+                }
+            }
+            ev.finish(self, &entry.commit, &end, entry.time, &mut diff)?;
+        }
         Ok(Arc::unwrap_or_clone(diff.text))
     }
     async fn diff(
@@ -263,10 +286,13 @@ impl Snapshots {
             let path = records.next().context("Missing diff path")?;
             files.push((status, path));
         }
+        let paths = files.iter().map(|(_, p)| p.to_string()).collect();
         let mut bodies = patch.split("\ndiff --git ");
         let mut text = String::with_capacity(patch.len());
         let mut actions = Checkpoints::new();
+        let mut offsets = Vec::with_capacity(files.len());
         for (status, path) in files {
+            offsets.push(text.len());
             use std::fmt::Write;
             let mut counts = records
                 .next()
@@ -308,6 +334,8 @@ impl Snapshots {
             }
         }
         Ok(Diff {
+            offsets,
+            paths,
             text: Arc::new(text),
             actions,
         })
@@ -346,9 +374,23 @@ impl Turn {
             .context("Missing turn checkpoint")?;
         e.end = Some(end.clone());
         e.end_time = Some(now());
-        self.repo.save(&list)?;
-        self.repo
+        let mut diff = self
+            .repo
             .diff(&self.start, &end, Some(&self.start), "")
-            .await
+            .await?;
+        if let Some(evidence) = &mut e.evidence {
+            evidence.finish(&self.repo, &self.start, &end, e.time, &mut diff)?;
+        }
+        self.repo.save(&list)?;
+        Ok(diff)
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+impl Snapshots {
+    pub(crate) async fn measure_lock(&self) -> Result<std::time::Duration> {
+        let start = std::time::Instant::now();
+        let _lock = self.lock().await?;
+        Ok(start.elapsed())
     }
 }

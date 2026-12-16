@@ -46,6 +46,7 @@ pub(crate) enum Outcome {
 
 /// Single-owner coding agent combining model transport, session state, and a command runner.
 pub struct Agent<R = shell::Local> {
+    peer: Option<crate::peer::Peering>,
     runner: R,
     /// Persistent session metadata, transcript, and journals.
     pub session: Session,
@@ -67,13 +68,15 @@ impl Agent {
 
     /// Create an agent using the default local Bash runner.
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
-        Self::with_runner(settings, session, context, shell::Local::default())
+        let runner = shell::Local::new(settings.max_parallel_reads);
+        Self::with_runner(settings, session, context, runner)
     }
 }
 impl<R: shell::Runner> Agent<R> {
     /// Create an agent with a custom command runner.
     pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
         Self {
+            peer: None,
             runner,
             settings,
             session,
@@ -84,6 +87,49 @@ impl<R: shell::Runner> Agent<R> {
         }
     }
 
+    /// Attach local TUI/ACP sessions only. Custom and isolated runners never auto-join.
+    pub async fn join_workspace(&mut self) -> Result<()> {
+        if self.settings.peering && self.peer.is_none() {
+            self.peer = Some(crate::peer::Peering::connect(&self.session, &self.settings).await?);
+        }
+        Ok(())
+    }
+    /// Subscribe to public peer state without reading IPC on the render path.
+    pub fn peer_view(&self) -> Option<tokio::sync::watch::Receiver<crate::peer::PeerView>> {
+        self.peer.as_ref().map(|p| p.view.clone())
+    }
+    /// Handle a local /peers command.
+    pub async fn peers(&mut self, arg: &str) -> Result<String> {
+        self.peer
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Peering is not enabled"))?
+            .command(&self.session, arg)
+            .await
+    }
+    /// Reserve the complete restore set before Git locks and preflight. On errors
+    /// invalidate conservatively: a failed checkout can still change some paths.
+    pub async fn restore<T>(
+        &mut self,
+        paths: Vec<String>,
+        apply: impl AsyncFnOnce(&Session) -> Result<T>,
+    ) -> Result<T> {
+        let Some(peer) = &mut self.peer else {
+            return apply(&self.session).await;
+        };
+        if paths.is_empty() {
+            return apply(&self.session).await;
+        }
+        let guard = peer.restore(&paths).await?;
+        let result = apply(&self.session).await;
+        peer.complete(
+            guard,
+            result
+                .is_ok()
+                .then(|| (paths, String::new(), String::new())),
+        )
+        .await?;
+        result
+    }
     /// Effective context window in tokens for metering and local compaction.
     pub fn context_window(&self) -> u64 {
         self.settings
@@ -111,7 +157,16 @@ impl<R: shell::Runner> Agent<R> {
         images: Vec<String>,
         c: &Control,
     ) -> Result<Outcome> {
+        if let Some(p) = &mut self.peer {
+            p.phase(&self.session, "running", Some(&text)).await?;
+        }
         let r = self.run(text, images, c).await;
+        if let Some(p) = &mut self.peer
+            && let Err(e) = p.phase(&self.session, "idle", None).await
+        {
+            c.emit(Event::Line(format!("Peer update failed: {e}")))
+                .await;
+        }
         if let Err(e) = &r {
             self.transport.abort(c).await;
             self.session.interrupt();
@@ -125,6 +180,9 @@ impl<R: shell::Runner> Agent<R> {
         r
     }
     async fn edits(&mut self, c: &Control) -> Result<()> {
+        if let Some(peer) = &mut self.peer {
+            peer.reload(&self.session, c).await?;
+        }
         if let Some(note) = self.session.edits().await? {
             c.emit(Event::Line(note.into())).await;
             self.session.push(message("developer", note))

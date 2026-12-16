@@ -1,5 +1,7 @@
 //! Loopback-only Responses tests. Never use a real API key or external service.
 mod compaction;
+#[path = "../common/pty.rs"]
+mod pty;
 mod responses;
 mod steering;
 mod stored;

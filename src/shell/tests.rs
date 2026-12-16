@@ -4,6 +4,7 @@ async fn timeout_stops_child_and_preserves_output() {
     let dir = tempfile::tempdir().expect("failed to create temp dir");
     let p = dir.path();
     let args = Args {
+        editing: Vec::new(),
         command: "echo before; sleep 10; echo after".into(),
         description: String::new(),
         timeout_s: Some(1),
@@ -67,6 +68,7 @@ async fn invalid_timeouts_never_start_a_command() {
     let p = d.path();
     for secs in [0, 86401] {
         let args = Args {
+            editing: Vec::new(),
             command: "echo invalid".into(),
             description: String::new(),
             timeout_s: Some(secs),
@@ -90,6 +92,7 @@ async fn monitor_counts_a_busy_child_and_retains_its_last_reading_on_cancel() ->
     let mut state = local.watch_process();
     let cancel = CancellationToken::new();
     let args = Args {
+        editing: Vec::new(),
         command: "(while :; do :; done) &\nwait".into(),
         description: String::new(),
         timeout_s: Some(10),
@@ -134,6 +137,7 @@ async fn short_commands_replace_the_previous_finished_sample_without_a_redraw() 
     let state = local.watch_process();
     for command in ["echo one", "echo two"] {
         let args = Args {
+            editing: Vec::new(),
             command: command.into(),
             description: String::new(),
             timeout_s: None,

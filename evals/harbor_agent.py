@@ -28,13 +28,20 @@ class RustAgent(BaseAgent):
     SUPPORTS_ATIF = False
     capabilities = AgentCapabilities(reasoning_effort=True)
 
-    def __init__(self, *args, memory_mode='self', reasoning_effort='medium', max_turns=1000, **kwargs):
+    def __init__(self, *args, memory_mode='self', reasoning_effort='medium', max_turns=1000,
+                 max_parallel_reads=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.mode = memory_mode
         self.effort = reasoning_effort
         self.max_turns = int(max_turns)
         self.sync_seconds = self.edits = self.tools = 0
         self.digest = None
+        if max_parallel_reads is None:
+            max_parallel_reads = os.environ.get('FREEHAND_PARALLEL_READS', '1')
+        self.max_parallel_reads = int(max_parallel_reads)
+        if self.max_parallel_reads < 1:
+            raise ValueError('max_parallel_reads must be positive')
+        self.sync_lock = asyncio.Lock()
 
     @staticmethod
     def name():
@@ -50,10 +57,11 @@ class RustAgent(BaseAgent):
         start = time.monotonic()
         local = folder / 'transcript.json'
         if self.mode == 'self':
-            digest = await asyncio.to_thread(_digest, local)
-            if digest != self.digest:
-                await env.upload_file(local, TRANSCRIPT)
-                self.digest = digest
+            async with self.sync_lock:
+                digest = await asyncio.to_thread(_digest, local)
+                if digest != self.digest:
+                    await env.upload_file(local, TRANSCRIPT)
+                    self.digest = digest
         self.tools += 1
         before = time.monotonic()
         try:
@@ -71,19 +79,20 @@ class RustAgent(BaseAgent):
             await env.upload_file(output, remote)
             text = text[:20000] + f'\n[truncated; full output: {remote}]\n' + text[-20000:]
         if self.mode == 'self':
-            # Only pull regular, changed files into a staging directory. Never
-            # follow a task-controlled link or execute the command on the host.
-            probe = await env.exec(f'test -f {TRANSCRIPT} && test ! -L {TRANSCRIPT} && sha256sum {TRANSCRIPT}')
-            digest = (probe.stdout or '').split()
-            if digest and digest[0] != self.digest:
-                with tempfile.TemporaryDirectory(dir=folder) as temp:
-                    staged = Path(temp) / 'transcript.json'
-                    await env.download_file(TRANSCRIPT, staged)
-                    if staged.is_symlink() or not staged.is_file():
-                        raise ValueError('Invalid transcript file')
-                    self.digest = await asyncio.to_thread(_digest, staged)
-                    staged.replace(local)
-                    self.edits += 1
+            async with self.sync_lock:
+                # Only pull regular, changed files into a staging directory. Never
+                # follow a task-controlled link or execute the command on the host.
+                probe = await env.exec(f'test -f {TRANSCRIPT} && test ! -L {TRANSCRIPT} && sha256sum {TRANSCRIPT}')
+                digest = (probe.stdout or '').split()
+                if digest and digest[0] != self.digest:
+                    with tempfile.TemporaryDirectory(dir=folder) as temp:
+                        staged = Path(temp) / 'transcript.json'
+                        await env.download_file(TRANSCRIPT, staged)
+                        if staged.is_symlink() or not staged.is_file():
+                            raise ValueError('Invalid transcript file')
+                        self.digest = await asyncio.to_thread(_digest, staged)
+                        staged.replace(local)
+                        self.edits += 1
         self.sync_seconds += before - start + (time.monotonic() - after)
         return {'code': code, 'text': f'{text}\n[exit {code}]'}
 
@@ -93,41 +102,53 @@ class RustAgent(BaseAgent):
         await environment.exec(f'mkdir -p {REMOTE}/outputs && chmod 777 {REMOTE} {REMOTE}/outputs')
         init = dict(home=str(home), instruction=instruction, memory_mode=self.mode,
                     model=self.model_name, effort=self.effort, max_turns=self.max_turns,
+                    max_parallel_reads=self.max_parallel_reads,
                     context=f'<context>\n<environment>\ncwd: /app (benchmark container; user={user})\nshell: bash (bash -lc)\n</environment>\n</context>')
         with (self.logs_dir / 'worker.log').open('wb') as log:
             proc = await asyncio.create_subprocess_exec(
                 os.environ['FREEHAND_WORKER'], cwd=ROOT, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=log, limit=4 * 1024 * 1024)
             try:
-                reply = init
-                folder = None
-                while True:
-                    if reply is not None:
-                        proc.stdin.write((json.dumps(reply) + '\n').encode())
-                        await proc.stdin.drain()
-                    raw = await proc.stdout.readline()
-                    if not raw:
-                        raise RuntimeError('Rust worker stopped; see agent/worker.log')
-                    req = json.loads(raw)
-                    if req['op'] == 'ready':
-                        folder = home / 'sessions' / str(UUID(req['session_id']))
-                        reply = None
-                    elif req['op'] == 'bash' and folder:
-                        reply = await self.bash(environment, folder, req)
-                    elif req['op'] == 'done':
-                        m = req['usage']
-                        context.n_input_tokens = m['input']
-                        context.n_cache_tokens = m['cached']
-                        context.n_output_tokens = m['output']
-                        context.cost_usd = None if m.get('cost_unknown') else m['cost']
-                        context.metadata = dict(harness='rust', turns=m['calls'], tool_calls=self.tools,
-                            transcript_edits=self.edits, sync_ms_total=round(1000 * self.sync_seconds, 2))
-                        if await proc.wait():
-                            raise RuntimeError('Rust worker failed at shutdown')
-                        return
-                    else:
-                        raise ValueError('Unexpected worker operation')
+                await self._serve(proc, environment, home, init, context)
             finally:
                 if proc.returncode is None:
                     proc.kill()
                     await proc.wait()
+
+    async def _serve(self, proc, environment, home, init, context):
+        write_lock = asyncio.Lock()
+
+        async def send(frame):
+            async with write_lock:
+                proc.stdin.write((json.dumps(frame) + '\n').encode())
+                await proc.stdin.drain()
+
+        async def execute(folder, req):
+            reply = await self.bash(environment, folder, req)
+            await send(dict(id=req['id'], **reply))
+
+        await send(init)
+        folder = None
+        # Propagate task failures and cancel outstanding requests on bridge loss.
+        async with asyncio.TaskGroup() as tasks:
+            while raw := await proc.stdout.readline():
+                req = json.loads(raw)
+                if req['op'] == 'ready':
+                    folder = home / 'sessions' / str(UUID(req['session_id']))
+                elif req['op'] == 'bash' and folder:
+                    tasks.create_task(execute(folder, req))
+                elif req['op'] == 'done':
+                    m = req['usage']
+                    break
+                else:
+                    raise ValueError('Unexpected worker operation')
+            else:
+                raise RuntimeError('Rust worker stopped; see agent/worker.log')
+        context.n_input_tokens = m['input']
+        context.n_cache_tokens = m['cached']
+        context.n_output_tokens = m['output']
+        context.cost_usd = None if m.get('cost_unknown') else m['cost']
+        context.metadata = dict(harness='rust', turns=m['calls'], tool_calls=self.tools,
+            transcript_edits=self.edits, sync_ms_total=round(1000 * self.sync_seconds, 2))
+        if await proc.wait():
+            raise RuntimeError('Rust worker failed at shutdown')

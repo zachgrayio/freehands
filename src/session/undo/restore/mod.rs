@@ -256,6 +256,7 @@ impl Recovery {
     pub async fn put_back(&self, repo: &Snapshots) -> Result<()> {
         let _lock = repo.lock().await?;
         let e = Entry {
+            evidence: None,
             commit: self.before.clone(),
             label: String::new(),
             time: now(),

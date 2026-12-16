@@ -1,0 +1,61 @@
+use super::*;
+use MouseEventKind::*;
+use freehand::peer::{Peer, PeerView};
+
+fn participant(id: &str) -> Peer {
+    Peer {
+        id: id.into(),
+        instance: id.into(),
+        phase: "editing".into(),
+        paths: (0..30).map(|i| format!("src/{i:02}.rs")).collect(),
+        markdown: (0..36).map(|i| format!("Peer line {i}\n\n")).collect(),
+        ..Peer::default()
+    }
+}
+#[tokio::test]
+async fn live_drawer_stable_selection_scroll_and_resize() {
+    let mut ui = sample();
+    let (tx, rx) = tokio::sync::watch::channel(PeerView {
+        own: (0..36).map(|i| format!("Self line {i}\n\n")).collect(),
+        peers: vec![participant("b123"), participant("c123")],
+        ..PeerView::default()
+    });
+    ui.drawer.attach(Some(rx));
+    key(&mut ui, KeyCode::F(1));
+    let solo = snapshot(&mut ui, 120, 44);
+    assert!(solo.contains("Self · shared.md") && !solo.contains("Peer b123"));
+    key(&mut ui, KeyCode::F(3));
+    let both = snapshot(&mut ui, 120, 44);
+    assert!(both.contains("Peer b123 (1/2)") && both.contains(" more") && both.contains("F3 next"));
+    let pos = |s: &str, name: &str| {
+        s.lines()
+            .position(|l| l.contains(name))
+            .expect("drawer item") as u16
+    };
+    let grip = pos(&both, "↕ drag");
+    mouse(&mut ui, ScrollDown, 10, grip - 1);
+    let scrolled = snapshot(&mut ui, 120, 44);
+    assert!(!scrolled.contains("Self line 0") && scrolled.contains("Peer line 0"));
+    mouse(&mut ui, ScrollDown, 88, grip - 1);
+    assert!(!snapshot(&mut ui, 120, 44).contains("Peer line 0"));
+    key(&mut ui, KeyCode::F(3));
+    tx.send_modify(|v| v.peers.insert(0, participant("a123")));
+    ui.drawer.changed().await;
+    assert!(snapshot(&mut ui, 120, 44).contains("Peer c123 (3/3)"));
+    key(&mut ui, KeyCode::F(3));
+    assert!(snapshot(&mut ui, 120, 44).contains("Peer a123 (1/3)"));
+    mouse(&mut ui, Down(Left), 8, grip);
+    mouse(&mut ui, Drag(Left), 8, 90);
+    let high = pos(&snapshot(&mut ui, 120, 44), "↕ drag");
+    assert!(high > grip && high < 32);
+    mouse(&mut ui, Drag(Left), 8, 0);
+    mouse(&mut ui, Up(Left), 8, 0);
+    assert!(pos(&snapshot(&mut ui, 120, 44), "↕ drag") < grip);
+    key(&mut ui, KeyCode::F(1));
+    assert!(!snapshot(&mut ui, 100, 32).contains("Self · shared.md"));
+    for (w, h) in [(16, 24), (8, 37), (88, 12)] {
+        snapshot(&mut ui, w, h);
+    }
+    key(&mut ui, KeyCode::F(2));
+    assert!(!snapshot(&mut ui, 100, 32).contains("↕ drag"));
+}

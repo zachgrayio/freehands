@@ -3,6 +3,7 @@
 use super::*;
 use crate::session::Mode;
 
+mod attribution;
 mod commands;
 // Each case owns a fresh workspace so the runner can schedule real Git
 // worktrees, submodules and ordinary repositories independently.

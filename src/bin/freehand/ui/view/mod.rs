@@ -115,6 +115,7 @@ impl Ui {
             Constraint::Length(1),
         ])
         .areas(area);
+        let body = self.drawer.draw(f, body, p);
         self.feed.draw(f, body, p);
         f.render_widget(Paragraph::new(queued), queue);
         let border = Block::new()
@@ -222,7 +223,8 @@ impl Ui {
                 ("Ctrl+A", "Select draft"),
                 ("Ctrl+X", "Cut selection"),
                 ("/copy", "Copy message"),
-                ("F3", "Search chat"),
+                ("F1–3", "Self / peer / next"),
+                ("F4", "Search chat"),
                 ("PgUp/Dn", "Scroll"),
                 ("Ctrl+End", "Latest"),
                 ("Ctrl+C", "Stop / 2× quit"),

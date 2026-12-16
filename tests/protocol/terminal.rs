@@ -1,54 +1,8 @@
 //! Exercise the real TUI on its own PTY (ConPTY on Windows), never the test runner's console.
+use super::pty::{Terminal, start_terminal};
 use super::*;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use std::{
-    fs,
-    io::{Read, Write},
-    path::Path,
-};
-use tokio::{sync::mpsc, time::sleep};
-
-struct Terminal {
-    _pair: portable_pty::PtyPair,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
-    input: Box<dyn Write + Send>,
-    output: mpsc::UnboundedReceiver<Vec<u8>>,
-}
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-impl Terminal {
-    async fn until(&mut self, marker: &str) {
-        let mut screen = Vec::new();
-        let found = timeout(Duration::from_secs(10), async {
-            while let Some(bytes) = self.output.recv().await {
-                let start = screen.len().saturating_sub(marker.len());
-                screen.extend(bytes);
-                if memchr::memmem::find(&screen[start..], marker.as_bytes()).is_some() {
-                    return true;
-                }
-            }
-            false
-        })
-        .await;
-        assert!(
-            matches!(found, Ok(true)),
-            "waiting for {marker:?}, terminal tail: {:?}",
-            String::from_utf8_lossy(&screen[screen.len().saturating_sub(512)..])
-        );
-    }
-    fn type_keys(&mut self, text: &str) {
-        self.input
-            .write_all(text.as_bytes())
-            .expect("failed to write keys to PTY");
-        self.input.flush().expect("failed to flush PTY input");
-    }
-}
+use std::{fs, path::Path};
+use tokio::time::sleep;
 
 // Run this test executable again *inside* Bash. CREATE_NO_WINDOW can give a
 // program a private console, so check for the TUI's PID, not just a handle.
@@ -135,9 +89,9 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     // a single visible glyph that does not occur in the activity line.
     term.type_keys("draftZ");
     term.until("Z").await;
-    // F3 during a running command must neither send the filter nor drop
-    // the draft. SS3 R is the xterm F3 sequence.
-    term.type_keys("\x1bOR");
+    // F4 during a running command must neither send the filter nor drop
+    // the draft. SS3 S is the xterm F4 sequence.
+    term.type_keys("\x1bOS");
     term.until("Search").await;
     term.type_keys("impossible");
     term.until("No match").await;
@@ -213,63 +167,10 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
 }
 
 async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Terminal)> {
-    let (server, mut term) = start_terminal(dir, home, false).await?;
+    let (server, mut term) = start_terminal(dir, home, false, false).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
-    Ok((server, term))
-}
-
-async fn start_terminal(
-    dir: &Path,
-    home: &Path,
-    browse: bool,
-) -> anyhow::Result<(TcpListener, Terminal)> {
-    let server = TcpListener::bind("127.0.0.1:0").await?;
-    let pair = native_pty_system().openpty(PtySize {
-        rows: 30,
-        cols: 100,
-        ..Default::default()
-    })?;
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
-    cmd.args(["--auth", "api", "--memory", "self", "tui"]);
-    if browse {
-        cmd.arg("--resume");
-    }
-    cmd.cwd(dir);
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("FREEHAND_HOME", home);
-    cmd.env("OPENAI_API_KEY", "test-key");
-    cmd.env(
-        "OPENAI_BASE_URL",
-        format!("http://{}/v1", server.local_addr()?),
-    );
-    cmd.env_remove("FREEHAND_BASH");
-    #[cfg(windows)]
-    cmd.env("FREEHAND_TEST_PROBE", std::env::current_exe()?);
-    let mut reader = pair.master.try_clone_reader()?;
-    let (tx, output) = mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let mut buf = [0; 8192];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut term = Terminal {
-        input: pair.master.take_writer()?,
-        child: pair.slave.spawn_command(cmd)?,
-        output,
-        _pair: pair,
-    };
-    #[cfg(windows)]
-    {
-        // ConPTY asks the terminal emulator for its initial cursor position.
-        term.until("\x1b[6n").await;
-        term.type_keys("\x1b[1;1R");
-    }
     Ok((server, term))
 }
 
@@ -395,7 +296,7 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
         s.save().await?;
         ids.push(s.meta.id.clone());
     }
-    let (_server, mut term) = start_terminal(here.path(), home, true).await?;
+    let (_server, mut term) = start_terminal(here.path(), home, true, false).await?;
     term.until("Initial").await;
     term.type_keys("\r");
     term.until("Trust this folder").await;

@@ -58,11 +58,14 @@ pub(super) async fn open(
     let editor = Editor {
         updates,
         bindings,
-        local: Default::default(),
+        local: crate::shell::Local::new(d.settings.max_parallel_reads),
     };
-    Ok(Box::new(Agent::with_runner(
-        d.settings, session, context, editor,
-    )))
+    let mut agent = Box::new(Agent::with_runner(d.settings, session, context, editor));
+    agent
+        .join_workspace()
+        .await
+        .map_err(|e| Error::new(-32000, format!("Cannot join workspace: {e:#}")))?;
+    Ok(agent)
 }
 pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) -> Frame {
     let input = crate::runtime::cpu(move || prompt::Prompt::parse(request.prompt))
@@ -71,7 +74,26 @@ pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) 
     if c.cancel.is_cancelled() {
         return Ok(json!(PromptResponse::new(StopReason::Cancelled)));
     }
-    let result = agent.turn_with_images(input.text, input.images, c).await;
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    let mut control = c.clone();
+    let mut turn = None;
+    if agent.settings.peering {
+        control.workspace = Some(rx);
+        if let Ok(repo) = crate::session::undo::Snapshots::new(&agent.session)
+            && let Ok(checkpoint) = repo.checkpoint_for(&input.text, true).await
+        {
+            let t = std::sync::Arc::new(checkpoint);
+            tx.send_replace(Some(t.clone()));
+            turn = Some(t);
+        }
+    }
+    drop(tx);
+    let result = agent
+        .turn_with_images(input.text, input.images, &control)
+        .await;
+    if let Some(turn) = turn {
+        turn.finish().await.map_err(|_| Error::internal_error())?;
+    }
     let reason = if c.cancel.is_cancelled() {
         StopReason::Cancelled
     } else {

@@ -1,0 +1,240 @@
+//! Same-workspace scheduling. Transport remains isolated until the roster
+//! crash-recovery gate has passed on each supported platform.
+mod roster;
+
+mod bus;
+mod cli;
+pub use cli::{Command, run};
+pub(crate) mod paths;
+
+mod state;
+mod view;
+pub use view::{Peer, PeerView};
+mod notes;
+use crate::{
+    agent::{Control, Event},
+    auth::Settings,
+    session::{Mode, Session, undo},
+};
+use anyhow::{Context, Result};
+use paths::Paths;
+use roster::gate::{
+    Watermark,
+    worker::{
+        client::{PeerHandle, ReservationGuard},
+        exchange::Update,
+    },
+};
+use std::{path::PathBuf, time::Duration};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub(crate) struct Peering {
+    handle: PeerHandle,
+    root: PathBuf,
+    fold: bool,
+    wait: Duration,
+    seen: Option<Watermark>,
+    pub(crate) view: watch::Receiver<PeerView>,
+    previous: PeerView,
+    pending: PeerView,
+    status: bus::Snapshot,
+    note: notes::Note,
+    pub(crate) advisory: bool,
+}
+
+fn excerpts(s: &Session) -> Vec<String> {
+    let mut remaining = 8192;
+    let mut parts = vec![];
+    for item in s
+        .items()
+        .iter()
+        .rev()
+        .filter(|i| matches!(i["role"].as_str(), Some("assistant" | "user")))
+        .take(6)
+    {
+        let Some(text) = item["content"]
+            .as_str()
+            .or_else(|| item["content"][0]["text"].as_str())
+        else {
+            continue;
+        };
+        let len = text.floor_char_boundary(text.len().min(remaining));
+        if len > 0 {
+            parts.push(text[..len].to_owned());
+            remaining -= len;
+        }
+    }
+    parts.reverse();
+    parts
+}
+
+impl Peering {
+    pub async fn connect(s: &Session, settings: &Settings) -> Result<Self> {
+        let root = undo::resolved(&s.meta.cwd)?;
+        let fold = undo::ignores_case(&root);
+        let home = undo::resolved(&settings.home)?;
+        let handle = PeerHandle::connect(&home, &root, Uuid::parse_str(&s.meta.id)?).await?;
+        let view = handle.view().await?;
+        let mut p = Self {
+            root,
+            fold,
+            handle,
+            view,
+            previous: PeerView::default(),
+            pending: PeerView::default(),
+            wait: settings.peer_wait,
+            seen: None,
+            advisory: false,
+            note: notes::Note::new(s.dir.join("shared.md")),
+            status: bus::Snapshot {
+                phase: "idle".into(),
+                shared_md: Some(String::new()),
+                share_transcript: settings.peer_share,
+                ..Default::default()
+            },
+        };
+        p.publish(s).await?;
+        Ok(p)
+    }
+    async fn publish(&mut self, s: &Session) -> Result<()> {
+        self.status.title = s.meta.title.chars().take(128).collect();
+        let recent = if self.status.share_transcript {
+            excerpts(s)
+        } else {
+            vec![]
+        };
+        self.handle
+            .update(Update::Status(self.status.clone(), recent))
+            .await
+    }
+    pub async fn tool_phase(&mut self, s: &Session, phase: &str, read: bool) -> Result<()> {
+        if read && !self.solo() {
+            self.status.phase = phase.chars().take(128).collect();
+            self.handle.activity(self.status.phase.clone());
+            Ok(())
+        } else {
+            self.phase(s, phase, None).await
+        }
+    }
+    pub async fn phase(&mut self, s: &Session, phase: &str, task: Option<&str>) -> Result<()> {
+        self.status.phase = phase.chars().take(128).collect();
+        if let Some(t) = task {
+            self.status.task = t.chars().take(160).collect();
+        }
+        self.publish(s).await
+    }
+    pub async fn command(&mut self, s: &Session, arg: &str) -> Result<String> {
+        match arg.trim() {
+            "share on" | "share off" => {
+                self.status.share_transcript = arg.trim() == "share on";
+                self.publish(s).await?;
+                Ok(format!("Peer excerpts: {}", self.status.share_transcript))
+            }
+            "" => Ok(serde_json::to_string_pretty(&self.view.borrow().peers)?),
+            a if a.starts_with("say ") && a.len() <= 1028 => {
+                self.handle.update(Update::Say(None, a[4..].into())).await?;
+                Ok("Published note (delivery unconfirmed)".into())
+            }
+            _ => anyhow::bail!("Use /peers [share on|off|say MESSAGE]"),
+        }
+    }
+    pub async fn reload(&mut self, s: &Session, c: &Control) -> Result<()> {
+        match self.note.check() {
+            Ok(Some(text)) if self.status.shared_md.as_ref() != Some(&text) => {
+                self.status.shared_md = Some(text);
+                self.publish(s).await?;
+            }
+            Err(w) => c.emit(Event::Line(w.into())).await,
+            _ => (),
+        }
+        Ok(())
+    }
+    pub async fn prepare(&mut self, mode: Mode) -> Result<String> {
+        let seen = self.handle.observe().await?;
+        self.advisory |= !seen.alone();
+        self.seen = Some(seen);
+        self.pending = self.view.borrow().clone();
+        self.advisory |= !self.pending.departures.is_empty();
+        Ok(notes::digest(
+            &self.previous,
+            &self.pending,
+            mode == Mode::Api,
+        ))
+    }
+    pub fn accepted(&mut self) {
+        self.previous = std::mem::take(&mut self.pending);
+    }
+    pub fn solo(&self) -> bool {
+        self.seen.as_ref().is_some_and(Watermark::alone)
+    }
+    fn paths(&self, names: &[String]) -> Result<Paths> {
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        Paths::normalize(&self.root, self.fold, &names)
+    }
+    pub async fn restore(&mut self, paths: &[String]) -> Result<ReservationGuard> {
+        let seen = self.handle.observe().await?;
+        let paths = self.paths(paths)?;
+        self.handle
+            .reserve(
+                &seen,
+                paths,
+                self.wait,
+                &tokio_util::sync::CancellationToken::new(),
+                || {},
+            )
+            .await
+    }
+    pub async fn claim(&mut self, editing: &[String], c: &Control) -> Result<ReservationGuard> {
+        let seen = self.seen.as_ref().context("No peer observation")?;
+        if editing.is_empty() && !seen.alone() {
+            return Ok(self.handle.read());
+        }
+        let paths = if editing.is_empty() {
+            Paths::workspace()
+        } else {
+            self.paths(editing)?
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let reserve = self
+            .handle
+            .reserve(seen, paths.clone(), self.wait, &c.cancel, || {
+                let _ = tx.send(());
+            });
+        tokio::pin!(reserve);
+        tokio::select! {
+            result=&mut reserve=>result,
+            Ok(())=rx=>{let message = self.view.borrow().waiting(&paths);
+                c.emit(Event::Line(message)).await; reserve.await}
+        }
+    }
+    pub async fn complete(
+        &self,
+        guard: ReservationGuard,
+        result: Option<(Vec<String>, String, String)>,
+    ) -> Result<()> {
+        let Some((mut files, before, after)) = result else {
+            return guard.complete(Some(Paths::workspace())).await;
+        };
+        if files.is_empty() {
+            return guard.complete(None).await;
+        }
+        let paths = self.paths(&files).unwrap_or_else(|_| Paths::workspace());
+        guard.complete(Some(paths)).await?;
+        files.sort();
+        if files.iter().map(String::len).sum::<usize>() > 4096 || files.len() > 128 {
+            files = vec![".".into()]
+        }
+        self.handle
+            .update(Update::Edited(
+                files,
+                before,
+                after,
+                self.status.phase.clone(),
+            ))
+            .await
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod benchmark;

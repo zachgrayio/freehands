@@ -208,3 +208,132 @@ async fn model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command() {
             .contains("turn_interrupted")
     );
 }
+
+#[tokio::test]
+async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    std::fs::create_dir(&workspace)?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = Peer::configured(root.path(), &server, true);
+    peer.init().await;
+    let a = peer.new_session(&workspace, json!([])).await;
+    let b = peer.new_session(&workspace, json!([])).await;
+    let cli = async |args: &[&str]| -> anyhow::Result<String> {
+        let result = timeout(
+            WAIT,
+            Command::new(env!("CARGO_BIN_EXE_freehand"))
+                .current_dir(&workspace)
+                .env("FREEHAND_HOME", root.path().join("home"))
+                .env(
+                    "FREEHAND_SESSION",
+                    root.path().join("home/sessions").join(&a),
+                )
+                .arg("peer")
+                .args(args)
+                .output(),
+        )
+        .await??;
+        anyhow::ensure!(
+            result.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(String::from_utf8(result.stdout)?)
+    };
+    let list: Vec<Value> = serde_json::from_str(&cli(&["list"]).await?)?;
+    assert_eq!(list.len(), 2);
+    assert!(
+        cli(&["say", "--to", &b, "please use codec_core"])
+            .await?
+            .contains("unconfirmed")
+    );
+    peer.ask(3, &b).await;
+    let mut ws = accept(&server).await;
+    let first = request(&mut ws).await;
+    assert!(first["tools"][0]["parameters"]["properties"]["editing"].is_object());
+    assert!(
+        first["input"]
+            .as_array()
+            .and_then(|a| a.last())
+            .is_some_and(|item| item.to_string().contains("please use codec_core")),
+        "{first}"
+    );
+    bash(&mut ws,"printf 'use codec_core' > \"$FREEHAND_SESSION/shared.md\"; printf 'change' > integration.txt").await;
+    let _ = request(&mut ws).await;
+    finish(&mut ws, "done").await;
+    let reply = peer.reply(3).await;
+    assert!(reply.get("error").is_none(), "{reply}");
+    let ctx: Value = serde_json::from_str(&cli(&["context", &b]).await?)?;
+    assert_eq!(ctx["shared_md"], "use codec_core");
+    assert_eq!(ctx["excerpts"], json!([]));
+    assert!(cli(&["diff", &b]).await?.contains("integration.txt"));
+    peer.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project");
+    let home = root.path().join("home");
+    std::fs::create_dir(&workspace)?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut acp = Peer::configured(root.path(), &server, true);
+    acp.init().await;
+    let session = acp.new_session(&workspace, json!([])).await;
+    acp.ask(3, &session).await;
+    let mut editor = accept(&server).await;
+    let solo = request(&mut editor).await;
+    assert!(solo["tools"][0]["parameters"]["properties"]["editing"].is_null());
+    bash(
+        &mut editor,
+        r#"printf 'retire legacy_codec' > "$FREEHAND_SESSION/shared.md""#,
+    )
+    .await;
+    let _ = request(&mut editor).await;
+    finish(&mut editor, "done").await;
+    assert!(acp.reply(3).await.get("error").is_none());
+    let (tui_server, mut terminal) = pty::start_terminal(&workspace, &home, false, true).await?;
+    terminal.until("Trust this folder").await;
+    terminal.type_keys("n");
+    terminal.until("Ask anything").await;
+    terminal.type_keys("\x1bOQ"); // F2: live peer pane
+    terminal.until("retire legacy_codec").await;
+    terminal.type_keys("plan\r");
+    let mut ui = accept(&tui_server).await;
+    let first = request(&mut ui).await;
+    assert!(first["tools"][0]["parameters"]["properties"]["editing"].is_object());
+    assert!(first["input"].to_string().contains("retire legacy_codec"));
+    bash(
+        &mut ui,
+        r#"printf 'extend codec_core' > "$FREEHAND_SESSION/shared.md""#,
+    )
+    .await;
+    let _ = request(&mut ui).await;
+    finish(&mut ui, "agreed").await;
+    terminal.until("agreed").await;
+    acp.ask(4, &session).await;
+    let next = request(&mut editor).await;
+    assert!(
+        next["input"].to_string().contains("extend codec_core"),
+        "{next}"
+    );
+    finish(&mut editor, "confirmed").await;
+    assert!(acp.reply(4).await.get("error").is_none());
+    acp.close().await;
+    terminal.type_keys("/quit\r");
+    timeout(WAIT, async {
+        while terminal.child.try_wait()?.is_none() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert_eq!(
+        freehand::peer::run(&home, &workspace, freehand::peer::Command::List)?,
+        "[]"
+    );
+    Ok(())
+}

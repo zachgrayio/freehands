@@ -1,0 +1,521 @@
+use super::*;
+use crate::{
+    auth::{Auth, BASE, Settings},
+    session::{Mode, undo},
+    shell::Runner,
+};
+use serde_json::json;
+use std::{path::Path, sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+fn setup<R: Runner>(runner: R) -> Result<(tempfile::TempDir, Agent<R>)> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().join("workspace");
+    std::fs::create_dir(&cwd)?;
+    let settings = Settings::new(dir.path().into(), BASE.into(), Auth::Api, None)?;
+    let session = Session::open(
+        dir.path(),
+        &cwd,
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    Ok((
+        dir,
+        Agent::with_runner(settings, session, String::new(), runner),
+    ))
+}
+
+fn batch(s: &mut Session, commands: &[&str]) -> Vec<Call> {
+    commands.iter().enumerate().map(|(i, command)| {
+        let mut args = json!({"command":command});
+        if *command == "echo declared" { args["editing"] = json!(["a.txt"]); }
+        let index = s.items().len();
+        s.push(json!({"type":"function_call", "name":"bash", "call_id":i.to_string(), "arguments":args.to_string()}));
+        Call::Local(index)
+    }).collect()
+}
+
+#[tokio::test]
+async fn concurrent_local_reads() -> Result<()> {
+    three_reads().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "wall-clock benchmark: run without competing builds or process-heavy tests"]
+async fn concurrent_local_latency() -> Result<()> {
+    let elapsed = three_reads().await?;
+    eprintln!("3 local sleeps including session save: {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(850), "took {elapsed:?}");
+    Ok(())
+}
+
+async fn three_reads() -> Result<Duration> {
+    let (_dir, mut agent) = setup(shell::Local::new(3))?;
+    let calls = batch(
+        &mut agent.session,
+        &[
+            "sleep 0.3; echo a",
+            "sleep 0.3; echo b",
+            "sleep 0.3; echo c",
+        ],
+    );
+    let (control, mut events) = Control::new();
+    let start = Instant::now();
+    agent.execute_tools(calls, &control, None).await?;
+    let elapsed = start.elapsed();
+    // Verify dispatch order independent of startup, checkpoint and disk latency.
+    let mut started = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Tool { id, .. } => started.push(id),
+            Event::ToolResult { .. } => break,
+            _ => (),
+        }
+    }
+    assert_eq!(started, ["0", "1", "2"]);
+    for (i, expected) in ["a", "b", "c"].iter().enumerate() {
+        let item = &agent.session.items()[3 + i];
+        assert_eq!(item["call_id"], i.to_string());
+        assert!(
+            item["output"]
+                .as_str()
+                .expect("text output")
+                .starts_with(expected)
+        );
+        let path = agent.session.dir.join(format!("outputs/t000_c{i}.txt"));
+        assert_eq!(std::fs::read_to_string(path)?.trim(), *expected);
+    }
+    Ok(elapsed)
+}
+
+#[tokio::test]
+async fn cancellation_drains_active_groups_and_skips_queued_calls() -> Result<()> {
+    let (_dir, mut agent) = setup(shell::Local::new(2))?;
+    let calls = batch(
+        &mut agent.session,
+        &[
+            "echo ready; sleep 30",
+            "echo ready; sleep 30",
+            "echo queued",
+            "touch later",
+        ],
+    );
+    let outputs = agent.session.dir.join("outputs");
+    let (control, _) = Control::new();
+    let monitor = agent.watch_process();
+    let interrupt = async {
+        for i in 0..2 {
+            let path = outputs.join(format!("t000_c{i}.txt"));
+            while !std::fs::read_to_string(&path).is_ok_and(|s| s.contains("ready")) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        control.cancel.cancel();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(agent.execute_tools(calls, &control, None), interrupt)
+    })
+    .await?;
+    assert!(
+        result
+            .expect_err("cancelled wave")
+            .to_string()
+            .contains("Interrupted")
+    );
+    assert!(monitor.borrow().as_ref().is_some_and(|s| s.finished));
+    for item in &agent.session.items()[4..6] {
+        assert!(
+            item["output"]
+                .as_str()
+                .expect("text output")
+                .contains("[interrupted 124]")
+        );
+    }
+    assert!(!outputs.join("t000_c2.txt").exists());
+    assert!(!agent.session.meta.cwd.join("later").exists());
+    Ok(())
+}
+
+struct Probe(tokio::sync::Notify);
+impl Runner for Probe {
+    fn max_concurrency(&self) -> usize {
+        2
+    }
+    async fn execute(
+        &self,
+        args: &shell::Args,
+        cwd: &Path,
+        _: &Path,
+        _: &Path,
+        _: &CancellationToken,
+    ) -> Result<(String, i32)> {
+        match args.command.as_str() {
+            "echo slow" => tokio::time::timeout(Duration::from_secs(5), self.0.notified())
+                .await
+                .expect("third read should start before the first completes"),
+            "echo third" => self.0.notify_one(),
+            "echo secret" => std::fs::write(cwd.join("a.txt"), "unexpected")?,
+            _ => tokio::task::yield_now().await,
+        }
+        Ok((args.command.clone(), 0))
+    }
+}
+
+#[tokio::test]
+async fn bounded_waves_keep_barriers_and_checkpoint_unexpected_changes() -> Result<()> {
+    let (_dir, mut agent) = setup(Probe(tokio::sync::Notify::new()))?;
+    let commands = [
+        "echo slow",
+        "echo secret",
+        "echo third",
+        "echo declared",
+        "echo a",
+        "make",
+        "echo b",
+    ];
+    let calls = batch(&mut agent.session, &commands);
+    let file = agent.session.meta.cwd.join("a.txt");
+    std::fs::write(&file, "original")?;
+    let turn = Arc::new(
+        undo::Snapshots::new(&agent.session)?
+            .checkpoint("batch")
+            .await?,
+    );
+    let mut live = Live::new(&agent.session, turn.clone()).await;
+    let (control, mut events) = Control::new();
+    agent
+        .execute_tools(calls, &control, Some(&mut live))
+        .await?;
+    let mut order = Vec::new();
+    let mut checkpoints = Vec::new();
+    let mut observed_wave = false;
+    while let Ok(e) = events.try_recv() {
+        match e {
+            Event::Tool { id, .. } => order.push(format!("+{id}")),
+            Event::ToolResult { id, .. } => order.push(format!("-{id}")),
+            Event::Line(line) if line.contains("parallel read batch") => observed_wave = true,
+            Event::Checkpoints(actions) => checkpoints.push(actions),
+            _ => (),
+        }
+    }
+    assert_eq!(
+        order,
+        [
+            "+0", "+1", "-1", "+2", "-2", "-0", "+3", "-3", "+4", "-4", "+5", "-5", "+6", "-6"
+        ]
+    );
+    let log = std::fs::read_to_string(agent.session.dir.join("events.jsonl"))?;
+    let events = log
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let logged: Vec<_> = events
+        .iter()
+        .filter(|v| v["kind"] == "tool_call")
+        .filter_map(|v| v["data"]["command"].as_str())
+        .collect();
+    assert_eq!(logged, commands);
+    for (i, command) in commands.iter().enumerate() {
+        let item = &agent.session.items()[commands.len() + i];
+        assert_eq!(item["call_id"], i.to_string());
+        assert_eq!(item["output"], *command);
+    }
+    assert!(observed_wave);
+    assert_eq!(checkpoints.len(), 1);
+    turn.finish().await?;
+    checkpoints[0]["M a.txt"].apply(&agent.session).await?;
+    assert_eq!(std::fs::read_to_string(file)?, "original");
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordinated_agents_and_cli() -> Result<()> {
+    use crate::peer::{self, Command};
+    let (_dir, mut a) = setup(shell::Local::new(2))?;
+    a.settings.peering = true;
+    let home = a.settings.home.clone();
+    let cwd = a.session.meta.cwd.clone();
+    let id = a.session.meta.id.clone();
+    let note = a.session.dir.join("shared.md");
+    std::fs::write(&note, "obsolete")?;
+    a.join_workspace().await?;
+    let prepare = async |a: &mut Agent| {
+        a.peer
+            .as_mut()
+            .context("missing peer")?
+            .prepare(Mode::Local)
+            .await
+    };
+    assert!(prepare(&mut a).await?.is_empty());
+    let session = Session::open(&home, &cwd, Mode::Local, "model".into(), "low".into(), None)?;
+    let mut b = Agent::new(a.settings.clone(), session, String::new());
+    b.join_workspace().await?;
+    assert!(!prepare(&mut b).await?.contains("obsolete"));
+    let mut view = b.peer_view().context("view")?;
+    let query = |command| peer::run(&home, &cwd, command);
+    let rows: Value = serde_json::from_str(&query(Command::List)?)?;
+    assert_eq!(rows.as_array().context("list")?.len(), 2);
+    let (c, _) = Control::new();
+    let turn = Arc::new(
+        undo::Snapshots::new(&a.session)?
+            .checkpoint_for("edit", true)
+            .await?,
+    );
+    let mut live = Live::new(&a.session, turn.clone()).await;
+    let calls = batch(&mut a.session, &["touch wrong"]);
+    a.execute_tools(calls, &c, Some(&mut live)).await?;
+    assert!(
+        !cwd.join("wrong").exists(),
+        "a late join invalidates queued solo writes"
+    );
+    prepare(&mut a).await?;
+    let calls = batch(
+        &mut a.session,
+        &[
+            "printf 'Removing legacy_codec' > \"$FREEHAND_SESSION/shared.md\"",
+            "sleep 0.5; touch finished",
+        ],
+    );
+    let (done, published) = tokio::join!(a.execute_tools(calls, &c, Some(&mut live)), async {
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            view.wait_for(|v| {
+                v.peers
+                    .iter()
+                    .any(|p| p.markdown == "Removing legacy_codec")
+            }),
+        )
+        .await??;
+        ensure!(
+            !cwd.join("finished").exists(),
+            "shared.md was published too late"
+        );
+        Ok::<_, anyhow::Error>(())
+    });
+    done?;
+    published?;
+    let context = || query(Command::Context { id: id[..8].into() });
+    assert!(context()?.contains("Removing legacy_codec"));
+    assert!(query(Command::Diff { id: id.clone() })?.contains("finished"));
+    let digest = prepare(&mut b).await?;
+    assert!(digest.contains("Removing legacy_codec"));
+    b.peer.as_mut().context("missing peer")?.accepted();
+    assert!(!prepare(&mut b).await?.contains("Removing legacy_codec"));
+    a.session
+        .push(crate::session::message("user", "test-only-private-text"));
+    assert!(!context()?.contains("test-only-private-text"));
+    a.peers("share on").await?;
+    assert!(context()?.contains("test-only-private-text"));
+    a.peers("share off").await?;
+    assert!(!context()?.contains("test-only-private-text"));
+    std::fs::remove_file(&note)?;
+    a.edits(&c).await?;
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        view.wait_for(|v| v.peers.iter().any(|p| p.markdown.is_empty())),
+    )
+    .await??;
+    assert!(prepare(&mut b).await?.contains("withdrawn"));
+    assert!(
+        turn.finish().await?.actions.is_empty(),
+        "undeclared peer-era change must not become undoable"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_turns_restore_only_owned_versions() -> Result<()> {
+    let (_dir, mut a) = setup(shell::Local::new(2))?;
+    let root = &a.session.meta.cwd.clone();
+    let mut b = Session::open(
+        &a.settings.home,
+        root,
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    a.session.save().await?;
+    b.save().await?;
+    let start = async |s: &Session| undo::Snapshots::new(s)?.checkpoint_for("test", true).await;
+    let ta = start(&a.session).await?;
+    let tb = start(&b).await?;
+    let a0 = ta.boundary().await?;
+    let b0 = tb.boundary().await?;
+    std::fs::write(root.join("a.txt"), "only A")?;
+    ta.verified(&a0, true, Some(&["a.txt".into()])).await?;
+    std::fs::write(root.join("b.txt"), "only B")?;
+    tb.verified(&b0, true, Some(&["b.txt".into()])).await?;
+    std::fs::write(root.join("external.txt"), "editor")?;
+    ta.finish().await?;
+    let diff = tb.finish().await?;
+    assert!(
+        diff.text.contains("Peer ")
+            && diff.text.contains(" edited a.txt")
+            && !diff.text.contains("only A"),
+        "{}",
+        diff.text
+    );
+    assert!(diff.text.contains("External: external.txt"));
+    let b_repo = undo::Snapshots::new(&b)?;
+    let plan = b_repo.preview(None).await?;
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].path, "b.txt");
+    let action = diff.actions.get("A b.txt").context("B restore")?;
+    let ta = start(&a.session).await?;
+    let before = ta.boundary().await?;
+    std::fs::write(root.join("b.txt"), "now A")?;
+    ta.verified(&before, true, Some(&["b.txt".into()])).await?;
+    ta.finish().await?;
+    assert!(
+        action
+            .apply(&b)
+            .await
+            .err()
+            .context("allowed stale action")?
+            .to_string()
+            .contains("Peer")
+    );
+    assert!(b_repo.preview(None).await.is_err());
+    assert_eq!(std::fs::read_to_string(root.join("b.txt"))?, "now A");
+    Ok(())
+}
+
+#[tokio::test]
+async fn peer_retirement_deltas_and_late_join() -> Result<()> {
+    let (_dir, mut a) = setup(shell::Local::new(1))?;
+    a.settings.peering = true;
+    a.join_workspace().await?;
+    let join = async |a: &Agent| -> Result<Agent> {
+        let session = Session::open(
+            &a.settings.home,
+            &a.session.meta.cwd,
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            None,
+        )?;
+        let mut agent = Agent::new(a.settings.clone(), session, String::new());
+        agent.join_workspace().await?;
+        Ok(agent)
+    };
+    let mut view = a.peer_view().context("view")?;
+    let mut b = join(&a).await?;
+    let (control, _) = Control::new();
+    let note = b.session.dir.join("shared.md");
+    for msg in ["legacy plan", "use codec_core instead"] {
+        std::fs::write(&note, msg)?;
+        b.edits(&control).await?;
+    }
+    let mut c = join(&a).await?;
+    let mut cv = c.peer_view().context("view")?;
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        cv.wait_for(|v| {
+            v.peers
+                .iter()
+                .any(|p| p.markdown == "use codec_core instead" && p.generation == 0)
+        }),
+    )
+    .await??;
+    let cp = c.peer.as_mut().context("C")?;
+    let tail = cp.prepare(Mode::Api).await?;
+    assert!(tail.contains("codec_core") && !tail.contains("legacy plan"));
+    cp.accepted();
+    assert!(cp.prepare(Mode::Api).await?.is_empty());
+    drop(c);
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        view.wait_for(|v| v.peers.len() == 1),
+    )
+    .await??;
+    let ap = a.peer.as_mut().context("A")?;
+    ap.prepare(Mode::Local).await?;
+    ap.accepted();
+    drop(b);
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        view.wait_for(|v| v.peers.is_empty()),
+    )
+    .await??;
+    assert!(ap.prepare(Mode::Local).await?.is_empty());
+    ap.accepted();
+    let mut b = join(&a).await?;
+    let bp = b.peer.as_mut().context("B")?;
+    bp.prepare(Mode::Local).await?;
+    let paths = vec!["changed".to_owned()];
+    let guard = bp.claim(&paths, &control).await?;
+    std::fs::write(a.session.meta.cwd.join("changed"), "new")?;
+    bp.complete(guard, Some((paths, String::new(), String::new())))
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        view.wait_for(|v| v.peers.iter().any(|p| p.generation > 0)),
+    )
+    .await??;
+    drop(b);
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        view.wait_for(|v| v.peers.is_empty()),
+    )
+    .await??;
+    let ap = a.peer.as_mut().context("A")?;
+    assert!(ap.prepare(Mode::Local).await?.contains("exited"));
+    ap.accepted();
+    assert!(ap.prepare(Mode::Local).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_line_names_owner_overlapping_path_and_action() -> Result<()> {
+    let (_dir, mut a) = setup(shell::Local::new(1))?;
+    a.settings.peering = true;
+    a.join_workspace().await?;
+    let s = Session::open(
+        &a.settings.home,
+        &a.session.meta.cwd,
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    let mut b = Agent::new(a.settings.clone(), s, String::new());
+    b.join_workspace().await?;
+    let mut view = b.peer_view().context("view")?;
+    let owner = a.peer.as_mut().context("owner")?;
+    let waiter = b.peer.as_mut().context("waiter")?;
+    owner.prepare(Mode::Local).await?;
+    waiter.prepare(Mode::Local).await?;
+    let (control, mut events) = Control::new();
+    owner.phase(&a.session, "migrating consumers", None).await?;
+    let guard = owner
+        .claim(&["other".into(), "src/codec".into()], &control)
+        .await?;
+    let deadline = Duration::from_secs(4);
+    tokio::time::timeout(
+        deadline,
+        view.wait_for(|v| v.peers.iter().any(|p| p.phase == "migrating consumers")),
+    )
+    .await??;
+    let paths = ["src/codec/json.rs".into()];
+    let (claim, release) = tokio::join!(waiter.claim(&paths, &control), async {
+        let Some(Event::Line(line)) = tokio::time::timeout(deadline, events.recv()).await? else {
+            anyhow::bail!("expected wait line");
+        };
+        ensure!(
+            line.contains(&a.session.meta.id[..8])
+                && line.contains("src/codec")
+                && line.contains("migrating consumers")
+                && !line.contains("other"),
+            "{line}"
+        );
+        guard.complete(None).await
+    });
+    release?;
+    claim?.complete(None).await?;
+    assert!(events.try_recv().is_err());
+    Ok(())
+}

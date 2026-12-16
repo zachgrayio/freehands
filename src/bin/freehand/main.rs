@@ -59,6 +59,12 @@ struct Options {
     /// Reuse the latest OpenAI WebSocket response in SELF mode (experimental).
     #[arg(long, env = "FREEHAND_SELF_CONTINUATION", global = true)]
     self_continuation: bool,
+    /// Run up to N independent Bash reads at once (4 without N, otherwise serial by default).
+    #[arg(long, env = "FREEHAND_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4", default_value = "1")]
+    parallel_reads: std::num::NonZeroUsize,
+    /// Allow explicit peer requests for up to 8 KiB of recent conversation.
+    #[arg(long, env = "FREEHAND_PEER_SHARE", global = true)]
+    peer_share: bool,
     #[arg(long, env = "OPENAI_MODEL", global = true)]
     model: Option<String>,
     #[arg(long, env = "OPENAI_REASONING_EFFORT", global = true)]
@@ -81,6 +87,11 @@ enum Action {
     Doctor,
     /// List, export or delete local sessions.
     Sessions(sessions::Args),
+    /// Inspect and coordinate with live sessions in this workspace.
+    Peer {
+        #[command(subcommand)]
+        command: freehand::peer::Command,
+    },
     /// Manage user-level MCP servers and call tools.
     Mcp {
         #[command(subcommand)]
@@ -131,6 +142,10 @@ async fn start() -> Result<()> {
             );
             Ok(())
         }
+        Action::Peer { command } => {
+            println!("{}", freehand::peer::run(&s.home, &cwd, command)?);
+            Ok(())
+        }
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         action @ (Action::Tui | Action::Acp) => {
             let mut s = s;
@@ -160,6 +175,18 @@ async fn start() -> Result<()> {
                 })
                 .map(|v| v.max(1));
             s.self_continuation = o.self_continuation;
+            s.max_parallel_reads = o.parallel_reads.get();
+            s.peering = std::env::var("FREEHAND_PEERING").as_deref() == Ok("1");
+            s.peer_share = o.peer_share;
+            let wait = match std::env::var("FREEHAND_PEER_CLAIM_WAIT_MS") {
+                Ok(v) => v.parse::<u64>()?,
+                Err(_) if cfg["peer_claim_wait_ms"].is_null() => 5000,
+                Err(_) => cfg["peer_claim_wait_ms"]
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("Expected integer peer_claim_wait_ms"))?,
+            };
+            anyhow::ensure!(wait <= 60000, "Peer wait must be 0..=60000 ms");
+            s.peer_wait = std::time::Duration::from_millis(wait);
             if matches!(action, Action::Acp) {
                 anyhow::ensure!(
                     !o.latest && o.resume.is_none(),
@@ -173,5 +200,19 @@ async fn start() -> Result<()> {
             supervisor.finish_rotations().await;
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod parallel_options {
+    use super::*;
+    #[test]
+    fn parallel_reads_limit() {
+        let cli = Cli::try_parse_from(["freehand", "--parallel-reads", "acp"]).expect("bare flag");
+        assert_eq!(cli.options.parallel_reads.get(), 4);
+        let cli = Cli::try_parse_from(["freehand", "tui", "--parallel-reads", "2"])
+            .expect("explicit limit");
+        assert_eq!(cli.options.parallel_reads.get(), 2);
+        assert!(Cli::try_parse_from(["freehand", "--parallel-reads", "0"]).is_err());
     }
 }

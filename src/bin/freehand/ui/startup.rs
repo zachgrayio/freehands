@@ -70,7 +70,8 @@ pub(crate) async fn start(
         .host_str()
         .unwrap_or_default()
         .to_string();
-    let agent = Agent::new(settings, session, ctx.block);
+    let mut agent = Agent::new(settings, session, ctx.block);
+    agent.join_workspace().await?;
     let mut ui = Ui {
         theme,
         prompt: Prompt {
@@ -188,6 +189,7 @@ impl Ui {
                 m.context.saturating_mul(100) / a.context_window(),
             )
         }
+        self.drawer.attach(a.peer_view());
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

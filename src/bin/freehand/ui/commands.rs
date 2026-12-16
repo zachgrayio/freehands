@@ -54,6 +54,7 @@ impl Ui {
         match cmd {
             Slash::Quit => return Ok(true),
             Slash::Copy => self.start_copy(),
+            Slash::Peers => self.feed.line(a.peers(arg).await?),
             Slash::Help => self.feed.help(),
             Slash::Theme => {
                 if arg.is_empty() {
@@ -269,7 +270,8 @@ impl Ui {
                 .await?;
             (trusted, context)
         };
-        let agent = Agent::new(a.settings.clone(), next, context.block);
+        let mut agent = Agent::new(a.settings.clone(), next, context.block);
+        agent.join_workspace().await?;
         self.open(&agent, resume, trusted, keys, term).await?;
         self.prompt.commands = context.commands;
         if agent.session.meta.cwd != *cwd {

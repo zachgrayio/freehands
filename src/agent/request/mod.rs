@@ -67,6 +67,12 @@ impl<R: shell::Runner> Agent<R> {
         if mode == Mode::Local && !self.transport.pending() {
             self.compact_local(c, false).await?;
         }
+        let eligible = !self.transport.pending();
+        let tail = if eligible && let Some(peer) = &mut self.peer {
+            peer.prepare(mode).await?
+        } else {
+            String::new()
+        };
         let mut recovered = false;
         let mut replayed = false;
         let mut retry: Option<(String, &'static str)> = None;
@@ -97,7 +103,10 @@ impl<R: shell::Runner> Agent<R> {
                     .await?;
             }
             c.emit(Event::Waiting).await;
-            let body = self.body();
+            let mut body = self.body();
+            if self.peer.as_ref().is_some_and(|p| p.advisory) {
+                body.peers(&tail);
+            }
             let result = self
                 .transport
                 .request(&self.settings, plan, &token, body, c)
@@ -106,7 +115,12 @@ impl<R: shell::Runner> Agent<R> {
                 bail!("Interrupted");
             }
             match result {
-                Ok(r) => return Ok(r),
+                Ok(r) => {
+                    if eligible && let Some(peer) = &mut self.peer {
+                        peer.accepted();
+                    }
+                    return Ok(r);
+                }
                 Err(e) => {
                     let status = self.transport.status;
                     self.session

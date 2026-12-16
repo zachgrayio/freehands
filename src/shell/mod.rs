@@ -5,6 +5,8 @@ use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
+mod classify;
+pub(crate) use classify::is_parallel_read_safe;
 mod launcher;
 mod monitor;
 pub use monitor::Running;
@@ -27,6 +29,11 @@ pub struct Args {
     #[serde(default)]
     #[schemars(!default)]
     pub description: String,
+    /// Relative workspace paths this command intends to create, modify, rename, or delete.
+    /// Omit or leave empty for read-only commands, searches, builds, or tests.
+    #[serde(default)]
+    #[schemars(default, skip_serializing_if = "Vec::is_empty")]
+    pub editing: Vec<String>,
     /// The default timeout is 120 seconds.
     #[schemars(
         with = "u64",
@@ -38,7 +45,11 @@ pub struct Args {
 }
 /// The model always sees a single Bash tool. A runner controls where commands
 /// execute and which transcript path is visible in that environment.
-pub trait Runner {
+pub trait Runner: Sync {
+    /// Maximum number of simultaneous read commands. Serial unless explicitly enabled.
+    fn max_concurrency(&self) -> usize {
+        1
+    }
     /// Optional runner-specific instructions appended to the model request.
     fn instructions(&self) -> &str {
         ""
@@ -49,7 +60,7 @@ pub trait Runner {
     }
     /// Execute one command and return its bounded output preview and exit code.
     fn execute(
-        &mut self,
+        &self,
         args: &Args,
         cwd: &Path,
         session: &Path,
@@ -61,13 +72,17 @@ pub trait Runner {
 /// Local noninteractive Bash runner using OS process-group isolation.
 #[derive(Default)]
 pub struct Local {
-    executable: Option<launcher::Bash>,
-    monitor: Option<watch::Sender<Option<Running>>>,
+    executable: tokio::sync::RwLock<Option<launcher::Bash>>,
+    max_parallel_reads: usize,
+    monitor: Option<monitor::Monitor>,
 }
 
 impl Runner for Local {
+    fn max_concurrency(&self) -> usize {
+        self.max_parallel_reads.max(1)
+    }
     async fn execute(
-        &mut self,
+        &self,
         args: &Args,
         cwd: &Path,
         session: &Path,
@@ -143,32 +158,46 @@ async fn run(
 }
 
 impl Local {
+    pub(crate) fn new(max_parallel_reads: usize) -> Self {
+        Self {
+            max_parallel_reads,
+            ..Self::default()
+        }
+    }
     pub(crate) fn watch_process(&mut self) -> watch::Receiver<Option<Running>> {
         let (tx, rx) = watch::channel(None);
-        self.monitor = Some(tx);
+        self.monitor = Some(monitor::Monitor::new(tx));
         rx
     }
 
     // PATH discovery is pinned per runner, not per process. Explicit overrides
     // always win. Never cache a failed lookup or retry a submitted command.
-    async fn executable(&mut self) -> Result<launcher::Bash> {
+    async fn executable(&self) -> Result<launcher::Bash> {
         if let Some(path) = std::env::var_os("FREEHAND_BASH").filter(|v| !v.is_empty()) {
             return Ok(launcher::Bash::literal(path.into()));
         }
-        if let Some(path) = &self.executable
+        let cached = self.executable.read().await.clone();
+        if let Some(path) = &cached
             && tokio::fs::try_exists(&path.path).await?
         {
             return Ok(path.clone());
         }
-        self.executable = None;
+        // Serialize initial discovery, never process creation or execution.
+        let mut slot = self.executable.write().await;
+        if let Some(path) = slot.as_ref()
+            && cached.as_ref().is_none_or(|old| old.path != path.path)
+        {
+            return Ok(path.clone());
+        }
+        *slot = None;
         let path = tokio::task::spawn_blocking(launcher::Bash::discover).await??;
         if path.path.is_absolute() {
-            self.executable = Some(path.clone());
+            *slot = Some(path.clone());
         }
         Ok(path)
     }
     pub(crate) async fn run_with_env(
-        &mut self,
+        &self,
         args: &Args,
         cwd: &Path,
         dir: &Path,
@@ -199,7 +228,7 @@ impl Local {
         })
         .await??;
         let status = {
-            let sample = monitor::observe(self.monitor.as_ref(), &args.command, &*child);
+            let sample = monitor::observe(self.monitor.as_ref(), path, &args.command, &*child);
             tokio::select! {
                 // The wrapper waits for the entire group. A compiler cache or other
                 // background helper may outlive a successful foreground command.

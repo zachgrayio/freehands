@@ -42,25 +42,7 @@ pub(super) fn plain_patch(raw: std::sync::Arc<String>) -> std::sync::Arc<String>
 
 // Keep the cached spans independent of the active theme. Color the visible
 // viewport at draw time so a theme change also updates scrollback.
-#[derive(Clone)]
-struct FlatMarkdown;
-impl tui_markdown::StyleSheet for FlatMarkdown {
-    fn heading(&self, _: u8) -> Style {
-        Style::new().bold().blue()
-    }
-    fn heading_marker(&self, _: u8) -> &str {
-        ""
-    }
-    fn code(&self) -> Style {
-        Style::new().cyan()
-    }
-    fn code_block_fence(&self) -> &str {
-        ""
-    }
-    fn link(&self) -> Style {
-        Style::new().blue().underlined()
-    }
-}
+use super::markdown::FlatMarkdown;
 #[derive(Clone, Copy)]
 enum Kind {
     Body,
@@ -97,7 +79,7 @@ struct Message {
 #[derive(Default)]
 pub struct Feed {
     folds: Vec<Fold>,
-    running: Option<usize>,
+    running: Vec<(String, usize)>,
     messages: Vec<Message>,
     streaming: bool,
     selected: Option<usize>,

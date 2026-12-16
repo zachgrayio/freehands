@@ -2,6 +2,8 @@
 
 `examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
 
+To compare serial and parallel reads, set `FREEHAND_PARALLEL_READS=1` (default) or `FREEHAND_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
+
 ## Review the recorded run (offline)
 
 `results.json` contains per-task measurements, not prompts, commands, credentials or conversations. Generate the [tables](tables.md) from that file with Python 3.11 or later:

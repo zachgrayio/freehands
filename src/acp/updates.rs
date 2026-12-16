@@ -191,8 +191,11 @@ impl shell::Runner for Editor {
     fn instructions(&self) -> &str {
         &self.bindings.instructions
     }
+    fn max_concurrency(&self) -> usize {
+        self.local.max_concurrency()
+    }
     async fn execute(
-        &mut self,
+        &self,
         args: &shell::Args,
         cwd: &Path,
         session: &Path,
@@ -221,7 +224,7 @@ impl shell::Runner for Editor {
         };
         let run = self
             .bindings
-            .execute(&mut self.local, args, cwd, session, output, cancel);
+            .execute(&self.local, args, cwd, session, output, cancel);
         tokio::pin!(run);
         // ACP tool content replaces the prior snapshot. Keep the on-disk file
         // authoritative and cap both polling frequency and preview size.

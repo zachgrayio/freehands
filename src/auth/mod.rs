@@ -48,6 +48,14 @@ pub struct Settings {
     pub max_turns: Option<std::num::NonZeroU64>,
     /// Allow connection-local SELF continuation on the OpenAI WebSocket endpoint.
     pub self_continuation: bool,
+    /// Maximum simultaneous read commands per batch (one disables parallelism).
+    pub max_parallel_reads: usize,
+    /// Enable experimental same-workspace coordination for local frontends.
+    pub peering: bool,
+    /// Allow explicit peer requests for recent excerpts.
+    pub peer_share: bool,
+    /// Maximum reservation wait.
+    pub peer_wait: std::time::Duration,
     #[cfg(test)]
     test_origin: Option<String>,
 }
@@ -130,6 +138,10 @@ impl Settings {
             context_window: None,
             max_turns: std::num::NonZeroU64::new(1_000),
             self_continuation: false,
+            max_parallel_reads: 1,
+            peering: false,
+            peer_share: false,
+            peer_wait: std::time::Duration::from_secs(5),
             http,
             rotations: Default::default(),
             #[cfg(test)]

@@ -1,10 +1,13 @@
 """Offline bridge checks. Run with the Harbor venv, not a live model or Docker."""
+import asyncio
 import hashlib
+import json
+from uuid import uuid4
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from evals.harbor_agent import RustAgent, TRANSCRIPT
 
@@ -69,3 +72,47 @@ class BridgeTests(IsolatedAsyncioTestCase):
         self.env.output = None
         result = await self.agent.bash(self.env, self.folder, self.req)
         self.assertEqual(result['code'], 124)
+
+    async def test_overlapping_calls_share_sync_and_reply_in_completion_order(self):
+        sid = str(uuid4())
+        folder = self.folder / 'sessions' / sid
+        (folder / 'outputs').mkdir(parents=True)
+        (folder / 'transcript.json').write_bytes(b'{}')
+        self.env.upload_file = AsyncMock(wraps=self.env.upload_file)
+        self.env.download_file = AsyncMock(wraps=self.env.download_file)
+        self.env.edit = b'{"items":[]}'
+        run = self.env.exec
+        started = asyncio.Event()
+        replied = asyncio.Event()
+
+        async def overlap(command, **kwargs):
+            if kwargs:
+                if 'slow' in command:
+                    started.set()
+                    await replied.wait()
+                else:
+                    await started.wait()
+            return await run(command, **kwargs)
+
+        self.env.exec = overlap
+        reader = asyncio.StreamReader()
+        replies = []
+
+        def write(data):
+            frame = json.loads(data)
+            if 'id' in frame:
+                replies.append(frame['id'])
+                replied.set()
+
+        proc = SimpleNamespace(stdout=reader, stdin=SimpleNamespace(write=write, drain=AsyncMock()),
+                               wait=AsyncMock(return_value=0))
+        for frame in [dict(op='ready', session_id=sid),
+                      dict(self.req, op='bash', id=1, command='echo slow'),
+                      dict(self.req, op='bash', id=2, output='c2.txt'),
+                      dict(op='done', usage=dict(input=1, cached=0, output=1, calls=1, cost=0))]:
+            reader.feed_data((json.dumps(frame) + '\n').encode())
+        await asyncio.wait_for(self.agent._serve(proc, self.env, self.folder, {}, Mock()), 5)
+        self.assertEqual(replies, [2, 1])
+        self.env.upload_file.assert_awaited_once()
+        self.env.download_file.assert_awaited_once()
+        self.assertEqual((folder / 'transcript.json').read_bytes(), self.env.edit)

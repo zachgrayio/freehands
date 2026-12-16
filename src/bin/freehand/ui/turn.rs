@@ -34,8 +34,9 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
     control.workspace = Some(rx);
     // The first model request runs concurrently with the initial snapshot.
     // Only tool execution needs to wait for the before image.
+    let coordinated = agent.settings.peering;
     let start = async move {
-        let turn = Arc::new(repo?.checkpoint(&label).await?);
+        let turn = Arc::new(repo?.checkpoint_for(&label, coordinated).await?);
         let _ = tx.send(Some(turn.clone()));
         Ok::<_, anyhow::Error>(turn)
     };
@@ -111,12 +112,19 @@ impl Ui {
                 self.feed.phase = "Writing".into();
                 self.feed.delta(&t)
             }
-            Update::Tool { title, command } => {
-                self.feed.tool(&title, &command);
-                self.feed.phase = "Running command".into();
+            Update::Tool { id, title, command } => {
+                self.feed.start_tool(id, &title, &command);
+                self.feed.tool_phase();
                 self.feed.waiting = None
             }
-            Update::ToolResult { summary, output } => self.feed.tool_result(&summary, &output),
+            Update::ToolResult {
+                id,
+                summary,
+                output,
+            } => {
+                self.feed.finish_tool(&id, &summary, &output);
+                self.feed.tool_phase();
+            }
             Update::Workspace(patch) => self.feed.inline_diff(super::feed::plain_patch(patch)),
             Update::Checkpoints(saved) => self.feed.checkpoints(saved),
             Update::Steered(text) => {
@@ -184,6 +192,7 @@ impl Ui {
                 result,
             } = loop {
                 tokio::select! {
+                    ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
                     r = &mut job => break r??,
                     Some(event) = events.recv(), if !scheduled => {
                         // Leave subsequent deltas in the bounded channel for
@@ -250,6 +259,7 @@ impl Ui {
                 self.batch(&mut events);
             }
             self.feed.end_response();
+            self.feed.end_tools();
             if !control.cancel.is_cancelled() {
                 self.prompt.files = files;
             }

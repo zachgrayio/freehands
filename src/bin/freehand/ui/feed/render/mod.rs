@@ -20,23 +20,7 @@ impl Row {
         text.spans.reserve(self.line.spans.len());
         for source in &self.line.spans {
             let mut span = Span::styled(source.content.as_ref(), source.style);
-            span.style.fg = span.style.fg.map(|c| match c {
-                Color::Cyan => p.code,
-                Color::Blue => p.accent,
-                Color::DarkGray => p.muted,
-                Color::Green => p.good,
-                Color::Red => p.error,
-                // Base16 Ocean token colors from tui-markdown. Keep the
-                // cached syntax roles legible on light and dark palettes.
-                Color::Rgb(180, 142, 173) => p.accent,
-                Color::Rgb(163, 190, 140) => p.good,
-                Color::Rgb(208, 135, 112) | Color::Rgb(235, 203, 139) => p.warn,
-                Color::Rgb(191, 97, 106) => p.error,
-                Color::Rgb(101, 115, 126) => p.muted,
-                Color::Rgb(143, 161, 179) | Color::Rgb(150, 181, 180) => p.text,
-                Color::Rgb(..) => p.code,
-                _ => p.text,
-            });
+            span.style.fg = span.style.fg.map(|c| crate::ui::markdown::color(c, p));
             text.push_span(span);
         }
         let mut style = Style::new().fg(p.text);
@@ -104,7 +88,7 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
     for group in
         commands.split_inclusive(|cmd| matches!(cmd, Slash::Thinking | Slash::Trust | Slash::Quit))
     {
-        if !lines.is_empty() {
+        if matches!(group.first(), Some(Slash::Model)) {
             lines.push(Line::default())
         }
         let title = match group[0] {
@@ -126,7 +110,7 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
         }
     }
     lines.push(Line::from(
-        "F3  Search   ?  Keys   Esc  Cancel   Ctrl+C  Stop / 2× quit   Ctrl+Q  Quit".fg(p.muted),
+        "F1–3 Peers  F4 Search  ? Keys  Esc Cancel  Ctrl+C Stop  Ctrl+Q Quit".fg(p.muted),
     ));
     Text::from(lines)
 }

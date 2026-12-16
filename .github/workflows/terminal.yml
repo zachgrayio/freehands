@@ -26,3 +26,9 @@ jobs:
       - run: cargo fetch --locked
       - name: Run offline suite including the real terminal and loopback provider
         run: cargo test --offline --locked --all-targets
+      - name: Repeat peer joins, handoffs and contention at capacity
+        shell: bash
+        run: |
+          for n in 16 12 16; do
+            FREEHAND_STRESS_COUNT=$n cargo test --offline --locked --test peer_stress -- --exact concurrent_agents
+          done

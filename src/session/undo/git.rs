@@ -7,7 +7,7 @@ use tokio::io::AsyncReadExt;
 const IGNORED: &str = "\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n*.pyc\n.mypy_cache/\n.pytest_cache/\n.ruff_cache/\n.tox/\n.DS_Store\n";
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn resolved(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
     let path = path.canonicalize()?;
     #[cfg(windows)]
     if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
@@ -20,7 +20,7 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn ignores_case(dir: &Path) -> bool {
+pub(crate) fn ignores_case(dir: &Path) -> bool {
     let entries = fs::read_dir(dir)
         .into_iter()
         .flatten()
