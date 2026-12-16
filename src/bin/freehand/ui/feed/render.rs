@@ -1,11 +1,13 @@
 //! Row layout, wrapped viewport cache and scroll anchoring.
-use super::{Feed, Kind, Row, Scroll};
+use super::{Feed, Fold, Kind, Row, Scroll};
 use crate::ui::{prompt::Slash, theme::Palette};
 use clap::ValueEnum;
+use itertools::Either;
 use ratatui::{
     prelude::*,
-    widgets::{Paragraph, Wrap},
+    widgets::{Block, BorderType, Paragraph, Wrap},
 };
+use std::ops::Range;
 
 impl Row {
     fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'_>) {
@@ -20,12 +22,22 @@ impl Row {
                 Color::DarkGray => p.muted,
                 Color::Green => p.good,
                 Color::Red => p.error,
+                // Base16 Ocean token colors from tui-markdown. Keep the
+                // cached syntax roles legible on light and dark palettes.
+                Color::Rgb(180, 142, 173) => p.accent,
+                Color::Rgb(163, 190, 140) => p.good,
+                Color::Rgb(208, 135, 112) | Color::Rgb(235, 203, 139) => p.warn,
+                Color::Rgb(191, 97, 106) => p.error,
+                Color::Rgb(101, 115, 126) => p.muted,
+                Color::Rgb(143, 161, 179) | Color::Rgb(150, 181, 180) => p.text,
+                Color::Rgb(..) => p.code,
                 _ => p.text,
             });
             text.push_span(span);
         }
         let mut style = Style::new().fg(p.text);
         let prefix = match self.kind {
+            Kind::Fold(_) => unreachable!("folds have their own layout"),
             Kind::Help => {
                 return (
                     Line::default(),
@@ -96,7 +108,7 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
     }
     lines.push(Line::default());
     lines.push(Line::from(
-        "?  Shortcuts    Esc  Cancel    Ctrl+C  Stop / 2× quit    Ctrl+Q  Quit".fg(p.muted),
+        "F3  Search   ?  Keys   Esc  Cancel   Ctrl+C  Stop / 2× quit   Ctrl+Q  Quit".fg(p.muted),
     ));
     Text::from(lines)
 }
@@ -105,9 +117,9 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
 #[derive(Default)]
 pub(super) struct Viewport {
     top: Option<usize>,
-    width: u16,
-    height: usize,
-    // Cumulative wrapped row ends. The feed is append-only between resets.
+    pub(super) area: Rect,
+    reveal: Option<Range<usize>>,
+    // Cumulative wrapped row ends. Disclosures invalidate the affected suffix.
     ends: Vec<usize>,
     // Wrapping a long line to skip its first several thousand rows can
     // dominate each redraw. Cache just the visible cells of one such line.
@@ -143,73 +155,161 @@ impl Clipped {
     }
 }
 
-impl Viewport {
-    fn total(&self) -> usize {
-        self.ends.last().copied().unwrap_or(0)
-    }
-    fn bottom(&self) -> usize {
-        self.total().saturating_sub(self.height)
-    }
-    fn scroll(&mut self, movement: Scroll) {
-        let bottom = self.bottom();
-        let top = self.top.unwrap_or(bottom);
-        let page = self.height.saturating_sub(1).max(1);
-        let next = match movement {
+impl Scroll {
+    pub(super) fn apply(self, top: Option<usize>, total: usize, height: u16) -> Option<usize> {
+        let bottom = total.saturating_sub(height as usize);
+        let top = top.unwrap_or(bottom);
+        let page = height.saturating_sub(1).max(1) as usize;
+        let next = match self {
             Scroll::Lines(n) => top.saturating_add_signed(n),
             Scroll::PageUp => top.saturating_sub(page),
             Scroll::PageDown => top.saturating_add(page),
             Scroll::First => 0,
             Scroll::Latest => bottom,
         };
-        self.top = (next < bottom).then_some(next);
+        (next < bottom).then_some(next)
     }
-    fn position(&self, top: usize) -> (usize, usize) {
+}
+
+impl Viewport {
+    fn total(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+    fn bottom(&self) -> usize {
+        self.total().saturating_sub(self.area.height as usize)
+    }
+    pub(super) fn position(&self, top: usize) -> (usize, usize) {
         let index = self.ends.partition_point(|&end| end <= top);
-        let start = if index == 0 { 0 } else { self.ends[index - 1] };
-        (index, top - start)
+        (index, top - self.start(index))
     }
-    fn update(&mut self, lines: &[Row], area: Rect, p: Palette) {
+    pub(super) fn invalidate(&mut self, index: usize) {
+        self.ends.truncate(index);
+    }
+    pub(super) fn start(&self, i: usize) -> usize {
+        if i == 0 { 0 } else { self.ends[i - 1] }
+    }
+    fn update(&mut self, lines: &[Row], folds: &mut [Fold], area: Rect, p: Palette) {
         let mut anchor = None;
-        if self.width != area.width {
-            anchor = self.top.map(|top| self.position(top));
+        if self.area.width != area.width {
+            anchor = self
+                .top
+                .filter(|&top| top < self.total())
+                .map(|top| self.position(top));
             self.ends.clear();
-            self.width = area.width;
         }
-        self.height = area.height as usize;
+        self.area = area;
         for row in &lines[self.ends.len()..] {
-            let (prefix, body) = row.view(p, area.width);
-            let width = area.width.saturating_sub(prefix.width() as u16);
-            let count = body.line_count(width).max(1);
+            let count = if let Kind::Fold(id) = row.kind {
+                folds[id].layout(area.width)
+            } else {
+                let (prefix, body) = row.view(p, area.width);
+                let width = area.width.saturating_sub(prefix.width() as u16);
+                body.line_count(width).max(1)
+            };
             self.ends.push(self.total() + count);
         }
         if let Some((index, cut)) = anchor {
-            let start = if index == 0 { 0 } else { self.ends[index - 1] };
-            self.top = Some((start + cut).min(self.ends[index] - 1));
+            self.top = Some((self.start(index) + cut).min(self.ends[index] - 1));
         }
-        if self.top.is_some_and(|t| t >= self.bottom()) {
-            self.top = None
+        if let Some(range) = self.reveal.take() {
+            let start = self.start(range.start);
+            let end = self.start(range.end);
+            let top = self.top.unwrap_or_else(|| self.bottom());
+            let latest = end.saturating_sub(area.height as usize);
+            self.top = Some(top.max(latest).min(start));
         }
     }
 }
 
 impl Feed {
-    pub fn draw(&mut self, f: &mut Frame, area: Rect, p: Palette) {
-        if area.is_empty() {
+    pub fn click(&mut self, pos: Position) {
+        let view = &mut self.viewport;
+        if !view.area.contains(pos) || self.selected.is_some() || self.search.is_some() {
             return;
         }
-        let view = &mut self.viewport;
-        view.update(&self.lines, area, p);
         let top = view.top.unwrap_or_else(|| view.bottom());
-        let (first, mut cut) = view.position(top);
-        let mut y = area.y;
-        for (index, row) in self.lines.iter().enumerate().skip(first) {
-            if y >= area.bottom() {
+        let (index, offset) = view.position(top + (pos.y - view.area.y) as usize);
+        if let Some(Kind::Fold(id)) = self.lines.get(index).map(|row| row.kind)
+            && self.folds[id].toggle(offset)
+        {
+            view.top = Some(top);
+            view.reveal = Some(index..index + 1);
+            view.invalidate(index);
+        }
+    }
+    pub fn select(&mut self, step: isize) {
+        let Some(last) = self.messages.len().checked_sub(1) else {
+            return;
+        };
+        let i = self
+            .selected
+            .map_or(last, |i| i.saturating_add_signed(step).min(last));
+        self.selected = Some(i);
+        self.viewport.reveal = Some(self.messages[i].rows.clone());
+    }
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.map(|i| self.messages[i].source.as_str())
+    }
+    pub fn deselect(&mut self) {
+        self.selected = None;
+        self.viewport.reveal = None;
+        self.scroll(Scroll::Latest);
+    }
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, p: Palette) {
+        let view = &mut self.viewport;
+        let selection = self
+            .selected
+            .filter(|_| area.width > 4 && area.height > 2)
+            .map(|index| &self.messages[index].rows);
+        let area = if selection.is_some() {
+            area.inner(Margin::new(1, 1))
+        } else {
+            area
+        };
+        if area.is_empty() {
+            view.area = Rect::default();
+            return;
+        }
+        view.update(&self.lines, &mut self.folds, area, p);
+        if self.search.is_none() && view.top.is_some_and(|t| t >= view.bottom()) {
+            view.top = None;
+        }
+        let top = view.top.unwrap_or_else(|| view.bottom());
+        let (indices, mut cut, mut highlight) = if let Some(search) = &mut self.search {
+            search.update(&self.messages, &self.lines, view);
+            let (rows, cut) = search.visible(&self.messages, view);
+            (Either::Left(rows), cut, search.highlighter())
+        } else {
+            let (first, cut) = view.position(top);
+            (Either::Right(first..self.lines.len()), cut, None)
+        };
+        let mut offset = 0;
+        for index in indices {
+            if offset >= area.height {
                 break;
             }
-            let (prefix, body) = row.view(p, area.width);
+            let row = &self.lines[index];
             let kind = row.kind;
-            let height = (view.ends[index] - top - (y - area.y) as usize)
-                .min((area.bottom() - y) as usize) as u16;
+            let height = (view.ends[index] - view.start(index) - cut)
+                .min((area.height - offset) as usize) as u16;
+            // Use the reserved margins to make space for the border without
+            // painting over the preceding and following messages.
+            let mut y = area.y + offset;
+            if let Some(rows) = selection {
+                if index < rows.start {
+                    y -= 1;
+                }
+                if index >= rows.end {
+                    y += 1;
+                }
+            }
+            offset += height;
+            if let Kind::Fold(id) = kind {
+                self.folds[id].draw(f, Rect::new(area.x, y, area.width, height), cut, p);
+                cut = 0;
+                continue;
+            }
+            let (prefix, body) = row.view(p, area.width);
             let indent = (prefix.width() as u16).min(area.width);
             if matches!(kind, Kind::User | Kind::Continuation) {
                 f.buffer_mut().set_style(
@@ -250,12 +350,37 @@ impl Feed {
             } else {
                 f.render_widget(body, rect);
             }
-            y += height;
+            if let Some(highlight) = &mut highlight {
+                highlight.paint(f.buffer_mut(), rect, p);
+            }
             cut = 0;
+        }
+        if let Some(rows) = selection {
+            let visible = |i| view.start(i).saturating_sub(top).min(area.height as usize) as u16;
+            let (first, last) = (visible(rows.start), visible(rows.end));
+            if first < last {
+                let border = Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(p.accent);
+                f.render_widget(
+                    border,
+                    Rect::new(
+                        area.x - 1,
+                        area.y + first - 1,
+                        area.width + 2,
+                        last - first + 2,
+                    ),
+                );
+            }
         }
     }
     pub fn scroll(&mut self, movement: Scroll) {
-        self.viewport.scroll(movement)
+        let view = &mut self.viewport;
+        if let Some(search) = &mut self.search {
+            search.scroll(movement, view.area.height);
+        } else {
+            view.top = movement.apply(view.top, view.total(), view.area.height);
+        }
     }
     pub fn is_scrolled(&self) -> bool {
         self.viewport.top.is_some()

@@ -2,6 +2,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -18,7 +19,21 @@ pub enum Event {
     Line(String),
     Retry(String),
     Waiting,
-    Tool(String),
+    FirstResponse(Duration),
+    Response {
+        elapsed: Duration,
+        ttft: Option<f32>,
+        bytes: usize,
+    },
+    Tool {
+        title: String,
+        command: String,
+    },
+    ToolResult {
+        summary: String,
+        output: String,
+    },
+    Steered(String),
 }
 #[derive(Default)]
 struct Inbox {
@@ -100,6 +115,9 @@ impl Control {
             }
             self.inbox.ready.notified().await
         }
+    }
+    pub(super) fn has_display(&self) -> bool {
+        matches!(&self.delivery, Delivery::Channel(tx) if !tx.is_closed())
     }
     pub(super) async fn emit(&self, e: Event) {
         tokio::select! {

@@ -161,3 +161,15 @@ fn rescan_checks_content_even_when_length_and_timestamp_are_unchanged() {
     stop.cancel();
     assert!(workspace::scan(dir, &stop).is_empty());
 }
+
+#[test]
+fn diff_keeps_the_tail_and_later_files_beyond_half_a_mib() {
+    let mut after = workspace::Snapshot::new();
+    after.insert("a".into(), "a long line of text\n".repeat(20000).into());
+    after.insert("b".into(), "another line of text\n".repeat(20000).into());
+    after.insert("z".into(), String::from("last line\n").into());
+    let patch = workspace::changes(&Default::default(), &after);
+    assert!(patch.text.len() > 512 << 10);
+    assert!(patch.text.contains("+last line"));
+    assert!(patch.summary.contains("+40001"));
+}

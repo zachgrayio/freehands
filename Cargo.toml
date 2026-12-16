@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 async-openai = { version = "0.43", default-features = false, features = ["response-types"] }
 axum = "0.8"
 base64 = "0.22"
@@ -34,7 +35,9 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "fs", "time", "signal", "sync", "io-util", "net"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["codec", "rt", "io"] }
-tui-markdown = { version = "0.3", default-features = false }
+tui-markdown = "0.3"
+unicode-segmentation = "1"
+unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 vte = "0.14"
 webbrowser = "1"

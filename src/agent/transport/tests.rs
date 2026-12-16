@@ -87,7 +87,19 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
         .await
         .unwrap();
     assert_eq!(r[0].response["id"], "ok");
+    let Event::FirstResponse(first) = rx.try_recv().unwrap() else {
+        panic!("missing header timing")
+    };
     assert!(matches!(rx.try_recv(),Ok(Event::Text(s)) if s=="hello"));
+    let Event::Response {
+        elapsed,
+        ttft: Some(ttft),
+        bytes,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("missing response timing")
+    };
+    assert!(first.as_secs_f32() <= ttft && ttft <= elapsed.as_secs_f32() && bytes > 0);
     assert_eq!(c.queued(), ["followup"]);
     server.abort();
 }

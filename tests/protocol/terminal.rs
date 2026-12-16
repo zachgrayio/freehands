@@ -164,12 +164,21 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     );
     run_tool(&mut ws, "run", &command).await;
     wait_for_file(&dir.path().join("ready")).await?;
+    term.until("Bash").await;
     term.type_keys("literal [12;34R ");
     term.type_keys("\x1b[<64;5;6M\x1b[<65;5;6M\x1b[200~[200~\x1b[201~");
     // A frame may split the typed word over several redraws. Synchronize on
     // a single visible glyph that does not occur in the activity line.
     term.type_keys("draftZ");
     term.until("Z").await;
+    // F3 during a running command must neither send the filter nor drop
+    // the draft. SS3 R is the xterm F3 sequence.
+    term.type_keys("\x1bOR");
+    term.until("Search").await;
+    term.type_keys("impossible");
+    term.until("No match").await;
+    term.type_keys("\x1b");
+    term.until("draftZ").await;
     fs::write(dir.path().join("release"), "")?;
     let next = recv(&mut ws).await;
     let result = next["input"]
@@ -207,6 +216,10 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     assert_eq!(last["content"][0]["text"], "retained text");
     send(&mut ws, done("answer", say("complete"))).await;
     term.until("complete").await;
+    term.type_keys("/copy\r");
+    term.until("Enter copy").await;
+    term.type_keys("\x1b");
+    term.until("context").await;
     term.type_keys("/quit\r");
     #[cfg(unix)]
     term.until("\x1b[?2004l").await;

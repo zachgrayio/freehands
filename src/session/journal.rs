@@ -57,6 +57,8 @@ pub(crate) enum Entry<Text = String, Images = Vec<String>> {
         text: Text,
         #[serde(default)]
         exit: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<Text>,
         // Legacy tool summaries may have no captured output.
         #[serde(default)]
         output: Text,
@@ -99,7 +101,12 @@ impl Session {
                         .sum::<usize>()
             }
             Entry::Assistant { text } => text.len(),
-            Entry::Tool { text, output, .. } => text.len() + output.len(),
+            Entry::Tool {
+                text,
+                command,
+                output,
+                ..
+            } => text.len() + command.unwrap_or_default().len() + output.len(),
         };
         Ok(self.append(JOURNAL, checked(row, bytes).await?).await?.data)
     }
@@ -144,32 +151,50 @@ impl Session {
     pub(crate) async fn record_tool(
         &self,
         text: String,
+        command: String,
         exit: i32,
         output: String,
     ) -> Result<(String, String)> {
-        let (text, _, output) = self
-            .record((text, exit, output), |(text, exit, output)| Entry::Tool {
-                text,
-                exit: *exit,
-                output,
-            })
+        let (text, _, _, output) = self
+            .record(
+                (text, command, exit, output),
+                |(text, command, exit, output)| Entry::Tool {
+                    text,
+                    command: Some(command),
+                    exit: *exit,
+                    output,
+                },
+            )
             .await?;
         Ok((text, output))
     }
 }
 
-/// Replay just the display text on a blocking worker. Ignore attachments and
-/// tool bodies without allocating them, and borrow unescaped text from the line.
+/// Replay just the display text on a blocking worker. Ignore attachments and tool bodies.
 pub fn replay_text(
     dir: &Path,
     stop: &CancellationToken,
     mut display: impl FnMut(Role, &str),
+) -> Result<()> {
+    replay(dir, stop, |role, text, _, _| display(role, text))
+}
+
+/// Include recorded Bash details for interactive disclosures. Old journals
+/// can lack either field, independently of the editable model transcript.
+pub fn replay(
+    dir: &Path,
+    stop: &CancellationToken,
+    mut display: impl FnMut(Role, &str, &str, &str),
 ) -> Result<()> {
     #[derive(Deserialize)]
     struct Line<'a> {
         role: Role,
         #[serde(default, borrow)]
         text: std::borrow::Cow<'a, str>,
+        #[serde(default, borrow)]
+        command: std::borrow::Cow<'a, str>,
+        #[serde(default, borrow)]
+        output: std::borrow::Cow<'a, str>,
     }
     let file = match fs::File::open(dir.join(JOURNAL)) {
         Ok(file) => file,
@@ -189,7 +214,7 @@ pub fn replay_text(
         }
         ensure!(n <= MAX_LINE, "Journal entry too large");
         if let Ok(row) = serde_json::from_slice::<Line>(&line) {
-            display(row.role, &row.text);
+            display(row.role, &row.text, &row.command, &row.output);
         }
     }
     Ok(())

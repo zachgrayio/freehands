@@ -157,7 +157,9 @@ impl Updates {
             Entry::Assistant { text } => {
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
             }
-            Entry::Tool { text, exit, output } => {
+            Entry::Tool {
+                text, exit, output, ..
+            } => {
                 let status = if exit == 0 {
                     ToolCallStatus::Completed
                 } else {

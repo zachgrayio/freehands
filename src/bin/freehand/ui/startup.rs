@@ -12,7 +12,7 @@ use freehand::{
         Session,
         journal::{self, Role},
     },
-    workspace::{self, Changes},
+    workspace,
 };
 
 // Keep reporting modes scoped to this frontend, including error returns and
@@ -34,10 +34,10 @@ pub(crate) async fn start(settings: Settings, session: Session, resume: bool) ->
     let _guard = TerminalGuard;
     #[cfg(windows)]
     let mouse = crossterm::event::EnableMouseCapture;
-    // On ANSI terminals, request wheel/button events with SGR coordinates.
+    // On ANSI terminals, request wheel/button/drag events with SGR coordinates.
     // EnableMouseCapture would also report every pointer movement (1003).
     #[cfg(not(windows))]
-    let mouse = crossterm::style::Print("\x1b[?1000h\x1b[?1006h");
+    let mouse = crossterm::style::Print("\x1b[?1002h\x1b[?1006h");
     crossterm::execute!(std::io::stdout(), EnableBracketedPaste, mouse)?;
     use crossterm::event::{Event, KeyCode, KeyModifiers};
     let mut keys = EventStream::new();
@@ -63,7 +63,7 @@ pub(crate) async fn start(settings: Settings, session: Session, resume: bool) ->
                 view::trust(
                     f,
                     theme.palette(),
-                    &project.root.display().to_string(),
+                    &super::feed::clean(&project.root.display().to_string()),
                     prompt.quit_armed(),
                 )
             })?;
@@ -144,10 +144,13 @@ impl Ui {
                     let mut feed = Feed::default();
                     feed.banner(&route, &cwd.display().to_string(), trusted);
                     if resume {
-                        journal::replay_text(&dir, &stop, |role, text| match role {
+                        journal::replay(&dir, &stop, |role, text, command, output| match role {
                             Role::Assistant => feed.markdown(text),
                             Role::User => feed.user(text),
-                            Role::Tool => feed.tool(text),
+                            Role::Tool => {
+                                feed.tool(text, command);
+                                feed.tool_result(text, output);
+                            }
                             Role::Other(_) => feed.line(text),
                         })?;
                     }
@@ -167,7 +170,14 @@ impl Ui {
         self.feed = feed;
         self.trusted = trusted;
         self.baseline = None;
-        self.last = Changes::default();
+        self.last = None;
+        self.project = super::feed::clean(&s.meta.cwd.display().to_string());
+        if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
+            && start > 0
+        {
+            self.project.replace_range(..start + ch.len_utf8(), "…");
+        }
+        self.connection = Default::default();
         self.prompt.models.clear();
         self.status(a).await
     }

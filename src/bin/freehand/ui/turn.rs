@@ -57,7 +57,8 @@ async fn run_turn(
             return None;
         }
         let after = workspace::rescan(&cwd, &stop, Some(&before));
-        let edits = workspace::compare(&before, &after, &stop);
+        let mut edits = workspace::compare(&before, &after, &stop);
+        edits.text = super::feed::plain_patch(edits.text);
         let files = after.keys().cloned().map(Into::into).collect();
         (!stop.is_cancelled()).then_some(WorkspaceUpdate {
             before,
@@ -78,7 +79,19 @@ impl Ui {
     pub(super) fn event(&mut self, e: Update) {
         match e {
             Update::Usage { context, cost } => self.usage(context, cost),
+            Update::FirstResponse(first) => self.connection.first = Some(first),
+            Update::Response {
+                elapsed,
+                ttft,
+                bytes,
+            } => {
+                self.connection.elapsed = Some(elapsed);
+                self.connection.ttft = ttft;
+                self.connection.bytes = bytes;
+            }
             Update::Waiting => {
+                self.connection = Default::default();
+                self.feed.end_response();
                 self.feed.waiting = Some(Instant::now());
                 self.feed.phase = "Thinking".into()
             }
@@ -94,14 +107,19 @@ impl Ui {
                 self.feed.phase = "Writing".into();
                 self.feed.delta(&t)
             }
-            Update::Tool(t) => {
-                self.feed.flush();
-                self.feed.phase = clean(&t);
+            Update::Tool { title, command } => {
+                self.feed.tool(&title, &command);
+                self.feed.phase = "Running Bash".into();
                 self.feed.waiting = None
             }
+            Update::ToolResult { summary, output } => self.feed.tool_result(&summary, &output),
+            Update::Steered(text) => {
+                self.feed.end_response();
+                self.feed.user(&text);
+            }
             Update::Line(t) | Update::Retry(t) => {
-                self.feed.flush();
-                self.feed.tool(&t)
+                self.feed.end_response();
+                self.feed.note(&t)
             }
         }
     }
@@ -174,7 +192,7 @@ impl Ui {
                     }
                     e = next_event(keys), if !quit => {
                         let input = match e {
-                            Some(Ok(e)) => self.prompt.input(e),
+                            Some(Ok(e)) => self.live_input(e, &mut tick),
                             _ => Input::Quit,
                         };
                         match input {
@@ -182,6 +200,7 @@ impl Ui {
                             Input::Cancel => control.cancel.cancel(),
                             Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
+                            Input::Submit(s) if s == "/copy" => self.start_copy(),
                             Input::Submit(s) if !s.is_empty() => match self.expand(s) {
                                 Ok(t) => control.enqueue(t),
                                 Err(s) => {
@@ -205,7 +224,7 @@ impl Ui {
             while !events.is_empty() {
                 self.batch(&mut events);
             }
-            self.feed.flush();
+            self.feed.end_response();
             if let Some(WorkspaceUpdate {
                 before,
                 after,
@@ -216,13 +235,17 @@ impl Ui {
                 self.baseline.get_or_insert_with(|| Arc::new(before));
                 previous = Some(after);
                 self.prompt.files = files;
-                if !edits.summary.is_empty() {
-                    self.feed.line(&edits.summary)
-                }
-                self.last = edits;
+                self.last = if edits.text.is_empty() {
+                    None
+                } else {
+                    let text = Arc::new(edits.text);
+                    self.feed.diff(&edits.summary, text.clone(), false);
+                    Some(text)
+                };
             }
             self.status(&a).await?;
             if result.is_err() || control.cancel.is_cancelled() {
+                self.connection = Default::default();
                 self.feed.line(format!(
                     "╰─ {}",
                     result

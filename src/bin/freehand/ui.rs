@@ -1,6 +1,7 @@
 //! Terminal state and idle event loop. Only the active turn owns the running agent.
 mod commands;
 mod feed;
+mod interaction;
 mod prompt;
 mod startup;
 mod theme;
@@ -8,11 +9,11 @@ mod turn;
 mod view;
 
 use anyhow::{Result, bail};
-use crossterm::event::{Event, EventStream, MouseEventKind};
+use crossterm::event::{Event, EventStream, MouseButton, MouseEventKind};
 use feed::Feed;
 use freehand::{
     agent::{Agent, Control},
-    workspace::{self, Changes, Snapshot},
+    workspace::{self, Snapshot},
 };
 use futures_util::StreamExt;
 use prompt::{Input, Prompt};
@@ -29,13 +30,17 @@ struct Ui {
     feed: Feed,
     prompt: Prompt,
     host: String,
+    project: String,
+    interaction: interaction::Interaction,
+    connection: interaction::Connection,
     route: String,
     plan: bool,
+    api_context: bool,
     footer: String,
     percent: u64,
     window: u64,
     baseline: Option<Arc<Snapshot>>,
-    last: Changes,
+    last: Option<Arc<String>>,
     trusted: bool,
     quitting: bool,
 }
@@ -48,7 +53,11 @@ async fn next_event(keys: &mut EventStream) -> Option<std::io::Result<Event>> {
             Some(Ok(Event::Mouse(mouse)))
                 if !matches!(
                     mouse.kind,
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    MouseEventKind::ScrollUp
+                        | MouseEventKind::ScrollDown
+                        | MouseEventKind::Down(MouseButton::Left)
+                        | MouseEventKind::Drag(MouseButton::Left)
+                        | MouseEventKind::Up(MouseButton::Left)
                 ) =>
             {
                 continue;
@@ -62,18 +71,13 @@ impl Ui {
     async fn route(a: &Agent) -> Result<(bool, String)> {
         let m = &a.session.meta;
         let plan = a.settings.plan_async(m.mode).await?;
-        let route = format!(
-            "{} · {} · {} · {}",
-            m.model,
-            m.effort,
-            m.mode.name(),
-            if plan { "ChatGPT H2" } else { "API WS" }
-        );
+        let route = feed::clean(&format!("{} · {}", m.model, m.effort));
         Ok((plan, route))
     }
     async fn status(&mut self, a: &Agent) -> Result<()> {
         let m = &a.session.meta;
         (self.plan, self.route) = Self::route(a).await?;
+        self.api_context = m.mode == freehand::session::Mode::Api;
         self.window = a.context_window();
         self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
         Ok(())
@@ -83,6 +87,16 @@ impl Ui {
         self.footer = cost
             .map(|v| format!("{}${v:.3}", if self.plan { "≈" } else { "" }))
             .unwrap_or_default();
+    }
+    // Search is interactive even during a turn. Don't wait for the next
+    // periodic animation tick to paint a keystroke or restore the draft.
+    fn live_input(&mut self, event: Event, tick: &mut tokio::time::Interval) -> Input {
+        let searching = self.feed.search.is_some();
+        let input = self.input(event);
+        if searching || self.feed.search.is_some() {
+            tick.reset_immediately();
+        }
+        input
     }
     // Only use this for work that can be discarded. Commit config/session
     // changes after it returns, without dropping a half-written operation.
@@ -103,7 +117,7 @@ impl Ui {
                 result = &mut work => return result,
                 _ = tick.tick() => self.draw(term, Some((&control, start)))?,
                 event = next_event(keys) => {
-                    let input = match event {Some(Ok(e))=>self.prompt.input(e), _=>Input::Quit};
+                    let input = match event {Some(Ok(e))=>self.live_input(e, &mut tick), _=>Input::Quit};
                     match input {
                         Input::Quit => {self.quitting = true; bail!("Interrupted")},
                         Input::Cancel => bail!("Interrupted"),
@@ -159,10 +173,11 @@ impl Ui {
                     continue;
                 }
                 _ = self.prompt.expire_quit() => continue,
+                _ = self.interaction.expire() => continue,
                 e = next_event(keys) => e,
             };
             let Some(event) = event else { break };
-            match self.prompt.input(event?) {
+            match self.input(event?) {
                 Input::Quit => break,
                 Input::Cancel => models.abort_all(),
                 Input::Scroll(movement) => self.feed.scroll(movement),

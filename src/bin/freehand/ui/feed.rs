@@ -1,15 +1,20 @@
 //! Convert journal entries and incremental Markdown into display rows.
+mod fold;
 mod render;
+mod search;
+use fold::Fold;
 use ratatui::prelude::*;
 use render::Viewport;
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 // Parse complete blocks, not individual deltas: an escape can span frames.
 pub(super) fn clean(raw: &str) -> String {
     struct Plain(String);
     impl vte::Perform for Plain {
         fn print(&mut self, ch: char) {
-            self.0.push(ch)
+            if !ch.is_control() {
+                self.0.push(ch)
+            }
         }
         fn execute(&mut self, byte: u8) {
             if matches!(byte, 10 | 9) {
@@ -20,6 +25,19 @@ pub(super) fn clean(raw: &str) -> String {
     let mut text = Plain(String::with_capacity(raw.len()));
     vte::Parser::new().advance(&mut text, raw.as_bytes());
     text.0
+}
+
+// Most patches are already plain text. Keep the original allocation, and
+// run terminal parsing only for content that needs it.
+pub(super) fn plain_patch(raw: String) -> String {
+    if raw
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        clean(&raw)
+    } else {
+        raw
+    }
 }
 
 // Keep the cached spans independent of the active theme. Color the visible
@@ -49,6 +67,7 @@ enum Kind {
     Muted,
     Heading,
     Help,
+    Fold(usize),
     User,
     Continuation,
     Branch,
@@ -69,10 +88,21 @@ pub enum Scroll {
     Latest,
 }
 
+struct Message {
+    rows: Range<usize>,
+    source: String,
+}
+
 #[derive(Default)]
 pub struct Feed {
+    folds: Vec<Fold>,
+    running: Option<usize>,
+    messages: Vec<Message>,
+    streaming: bool,
+    selected: Option<usize>,
     lines: Vec<Row>,
     viewport: Viewport,
+    pub(super) search: Option<Box<search::Search>>,
     partial: String,
     block: String,
     fence: Option<char>,
@@ -113,9 +143,17 @@ impl Feed {
         }
     }
     pub fn user(&mut self, text: &str) {
-        self.scroll(Scroll::Latest);
+        if self.search.is_none() {
+            self.scroll(Scroll::Latest);
+        }
         self.gap();
-        for (i, l) in clean(text).lines().enumerate() {
+        let source = clean(text);
+        let start = self.lines.len();
+        self.user_rows(&source);
+        self.message(start, source, false);
+    }
+    fn user_rows(&mut self, text: &str) {
+        for (i, l) in text.lines().enumerate() {
             self.push(
                 if i == 0 {
                     Kind::User
@@ -127,7 +165,9 @@ impl Feed {
         }
     }
     pub fn command(&mut self, text: &str) {
-        self.user(text);
+        self.scroll(Scroll::Latest);
+        self.gap();
+        self.user_rows(&clean(text));
         self.gap();
     }
     pub fn help(&mut self) {
@@ -161,11 +201,32 @@ impl Feed {
             }
         }
     }
-    pub fn tool(&mut self, text: &str) {
+    pub fn note(&mut self, text: &str) {
         self.push(Kind::Rail, "");
         self.push(Kind::Branch, clean(text).dark_gray());
     }
     pub fn markdown(&mut self, s: &str) {
+        self.render_markdown(s, false);
+    }
+    fn message(&mut self, start: usize, source: String, streaming: bool) {
+        let end = self.lines.len();
+        if streaming
+            && self.streaming
+            && let Some(last) = self.messages.last_mut()
+            && last.rows.end == start
+        {
+            last.source.push_str(&source);
+            last.rows.end = end;
+        } else if start < end {
+            self.messages.push(Message {
+                rows: start..end,
+                source,
+            });
+        }
+        self.streaming = streaming;
+    }
+    fn render_markdown(&mut self, s: &str, streaming: bool) {
+        let start = self.lines.len();
         let raw = clean(s);
         let md =
             tui_markdown::from_str_with_options(&raw, &tui_markdown::Options::new(FlatMarkdown));
@@ -187,13 +248,18 @@ impl Feed {
             self.push(if first { Kind::Branch } else { Kind::Rail }, line);
             first = false;
         }
+        self.message(start, raw, streaming);
+    }
+    pub fn end_response(&mut self) {
+        self.flush();
+        self.streaming = false;
     }
     pub fn flush(&mut self) {
         self.block.push_str(&std::mem::take(&mut self.partial));
         self.fence = None;
         if !self.block.trim().is_empty() {
             let block = std::mem::take(&mut self.block);
-            self.markdown(&block)
+            self.render_markdown(&block, true)
         } else {
             self.block.clear()
         }

@@ -233,11 +233,18 @@ impl Transport {
                 self.websocket(request, c).await
             }
         };
-        tokio::select! {
+        let segments = tokio::select! {
             biased;
             _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
-            result = send => result,
-        }
+            result = send => result?,
+        };
+        c.emit(Event::Response {
+            elapsed: start.elapsed(),
+            ttft: self.ttft,
+            bytes: self.request_bytes,
+        })
+        .await;
+        Ok(segments)
     }
 }
 

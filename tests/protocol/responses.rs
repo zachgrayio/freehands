@@ -46,7 +46,42 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(second, third);
         send(&mut ws, done("end", say("done"))).await;
     });
-    a.turn("run", &Control::new().0).await.unwrap();
+    use freehand::agent::Event;
+    let (control, mut events) = Control::new();
+    a.turn("run", &control).await.unwrap();
+    let mut progress = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::FirstResponse(_) => progress.push("connected"),
+            Event::Response { bytes, .. } => {
+                assert!(bytes > 0);
+                progress.push("response");
+            }
+            Event::Tool { title, command } => {
+                assert_eq!(title, "write once");
+                assert!(command.contains("echo hello"));
+                progress.push("start");
+            }
+            Event::ToolResult { summary, output } => {
+                assert!(summary.contains("exit 0") && output.starts_with("output"));
+                progress.push("result");
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(
+        progress,
+        [
+            "connected",
+            "response",
+            "start",
+            "result",
+            "connected",
+            "response",
+            "connected",
+            "response"
+        ]
+    );
     server.await.unwrap();
     assert_eq!(a.session.meta.calls, 3);
     assert_eq!(a.session.meta.output, 15);

@@ -158,6 +158,9 @@ impl Transport {
                 id.is_none_or(|id| !self.completed.contains(id)),
                 "Duplicate response ID"
             );
+            if initial {
+                c.emit(Event::FirstResponse(start.elapsed())).await;
+            }
             if progress(&e) {
                 deadline = Instant::now() + PROGRESS;
             }

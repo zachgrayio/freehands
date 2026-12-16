@@ -27,11 +27,11 @@ impl<R: shell::Runner> Agent<R> {
             while let Some(text) = c.pop() {
                 self.session.push(message("user", &text));
                 let text = self.session.record_steer(text).await?;
-                let display = format!("↳ {text}");
+                let display = text.clone();
                 self.session
                     .log_event(LogEvent::SteeredMessage { text })
                     .await?;
-                c.emit(Event::Line(display)).await;
+                c.emit(Event::Steered(display)).await;
             }
         }
         self.session.save().await
@@ -58,7 +58,13 @@ impl<R: shell::Runner> Agent<R> {
             .skip(1)
             .take(120)
             .collect();
-        c.emit(Event::Tool(title.clone())).await;
+        if c.has_display() {
+            c.emit(Event::Tool {
+                title: title.clone(),
+                command: args.command.clone(),
+            })
+            .await;
+        }
         let start = Instant::now();
         let (out, code) = runner
             .execute(&args, &s.meta.cwd, &s.dir, &path, &c.cancel)
@@ -70,14 +76,21 @@ impl<R: shell::Runner> Agent<R> {
             start.elapsed().as_secs_f32()
         );
         s.log_event(LogEvent::ToolCall {
-            command: args.command,
+            command: args.command.clone(),
             exit_code: code,
             output_file: path,
             duration_s: start.elapsed().as_secs_f32(),
         })
         .await?;
-        let (summary, out) = s.record_tool(summary, code, out).await?;
-        c.emit(Event::Line(summary)).await;
+        let (summary, out) = s.record_tool(summary, args.command, code, out).await?;
+        if c.has_display() {
+            // The transcript owns the result independently of the display channel.
+            c.emit(Event::ToolResult {
+                summary,
+                output: out.clone(),
+            })
+            .await;
+        }
         Ok(out)
     }
 }

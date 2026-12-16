@@ -64,6 +64,7 @@ impl Transport {
                 body.chars().take(1200).collect::<String>()
             )
         }
+        c.emit(super::Event::FirstResponse(start.elapsed())).await;
         // Enforce the byte budget upstream of SSE assembly, including
         // comments and events that never send a terminating blank line.
         let mut left = RESPONSE_BYTES;

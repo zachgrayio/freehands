@@ -34,7 +34,9 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<bool> {
-        self.feed.command(s);
+        if s != "/copy" {
+            self.feed.command(s);
+        }
         let raw = s.trim_start_matches('/');
         let (name, arg) = raw.split_once(' ').unwrap_or((raw, ""));
         let arg = arg.trim();
@@ -51,6 +53,7 @@ impl Ui {
         let m = &a.session.meta;
         match cmd {
             Slash::Quit => return Ok(true),
+            Slash::Copy => self.start_copy(),
             Slash::Help => self.feed.help(),
             Slash::Theme => {
                 if arg.is_empty() {
@@ -146,8 +149,10 @@ impl Ui {
     ) -> Result<()> {
         let text = if arg == "git" {
             self.wait(keys, term, workspace::git_diff(cwd)).await?
-        } else if arg != "all" && !self.last.text.is_empty() {
-            self.feed.line(&self.last.text);
+        } else if arg != "all"
+            && let Some(last) = &self.last
+        {
+            self.feed.diff("Last turn", last.clone(), true);
             return Ok(());
         } else if let Some(base) = self.baseline.clone() {
             let dir = cwd.to_owned();
@@ -162,10 +167,16 @@ impl Ui {
             })
             .await?
         } else {
-            "Nothing to compare yet. Send a message first.".into()
+            self.feed
+                .line("Nothing to compare yet. Send a message first.");
+            return Ok(());
         };
-        self.feed
-            .line(if text.is_empty() { "No changes" } else { &text });
+        if text.is_empty() {
+            self.feed.line("No changes")
+        } else {
+            self.feed
+                .diff("Changes", super::feed::plain_patch(text).into(), true)
+        }
 
         Ok(())
     }

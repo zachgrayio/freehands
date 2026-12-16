@@ -22,9 +22,6 @@ pub fn compare(a: &Snapshot, b: &Snapshot, stop: &CancellationToken) -> Changes 
     let (mut n, mut add, mut del) = (0, 0, 0);
     let mut text = String::new();
     let deadline = Instant::now() + Duration::from_secs(2);
-    const LIMIT: usize = 512 << 10;
-    let mut omitted = 0;
-    let mut truncated = false;
     for entry in a.iter().merge_join_by(b, |x, y| x.0.cmp(y.0)) {
         if stop.is_cancelled() {
             break;
@@ -41,15 +38,8 @@ pub fn compare(a: &Snapshot, b: &Snapshot, stop: &CancellationToken) -> Changes 
         };
         n += 1;
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            omitted += 1;
-            continue;
-        }
-        if truncated && (x.is_empty() || y.is_empty()) {
-            add += y.lines().count();
-            del += x.lines().count();
-            continue;
-        }
+        // A deadline limits the search for a minimal edit script. Even
+        // after it expires, emit a complete (possibly coarser) patch.
         let diff = TextDiff::configure()
             .timeout(left.min(Duration::from_millis(200)))
             .diff_lines(x, y);
@@ -62,23 +52,13 @@ pub fn compare(a: &Snapshot, b: &Snapshot, stop: &CancellationToken) -> Changes 
         }
         add += plus;
         del += minus;
-        if !truncated {
-            let _ = writeln!(
-                text,
-                "{kind} {path} +{plus} -{minus}\n{}",
-                diff.unified_diff()
-            );
-            if text.len() > LIMIT {
-                text.truncate(text.floor_char_boundary(LIMIT));
-                text.push_str("\n[Diff truncated]\n");
-                truncated = true;
-            }
-        }
+        let _ = writeln!(
+            text,
+            "{kind} {path} +{plus} -{minus}\n{}",
+            diff.unified_diff()
+        );
     }
-    let summary = if omitted > 0 {
-        let _ = writeln!(text, "[Diff time limit: skipped {omitted} files]");
-        format!("Edited {n} files · partial diff ({omitted} skipped)")
-    } else if n > 0 {
+    let summary = if n > 0 {
         format!("Edited {n} files · +{add} -{del}")
     } else {
         String::new()
@@ -114,7 +94,7 @@ pub async fn git_diff(dir: &Path) -> Result<String> {
     let stdout = child.stdout().take().unwrap();
     let stderr = child.stderr().take().unwrap();
     let (out, err, status) = tokio::time::timeout(Duration::from_secs(20), async {
-        tokio::try_join!(read(stdout, 1 << 20), read(stderr, 16 << 10), async {
+        tokio::try_join!(read(stdout, 64 << 20), read(stderr, 16 << 10), async {
             Ok(child.inner_mut().wait().await?)
         })
     })

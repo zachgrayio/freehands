@@ -54,8 +54,7 @@ impl Transport {
             let s = self.steer.take().unwrap();
             let index = self.unrecorded.len();
             self.unrecorded.push(s.text);
-            c.emit(Event::Line(format!("↳ {}", self.unrecorded[index])))
-                .await;
+            c.emit(Event::Steered(self.unrecorded[index].clone())).await;
             return Ok(Some(index));
         }
         Ok(None)

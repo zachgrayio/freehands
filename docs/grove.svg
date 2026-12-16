@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="456" viewBox="0 0 900 456">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="494" viewBox="0 0 900 494">
 <title>Freehand terminal preview: grove</title>
 <rect width="100%" height="100%" fill="#101C1A"/>
 <g font-family="Cascadia Mono,Consolas,monospace" font-size="15" xml:space="preserve">
@@ -15,8 +15,10 @@
 <text x="135" y="109" fill="#9BBAB1" textLength="171" lengthAdjust="spacingAndGlyphs">Find the transcript</text>
 <text x="450" y="109" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /diff      </text>
 <text x="567" y="109" fill="#9BBAB1" textLength="216" lengthAdjust="spacingAndGlyphs">Changes · last, all, git</text>
-<text x="18" y="128" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /thinking  </text>
-<text x="135" y="128" fill="#9BBAB1" textLength="144" lengthAdjust="spacingAndGlyphs">Toggle reasoning</text>
+<text x="18" y="128" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /copy      </text>
+<text x="135" y="128" fill="#9BBAB1" textLength="171" lengthAdjust="spacingAndGlyphs">Copy a chat message</text>
+<text x="450" y="128" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /thinking  </text>
+<text x="567" y="128" fill="#9BBAB1" textLength="144" lengthAdjust="spacingAndGlyphs">Toggle reasoning</text>
 <text x="18" y="166" fill="#E1EEE6" textLength="99" lengthAdjust="spacingAndGlyphs" font-weight="bold">Preferences</text>
 <text x="18" y="185" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /model     </text>
 <text x="135" y="185" fill="#9BBAB1" textLength="126" lengthAdjust="spacingAndGlyphs">Choose a model</text>
@@ -39,18 +41,22 @@
 <text x="567" y="299" fill="#9BBAB1" textLength="189" lengthAdjust="spacingAndGlyphs">Start a fresh session</text>
 <text x="18" y="318" fill="#69E1BC" textLength="117" lengthAdjust="spacingAndGlyphs" font-weight="bold">  /quit      </text>
 <text x="135" y="318" fill="#9BBAB1" textLength="117" lengthAdjust="spacingAndGlyphs">Exit Freehand</text>
-<text x="18" y="356" fill="#9BBAB1" textLength="387" lengthAdjust="spacingAndGlyphs">?  Shortcuts    Esc  Cancel    Ctrl+Q  Quit</text>
-<text x="18" y="375" fill="#425E56" textLength="864" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────────────────────────────────────────╮</text>
-<text x="18" y="394" fill="#425E56" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="36" y="394" fill="#69E1BC" textLength="9" lengthAdjust="spacingAndGlyphs" font-weight="bold">▸</text>
-<rect x="54" y="380" width="9" height="19" fill="#69E1BC"/>
-<text x="63" y="394" fill="#9BBAB1" textLength="315" lengthAdjust="spacingAndGlyphs">Ask anything · / commands · @ files</text>
-<text x="873" y="394" fill="#425E56" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="18" y="413" fill="#425E56" textLength="864" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────────────────────────────────────────╯</text>
-<text x="27" y="432" fill="#9BBAB1" textLength="513" lengthAdjust="spacingAndGlyphs">gpt-6.3-astra · medium · self · API WS    ? for shortcuts</text>
-<text x="576" y="432" fill="#9BBAB1" textLength="72" lengthAdjust="spacingAndGlyphs">context </text>
-<text x="648" y="432" fill="#69E1BC" textLength="45" lengthAdjust="spacingAndGlyphs">━━━━━</text>
-<text x="693" y="432" fill="#425E56" textLength="72" lengthAdjust="spacingAndGlyphs">━━━━━━━━</text>
-<text x="774" y="432" fill="#69E1BC" textLength="27" lengthAdjust="spacingAndGlyphs" font-weight="bold">42%</text>
-<text x="801" y="432" fill="#94E18B" textLength="72" lengthAdjust="spacingAndGlyphs">  $0.023</text>
+<text x="18" y="356" fill="#9BBAB1" textLength="666" lengthAdjust="spacingAndGlyphs">F3  Search   ?  Keys   Esc  Cancel   Ctrl+C  Stop / 2× quit   Ctrl+Q  Quit</text>
+<text x="18" y="394" fill="#425E56" textLength="864" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<text x="18" y="413" fill="#425E56" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="36" y="413" fill="#69E1BC" textLength="9" lengthAdjust="spacingAndGlyphs" font-weight="bold">▸</text>
+<rect x="54" y="399" width="9" height="19" fill="#69E1BC"/>
+<text x="63" y="413" fill="#9BBAB1" textLength="315" lengthAdjust="spacingAndGlyphs">Ask anything · / commands · @ files</text>
+<text x="873" y="413" fill="#425E56" textLength="9" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="18" y="432" fill="#425E56" textLength="864" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="27" y="451" fill="#9BBAB1" textLength="396" lengthAdjust="spacingAndGlyphs">gpt-6.3-astra · medium    F3 search · ? keys</text>
+<text x="450" y="451" fill="#9BBAB1" textLength="18" lengthAdjust="spacingAndGlyphs">🧠</text>
+<text x="468" y="451" fill="#9BBAB1" textLength="198" lengthAdjust="spacingAndGlyphs"> self-managed context </text>
+<text x="666" y="451" fill="#69E1BC" textLength="45" lengthAdjust="spacingAndGlyphs">━━━━━</text>
+<text x="711" y="451" fill="#425E56" textLength="54" lengthAdjust="spacingAndGlyphs">━━━━━━</text>
+<text x="774" y="451" fill="#69E1BC" textLength="27" lengthAdjust="spacingAndGlyphs" font-weight="bold">42%</text>
+<text x="801" y="451" fill="#94E18B" textLength="72" lengthAdjust="spacingAndGlyphs">  $0.023</text>
+<text x="27" y="470" fill="#F8C471" textLength="171" lengthAdjust="spacingAndGlyphs">~/projects/freehand</text>
+<text x="792" y="470" fill="#94E18B" textLength="18" lengthAdjust="spacingAndGlyphs">● </text>
+<text x="810" y="470" fill="#9BBAB1" textLength="63" lengthAdjust="spacingAndGlyphs">ws 83ms</text>
 </g></svg>

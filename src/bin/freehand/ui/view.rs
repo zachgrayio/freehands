@@ -51,19 +51,25 @@ impl Ui {
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
         let area = screen.inner(Margin {
             horizontal: if screen.width >= 60 { 2 } else { 0 },
-            vertical: u16::from(screen.height >= 14),
+            vertical: u16::from(screen.height >= 26),
         });
         let input_width = area.width.saturating_sub(6).max(1);
-        let rows = self.prompt.rows(input_width);
+        let searching = self.feed.search.is_some();
+        let rows = if searching {
+            1
+        } else {
+            self.prompt.rows(input_width)
+        };
         let h = rows.clamp(1, 8.min((area.height as usize / 3).max(1))) as u16;
         let activity = self.activity(busy, p);
-        let reserved = h + 3 + activity.len() as u16;
+        let reserved = h + 4 + activity.len() as u16;
         let options = self.options(p, area.width, area.height.saturating_sub(reserved + 2));
-        let [body, status, input, menu, footer] = Layout::vertical([
+        let [body, status, input, menu, footer, project] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(activity.len() as u16),
             Constraint::Length(h + 2),
             Constraint::Length(options.len() as u16),
+            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
@@ -85,20 +91,50 @@ impl Ui {
         f.render_widget(border, input);
         let [caret, editor] =
             Layout::horizontal([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
-        f.render_widget("▸".fg(p.accent).bold(), caret);
-        self.prompt.area.set_style(Style::new().fg(p.text));
-        self.prompt
-            .area
-            .set_placeholder_style(Style::new().fg(p.muted));
-        self.prompt
-            .area
-            .set_cursor_style(Style::new().bg(p.accent).fg(p.base));
-        f.render_widget(&self.prompt.area, editor);
+        let picking = self.feed.selected().is_some();
+        let (marker, field) = match &mut self.feed.search {
+            Some(search) => ("/", &mut search.editor),
+            None => ("▸", &mut self.prompt.area),
+        };
+        f.render_widget(marker.fg(p.accent).bold(), caret);
+        field.set_style(Style::new().fg(p.text));
+        field.set_placeholder_style(Style::new().fg(p.muted));
+        field.set_cursor_style(if picking {
+            Style::default()
+        } else {
+            Style::new().bg(p.accent).fg(p.base)
+        });
+        f.render_widget(&*field, editor);
         f.render_widget(Paragraph::new(options), menu);
         self.footer(f, footer.inner(Margin::new(1, 0)), p);
+        self.project_row(f, project.inner(Margin::new(1, 0)), p);
+        self.overlay(f, p);
     }
 
     fn footer(&self, f: &mut Frame, area: Rect, p: Palette) {
+        if let Some(search) = &self.feed.search {
+            let count = match search.count() {
+                0 => "No matches".to_string(),
+                1 => "1 message".to_string(),
+                n => format!("{n} messages"),
+            };
+            f.render_widget(
+                Line::from(vec![
+                    "Search  ".fg(p.accent).bold(),
+                    count.fg(p.text),
+                    " · Esc close · ↑↓ scroll".fg(p.muted),
+                ]),
+                area,
+            );
+            return;
+        }
+        if self.feed.selected().is_some() {
+            f.render_widget(
+                "↑↓ Message · Enter copy · Esc cancel".fg(p.accent).bold(),
+                area,
+            );
+            return;
+        }
         let width = area.width as usize;
         let pct = self.percent.min(100);
         let color = match pct {
@@ -108,24 +144,32 @@ impl Ui {
         };
         let mut right = Line::default();
         let mut left = Line::from(self.route.as_str().fg(p.muted));
-        let hint = "    ? for shortcuts";
+        let hint = "    F3 search · ? keys";
         let cost = if self.footer.is_empty() {
             String::new()
         } else {
             format!("  {}", self.footer)
         };
-        // Reserve cost and percentage first. Collapse the hint and bar before clipping the model.
-        let room = width.saturating_sub(left.width() + cost.chars().count() + 16);
-        let hint_fits = room >= hint.len() + 10;
-        if hint_fits {
-            left.push_span(hint.fg(p.muted))
+        // Keep the memory mode with the context meter, even when the model
+        // name crowds out the shortcuts or the bar.
+        let label = match (self.api_context, width) {
+            (true, 56..) => "🧠 API-managed context ",
+            (false, 56..) => "🧠 self-managed context ",
+            (true, 32..) => "🧠 API ",
+            (false, 32..) => "🧠 self ",
+            _ => "",
+        };
+        right.push_span(label.fg(p.muted));
+        let room = width.saturating_sub(left.width() + right.width() + cost.chars().count() + 7);
+        let hint = hint.fg(p.muted);
+        let cells = if room >= hint.width() + 10 {
+            let cells = room - hint.width();
+            left.push_span(hint);
+            cells
+        } else {
+            room
         }
-        let cells = room
-            .saturating_sub(if hint_fits { hint.len() } else { 0 })
-            .min(32);
-        if width >= 52 {
-            right.push_span("context ".fg(p.muted))
-        }
+        .min(32);
         if cells >= 8 {
             let used = (cells * pct as usize + 50) / 100;
             right.push_span("━".repeat(used).fg(color));
@@ -173,6 +217,13 @@ impl Ui {
         } else {
             self.feed.phase.clone()
         };
+        if self.feed.search.is_some() {
+            return vec![Line::from(vec![
+                " ● ".fg(p.accent),
+                phase.fg(p.text),
+                " · Ctrl+C stop".fg(p.muted),
+            ])];
+        }
         let mut lines = vec![
             Line::from(" ┆".fg(p.edge)),
             Line::from(vec![
@@ -190,7 +241,7 @@ impl Ui {
             let label = if self.plan { "next step" } else { "steer" };
             lines.push(Line::from(vec![
                 "   ↳ ".fg(p.accent),
-                q.fg(p.text),
+                super::feed::clean(&q).fg(p.text),
                 format!("  · {label} · ↑ recall").fg(p.muted),
             ]));
         }
@@ -198,7 +249,7 @@ impl Ui {
     }
     fn options(&self, p: Palette, width: u16, available: u16) -> Vec<Line<'static>> {
         let mut rows = Vec::new();
-        if available < 2 {
+        if available < 2 || self.feed.search.is_some() {
             return rows;
         }
         if self.prompt.help {
@@ -211,6 +262,9 @@ impl Ui {
                 ("Alt+Enter", "New line"),
                 ("Esc", "Cancel"),
                 ("↑", "Recall queued"),
+                ("Drag", "Copy text"),
+                ("/copy", "Copy message"),
+                ("F3", "Search chat"),
                 ("PgUp/Dn", "Scroll"),
                 ("Ctrl+End", "Latest"),
                 ("Ctrl+C", "Stop / 2× quit"),

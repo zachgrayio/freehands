@@ -168,9 +168,14 @@ async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_tex
         matches!(journal::Entry::decode(r#"{"role":"tool","text":"legacy"}"#),
         Some(journal::Entry::Tool { exit: 0, output, .. }) if output.is_empty())
     );
-    s.record_tool("build".into(), 1, "long output".into())
-        .await
-        .unwrap();
+    s.record_tool(
+        "build".into(),
+        "cargo build".into(),
+        1,
+        "long output".into(),
+    )
+    .await
+    .unwrap();
     s.record_answer("line one\nline two".into()).await.unwrap();
     s.journal("note", "extra").await.unwrap();
 
@@ -178,6 +183,12 @@ async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_tex
     let tool: Value = serde_json::from_str(rows.lines().nth(2).unwrap()).unwrap();
     assert!(tool["ts"].is_u64());
     assert_eq!(tool["exit"], 1);
+    journal::replay(&s.dir, &Default::default(), |role, _, command, output| {
+        if matches!(role, Role::Tool) {
+            assert_eq!((command, output), ("cargo build", "long output"));
+        }
+    })
+    .unwrap();
     assert_eq!(tool["output"], "long output");
     assert!(tool.get("images").is_none());
 
