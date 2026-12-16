@@ -11,8 +11,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-// The model sees exactly the arguments the runner deserializes. Generate
-// the schema once; the SDK accepts arbitrary JSON Schema at this boundary.
+// The advertised schema requires a description even though execution tolerates
+// its omission. Generate it once for both transports.
 static TOOLS: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {

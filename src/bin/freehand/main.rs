@@ -135,16 +135,14 @@ async fn start() -> Result<()> {
                 .effort
                 .or_else(|| vars.get("OPENAI_REASONING_EFFORT"))
                 .unwrap_or_else(|| cfg["reasoning_effort"].as_str().unwrap_or("medium").into());
-            let window = o
+            s.max_turns = None;
+            s.context_window = o
                 .context_window
                 .or_else(|| {
                     vars.get("OPENAI_CONTEXT_WINDOW")
                         .and_then(|v| v.parse().ok())
                 })
-                .or(cfg["context_window"].as_u64())
-                .unwrap_or(272000)
-                .max(1);
-            s.context_window = window;
+                .map(|v| v.max(1));
             s.self_continuation = o.self_continuation;
             if matches!(action, Action::Acp) {
                 anyhow::ensure!(
@@ -161,7 +159,7 @@ async fn start() -> Result<()> {
                 o.resume.as_deref()
             };
             let session = Session::open(&s.home, &cwd, o.memory, model, effort, prefix)?;
-            let result = ui::start(s, session, window, prefix.is_some()).await;
+            let result = ui::start(s, session, prefix.is_some()).await;
             supervisor.finish_rotations().await;
             result
         }

@@ -33,7 +33,7 @@ impl<R: shell::Runner> Agent<R> {
                 "",
             ),
         };
-        Request::turn(s, instructions, context, self.settings.context_window)
+        Request::turn(s, instructions, context, self.context_window())
     }
     pub(super) async fn credentials(
         &self,
@@ -103,7 +103,10 @@ impl<R: shell::Runner> Agent<R> {
                             error: e.to_string(),
                         })
                         .await?;
-                    if self.transport.pending() || self.transport.unrecorded() {
+                    if self.transport.results_only
+                        || self.transport.pending()
+                        || self.transport.unrecorded()
+                    {
                         return Err(e);
                     }
                     if self.transport.cache_miss && !replayed {

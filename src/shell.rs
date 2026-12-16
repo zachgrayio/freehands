@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 pub struct Args {
     pub command: String,
     /// Describe this command in 5-10 words
+    #[serde(default)]
+    #[schemars(!default)]
     pub description: String,
     /// The default timeout is 120 seconds.
     #[schemars(
@@ -163,6 +165,7 @@ impl Local {
             .arg(if cfg!(windows) { "-c" } else { "-lc" })
             .arg(&args.command)
             .current_dir(cwd)
+            .env("FREEHAND_SESSION", dir)
             .env("ASSISTANT_SESSION", dir)
             .envs(env.iter().copied())
             .stdout(file)

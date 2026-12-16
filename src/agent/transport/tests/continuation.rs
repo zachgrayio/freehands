@@ -78,7 +78,14 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
         send(&mut ws, done("two")).await;
         let user = recv(&mut ws).await;
         assert_eq!(user["previous_response_id"], "two");
-        assert_eq!(user["input"], json!([message("user", "next")]));
+        assert_eq!(user["input"].as_array().unwrap().len(), 2);
+        assert!(
+            user["input"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("[harness] turn 2")
+        );
+        assert_eq!(user["input"][1], message("user", "next"));
         send(&mut ws, done("three")).await;
         let edit = recv(&mut ws).await;
         assert!(edit.get("previous_response_id").is_none());
@@ -253,7 +260,7 @@ async fn cancelled_delta_requires_fresh_full_input() -> Result<()> {
         assert!(body.get("previous_response_id").is_none());
         let input = body["input"].as_array().unwrap();
         assert_eq!(input[1], message("user", "first"));
-        assert_eq!(input[3], message("user", "interrupted"));
+        assert_eq!(input[4], message("user", "interrupted"));
         assert_eq!(input.last().unwrap(), &message("user", "resume"));
         send(&mut fresh, done("fresh")).await;
         Ok::<_, anyhow::Error>(())

@@ -29,11 +29,9 @@ impl<R: shell::Runner> Agent<R> {
         ensure!(segments.len() == 1, "Unexpected summary response count");
         let mut response = segments.pop().unwrap().response;
         let m = &mut self.session.meta;
-        let before = m.cost;
         let context = m.context;
-        m.account(&response["usage"]);
+        let cost = m.account(&response["usage"]);
         m.context = context;
-        let cost = m.cost - before;
         self.session
             .log_event(LogEvent::CompactionUsage {
                 request_bytes: self.transport.request_bytes,
@@ -53,7 +51,7 @@ impl<R: shell::Runner> Agent<R> {
         if m.mode != Mode::Local || self.transport.pending() {
             return Ok(false);
         }
-        let window = self.settings.context_window;
+        let window = self.context_window();
         let (limit, keep) = m.compaction.budgets(&m.model, window);
         if !forced && limit.is_none() {
             return Ok(false);

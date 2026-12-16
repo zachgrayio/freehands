@@ -35,7 +35,7 @@ pub enum LogEvent {
         ttft_s: Option<f32>,
         duration_s: f32,
         usage: Value,
-        cost_usd: f64,
+        cost_usd: Option<f64>,
         server_compacted: bool,
     },
     ToolCall {
@@ -53,7 +53,7 @@ pub enum LogEvent {
         request_bytes: usize,
         model: String,
         usage: Value,
-        cost_usd: f64,
+        cost_usd: Option<f64>,
         duration_s: f32,
     },
     Compaction {

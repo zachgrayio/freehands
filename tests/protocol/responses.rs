@@ -324,3 +324,35 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn headless_budget_stops_after_checkpointing_the_last_batch() {
+    let (dir, listener, mut a) = setup(Mode::Local).await;
+    assert_eq!(a.settings.max_turns.unwrap().get(), 1000);
+    a.settings.max_turns = std::num::NonZeroU64::new(1);
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        recv(&mut ws).await;
+        send(&mut ws, done("tool", tool())).await;
+    };
+    let c = Control::new().0;
+    let (_, result) = tokio::join!(server, a.turn("start", &c));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Reached the model step limit (1)")
+    );
+    assert_eq!(
+        a.session.input()["input"][3]["type"],
+        "function_call_output"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))
+            .unwrap()
+            .trim(),
+        "hello"
+    );
+}

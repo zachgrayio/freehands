@@ -74,6 +74,7 @@ impl Ui {
     async fn status(&mut self, a: &Agent) -> Result<()> {
         let m = &a.session.meta;
         (self.plan, self.route) = Self::route(a).await?;
+        self.window = a.context_window();
         self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
         Ok(())
     }

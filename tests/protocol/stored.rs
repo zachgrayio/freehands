@@ -31,7 +31,7 @@ async fn stored_mode_sends_deltas_and_cancellation_restores_clean_id() {
 #[tokio::test]
 async fn compaction_never_replaces_remote_memory() {
     let (_temp, l, mut a) = setup(Mode::Api).await;
-    a.settings.context_window = 10;
+    a.settings.context_window = Some(10);
     a.session.meta.compaction.keep_recent_tokens = 1;
     let server = tokio::spawn(async move {
         let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
@@ -52,13 +52,14 @@ async fn compaction_never_replaces_remote_memory() {
 async fn stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements() {
     use freehand::agent::Event;
     let (_temp, l, mut a) = setup(Mode::Api).await;
+    a.session.meta.model = "gpt-6.1-sol".into();
     let server = tokio::spawn(async move {
         let mut ws = accept_async(l.accept().await.unwrap().0).await.unwrap();
         for (id, tokens) in [("large", 260000), ("smaller", 4300)] {
             let body = recv(&mut ws).await;
             assert_eq!(
                 body["context_management"],
-                json!([{"type":"compaction","compact_threshold":255616}])
+                json!([{"type":"compaction","compact_threshold":483616}])
             );
             let mut response = done(id, say("ok"));
             response["response"]["usage"]["input_tokens"] = json!(tokens);

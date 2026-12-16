@@ -29,12 +29,7 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub(crate) async fn start(
-    settings: Settings,
-    session: Session,
-    window: u64,
-    resume: bool,
-) -> Result<()> {
+pub(crate) async fn start(settings: Settings, session: Session, resume: bool) -> Result<()> {
     let mut term = ratatui::init();
     let _guard = TerminalGuard;
     #[cfg(windows)]
@@ -114,7 +109,6 @@ pub(crate) async fn start(
             ..prompt
         },
         host,
-        window,
         trusted,
         ..Default::default()
     };
@@ -168,7 +162,7 @@ impl Ui {
                 .await??;
         }
         if resume {
-            feed.line(format!("Resumed · {}", s.meta.summary(self.window)))
+            feed.line(format!("Resumed · {}", s.meta.summary(a.context_window())))
         }
         self.feed = feed;
         self.trusted = trusted;

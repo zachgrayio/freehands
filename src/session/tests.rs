@@ -284,3 +284,80 @@ fn last_writer_releases_session_even_if_an_unrelated_descriptor_survives() -> an
     assert!(crate::storage::try_lock(&path)?.is_some());
     Ok(())
 }
+
+#[tokio::test]
+async fn meter_keeps_wall_time_and_totals_when_resumed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = local(dir.path());
+    let started = crate::now() - 1200;
+    s.meta.started = started;
+    s.meta.model = "gpt-6.2-sol".into();
+    s.meta
+        .account(&json!({"input_tokens": 272000, "output_tokens": 300}));
+    assert!((s.meta.cost - 0.547).abs() < 1e-10);
+    s.save().await?;
+    drop(s);
+    let mut s = Session::open(
+        dir.path(),
+        dir.path(),
+        Mode::Local,
+        "other".into(),
+        "low".into(),
+        Some(""),
+    )?;
+    assert_eq!(s.meta.started, started);
+    s.meta.account(&json!({"input_tokens":272001,"input_tokens_details":{"cached_tokens":2000,"cache_write_tokens":1},"output_tokens":300}));
+    assert!((s.meta.cost - (0.547 + 1.08 + 0.0004 + 0.000005 + 0.0045)).abs() < 1e-10);
+    let line = s.meta.meter(s.meta.window());
+    assert!(line.contains(
+        "turn 2 | context 272001 / 1050000 tokens | total in 544001 (cached 2000) out 600"
+    ));
+    let minutes = line
+        .rsplit_once(" | ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<f64>()?;
+    assert!(minutes >= 20.);
+    Ok(())
+}
+
+#[test]
+fn model_settings_use_exact_ids_and_validate_custom_rates() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cfg = dir.path().join("config.json");
+    atomic(
+        &cfg,
+        &json!({"context_window": 400000, "model_overrides": {
+            "custom": {"context_window": 350000,"pricing_per_token": {"input":1e-6,"cached_input":0.5e-6,"output":2e-6}}
+        }}),
+    )?;
+    let mut s = local(dir.path());
+    s.meta.model = "custom".into();
+    assert_eq!(s.meta.window(), 350000);
+    let usage = json!({"input_tokens": 1000,"input_tokens_details":{"cached_tokens": 100},"output_tokens":25});
+    s.meta.account(&usage);
+    assert!((s.meta.cost - 0.001).abs() < 1e-10);
+    s.meta.model = "custom-2".into();
+    assert_eq!(s.meta.window(), 400000);
+    s.meta.account(&usage);
+    assert!(s.meta.cost_unknown);
+    atomic(
+        &cfg,
+        &json!({"pricing_per_token":{"input":1e-6,"cached_input":-1,"output":0}}),
+    )?;
+    assert!(
+        Session::open(
+            dir.path(),
+            dir.path(),
+            Mode::Local,
+            "m".into(),
+            "low".into(),
+            None
+        )
+        .is_err()
+    );
+    Ok(())
+}

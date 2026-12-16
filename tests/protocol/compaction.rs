@@ -19,7 +19,7 @@ async fn connect(l: &TcpListener) -> Socket {
 #[tokio::test]
 async fn fallback_isolated_accounted_archived_and_resumable() {
     let (temp, l, mut a) = seeded().await;
-    a.settings.context_window = 17000;
+    a.settings.context_window = Some(17000);
     let (c, mut events) = Control::new();
     c.enqueue("not for the summary".into());
     let server = tokio::spawn(async move {
@@ -164,7 +164,7 @@ async fn second_overflow_surfaces_instead_of_rolling_back() {
 #[tokio::test]
 async fn external_edits_win_over_slow_summary() {
     let (_temp, l, mut a) = seeded().await;
-    a.settings.context_window = 17000;
+    a.settings.context_window = Some(17000);
     let path = a.session.dir.join("transcript.json");
     let server = tokio::spawn(async move {
         let mut ws = connect(&l).await;
@@ -185,7 +185,7 @@ async fn external_edits_win_over_slow_summary() {
 #[tokio::test]
 async fn cancel_during_summary_preserves_history() {
     let (_temp, l, mut a) = seeded().await;
-    a.settings.context_window = 17000;
+    a.settings.context_window = Some(17000);
     let (c, _) = Control::new();
     let cancel = c.cancel.clone();
     let server = tokio::spawn(async move {

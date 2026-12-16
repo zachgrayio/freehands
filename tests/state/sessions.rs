@@ -123,12 +123,13 @@ fn unknown_price_is_not_reported_as_real_spend() {
     let t = tempfile::tempdir().unwrap();
     let usage = json!({"input_tokens":1000000,"output_tokens":1000000,"input_tokens_details":{"cached_tokens":1000000}});
     let mut s = open(t.path(), None);
-    s.meta.model = "unknown".into();
+    s.meta.model = "gpt-6-unlisted".into();
     s.meta.account(&usage);
     assert_eq!(s.meta.cost, 0.);
     assert!(!s.meta.summary(100).contains('$'));
     let mut s = open(t.path(), None);
+    s.meta.model = "gpt-6-astra".into();
     s.meta.account(&usage);
-    assert_eq!(s.meta.cost, 15.25);
-    assert!(s.meta.summary(100).contains("$15.250"));
+    assert!((s.meta.cost - 77.).abs() < 1e-10);
+    assert!(s.meta.summary(100).contains("$77.000"));
 }

@@ -36,7 +36,13 @@ async fn automatic_successor_commits_once_and_replays_in_order() {
         .await;
         send(&mut ws, done("r2", say("finished"))).await;
         let next = recv(&mut ws).await;
-        assert_eq!(next["input"].as_array().unwrap().len(), 5);
+        assert_eq!(next["input"].as_array().unwrap().len(), 6);
+        assert!(
+            next["input"][4]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("[harness] turn 2 | context 8 / 272000 tokens")
+        );
         assert_eq!(next["input"][2]["content"][0]["text"], "change");
         assert!(next["input"][3].get("id").is_none());
         send(&mut ws, done("r3", say("finished"))).await;
@@ -163,4 +169,134 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
         assert!(result.is_err());
         assert_eq!(control.queued(), ["change", "later"]);
     }
+}
+
+// Command-only arguments exercise the runtime fallback, not the advertised schema.
+async fn edit_before_successor(ws: &mut Socket) {
+    steer(ws).await;
+    let command = r#"test "$FREEHAND_SESSION" = "$ASSISTANT_SESSION" || exit 1
+printf '%s' '[{"type":"message","role":"user","content":"unvalidated"}]' > "$FREEHAND_SESSION/transcript.json"
+echo once >> marker; echo edited"#;
+    let mut call = tool();
+    call[0]["arguments"] = json!(json!({"command": command}).to_string());
+    send(ws, done("r1", call)).await;
+    send(ws, json!({"type":"response.steer.pending","sequence_number":3,"steer":{"id":"s1","previous_response_id":"r1"},"reason":"waiting_for_required_input","required_input":[{"type":"function_call_output","call_id":"c1","name":"bash"}]})).await;
+    let pending = recv(ws).await;
+    assert_eq!(pending["previous_response_id"], "r1");
+    assert_eq!(pending["input"].as_array().unwrap().len(), 1);
+    assert!(
+        pending["input"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("edited")
+    );
+    send(
+        ws,
+        json!({"type":"response.created","response":{"id":"r2"}}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn results_only_steer_does_not_validate_an_edit_or_repeat_bash() {
+    let (dir, listener, mut a) = setup(Mode::Local).await;
+    let (c, _) = Control::new();
+    c.enqueue("change".into());
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        edit_before_successor(&mut ws).await;
+        send(&mut ws, done("r2", say("finished"))).await;
+        let full = recv(&mut ws).await;
+        assert!(full.get("previous_response_id").is_none());
+        let items = full["input"].as_array().unwrap();
+        assert_eq!(items[0]["content"], "unvalidated");
+        assert_eq!(items[1]["call_id"], "c1");
+        assert_eq!(items[2]["type"], "function_call_output");
+        assert_eq!(items[2]["call_id"], "c1");
+        assert_eq!(
+            items
+                .iter()
+                .filter(|v| v["content"][0]["text"] == "change")
+                .count(),
+            1
+        );
+        assert_eq!(items.last().unwrap()["content"][0]["text"], "next");
+        send(&mut ws, json!({"type":"error","status":400,"error":{"code":"invalid_request_error","message":"unsupported message"}})).await;
+        drop(ws);
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let retry = recv(&mut ws).await;
+        let restored = retry["input"].as_array().unwrap();
+        assert_eq!(restored[1]["content"][0]["text"], "first");
+        assert_eq!(&restored[2..restored.len() - 1], &items[1..]);
+        send(&mut ws, done("r3", say("done"))).await;
+    };
+    let client = async {
+        a.turn("first", &c).await.unwrap();
+        a.turn("next", &c).await.unwrap();
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+    assert!(c.queued().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))
+            .unwrap()
+            .trim(),
+        "once"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
+    let (dir, listener, mut a) = setup(Mode::Local).await;
+    let (c, mut events) = Control::new();
+    c.enqueue("change".into());
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        edit_before_successor(&mut ws).await;
+        send(
+            &mut ws,
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+        )
+        .await;
+        while !matches!(events.recv().await, Some(freehand::agent::Event::Text(_))) {}
+        c.cancel.cancel();
+    };
+    let (_, result) = timeout(Duration::from_secs(10), async {
+        tokio::join!(server, a.turn("first", &c))
+    })
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    assert_eq!(c.queued(), ["change"]);
+    drop(a);
+    let mut s = Session::open(
+        &dir.path().join("home"),
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        Some(""),
+    )
+    .unwrap();
+    assert_eq!(s.input()["input"][0]["content"], "unvalidated");
+    assert!(s.rollback());
+    let recovered = s.input();
+    assert_eq!(recovered["input"][1]["content"][0]["text"], "first");
+    assert_eq!(recovered["input"][2]["call_id"], "c1");
+    assert!(
+        recovered["input"][3]["output"]
+            .as_str()
+            .unwrap()
+            .contains("edited")
+    );
+    assert!(!recovered.to_string().contains("partial"));
 }

@@ -9,12 +9,7 @@ use serde_json::Value;
 use std::time::Instant;
 
 impl<R: shell::Runner> Agent<R> {
-    pub(super) async fn execute_tools(
-        &mut self,
-        calls: Vec<Call>,
-        started: Instant,
-        c: &Control,
-    ) -> Result<()> {
+    pub(super) async fn execute_tools(&mut self, calls: Vec<Call>, c: &Control) -> Result<()> {
         for (i, call) in calls.into_iter().enumerate() {
             let v = match &call {
                 Call::Local(index) => &self.session.items()[*index],
@@ -25,22 +20,7 @@ impl<R: shell::Runner> Agent<R> {
             let result = Self::tool(&mut self.runner, &self.session, v, i, c).await?;
             self.session.push(tool_output(id, result));
         }
-        let m = &self.session.meta;
-        let cost = if m.cost_unknown {
-            "cost unknown".to_owned()
-        } else {
-            format!("est. ${:.4}", m.cost)
-        };
-        let line = format!(
-            "[harness] turn {} | context {} tokens | total in {} (cached {}) out {} | {cost} | {:.1} min elapsed",
-            m.calls,
-            m.context,
-            m.input,
-            m.cached,
-            m.output,
-            started.elapsed().as_secs_f32() / 60.0
-        );
-        self.session.push(message("developer", line));
+        self.append_meter();
         self.edits(c).await?;
         ensure!(!c.cancel.is_cancelled(), "Interrupted");
         if !self.transport.pending() {

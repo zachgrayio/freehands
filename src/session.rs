@@ -6,6 +6,7 @@ mod events;
 mod input;
 pub mod journal;
 mod metadata;
+mod models;
 mod pending;
 mod store;
 #[cfg(test)]
@@ -198,6 +199,15 @@ impl Session {
     }
     pub(crate) fn items(&self) -> &[Value] {
         &self.transcript.items
+    }
+    // A pending steer sends only the required outputs. Its successor neither
+    // validates the editable prefix nor measures its size.
+    pub(crate) fn append_successor(&mut self, mut output: Vec<Value>) {
+        self.transcript.anchor = None;
+        Arc::make_mut(&mut self.transcript.items).append(&mut output);
+    }
+    pub(crate) fn rollback_prefix(&self) -> &[Value] {
+        self.transcript.fallback.as_ref().map_or(&[], |f| &f.prefix)
     }
     pub fn accept(&mut self, id: &str, output: impl Into<Vec<Value>>, finished: bool) {
         if self.meta.mode == Mode::Api {

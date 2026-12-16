@@ -28,6 +28,10 @@ pub struct Meta {
     pub model: String,
     pub effort: String,
     pub updated: u64,
+    #[serde(default = "crate::now")]
+    pub(super) started: u64,
+    #[serde(skip)]
+    pub(super) models: super::models::Models,
     pub calls: u64,
     pub input: u64,
     pub cached: u64,
@@ -46,7 +50,8 @@ pub struct Meta {
     pub(super) clean_context: Option<u64>,
 }
 impl Meta {
-    pub fn account(&mut self, u: &Value) {
+    /// Add one response's usage and return its cost when known.
+    pub fn account(&mut self, u: &Value) -> Option<f64> {
         let input = u["input_tokens"].as_u64().unwrap_or_default();
         let cached = u["input_tokens_details"]["cached_tokens"]
             .as_u64()
@@ -62,23 +67,32 @@ impl Meta {
         self.input += input;
         self.cached += cached;
         self.output += output;
-        // Estimates per million tokens, not billing data. Match specific prefixes first.
-        let Some((a, b, c)) = [
-            ("gpt-6", (2.5, 0.25, 15.0)),
-            ("gpt-5-mini", (0.25, 0.025, 2.0)),
-            ("gpt-5-nano", (0.05, 0.005, 0.4)),
-            ("gpt-5", (1.25, 0.125, 10.0)),
-            ("gpt-4.1-mini", (0.4, 0.1, 1.6)),
-            ("gpt-4.1", (2.0, 0.5, 8.0)),
-            ("o4-mini", (1.1, 0.275, 4.4)),
-            ("o3", (2.0, 0.5, 8.0)),
-        ]
-        .into_iter()
-        .find_map(|(prefix, rate)| self.model.starts_with(prefix).then_some(rate)) else {
+        let price = self
+            .models
+            .cost(&self.model, input, cached, output, u)
+            .or_else(|| u["cost_usd"].as_f64().filter(|v| *v >= 0.));
+        if let Some(total) = price.map(|v| self.cost + v).filter(|v| v.is_finite()) {
+            self.cost = total;
+            price
+        } else {
             self.cost_unknown = true;
-            return;
+            None
+        }
+    }
+    pub(crate) fn window(&self) -> u64 {
+        self.models.window(&self.model)
+    }
+    pub(crate) fn meter(&self, window: u64) -> String {
+        let cost = if self.cost_unknown {
+            "cost unknown".to_owned()
+        } else {
+            format!("est. ${:.4}", self.cost)
         };
-        self.cost += ((input - cached) as f64 * a + cached as f64 * b + output as f64 * c) / 1e6;
+        let elapsed = crate::now().saturating_sub(self.started) as f64 / 60.;
+        format!(
+            "[harness] turn {} | context {} / {window} tokens | total in {} (cached {}) out {} | {cost} | {elapsed:.1} min elapsed",
+            self.calls, self.context, self.input, self.cached, self.output
+        )
     }
     pub fn summary(&self, window: u64) -> String {
         let price = if self.cost_unknown {
@@ -92,7 +106,7 @@ impl Meta {
             self.model,
             self.effort,
             self.mode.name(),
-            100 * self.context / window.max(1),
+            self.context.saturating_mul(100) / window.max(1),
         )
     }
 }

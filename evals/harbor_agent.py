@@ -28,10 +28,11 @@ class RustAgent(BaseAgent):
     SUPPORTS_ATIF = False
     capabilities = AgentCapabilities(reasoning_effort=True)
 
-    def __init__(self, *args, memory_mode='self', reasoning_effort='medium', **kwargs):
+    def __init__(self, *args, memory_mode='self', reasoning_effort='medium', max_turns=1000, **kwargs):
         super().__init__(*args, **kwargs)
         self.mode = memory_mode
         self.effort = reasoning_effort
+        self.max_turns = int(max_turns)
         self.sync_seconds = self.edits = self.tools = 0
         self.digest = None
 
@@ -56,7 +57,7 @@ class RustAgent(BaseAgent):
         self.tools += 1
         before = time.monotonic()
         try:
-            result = await env.exec('bash -lc ' + shlex.quote(req['command']),
+            result = await env.exec(f'FREEHAND_SESSION={REMOTE} ASSISTANT_SESSION={REMOTE} bash -lc ' + shlex.quote(req['command']),
                                     cwd='/app', timeout_sec=req['timeout'])
             code = int(result.return_code)
             text = (result.stdout or '') + (result.stderr or '')
@@ -91,7 +92,7 @@ class RustAgent(BaseAgent):
         user = (await environment.exec('id -un || id -u')).stdout.strip()
         await environment.exec(f'mkdir -p {REMOTE}/outputs && chmod 777 {REMOTE} {REMOTE}/outputs')
         init = dict(home=str(home), instruction=instruction, memory_mode=self.mode,
-                    model=self.model_name, effort=self.effort,
+                    model=self.model_name, effort=self.effort, max_turns=self.max_turns,
                     context=f'<context>\n<environment>\ncwd: /app (benchmark container; user={user})\nshell: bash (bash -lc)\n</environment>\n</context>')
         with (self.logs_dir / 'worker.log').open('wb') as log:
             proc = await asyncio.create_subprocess_exec(
@@ -118,7 +119,7 @@ class RustAgent(BaseAgent):
                         context.n_input_tokens = m['input']
                         context.n_cache_tokens = m['cached']
                         context.n_output_tokens = m['output']
-                        context.cost_usd = m['cost']
+                        context.cost_usd = None if m.get('cost_unknown') else m['cost']
                         context.metadata = dict(harness='rust', turns=m['calls'], tool_calls=self.tools,
                             transcript_edits=self.edits, sync_ms_total=round(1000 * self.sync_seconds, 2))
                         if await proc.wait():

@@ -8,7 +8,7 @@ Freehand is a native Rust port of `assistant1`. One Cargo package builds a libra
 | --- | --- |
 | [`src/lib.rs`](src/lib.rs) | Public modules and re-exports. `runtime` and `storage` hold shared implementation details. |
 | [`src/agent.rs`](src/agent.rs) | Owns the turn loop. `request` prepares and retries requests; `reply` records the response and selects the next step; `tools` executes an ordered batch. HTTP, WebSocket and steering state are private to the agent. |
-| [`src/session.rs`](src/session.rs) | Owns history and rollback. `metadata` accounts for usage, `input` serializes the request view, `journal` owns display history, `events` defines telemetry, `store` and `document` persist checkpoints, and `compaction` plans history changes without making network calls. |
+| [`src/session.rs`](src/session.rs) | Owns history and rollback. `metadata` accounts for usage, `models` resolves context budgets and pricing, `input` serializes the request view, `journal` owns display history, `events` defines telemetry, `store` and `document` persist checkpoints, and `compaction` plans history changes without making network calls. |
 | [`src/auth.rs`](src/auth.rs) | Chooses the provider route. Interactive login and credential rotation live in separate modules. |
 | [`src/acp.rs`](src/acp.rs) | Serves editor sessions. The dispatcher hands work to the engine; the editor runner adapts tool execution to ACP. `mcp` owns client connections and child-side bridge routing. Neither `shell` nor `mcp` depends on ACP. |
 | [`src/bin/freehand/main.rs`](src/bin/freehand/main.rs) | Parses arguments and starts a frontend. Terminal input, rendering, slash commands and environment loading belong to the binary. |

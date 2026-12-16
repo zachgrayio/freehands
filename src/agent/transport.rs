@@ -64,6 +64,7 @@ pub(super) struct Transport {
     full_size: Option<(usize, usize)>,
     continuation: continuation::Cache,
     pub incremental: bool,
+    pub results_only: bool,
     pub cache_miss: bool,
     // Only a definitive pre-generation rejection can enter generic recovery.
     pub rejected: bool,
@@ -176,6 +177,7 @@ impl Transport {
             self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
         }
         self.incremental = self.select_input(settings, plan, &mut body);
+        self.results_only = self.pending();
         if let Some(s) = &self.steer {
             s.continue_with(&mut body)?;
         }

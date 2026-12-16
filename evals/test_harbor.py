@@ -49,7 +49,7 @@ class BridgeTests(IsolatedAsyncioTestCase):
         self.env.edit = b'{"items":[{"role":"user","content":"test"}]}'
         result = await self.agent.bash(self.env, self.folder, self.req)
         self.assertEqual(result['code'], 0)
-        self.assertEqual(self.env.commands, [("bash -lc 'echo hello'", '/app', 120)])
+        self.assertEqual(self.env.commands, [("FREEHAND_SESSION=/tmp/.assistant1 ASSISTANT_SESSION=/tmp/.assistant1 bash -lc 'echo hello'", '/app', 120)])
         self.assertEqual(local.read_bytes(), self.env.edit)
         self.assertEqual(self.agent.edits, 1)
         await self.agent.bash(self.env, self.folder, self.req)

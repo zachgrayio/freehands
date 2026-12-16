@@ -45,8 +45,8 @@ fn load_transcript(dir: &Path) -> Result<Transcript> {
             Some((items, Sha256::digest(bytes).into()))
         });
     let pending = super::pending::recover(dir, live.as_ref().map(|(items, _)| items.as_slice()))?;
-    let (mut items, fingerprint, fallback) = if let Some(items) = pending {
-        (items, live.map(|(_, hash)| hash), None)
+    let (mut items, fingerprint, fallback) = if let Some(batch) = pending {
+        (batch.items, live.map(|(_, hash)| hash), batch.fallback)
     } else if let Some((items, hash)) = live {
         // Both files normally have identical bytes. Only parse the second
         // one when it can provide an independent recovery prefix.
@@ -93,6 +93,7 @@ impl Session {
         effort: String,
         resume: Option<&str>,
     ) -> Result<Self> {
+        let cfg = crate::config(home)?;
         let mut meta = if let Some(prefix) = resume {
             super::discovery::find(home, cwd, prefix)?
         } else {
@@ -103,6 +104,8 @@ impl Session {
                 model,
                 effort,
                 updated: now(),
+                started: now(),
+                models: Default::default(),
                 calls: 0,
                 input: 0,
                 cached: 0,
@@ -111,11 +114,12 @@ impl Session {
                 measured: false,
                 cost: 0.,
                 cost_unknown: false,
-                compaction: Policy::load(&crate::config(home)?)?,
+                compaction: Policy::load(&cfg)?,
                 clean: None,
                 clean_context: None,
             }
         };
+        meta.models = super::models::Models::load(&cfg)?;
         if meta.mode == Mode::Api {
             if meta.clean.is_some() {
                 meta.clean_context.get_or_insert(meta.context);
@@ -269,7 +273,10 @@ impl Session {
             Some(
                 crate::runtime::cpu(move || {
                     if pending_tools {
-                        super::pending::stage(&dir, base, through, &items)
+                        let rollback_through = fallback
+                            .as_ref()
+                            .map(|f| f.prefix.len() + (through - f.tail));
+                        super::pending::stage(&dir, base, through, rollback_through, &items)
                             .map(document::Checkpoint::Pending)
                     } else {
                         document::Checkpoint::stage(&dir, &items, fallback.as_ref())

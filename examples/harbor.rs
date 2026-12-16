@@ -97,7 +97,15 @@ async fn start() -> Result<()> {
             .find(|(k, _)| k == "OPENAI_API_KEY")
             .map(|(_, v)| v)
     });
-    let settings = Settings::new(home.clone(), BASE.into(), Auth::Api, key)?;
+    let mut settings = Settings::new(home.clone(), BASE.into(), Auth::Api, key)?;
+    if let Some(limit) = init.get("max_turns") {
+        settings.max_turns = Some(
+            limit
+                .as_u64()
+                .and_then(std::num::NonZeroU64::new)
+                .context("Expected a positive max_turns")?,
+        );
+    }
     settings.token(mode, None).await?;
     let session = Session::open(
         &home,

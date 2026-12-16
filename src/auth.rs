@@ -30,7 +30,10 @@ pub struct Settings {
     pub key: Option<String>,
     pub http: Client,
     rotations: tokio_util::task::TaskTracker,
-    pub context_window: u64,
+    /// Explicit override, otherwise use the active session model's window.
+    pub context_window: Option<u64>,
+    /// Model steps per submission. Interactive frontends remove the headless cap.
+    pub max_turns: Option<std::num::NonZeroU64>,
     /// Allow connection-local SELF continuation on the OpenAI WebSocket endpoint.
     pub self_continuation: bool,
     #[cfg(test)]
@@ -116,7 +119,8 @@ impl Settings {
             base,
             auth,
             key: key.filter(|s| !s.is_empty()),
-            context_window: 272_000,
+            context_window: None,
+            max_turns: std::num::NonZeroU64::new(1_000),
             self_continuation: false,
             http,
             rotations: Default::default(),

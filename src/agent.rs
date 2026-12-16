@@ -24,14 +24,14 @@ use transport::Transport;
 pub(crate) enum Limit {
     OutputTokens,
     Filtered,
-    Steps,
+    Steps(u64),
 }
 impl std::fmt::Display for Limit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::OutputTokens => "Model reached its output token limit",
             Self::Filtered => "Response stopped by the provider's content filter",
-            Self::Steps => "Reached 100 model steps",
+            Self::Steps(n) => return write!(f, "Reached the model step limit ({n})"),
         })
     }
 }
@@ -68,6 +68,16 @@ impl<R: shell::Runner> Agent<R> {
         }
     }
 
+    pub fn context_window(&self) -> u64 {
+        self.settings
+            .context_window
+            .unwrap_or_else(|| self.session.meta.window())
+            .max(1)
+    }
+    fn append_meter(&mut self) {
+        let line = self.session.meta.meter(self.context_window());
+        self.session.push(message("developer", line));
+    }
     pub(crate) fn into_runner(self) -> R {
         self.runner
     }
@@ -104,7 +114,6 @@ impl<R: shell::Runner> Agent<R> {
         Ok(())
     }
     async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
-        let started = Instant::now();
         self.edits(c).await?;
         self.session.begin(&self.context);
         let (text, images) = self.session.record_user(text, images).await?;
@@ -112,7 +121,14 @@ impl<R: shell::Runner> Agent<R> {
         self.session.save().await?;
         let mut empty_count = 0;
         let mut refreshed = false;
-        for _ in 0..100 {
+        let mut steps = 0;
+        loop {
+            if let Some(limit) = self.settings.max_turns
+                && steps >= limit.get()
+            {
+                return Err(Limit::Steps(steps).into());
+            }
+            steps += 1;
             let t = Instant::now();
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let segments = self.request(c, &mut refreshed).await?;
@@ -131,10 +147,9 @@ impl<R: shell::Runner> Agent<R> {
                 }
                 Step::Tools(calls) => {
                     empty_count = 0;
-                    self.execute_tools(calls, started, c).await?;
+                    self.execute_tools(calls, c).await?;
                 }
             }
         }
-        Err(Limit::Steps.into())
     }
 }

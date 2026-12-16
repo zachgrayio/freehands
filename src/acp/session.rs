@@ -78,7 +78,7 @@ pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) 
             Ok(Outcome::Refusal) => StopReason::Refusal,
             Err(e) => match e.downcast_ref::<Limit>() {
                 Some(Limit::OutputTokens) => StopReason::MaxTokens,
-                Some(Limit::Steps) => StopReason::MaxTurnRequests,
+                Some(Limit::Steps(_)) => StopReason::MaxTurnRequests,
                 Some(Limit::Filtered) => StopReason::Refusal,
                 None => {
                     return Err(Error::new(

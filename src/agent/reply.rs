@@ -21,7 +21,10 @@ pub(super) enum Step {
     Finished(Outcome),
 }
 
-fn validate_batch(segments: &[Segment], history: &[Value]) -> Result<()> {
+fn validate_batch<'a>(
+    segments: &[Segment],
+    mut history: impl Iterator<Item = &'a Value>,
+) -> Result<()> {
     // Validate the whole batch before accepting output or running the first
     // side effect. A duplicate call cannot be paired with two results.
     let mut ids = std::collections::HashSet::new();
@@ -46,7 +49,7 @@ fn validate_batch(segments: &[Segment], history: &[Value]) -> Result<()> {
     }
     if !ids.is_empty() {
         ensure!(
-            !history.iter().any(|v| v["type"] == "function_call"
+            !history.any(|v| v["type"] == "function_call"
                 && v["call_id"].as_str().is_some_and(|id| ids.contains(id))),
             "Reused tool call ID"
         );
@@ -61,7 +64,14 @@ impl<R: shell::Runner> Agent<R> {
         t: Instant,
         c: &Control,
     ) -> Result<Step> {
-        validate_batch(&segments, self.session.items())?;
+        let history = self.session.items().iter();
+        // A result-only successor must also be safe to append on rollback.
+        let recovery = if self.transport.results_only {
+            self.session.rollback_prefix()
+        } else {
+            &[]
+        };
+        validate_batch(&segments, history.chain(recovery))?;
         let mut parent = None;
         let n = segments.len();
         let mut calls = vec![];
@@ -135,9 +145,10 @@ impl<R: shell::Runner> Agent<R> {
                 ))
                 .await;
             }
+            let cost = (!s.meta.cost_unknown).then_some(s.meta.cost);
             c.emit(Event::Usage {
                 context: s.meta.context,
-                cost: (!s.meta.cost_unknown).then_some(s.meta.cost),
+                cost,
             })
             .await;
             // A successful transport is not a successful turn. Keep the same input for
@@ -147,7 +158,11 @@ impl<R: shell::Runner> Agent<R> {
             if !retry_empty {
                 let eligible =
                     n == 1 && segment.before.is_none() && self.transport.reproducible(&output);
-                s.accept(&id, output, last);
+                if self.transport.results_only && s.meta.mode == Mode::Local {
+                    s.append_successor(output);
+                } else {
+                    s.accept(&id, output, last);
+                }
                 if eligible {
                     parent = Some(id.clone());
                 }
@@ -175,7 +190,7 @@ impl<R: shell::Runner> Agent<R> {
                 ttft_s: self.transport.ttft,
                 duration_s: t.elapsed().as_secs_f32(),
                 usage: r["usage"].take(),
-                cost_usd: s.meta.cost,
+                cost_usd: cost,
                 server_compacted: compacted,
             })
             .await?;
@@ -183,13 +198,17 @@ impl<R: shell::Runner> Agent<R> {
         // Bash edits the last complete input, never its own unfinished call.
         // Keep the entire local response in the unsaved tail until its results
         // and meter can be checkpointed with it, including on interruption.
+        // The parent covers provider output, never our locally appended meter.
+        if let Some(id) = parent {
+            self.transport.remember(&mut self.session, id);
+        }
         if calls.is_empty() {
+            if !retry_empty && self.session.meta.mode == Mode::Local {
+                self.append_meter();
+            }
             self.session.save().await?;
         } else {
             self.session.save_before_tools().await?;
-        }
-        if let Some(id) = parent {
-            self.transport.remember(&mut self.session, id);
         }
         self.transport.recorded();
         if retry_empty {
