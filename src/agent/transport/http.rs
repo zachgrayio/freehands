@@ -6,7 +6,22 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
+use std::time::Duration;
 use tokio::time::{Instant, timeout, timeout_at};
+
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(PROGRESS + Duration::from_secs(5))
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_idle_timeout(None)
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .user_agent("freehand/0.1")
+}
 
 impl Transport {
     pub(super) async fn http(

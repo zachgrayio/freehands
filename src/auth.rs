@@ -100,12 +100,7 @@ impl Settings {
             directory.mode(0o700);
         }
         directory.create(&home)?;
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(120))
-            .user_agent("freehand/0.1")
-            .build()?;
+        let http = crate::agent::http_builder().build()?;
         let base = base.trim_end_matches('/').to_owned();
         let url = Url::parse(&base)?;
         ensure!(

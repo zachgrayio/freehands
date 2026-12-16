@@ -17,6 +17,7 @@ pub(crate) use control::Observer;
 pub use control::{Control, Event};
 use reply::Step;
 use std::time::Instant;
+pub(crate) use transport::http_builder;
 use transport::Transport;
 
 // These interruptions require the same transcript repair as any other error,

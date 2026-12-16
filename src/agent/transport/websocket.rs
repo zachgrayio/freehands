@@ -63,7 +63,7 @@ impl Transport {
             .max_frame_size(Some(16 << 20));
         Ok(timeout(
             Duration::from_secs(20),
-            connect_async_with_config(req, Some(config), false),
+            connect_async_with_config(req, Some(config), true),
         )
         .await??
         .0)

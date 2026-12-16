@@ -17,6 +17,8 @@ use steering::Steer;
 use tokio::time::Instant;
 use websocket::Socket;
 
+pub(crate) use http::client_builder as http_builder;
+
 const WRITE: Duration = Duration::from_secs(30);
 const FIRST: Duration = Duration::from_secs(120);
 const PROGRESS: Duration = Duration::from_secs(180);

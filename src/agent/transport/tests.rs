@@ -146,3 +146,90 @@ async fn streamed_http_overflow_is_recoverable_only_before_progress() -> Result<
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn h2_client_multiplexes_concurrent_and_sequential_requests_on_one_connection() -> Result<()>
+{
+    use axum::{Router, http::Version, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::Barrier;
+
+    struct CountingListener {
+        inner: tokio::net::TcpListener,
+        accepts: Arc<AtomicUsize>,
+    }
+    impl axum::serve::Listener for CountingListener {
+        type Io = tokio::net::TcpStream;
+        type Addr = std::net::SocketAddr;
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let pair = self.inner.accept().await.unwrap();
+            self.accepts.fetch_add(1, Ordering::SeqCst);
+            pair
+        }
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            self.inner.local_addr()
+        }
+    }
+
+    let inner = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", inner.local_addr()?);
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(2));
+    let gate = barrier.clone();
+    let app = Router::new().route(
+        "/responses",
+        post(move |v: Version, axum::Json(body): axum::Json<Value>| {
+            let gate = gate.clone();
+            async move {
+                assert_eq!(v, Version::HTTP_2);
+                let id = body["input"][0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("x")
+                    .to_owned();
+                if id != "third" {
+                    gate.wait().await;
+                }
+                format!(
+                    "data: {}\n\n",
+                    json!({"type":"response.completed","response":{"id":id}})
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(
+        axum::serve(
+            CountingListener {
+                inner,
+                accepts: accepts.clone(),
+            },
+            app,
+        )
+        .into_future(),
+    );
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings::new(dir.path().into(), base, Auth::Api, None)?;
+    settings.http = http_builder().http2_prior_knowledge().build()?;
+
+    let send = |id: &str| {
+        let settings = settings.clone();
+        let id = id.to_owned();
+        async move {
+            let mut t = Transport::default();
+            let (c, _) = Control::new();
+            let req = Request::summary("s".into(), "model".into(), "low".into(), id.clone());
+            let r = t.request(&settings, true, "fake", req, &c).await?;
+            assert_eq!(r[0].response["id"], id);
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    // Warm the single H2 connection, then verify two simultaneous requests
+    // multiplex over it without opening a second TCP connection.
+    send("third").await?;
+    tokio::try_join!(send("first"), send("second"))?;
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    server.abort();
+    Ok(())
+}
