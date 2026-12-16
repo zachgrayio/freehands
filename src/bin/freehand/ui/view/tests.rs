@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::Theme;
+use crate::ui::{ModelLabel, Theme};
 use ratatui::backend::TestBackend;
 
 fn snapshot(ui: &mut Ui, width: u16, height: u16) -> String {
@@ -20,11 +20,15 @@ fn sample() -> Ui {
         footer: "$0.023".into(),
         percent: 42,
         project: "~/projects/freehand".into(),
-        route: "gpt-6.3-astra · medium".into(),
+        model: ModelLabel::new("gpt-6.3-astra", "medium"),
         ..Ui::default()
     };
     ui.prompt.set("");
-    ui.feed.banner(&ui.route, "~/projects/freehand", true);
+    ui.feed.banner(
+        ModelLabel::new("gpt-6.3-astra", "medium"),
+        "~/projects/freehand",
+        true,
+    );
     ui.feed.user("List files");
     ui.feed.tool("List project files", "ls");
     ui.feed
@@ -66,6 +70,40 @@ fn layout_fits_and_right_aligns_cost() {
         assert!(row.ends_with(if w >= 60 { "$0.023   " } else { "$0.023 " }));
     }
 }
+#[test]
+fn effort_circles_use_the_foreground_in_the_banner_and_footer() {
+    for (level, circles) in [
+        ("low", "●○○○"),
+        ("medium", "●●○○"),
+        ("high", "●●●○"),
+        ("xhigh", "●●●●"),
+    ] {
+        let label = || ModelLabel::new("model", level);
+        let mut ui = Ui {
+            model: label(),
+            ..Ui::default()
+        };
+        ui.feed.banner(label(), "/project", true);
+        for theme in [Theme::Slate, Theme::Grove, Theme::Paper] {
+            ui.theme = theme;
+            let mut t = Terminal::new(TestBackend::new(100, 26)).unwrap();
+            t.draw(|f| ui.render(f, None)).unwrap();
+            let cells = &t.backend().buffer().content;
+            // Match the whole meter, not the single connection dot.
+            let mut meters = cells
+                .windows(4)
+                .filter(|group| group.iter().all(|cell| matches!(cell.symbol(), "●" | "○")));
+            for _ in 0..2 {
+                let meter = meters.next().unwrap();
+                assert!(meter.iter().all(|c| c.fg == theme.palette().text));
+            }
+            let text: String = cells.iter().map(|c| c.symbol()).collect();
+            assert_eq!(text.matches(&format!("model {circles} ")).count(), 2);
+            assert!(!text.contains(level));
+        }
+    }
+}
+
 #[test]
 fn command_help_picker_and_multiline_input() {
     let mut ui = sample();
@@ -230,9 +268,26 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         command: "echo hello".into(),
     });
     let before = snapshot(&mut ui, 80, 20);
-    assert!(before.contains("▸ Bash  Inspect repo") && !before.contains("echo hello"));
-    click(&mut ui, &before, "▸ Bash");
-    assert!(snapshot(&mut ui, 80, 20).contains("$ echo hello"));
+    let mut rows = before
+        .lines()
+        .skip_while(|line| !line.contains("Inspect repo"));
+    let description = rows.next().unwrap();
+    let call = rows.next().unwrap();
+    assert!(call.contains("▸ echo hello"));
+    assert!(call.find('▸').unwrap() > description.find("Inspect repo").unwrap());
+    assert!(!before.contains("$ echo hello"));
+    click(&mut ui, &before, "▸ echo hello");
+    let running = snapshot(&mut ui, 80, 20);
+    assert_eq!(running.matches("echo hello").count(), 1);
+    assert!(!running.contains("Command") && !running.contains("Show all"));
+    assert!(
+        running
+            .lines()
+            .skip_while(|l| !l.contains("▾ echo hello"))
+            .nth(1)
+            .unwrap()
+            .contains("Output · running")
+    );
     ui.event(Update::ToolResult {
         summary: "Inspect repo · exit 0".into(),
         output: "\x1b]52;c;secret\x07hello\nlast line".into(),
@@ -242,24 +297,159 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         command: "pwd".into(),
     });
     let after = snapshot(&mut ui, 80, 20);
-    assert!(after.contains("last line") && after.contains("▸ Bash  Second"));
-    assert!(!after.contains("secret") && !after.contains("pwd"));
-    click(&mut ui, &after, "▾ Bash");
+    assert!(after.contains("last line") && after.contains("▸ pwd"));
+    assert!(after.contains("Second") && !after.contains("secret"));
+    click(&mut ui, &after, "▾ echo hello");
     let closed = snapshot(&mut ui, 80, 20);
     assert!(!closed.contains("last line") && closed.contains("exit 0"));
+}
+
+#[test]
+fn command_expands_in_place_independently_of_three_row_output() {
+    use crate::ui::feed::Scroll;
+    let mut ui = Ui::default();
+    ui.feed.tool(
+        "List project files",
+        "ls\necho 1\necho 2\necho 3\necho done",
+    );
+    let closed = snapshot(&mut ui, 80, 24);
+    assert!(closed.contains("▸ ls…") && !closed.contains("echo 1"));
+    click(&mut ui, &closed, "▸ ls…");
+    let running = snapshot(&mut ui, 80, 24);
+    assert!(!running.contains("Command") && running.contains("Output · running"));
+    assert!(running.contains("+4 lines · Show all") && !running.contains("echo 1"));
+    click(&mut ui, &running, "+4 lines");
+    ui.feed.tool_result(
+        "List project files · exit 0 · 0.2s",
+        &("first\nsecond\nthird\n".to_owned() + &"more\n".repeat(100) + "last"),
+    );
+    let preview = snapshot(&mut ui, 80, 24);
+    assert!(preview.contains("echo done") && preview.contains("third"));
+    assert_eq!(preview.matches("▾ ls").count(), 1);
+    assert!(!preview.contains("ls…") && !preview.contains("$ ls"));
+    assert!(!preview.contains("more") && !preview.contains("last"));
+    assert!(preview.contains("+101 lines · Show all"));
+    click(&mut ui, &preview, "+101 lines");
+    let opened = snapshot(&mut ui, 80, 24);
+    assert!(opened.contains("Output") && opened.contains("more"));
+    ui.feed.scroll(Scroll::Latest);
+    let end = snapshot(&mut ui, 48, 20);
+    assert!(end.contains("last"));
+    click(&mut ui, &end, "Collapse");
+    assert_eq!(snapshot(&mut ui, 80, 24), preview);
+    click(&mut ui, &preview, "▾ ls");
+    let closed = snapshot(&mut ui, 80, 24);
+    click(&mut ui, &closed, "▸ ls…");
+    let reset = snapshot(&mut ui, 80, 24);
+    assert!(reset.contains("+4 lines") && reset.contains("+101 lines"));
+}
+
+#[test]
+fn clipped_command_link_tracks_width_and_does_not_repeat_the_first_row() {
+    let mut ui = Ui::default();
+    ui.feed
+        .tool("Inspect", "echo abcdefghijklmnopqrstuvwxyz0123456789");
+    ui.feed.tool_result("Inspect", "ok");
+    let closed = snapshot(&mut ui, 40, 18);
+    click(&mut ui, &closed, "▸ echo");
+    let short = snapshot(&mut ui, 40, 18);
+    assert!(!short.contains("6789"));
+    assert_eq!(short.matches("echo").count(), 1);
+    click(&mut ui, &short, "+1 line · Show all");
+    let full = snapshot(&mut ui, 40, 18);
+    assert!(full.contains("6789") && full.contains("Output"));
+    assert_eq!(full.matches("echo").count(), 1);
+    click(&mut ui, &full, "Collapse");
+    assert_eq!(snapshot(&mut ui, 40, 18), short);
+    let wide = snapshot(&mut ui, 80, 18);
+    assert!(wide.contains("6789") && !wide.contains("Show all"));
+}
+
+#[test]
+fn legacy_output_is_not_mistaken_for_a_command_and_long_lines_are_bounded() {
+    let mut ui = Ui::default();
+    ui.feed.tool("Old record", "");
+    ui.feed.tool_result(
+        "Old record",
+        &("$ not a command ".to_owned() + &"猫".repeat(800) + "end"),
+    );
+    let closed = snapshot(&mut ui, 45, 18);
+    assert!(!closed.contains("not a command"));
+    click(&mut ui, &closed, "▸ Details");
+    let preview = snapshot(&mut ui, 45, 18);
+    assert!(!preview.contains("Command") && preview.contains("Output"));
+    assert!(preview.contains("$ not a command") && preview.contains("+1 line · Show all"));
+    assert!(!preview.contains("end"));
+}
+
+#[test]
+fn per_file_disclosures_and_highlights_survive_live_saves() {
+    let mut ui = Ui::default();
+    let first = "M docs/grove.svg +1 -1
+@@ -50,2 +50,2 @@
+ <text unchanged>
+-<text old>
++<text new>abcdefghijklmnopqrstuvwxyzΩ
+";
+    let second = "A another file +2 -0
+@@ -0,0 +1,2 @@
++one
++two
+";
+    let patch = first.to_owned() + second;
+    ui.feed.tool("Update preview", "generate");
+    ui.event(Update::Workspace(first.to_owned().into()));
+    let before = snapshot(&mut ui, 80, 26);
+    assert!(
+        before.contains("┃  1 file · +1 −1")
+            && !before.contains("During command")
+            && before.contains("-<text old>")
+            && before.contains("+<text new>")
+    );
+    assert!(!before.contains("unchanged"));
+    click(&mut ui, &before, "Show more");
+    ui.event(Update::Workspace(patch.clone().into()));
+    let live = snapshot(&mut ui, 80, 32);
+    assert!(live.contains("┃  2 files · +3 −1") && !live.contains("During command"));
+    assert!(live.contains("unchanged") && !live.contains("+one"));
+    ui.feed.tool_result("Updated", "");
+    ui.feed.diff("Turn changes", patch.into(), false);
+    let summary = snapshot(&mut ui, 80, 38);
+    assert_eq!(summary.matches("2 files · +3 −1").count(), 2);
+    assert!(summary.contains("╭─ Turn changes") && summary.contains("−1 ─╮"));
+    assert!(!summary.contains("Expand all"));
+    for theme in [Theme::Slate, Theme::Grove, Theme::Paper] {
+        ui.theme = theme;
+        let p = theme.palette();
+        let mut t = Terminal::new(TestBackend::new(32, 38)).unwrap();
+        t.draw(|f| ui.render(f, None)).unwrap();
+        let cells = &t.backend().buffer().content;
+        let tail = cells.iter().find(|c| c.symbol() == "Ω").unwrap();
+        assert_eq!(tail.fg, p.good);
+        assert_ne!(tail.bg, p.base);
+        assert!(cells.iter().any(|c| c.symbol() == "┃" && c.fg == p.warn));
+    }
 }
 
 #[test]
 fn diff_links_survive_reflow_and_scrolling_to_the_last_line() {
     use crate::ui::feed::Scroll;
     let mut ui = Ui::default();
-    let patch =
-        "M src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n".to_owned() + &" context\n".repeat(100) + "+end";
+    let patch = "M src/lib.rs +2 -1
+@@ -1 +1 @@
+-old
++new
+"
+    .to_owned()
+        + &" context
+"
+        .repeat(100)
+        + "+end";
     ui.feed.diff("Edited", patch.into(), false);
     let before = snapshot(&mut ui, 80, 20);
-    assert!(before.contains("-old") && !before.contains("+new"));
-    click(&mut ui, &before, "Expand");
-    assert!(snapshot(&mut ui, 80, 20).contains("+new"));
+    assert!(before.contains("src/lib.rs") && !before.contains("+new"));
+    click(&mut ui, &before, "src/lib.rs");
+    assert!(snapshot(&mut ui, 80, 20).contains("@@ -1 +1 @@"));
     ui.feed.scroll(Scroll::Latest);
     let end = snapshot(&mut ui, 40, 15);
     assert!(end.contains("+end"));
@@ -319,14 +509,18 @@ fn drag_copies_rendered_text_backwards_including_wide_characters() {
 }
 
 #[test]
-fn badge_reports_measured_stats_and_resets_on_next_request() {
+fn badge_stays_above_input_and_retains_last_timings_until_replaced() {
     use std::time::Duration;
     let mut ui = sample();
     ui.plan = true;
     ui.event(Update::Waiting);
     let idle = snapshot(&mut ui, 80, 24);
     assert!(
-        idle.lines().last().unwrap().contains("~/projects/freehand") && idle.contains("● http2")
+        idle.lines()
+            .nth_back(1)
+            .unwrap()
+            .contains("~/projects/freehand")
+            && idle.contains("● http2 —ms")
     );
     ui.event(Update::FirstResponse(Duration::from_millis(45)));
     ui.event(Update::Response {
@@ -335,6 +529,9 @@ fn badge_reports_measured_stats_and_resets_on_next_request() {
         bytes: 1234,
     });
     let ready = snapshot(&mut ui, 80, 24);
+    let border = ready.lines().find(|row| row.contains('╭')).unwrap();
+    assert!(border.ends_with(" ● http2 45ms ─╮  "));
+    assert!(!ready.lines().nth_back(1).unwrap().contains("http2"));
     click(&mut ui, &ready, "http2 45ms");
     let stats = snapshot(&mut ui, 80, 24);
     for label in [
@@ -347,7 +544,18 @@ fn badge_reports_measured_stats_and_resets_on_next_request() {
     }
     key(&mut ui, KeyCode::Esc);
     ui.event(Update::Waiting);
-    assert_eq!(snapshot(&mut ui, 80, 24), idle);
+    assert_eq!(snapshot(&mut ui, 80, 24), ready);
+    ui.prompt.set(
+        "multi
+line",
+    );
+    let waiting = snapshot(&mut ui, 60, 22);
+    click(&mut ui, &waiting, "http2 45ms");
+    assert!(snapshot(&mut ui, 60, 22).contains("Response  1420ms"));
+    ui.event(Update::FirstResponse(Duration::from_millis(9)));
+    let next = snapshot(&mut ui, 60, 22);
+    assert!(next.contains("http2 9ms") && next.contains("Receiving response"));
+    assert!(!next.contains("1420ms") && !next.contains("125ms"));
 }
 
 #[test]
@@ -449,18 +657,29 @@ fn filtered_scroll_uses_wrapped_heights_and_restores_the_previous_view() {
 }
 
 #[test]
-fn context_mode_is_next_to_the_bar_independent_of_transport() {
+fn context_mode_aligns_below_the_bar_independent_of_transport() {
     let mut ui = sample();
     for (api, label) in [
         (false, "self-managed context"),
         (true, "API-managed context"),
     ] {
         ui.api_context = api;
-        let s = snapshot(&mut ui, 80, 24);
-        let row = s.lines().find(|l| l.contains("42%")).unwrap();
-        assert!(row.contains('🧠') && row.contains(&format!("{label} ━")));
-        assert!(!row.contains("medium ·"));
-        assert!(s.contains("ws"));
+        ui.event(Update::FirstResponse(std::time::Duration::from_millis(45)));
+        for width in [40, 80, 108] {
+            let mut t = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            t.draw(|f| ui.render(f, None)).unwrap();
+            let cells = &t.backend().buffer().content;
+            let bar = cells.iter().position(|c| c.symbol() == "━").unwrap();
+            let brain = cells.iter().position(|c| c.symbol() == "🧠").unwrap();
+            assert_eq!(brain, bar + usize::from(width));
+            let bottom: String = cells[brain..].iter().map(|c| c.symbol()).collect();
+            assert!(!bottom.contains("ws 45ms"));
+            if width >= 80 {
+                assert!(bottom.contains(label));
+            } else {
+                assert!(bottom.contains(if api { "API" } else { "self" }));
+            }
+        }
     }
 }
 
@@ -486,4 +705,626 @@ fn highlights_follow_wrapped_words_and_leave_cached_scroll_cells_clean() {
     assert_eq!(highlights(&mut ui), "UniqueNeedle");
     key(&mut ui, KeyCode::Esc);
     assert_eq!(highlights(&mut ui), "");
+}
+
+#[test]
+fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
+    let mut ui = sample();
+    ui.plan = true;
+    ui.prompt.set("draft");
+    for _ in 0..32 {
+        ui.feed.line("older output");
+    }
+    ui.feed.markdown("Last response");
+    ui.event(Update::Waiting);
+    ui.feed.bytes = 48;
+    let (control, _rx) = Control::new();
+    control.enqueue("queued question".into());
+    for width in [80, 40] {
+        let mut t = Terminal::new(TestBackend::new(width, 28)).unwrap();
+        t.draw(|f| ui.render(f, Some((&control, Instant::now()))))
+            .unwrap();
+        let rows: Vec<String> = t
+            .backend()
+            .buffer()
+            .content
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect();
+        let i = rows.iter().position(|row| row.contains("╭─")).unwrap();
+        assert!(rows[i - 5].contains("Last response"), "{rows:?}");
+        assert!(rows[i - 4].trim().is_empty());
+        assert!(rows[i - 3].contains("queued question"));
+        assert!(rows[i - 2].trim().is_empty() && rows[i - 1].trim().is_empty());
+        assert!(rows[i].contains("╭─ ● Thinking") && rows[i].contains("● http2 —ms ─╮"));
+        assert_eq!(rows[i].contains("~12 tokens · Esc stop"), width == 80);
+        assert!(rows[i + 1].trim_matches([' ', '│']).is_empty());
+        assert!(rows[i + 2].contains("│   ▸ draft"));
+        assert!(rows[i + 3].trim_matches([' ', '│']).is_empty());
+        assert!(rows[i + 4].contains("╰─"));
+        let bar = rows.iter().position(|row| row.contains("42%")).unwrap();
+        assert!(rows[bar + 1].contains('🧠'));
+        assert_eq!(bar + 3, rows.len());
+        assert!(rows[bar + 2].trim().is_empty());
+    }
+}
+
+#[test]
+fn composer_keeps_space_around_multiline_drafts_and_below_the_path() {
+    let mut ui = sample();
+    ui.prompt.set(
+        "first
+second",
+    );
+    for h in [16, 24, 32] {
+        let screen = snapshot(&mut ui, 80, h);
+        let rows: Vec<_> = screen.lines().collect();
+        let top = rows.iter().position(|row| row.contains("╭─")).unwrap();
+        let bottom = rows.iter().position(|row| row.contains("╰──")).unwrap();
+        let padding = usize::from(h >= 24);
+        assert!(rows[top + 1 + padding].contains("first"));
+        assert!(rows[bottom - 1 - padding].contains("second"));
+        if h >= 24 {
+            assert!(rows[top - 2..top].iter().all(|line| line.trim().is_empty()));
+        }
+        assert!(rows[bottom + 1].contains("42%"));
+        assert!(rows[bottom + 2].contains("~/projects/freehand"));
+        assert!(rows[bottom + 3].trim().is_empty());
+    }
+}
+
+#[test]
+fn badge_measures_completed_draw_intervals_and_forgets_idle_samples() {
+    let mut ui = sample();
+    let now = Instant::now();
+    for i in (0..=10).rev() {
+        ui.draw_rate
+            .0
+            .push_back(now - Duration::from_millis(60 * i));
+    }
+    ui.event(Update::FirstResponse(Duration::from_millis(27)));
+    let screen = snapshot(&mut ui, 80, 24);
+    assert!(screen.contains("● ws 27ms · 17 fps ─╮"));
+    click(&mut ui, &screen, "17 fps");
+    assert!(snapshot(&mut ui, 80, 24).contains("First WS event  27ms"));
+    assert_eq!(ui.draw_rate.fps(now + Duration::from_secs(2)), None);
+}
+
+#[test]
+fn select_all_and_cut_preserve_draft_text_and_leave_the_chat_alone() {
+    let mut ui = sample();
+    let draft = "  Héllo\n猫 and a blank line\n\n";
+    ui.prompt.set(draft);
+    let shortcut = |ui: &mut Ui, ch| {
+        ui.input(InputEvent::Key(KeyEvent::new(
+            KeyCode::Char(ch),
+            KeyModifiers::CONTROL,
+        )));
+    };
+    shortcut(&mut ui, 'x');
+    assert_eq!(ui.prompt.area.lines().join("\n"), draft);
+    shortcut(&mut ui, 'a');
+    assert!(ui.prompt.area.is_selecting());
+    assert!(snapshot(&mut ui, 80, 24).contains("Héllo"));
+    shortcut(&mut ui, 'x');
+    assert_eq!(ui.interaction.clipboard, draft);
+    assert_eq!(ui.prompt.area.lines(), [""]);
+    assert!(snapshot(&mut ui, 80, 24).contains("List files"));
+    assert!(ui.prompt.area.undo());
+    assert_eq!(ui.prompt.area.lines().join("\n"), draft);
+    shortcut(&mut ui, 'a');
+    ui.input(InputEvent::Paste("replacement".into()));
+    assert_eq!(ui.prompt.area.lines(), ["replacement"]);
+    shortcut(&mut ui, 'a');
+    key(&mut ui, KeyCode::Esc);
+    assert!(!ui.prompt.area.is_selecting());
+}
+
+#[tokio::test]
+async fn resume_restores_the_original_patch_and_last_turn_without_using_model_history() {
+    use crate::ui::history;
+    use freehand::session::{Mode, Session};
+    let home = tempfile::tempdir().unwrap();
+    let open = |id: Option<&str>| {
+        Session::open(
+            home.path(),
+            home.path(),
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            id,
+        )
+        .unwrap()
+    };
+    let mut session = open(None);
+    session.save().await.unwrap();
+    let id = session.meta.id.clone();
+    let model = session.dir.join("transcript.json");
+    let before = std::fs::read(&model).unwrap();
+    session.journal("user", "change it").await.unwrap();
+    session.journal("assistant", "done").await.unwrap();
+    let patch = "M file.rs +1 -1\n@@ -1,2 +1,2 @@\n context\n-old\n+new\n";
+    freehand::session::journal::record_diff(
+        "diff",
+        &session,
+        "Edited 1 file".into(),
+        patch.to_owned().into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(model).unwrap(), before);
+    drop(session);
+    let session = open(Some(&id));
+    let mut ui = Ui::default();
+    history::replay(&mut ui.feed, &session.dir, &Default::default()).unwrap();
+    let preview = snapshot(&mut ui, 80, 24);
+    assert!(preview.contains("1 file · +1 −1") && !preview.contains("@@"));
+    click(&mut ui, &preview, "file.rs");
+    let full = snapshot(&mut ui, 80, 24);
+    assert!(full.contains("@@ -1,2") && full.contains("Collapse"));
+    let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    t.draw(|f| ui.render(f, None)).unwrap();
+    let p = ui.theme.palette();
+    for (text, color) in [("-old", p.error), ("+new", p.good)] {
+        let (y, row) = full
+            .lines()
+            .enumerate()
+            .find(|(_, row)| row.contains(text))
+            .unwrap();
+        let x = row.split_once(text).unwrap().0.chars().count();
+        assert_eq!(t.backend().buffer()[(x as u16, y as u16)].fg, color);
+    }
+    session.journal("user", "no changes").await.unwrap();
+    session.journal("diff", "../invalid").await.unwrap();
+    session.journal("assistant", "later answer").await.unwrap();
+    let mut ui = Ui::default();
+    history::replay(&mut ui.feed, &session.dir, &Default::default()).unwrap();
+    let screen = snapshot(&mut ui, 80, 32);
+    assert!(
+        screen.contains("1 file · +1 −1")
+            && screen.contains("Saved diff unavailable")
+            && screen.contains("later answer")
+    );
+}
+
+#[test]
+fn resume_divider_is_padded_and_shrinks_without_wrapping() {
+    let mut ui = Ui::default();
+    ui.feed.markdown("earlier");
+    ui.feed.resumed(ModelLabel::new("model", "high"), 18, 42);
+    ui.feed.user("later");
+    for width in [24, 80] {
+        let text = snapshot(&mut ui, width, 24);
+        let rows = text.lines().collect::<Vec<_>>();
+        let i = rows
+            .iter()
+            .position(|row| row.contains("● Resumed"))
+            .unwrap();
+        assert!(rows[i - 1].trim().is_empty() && rows[i + 1].trim().is_empty());
+        assert!(rows[i - 2].contains("earlier") && rows[i + 2].contains("later"));
+        assert_eq!(rows[i].contains("18 calls · model ●●●○ · 42%"), width == 80);
+    }
+}
+
+#[tokio::test]
+async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() -> anyhow::Result<()>
+{
+    use crate::ui::{Input, history};
+    use freehand::session::{Mode, Session, journal, undo::Snapshots};
+    use std::fs;
+    let home = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let file = project.path().join("a file.txt");
+    let open = |id: Option<&str>| {
+        Session::open(
+            home.path(),
+            project.path(),
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            id,
+        )
+    };
+    let mut session = open(None)?;
+    session.save().await?;
+    let id = session.meta.id.clone();
+    fs::write(&file, "first\n")?;
+    let turn = Snapshots::new(&session)?.checkpoint("change").await?;
+    fs::write(&file, "middle\n")?;
+    let middle = turn.boundary().await?;
+    fs::write(&file, "last\nextra\n")?;
+    for (role, diff) in [
+        ("inline_diff", turn.command(&middle, false).await?),
+        ("diff", turn.finish().await?),
+    ] {
+        journal::record_diff(role, &session, "Changes".into(), diff.text, diff.actions).await?;
+    }
+    drop(turn);
+    drop(session);
+    let session = open(Some(&id))?;
+    let mut ui = Ui::default();
+    ui.prompt.set("still here");
+    history::replay(&mut ui.feed, &session.dir, &Default::default())?;
+    let screen = snapshot(&mut ui, 80, 32);
+    assert_eq!(screen.matches("Undo").count(), 2);
+    // Expand the summary (second disclosure) before rejecting the last command.
+    let (y, row) = screen
+        .lines()
+        .enumerate()
+        .filter(|(_, row)| row.contains("M a file.txt"))
+        .last()
+        .unwrap();
+    let x = row.split_once("M a file.txt").unwrap().0.chars().count() as u16;
+    mouse(&mut ui, MouseEventKind::Down(Left), x, y as u16);
+    mouse(&mut ui, MouseEventKind::Up(Left), x, y as u16);
+    let screen = snapshot(&mut ui, 80, 32);
+    assert!(
+        screen
+            .split_once("╭─ Changes")
+            .unwrap()
+            .1
+            .contains("+extra")
+    );
+    let enter = || InputEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    click(&mut ui, &screen, "Undo");
+    let modal = snapshot(&mut ui, 80, 32);
+    assert!(modal.contains("Undo command change?") && modal.contains("a file.txt"));
+    assert!(matches!(ui.input(enter()), Input::None));
+    assert_eq!(snapshot(&mut ui, 80, 32), screen);
+    assert_eq!(
+        fs::read_to_string(&file)?.replace(char::from(13), ""),
+        "last\nextra\n"
+    );
+    click(&mut ui, &screen, "Undo");
+    let modal = snapshot(&mut ui, 80, 32);
+    let (y, line) = modal
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(" Yes "))
+        .unwrap();
+    let x = line.split_once(" Yes ").unwrap().0.chars().count() as u16;
+    mouse(&mut ui, MouseEventKind::Down(Left), x, y as u16);
+    let Input::Undo(command) = ui.input(InputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(Left),
+        column: x,
+        row: y as u16,
+        modifiers: KeyModifiers::NONE,
+    })) else {
+        panic!("expected command restore")
+    };
+    ui.rejected(&session, command.apply(&session).await?).await;
+    assert_eq!(
+        fs::read_to_string(&file)?.replace(char::from(13), ""),
+        "middle\n"
+    );
+    let screen = snapshot(&mut ui, 80, 32);
+    let (_, summary) = screen.split_once("╭─ Changes").unwrap();
+    assert!(summary.contains("1 file · +1 −1"), "{screen}");
+    assert!(summary.contains("+middle") && !summary.contains("+extra"));
+    let mut resumed = Ui::default();
+    history::replay(&mut resumed.feed, &session.dir, &Default::default())?;
+    std::mem::swap(&mut ui.feed, &mut resumed.feed);
+    let screen = snapshot(&mut ui, 80, 32);
+    assert!(
+        screen
+            .split_once("╭─ Changes")
+            .unwrap()
+            .1
+            .contains("1 file · +1 −1")
+    );
+    let screen = snapshot(&mut ui, 42, 32);
+    assert_eq!(screen.matches("Rejected").count(), 1);
+    assert_eq!(screen.matches("Undo").count(), 1);
+    click(&mut ui, &screen, "Rejected");
+    assert_eq!(snapshot(&mut ui, 42, 32), screen);
+    click(&mut ui, &screen, "Undo");
+    assert!(snapshot(&mut ui, 42, 32).contains("Undo turn change?"));
+    key(&mut ui, KeyCode::Right);
+    let Input::Undo(turn) = ui.input(enter()) else {
+        panic!("expected turn restore")
+    };
+    std::fs::write(&file, "external")?;
+    assert!(turn.apply(&session).await.is_err());
+    assert_eq!(fs::read_to_string(&file)?, "external");
+    fs::write(&file, "middle\n")?;
+    ui.rejected(&session, turn.apply(&session).await?).await;
+    let mut resumed = Ui::default();
+    history::replay(&mut resumed.feed, &session.dir, &Default::default())?;
+    let screen = snapshot(&mut resumed, 80, 32);
+    assert_eq!(screen.matches("Rejected").count(), 2);
+    assert!(!screen.contains("Undo"));
+    assert_eq!(
+        fs::read_to_string(&file)?.replace(char::from(13), ""),
+        "first\n"
+    );
+    assert_eq!(ui.prompt.area.lines(), ["still here"]);
+    Ok(())
+}
+#[test]
+fn one_blank_row_before_users_even_after_disclosures() {
+    let mut ui = Ui::default();
+    ui.feed.tool("inspect", "ls");
+    ui.feed.tool_result("inspect", "");
+    ui.feed.user("first");
+    ui.feed
+        .diff("Changes", "M a +1 -0\n+abc\n".to_owned().into(), false);
+    ui.feed.user("second");
+    let screen = snapshot(&mut ui, 80, 36);
+    let lines: Vec<_> = screen.lines().collect();
+    for (label, previous) in [("first", "ls"), ("second", "╰")] {
+        let i = lines.iter().position(|l| l.contains(label)).unwrap();
+        assert!(
+            lines[i - 1].trim().is_empty() && lines[i - 2].contains(previous),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn inline_preview_shows_three_changes_and_expands_without_a_title() {
+    let mut ui = Ui::default();
+    let first = "M src/main.rs +3 -1\n@@ -2,2 +2,4 @@\n untouched\n-old\n+one\n+two\n+three\n";
+    ui.feed.inline_diff(first.to_owned().into());
+    let short = snapshot(&mut ui, 70, 26);
+    for word in ["-old", "+one", "+two", "Show more"] {
+        assert!(short.contains(word));
+    }
+    for word in ["During command", "+three", "untouched", "@@"] {
+        assert!(!short.contains(word));
+    }
+    click(&mut ui, &short, "Show more");
+    let full = snapshot(&mut ui, 70, 26);
+    assert!(full.contains("+three") && full.contains("untouched"));
+    let mut t = Terminal::new(TestBackend::new(70, 26)).unwrap();
+    t.draw(|f| ui.render(f, None)).unwrap();
+    let cells = &t.backend().buffer().content;
+    let arrow = cells.iter().position(|c| c.symbol() == "▴").unwrap();
+    assert!(cells[arrow].modifier.contains(Modifier::UNDERLINED));
+    assert!(
+        cells[arrow - 3..arrow]
+            .iter()
+            .all(|c| !c.modifier.contains(Modifier::UNDERLINED))
+    );
+    click(&mut ui, &full, "Collapse");
+    assert_eq!(snapshot(&mut ui, 70, 26), short);
+    ui.feed
+        .inline_diff(format!("{first}A notes +1 -0\n+more\n").into());
+    let multi = snapshot(&mut ui, 70, 26);
+    assert!(multi.contains("▸ M src/main.rs") && multi.contains("▸ A notes"));
+    assert!(!multi.contains("+one") && !multi.contains("Show more") && !multi.contains("+more"));
+}
+
+#[tokio::test]
+async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -> anyhow::Result<()>
+{
+    use freehand::session::{Mode, Session, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let session = Session::open(
+        home.path(),
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    let repo = Snapshots::new(&session)?;
+    let turn = repo.clone().checkpoint("create").await?;
+    let before = turn.boundary().await?;
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(dir.path().join(path), "data")?;
+    }
+    let inline = turn.command(&before, false).await?;
+    let undo = inline.actions["A a.txt"].clone();
+    let summary = turn.finish().await?;
+    let mut ui = Ui::default();
+    ui.feed.inline_diff(inline.text);
+    ui.feed.checkpoints(inline.actions);
+    ui.feed.diff("Turn changes", summary.text, false);
+    ui.feed.checkpoints(summary.actions);
+    ui.rejected(&session, undo.apply(&session).await?).await;
+    let screen = snapshot(&mut ui, 80, 32);
+    assert_eq!(screen.matches("Rejected").count(), 2);
+    assert_eq!(screen.matches("Undo").count(), 2);
+    assert!(
+        screen
+            .split_once("╭─ Turn changes")
+            .unwrap()
+            .1
+            .contains("1 file · +1 −0"),
+        "{screen}"
+    );
+    let p = ui.theme.palette();
+    let mut t = Terminal::new(TestBackend::new(80, 32))?;
+    t.draw(|f| ui.render(f, None))?;
+    for (y, row) in screen.lines().enumerate() {
+        let cell = |x| &t.backend().buffer()[(x, y as u16)];
+        if let Some((left, _)) = row.split_once("Rejected") {
+            assert!(row.contains("a.txt"));
+            assert_eq!(cell(6).fg, p.muted);
+            let status = cell(left.chars().count() as u16);
+            assert_eq!(status.fg, p.muted);
+            assert!(!status.modifier.contains(Modifier::UNDERLINED));
+        } else if row.contains("b.txt") || row.contains("╭─ Turn changes") {
+            assert_eq!(cell(6).fg, p.warn);
+        }
+    }
+    let plan = repo.preview(None).await?;
+    repo.undo(&plan, false).await?;
+    ui.rejected(&session, plan.rejection()).await;
+    let screen = snapshot(&mut ui, 80, 32);
+    assert!(screen.contains("0 files · +0 −0"), "{screen}");
+    assert_eq!(screen.matches("Rejected").count(), 4);
+    assert!(!screen.contains("Undo"));
+    t.draw(|f| ui.render(f, None))?;
+    let y = screen
+        .lines()
+        .position(|s| s.contains("╭─ Turn changes"))
+        .unwrap();
+    assert_eq!(t.backend().buffer()[(6, y as u16)].fg, p.muted);
+    Ok(())
+}
+
+#[tokio::test]
+async fn undoing_a_delete_can_bring_a_canceled_addition_back_into_the_turn_summary()
+-> anyhow::Result<()> {
+    use crate::ui::history;
+    use freehand::session::{Mode, Session, journal, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    for other in [false, true] {
+        let session = Session::open(
+            home.path(),
+            dir.path(),
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            None,
+        )?;
+        let turn = Snapshots::new(&session)?.checkpoint("edit").await?;
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "first\nsecond\n")?;
+        let before = turn.boundary().await?;
+        std::fs::remove_file(&file)?;
+        let deletion = turn.command(&before, false).await?;
+        let actions = journal::record_diff(
+            "inline_diff",
+            &session,
+            "Workspace".into(),
+            deletion.text,
+            deletion.actions,
+        )
+        .await?;
+        if other {
+            std::fs::write(dir.path().join("b.txt"), "other\n")?;
+        }
+        let full = turn.finish().await?;
+        if other {
+            journal::record_diff(
+                "diff",
+                &session,
+                "Turn changes".into(),
+                full.text,
+                full.actions,
+            )
+            .await?;
+        } else {
+            assert!(full.text.is_empty());
+        }
+        let mut ui = Ui::default();
+        history::replay(&mut ui.feed, &session.dir, &Default::default())?;
+        ui.rejected(&session, actions["D a.txt"].apply(&session).await?)
+            .await;
+        let screen = snapshot(&mut ui, 80, 32);
+        let mut resumed = Ui::default();
+        history::replay(&mut resumed.feed, &session.dir, &Default::default())?;
+        assert_eq!(snapshot(&mut resumed, 80, 32), screen);
+        assert_eq!(screen.matches("╭─ Turn changes").count(), 1);
+        let (inline, end) = screen.split_once("╭─ Turn changes").unwrap();
+        assert!(inline.contains("Rejected"));
+        assert!(
+            end.contains("A a.txt")
+                && end.contains(if other {
+                    "2 files · +3 −0"
+                } else {
+                    "1 file · +2 −0"
+                })
+        );
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn collapse_all_only_closes_the_clicked_diff_and_not_on_disclaimer_clicks() {
+    let mut ui = Ui::default();
+    ui.feed.diff(
+        "Turn changes",
+        "@@ older @@\n+keep open\n".to_owned().into(),
+        true,
+    );
+    ui.feed.diff(
+        "Changes",
+        "M first +1 -0\n+one\nM second +1 -0\n+two\n"
+            .to_owned()
+            .into(),
+        true,
+    );
+    let open = snapshot(&mut ui, 90, 38);
+    let footer = open
+        .lines()
+        .find(|row| row.contains("Collapse all"))
+        .unwrap();
+    assert!(
+        footer.contains("│  ▴ Collapse all") && footer.trim_end().ends_with("other processes  │"),
+        "{footer}"
+    );
+    click(&mut ui, &open, "other processes");
+    assert_eq!(snapshot(&mut ui, 90, 38), open);
+    let narrow = snapshot(&mut ui, 35, 38);
+    click(&mut ui, &narrow, "Collapse all");
+    let closed = snapshot(&mut ui, 90, 38);
+    assert!(
+        closed.contains("+keep open")
+            && closed.contains("▸ M first")
+            && closed.contains("▸ M second")
+    );
+    assert!(
+        !closed.contains("Collapse all") && !closed.contains("+one") && !closed.contains("+two")
+    );
+    click(&mut ui, &closed, "M second");
+    let second = snapshot(&mut ui, 90, 38);
+    assert!(second.contains("+two") && !second.contains("+one") && second.contains("Collapse all"));
+}
+
+#[test]
+fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Result<()> {
+    use crate::ui::history;
+    let mut ui = Ui::default();
+    let command = "pwd\n  echo   next";
+    let summary = "pwd echo next · exit 1 · 0.2s";
+    let output = "line1\nline2\nline3\nline4";
+    ui.feed.tool("pwd echo next", command);
+    let closed = snapshot(&mut ui, 80, 25);
+    assert_eq!(closed.matches("pwd").count(), 1);
+    click(&mut ui, &closed, "▸ pwd");
+    let running = snapshot(&mut ui, 80, 25);
+    assert!(running.contains("Output · running"));
+    click(&mut ui, &running, "Show all");
+    ui.feed.tool_result(summary, output);
+    let preview = snapshot(&mut ui, 80, 25);
+    assert_eq!(preview.matches("pwd").count(), 1);
+    assert!(preview.contains("echo   next") && preview.contains("Output · exit 1 · 0.2s"));
+    click(&mut ui, &preview, "Show all");
+    let full = snapshot(&mut ui, 80, 25);
+    assert!(full.contains("line4"));
+    click(&mut ui, &full, "▾ pwd");
+    assert_eq!(snapshot(&mut ui, 80, 25), closed);
+
+    let dir = tempfile::tempdir()?;
+    let long = format!("echo {}", "猫".repeat(140));
+    let mut journal = String::new();
+    for (cmd, title) in [
+        (command, summary),
+        (&long, &format!("echo {} · exit 0 · 1.2s", "猫".repeat(115))),
+        ("ls", "List files · exit 0 · 0.1s"),
+    ] {
+        journal.push_str(
+            &serde_json::json!({"role":"tool", "command":cmd, "text":title, "output":output})
+                .to_string(),
+        );
+        journal.push('\n');
+    }
+    std::fs::write(dir.path().join("journal.jsonl"), journal)?;
+    let mut resumed = Ui::default();
+    history::replay(&mut resumed.feed, dir.path(), &Default::default())?;
+    let screen = snapshot(&mut resumed, 80, 25);
+    let mut lines = screen.lines().skip_while(|l| !l.contains("pwd"));
+    for expected in ["▸ pwd", "▸ echo", "List files · exit 0", "▸ ls"] {
+        assert!(lines.next().unwrap().contains(expected), "{screen}");
+    }
+    click(&mut resumed, &screen, "▸ pwd");
+    assert!(snapshot(&mut resumed, 80, 25).contains("Output · exit 1 · 0.2s"));
+    Ok(())
 }

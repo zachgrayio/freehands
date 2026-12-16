@@ -1,16 +1,75 @@
 //! Append-only display history. The editable model transcript is independent.
-use super::Session;
+use super::{Session, undo::Checkpoints};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read},
-    path::Path,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
     sync::CancellationToken,
 };
+
+use uuid::Uuid;
+
+fn path(dir: &Path, id: Uuid) -> PathBuf {
+    dir.join("outputs").join(format!("diff-{id}.patch"))
+}
+
+// Patches can exceed the journal's line limit. Publish the reference only
+// after both the one-line summary and the complete patch have been written.
+pub async fn record_diff(
+    role: &str,
+    session: &Session,
+    summary: String,
+    patch: Arc<String>,
+    checkpoints: Checkpoints,
+) -> Result<Checkpoints> {
+    let id = Uuid::new_v4();
+    let path = path(&session.dir, id);
+    let saved = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut file = std::io::BufWriter::new(fs::File::create_new(path)?);
+        serde_json::to_writer(&mut file, &(summary, &checkpoints))?;
+        writeln!(file)?;
+        file.write_all(patch.as_bytes())?;
+        file.flush()?;
+        Ok(checkpoints)
+    })
+    .await??;
+    session.journal(role, &id.to_string()).await?;
+    Ok(saved)
+}
+
+pub fn read_diff(dir: &Path, id: &str) -> Result<(String, String, Checkpoints)> {
+    // Never treat the journal's reference as a path.
+    let path = path(dir, Uuid::parse_str(id)?);
+    ensure!(path.symlink_metadata()?.is_file(), "Expected a patch file");
+    let mut file = BufReader::new(fs::File::open(path)?);
+    let mut summary = String::new();
+    file.read_line(&mut summary)?;
+    let mut patch = String::new();
+    file.read_to_string(&mut patch)?;
+    ensure!(!patch.is_empty(), "Empty patch");
+    let (summary, checkpoints): (String, Option<Checkpoints>) = if summary.starts_with('[') {
+        serde_json::from_str(&summary)?
+    } else {
+        (summary, None)
+    };
+    Ok((summary, patch, checkpoints.unwrap_or_default()))
+}
+
+/// Live and saved tool rows use this same bounded, single-line title.
+/// Comparing the iterator lets the TUI recognize command fallbacks without
+/// allocating another copy of a potentially long script.
+pub fn tool_title(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.split_whitespace()
+        .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+        .skip(1)
+        .take(120)
+}
 
 const JOURNAL: &str = "journal.jsonl";
 const MAX_LINE: usize = 32 << 20;

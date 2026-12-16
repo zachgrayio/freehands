@@ -11,6 +11,7 @@ mod pending;
 mod store;
 #[cfg(test)]
 mod tests;
+pub mod undo;
 
 pub use discovery::list;
 pub use events::LogEvent;
@@ -177,6 +178,7 @@ pub struct Session {
     pub dir: PathBuf,
     pub meta: Meta,
     lock: Arc<SessionLock>,
+    snapshot_timeouts: Arc<std::sync::atomic::AtomicU8>,
     transcript: Transcript,
     previous: Option<String>,
 }

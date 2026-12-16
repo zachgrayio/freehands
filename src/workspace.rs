@@ -7,6 +7,7 @@ use anyhow::Result;
 pub use changes::{Changes, changes, compare, git_diff};
 pub use context::Context;
 pub use scan::{Snapshot, files, rescan, scan, snapshot};
+pub(crate) use scan::{relevant, watch};
 use serde_json::json;
 use std::{
     fs,

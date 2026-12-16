@@ -1,5 +1,6 @@
 //! Single-owner turn loop. Frontends interact through `Control` and `Event`.
 mod control;
+mod live;
 mod reply;
 mod request;
 mod summary;
@@ -50,6 +51,8 @@ pub struct Agent<R = shell::Local> {
     // Detect rotations performed by another process without retaining the bearer.
     plan_digest: Option<[u8; 32]>,
     pub context: String,
+    /// Harness notes delivered with the next user message, after SELF edits.
+    pub notes: Vec<String>,
 }
 impl Agent {
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
@@ -65,6 +68,7 @@ impl<R: shell::Runner> Agent<R> {
             context,
             transport: Transport::default(),
             plan_digest: None,
+            notes: Vec::new(),
         }
     }
 
@@ -117,11 +121,16 @@ impl<R: shell::Runner> Agent<R> {
         self.edits(c).await?;
         self.session.begin(&self.context);
         let (text, images) = self.session.record_user(text, images).await?;
+        for note in self.notes.drain(..) {
+            self.session.push(message("developer", note));
+        }
         self.session.push(user_message(text, images));
         self.session.save().await?;
         let mut empty_count = 0;
         let mut refreshed = false;
         let mut steps = 0;
+        let mut live = None;
+        let mut gate = c.workspace.clone();
         loop {
             if let Some(limit) = self.settings.max_turns
                 && steps >= limit.get()
@@ -147,7 +156,14 @@ impl<R: shell::Runner> Agent<R> {
                 }
                 Step::Tools(calls) => {
                     empty_count = 0;
-                    self.execute_tools(calls, c).await?;
+                    if let Some(mut rx) = gate.take() {
+                        let _ = rx.changed().await;
+                        let snapshot = rx.borrow().clone();
+                        if let Some(turn) = snapshot {
+                            live = Some(live::Live::new(&self.session, turn).await);
+                        }
+                    }
+                    self.execute_tools(calls, c, live.as_mut()).await?;
                 }
             }
         }

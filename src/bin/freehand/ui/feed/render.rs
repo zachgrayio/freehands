@@ -38,6 +38,21 @@ impl Row {
         let mut style = Style::new().fg(p.text);
         let prefix = match self.kind {
             Kind::Fold(_) => unreachable!("folds have their own layout"),
+            Kind::Resume => {
+                let mut divider = Line::from(vec!["── ".fg(p.edge), "● Resumed".fg(p.good).bold()]);
+                for field in &self.line.spans {
+                    if divider.width() + field.width() + 6 > width as usize {
+                        continue;
+                    }
+                    divider.push_span(" · ".fg(p.muted));
+                    divider.push_span(field.content.as_ref().fg(p.muted));
+                }
+                let remaining = (width as usize).saturating_sub(divider.width() + 1);
+                if remaining > 0 {
+                    divider.push_span(format!(" {}", "─".repeat(remaining)).fg(p.edge));
+                }
+                return (Line::default(), Paragraph::new(divider));
+            }
             Kind::Help => {
                 return (
                     Line::default(),
@@ -118,7 +133,7 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
 pub(super) struct Viewport {
     top: Option<usize>,
     pub(super) area: Rect,
-    reveal: Option<Range<usize>>,
+    pub(super) reveal: Option<(Range<usize>, usize)>,
     // Cumulative wrapped row ends. Disclosures invalidate the affected suffix.
     ends: Vec<usize>,
     // Wrapping a long line to skip its first several thousand rows can
@@ -211,8 +226,8 @@ impl Viewport {
         if let Some((index, cut)) = anchor {
             self.top = Some((self.start(index) + cut).min(self.ends[index] - 1));
         }
-        if let Some(range) = self.reveal.take() {
-            let start = self.start(range.start);
+        if let Some((range, offset)) = self.reveal.take() {
+            let start = self.start(range.start) + offset;
             let end = self.start(range.end);
             let top = self.top.unwrap_or_else(|| self.bottom());
             let latest = end.saturating_sub(area.height as usize);
@@ -222,20 +237,31 @@ impl Viewport {
 }
 
 impl Feed {
-    pub fn click(&mut self, pos: Position) {
+    pub fn click(&mut self, pos: Position) -> Option<(&freehand::session::undo::Restore, bool)> {
         let view = &mut self.viewport;
         if !view.area.contains(pos) || self.selected.is_some() || self.search.is_some() {
-            return;
+            return None;
         }
         let top = view.top.unwrap_or_else(|| view.bottom());
         let (index, offset) = view.position(top + (pos.y - view.area.y) as usize);
-        if let Some(Kind::Fold(id)) = self.lines.get(index).map(|row| row.kind)
-            && self.folds[id].toggle(offset)
-        {
+        let Kind::Fold(id) = self.lines.get(index)?.kind else {
+            return None;
+        };
+        let fold = &mut self.folds[id];
+        let x = pos.x - view.area.x;
+        if fold.action(offset, x, view.area.width).is_some() {
+            let (action, inline) = fold.action(offset, x, view.area.width)?;
+            return match action {
+                super::fold::Action::Undo(restore) => Some((restore, inline)),
+                super::fold::Action::Rejected => None,
+            };
+        }
+        if let Some(anchor) = fold.toggle(offset, x, view.area.width) {
             view.top = Some(top);
-            view.reveal = Some(index..index + 1);
+            view.reveal = Some((index..index + 1, anchor));
             view.invalidate(index);
         }
+        None
     }
     pub fn select(&mut self, step: isize) {
         let Some(last) = self.messages.len().checked_sub(1) else {
@@ -245,7 +271,7 @@ impl Feed {
             .selected
             .map_or(last, |i| i.saturating_add_signed(step).min(last));
         self.selected = Some(i);
-        self.viewport.reveal = Some(self.messages[i].rows.clone());
+        self.viewport.reveal = Some((self.messages[i].rows.clone(), 0));
     }
     pub fn selected(&self) -> Option<&str> {
         self.selected.map(|i| self.messages[i].source.as_str())

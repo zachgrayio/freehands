@@ -4,74 +4,67 @@ use anyhow::Result;
 use crossterm::event::EventStream;
 use freehand::{
     agent::{Agent, Control, Event as Update},
-    workspace::{self, Changes, Snapshot},
+    session::{
+        journal,
+        undo::{Checkpoints, Snapshots},
+    },
+    workspace,
 };
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 
-struct WorkspaceUpdate {
-    before: Snapshot,
-    after: Snapshot,
-    edits: Changes,
-    files: Vec<super::prompt::Candidate>,
-}
-
 struct CompletedTurn {
     agent: Agent,
-    changes: Option<WorkspaceUpdate>,
+    changes: Result<(Arc<String>, Checkpoints)>,
+    files: Vec<super::prompt::Candidate>,
     result: Result<()>,
 }
 
-// A turn error still returns the agent to the terminal for the next prompt.
-async fn run_turn(
-    mut agent: Agent,
-    text: String,
-    turn: Control,
-    previous: Option<Snapshot>,
-    baseline: Option<Arc<Snapshot>>,
-) -> Result<CompletedTurn> {
-    let cwd = agent.session.meta.cwd.clone();
-    let before = match previous {
-        Some(snapshot) => snapshot,
-        None => {
-            let dir = cwd.clone();
-            let stop = turn.cancel.clone();
-            tokio::task::spawn_blocking(move || workspace::rescan(&dir, &stop, baseline.as_deref()))
-                .await?
-        }
+async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Result<CompletedTurn> {
+    let repo = Snapshots::new(&agent.session);
+    let label: String = text.chars().take(200).collect();
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    control.workspace = Some(rx);
+    // The first model request runs concurrently with the initial snapshot.
+    // Only tool execution needs to wait for the before image.
+    let start = async move {
+        let turn = Arc::new(repo?.checkpoint(&label).await?);
+        let _ = tx.send(Some(turn.clone()));
+        Ok::<_, anyhow::Error>(turn)
     };
-    if turn.cancel.is_cancelled() {
-        turn.restore(text);
-        return Ok(CompletedTurn {
-            agent,
-            changes: None,
-            result: Err(anyhow::anyhow!("Interrupted")),
-        });
+    let (turn, result) = tokio::join!(start, agent.turn(text, &control));
+    let dir = agent.session.meta.cwd.clone();
+    let stop = control.cancel.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        workspace::files(&dir, &stop)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    });
+    let changes = async {
+        let diff = turn?.finish().await?;
+        let saved = if diff.text.is_empty() {
+            Checkpoints::new()
+        } else {
+            journal::record_diff(
+                "diff",
+                &agent.session,
+                "Turn changes".into(),
+                diff.text.clone(),
+                diff.actions,
+            )
+            .await?
+        };
+        Ok((super::feed::plain_patch(diff.text), saved))
     }
-    let result = agent.turn(text, &turn).await;
-    let stop = turn.cancel;
-    let changes = tokio::task::spawn_blocking(move || {
-        if stop.is_cancelled() {
-            return None;
-        }
-        let after = workspace::rescan(&cwd, &stop, Some(&before));
-        let mut edits = workspace::compare(&before, &after, &stop);
-        edits.text = super::feed::plain_patch(edits.text);
-        let files = after.keys().cloned().map(Into::into).collect();
-        (!stop.is_cancelled()).then_some(WorkspaceUpdate {
-            before,
-            after,
-            edits,
-            files,
-        })
-    })
-    .await?;
+    .await;
     Ok(CompletedTurn {
         agent,
-        changes,
         result,
+        changes,
+        files: files.await?,
     })
 }
 
@@ -79,7 +72,14 @@ impl Ui {
     pub(super) fn event(&mut self, e: Update) {
         match e {
             Update::Usage { context, cost } => self.usage(context, cost),
-            Update::FirstResponse(first) => self.connection.first = Some(first),
+            // Keep the last measurement through Waiting. Start a new set of
+            // timings only when we have a replacement reading.
+            Update::FirstResponse(first) => {
+                self.connection = super::interaction::Connection {
+                    first: Some(first),
+                    ..Default::default()
+                };
+            }
             Update::Response {
                 elapsed,
                 ttft,
@@ -90,7 +90,6 @@ impl Ui {
                 self.connection.bytes = bytes;
             }
             Update::Waiting => {
-                self.connection = Default::default();
                 self.feed.end_response();
                 self.feed.waiting = Some(Instant::now());
                 self.feed.phase = "Thinking".into()
@@ -109,10 +108,12 @@ impl Ui {
             }
             Update::Tool { title, command } => {
                 self.feed.tool(&title, &command);
-                self.feed.phase = "Running Bash".into();
+                self.feed.phase = "Running command".into();
                 self.feed.waiting = None
             }
             Update::ToolResult { summary, output } => self.feed.tool_result(&summary, &output),
+            Update::Workspace(patch) => self.feed.inline_diff(super::feed::plain_patch(patch)),
+            Update::Checkpoints(saved) => self.feed.checkpoints(saved),
             Update::Steered(text) => {
                 self.feed.end_response();
                 self.feed.user(&text);
@@ -159,7 +160,6 @@ impl Ui {
         let (control, mut events) = Control::new();
         let _guard = control.cancel.clone().drop_guard();
         let mut quit = false;
-        let mut previous = None;
         let mut draw_error = None;
         let mut tick = tokio::time::interval(Duration::from_millis(60));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -168,16 +168,11 @@ impl Ui {
             self.feed.user(&text);
             self.feed.bytes = 0;
             self.feed.phase = "Recording workspace".into();
-            let mut job = tokio::spawn(run_turn(
-                a,
-                text,
-                control.clone(),
-                previous.take(),
-                self.baseline.clone(),
-            ));
+            let mut job = tokio::spawn(run_turn(a, text, control.clone()));
             let CompletedTurn {
                 agent,
                 changes,
+                files,
                 result,
             } = loop {
                 tokio::select! {
@@ -225,27 +220,22 @@ impl Ui {
                 self.batch(&mut events);
             }
             self.feed.end_response();
-            if let Some(WorkspaceUpdate {
-                before,
-                after,
-                edits,
-                files,
-            }) = changes
-            {
-                self.baseline.get_or_insert_with(|| Arc::new(before));
-                previous = Some(after);
+            if !control.cancel.is_cancelled() {
                 self.prompt.files = files;
-                self.last = if edits.text.is_empty() {
-                    None
-                } else {
-                    let text = Arc::new(edits.text);
-                    self.feed.diff(&edits.summary, text.clone(), false);
-                    Some(text)
-                };
+            }
+            match changes {
+                Ok((patch, saved)) if !patch.is_empty() => {
+                    self.feed.diff("Turn changes", patch, false);
+                    self.feed.checkpoints(saved);
+                }
+                Ok(_) => (),
+                Err(e) => self
+                    .interaction
+                    .notify(format!("Snapshots: {}", clean(&e.to_string()))),
             }
             self.status(&a).await?;
             if result.is_err() || control.cancel.is_cancelled() {
-                self.connection = Default::default();
+                self.connection.interrupted = true;
                 self.feed.line(format!(
                     "╰─ {}",
                     result

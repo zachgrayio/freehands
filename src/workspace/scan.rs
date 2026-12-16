@@ -26,19 +26,45 @@ static READERS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
         .ok()
 });
 
-fn candidates(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+fn skipped(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(".git" | "target" | "node_modules" | ".venv" | "__pycache__" | ".cache")
+    )
+}
+
+pub(crate) fn relevant(dir: &Path, path: &Path) -> bool {
+    path.strip_prefix(dir)
+        .is_ok_and(|rel| !rel.iter().any(skipped))
+}
+
+fn walk(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
     ignore::WalkBuilder::new(dir)
         .hidden(false)
         .require_git(false)
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | ".venv" | "__pycache__" | ".cache")
-            )
-        })
+        .filter_entry(|e| !skipped(e.file_name()))
         .build()
         .flatten()
-        .filter(|e| e.file_type().is_some_and(|f| f.is_file()))
+}
+
+pub(crate) fn watch(w: &mut notify::RecommendedWatcher, dir: &Path) -> notify::Result<()> {
+    use notify::{RecursiveMode, Watcher};
+    // Inotify allocates a watch per directory. Don't register ignored build
+    // trees, and bound the cost even when the system watch limit is high.
+    #[cfg(target_os = "linux")]
+    for entry in walk(dir)
+        .filter(|e| e.file_type().is_some_and(|f| f.is_dir()))
+        .take(2048)
+    {
+        w.watch(entry.path(), RecursiveMode::NonRecursive)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    w.watch(dir, RecursiveMode::Recursive)?;
+    Ok(())
+}
+
+fn candidates(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+    walk(dir).filter(|e| e.file_type().is_some_and(|f| f.is_file()))
 }
 fn key(dir: &Path, path: &Path) -> Option<String> {
     Some(

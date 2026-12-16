@@ -29,12 +29,12 @@ pub(super) fn clean(raw: &str) -> String {
 
 // Most patches are already plain text. Keep the original allocation, and
 // run terminal parsing only for content that needs it.
-pub(super) fn plain_patch(raw: String) -> String {
+pub(super) fn plain_patch(raw: std::sync::Arc<String>) -> std::sync::Arc<String> {
     if raw
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
     {
-        clean(&raw)
+        clean(&raw).into()
     } else {
         raw
     }
@@ -67,6 +67,7 @@ enum Kind {
     Muted,
     Heading,
     Help,
+    Resume,
     Fold(usize),
     User,
     Continuation,
@@ -119,11 +120,15 @@ impl Feed {
         });
     }
     fn gap(&mut self) {
-        if self.lines.last().is_some_and(|row| row.line.width() > 0) {
+        if self
+            .lines
+            .last()
+            .is_some_and(|row| !matches!(row.kind, Kind::Body) || row.line.width() > 0)
+        {
             self.push(Kind::Body, "")
         }
     }
-    pub fn banner(&mut self, route: &str, path: &str, trusted: bool) {
+    pub fn banner(&mut self, model: super::ModelLabel, path: &str, trusted: bool) {
         self.push(
             Kind::Heading,
             Line::from(vec![
@@ -133,7 +138,10 @@ impl Feed {
                     .not_bold(),
             ]),
         );
-        self.push(Kind::Muted, route.to_string());
+        self.push(
+            Kind::Muted,
+            Line::from(vec![model.name.into(), " ".into(), model.effort.white()]),
+        );
         self.push(Kind::Muted, clean(path));
         if !trusted {
             self.push(
@@ -141,6 +149,18 @@ impl Feed {
                 "Untrusted folder · skipped project instructions".dark_gray(),
             )
         }
+    }
+    pub fn resumed(&mut self, model: super::ModelLabel, calls: u64, percent: u64) {
+        self.push(Kind::Body, "");
+        self.push(
+            Kind::Resume,
+            Line::from(vec![
+                format!("{calls} calls").into(),
+                format!("{} {}", model.name, model.effort).into(),
+                format!("{percent}%").into(),
+            ]),
+        );
+        self.push(Kind::Body, "");
     }
     pub fn user(&mut self, text: &str) {
         if self.search.is_none() {
@@ -169,6 +189,11 @@ impl Feed {
         self.gap();
         self.user_rows(&clean(text));
         self.gap();
+    }
+    pub(super) fn showing_help(&self) -> bool {
+        self.lines
+            .last()
+            .is_some_and(|row| matches!(row.kind, Kind::Help))
     }
     pub fn help(&mut self) {
         self.push(Kind::Help, "Commands");

@@ -5,15 +5,7 @@ use clap::ValueEnum;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EventStream,
 };
-use freehand::{
-    agent::Agent,
-    auth::Settings,
-    session::{
-        Session,
-        journal::{self, Role},
-    },
-    workspace,
-};
+use freehand::{agent::Agent, auth::Settings, session::Session, workspace};
 
 // Keep reporting modes scoped to this frontend, including error returns and
 // cancellation. Ratatui's restore only covers raw mode and the alternate screen.
@@ -135,24 +127,16 @@ impl Ui {
         let dir = s.dir.clone();
         let cwd = s.meta.cwd.clone();
         let home = a.settings.home.clone();
-        let route = Self::route(a).await?.1;
+        let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
         let mut feed = self
             .wait(keys, term, async move {
-                tokio::task::spawn_blocking(move || -> Result<Feed> {
+                tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut feed = Feed::default();
-                    feed.banner(&route, &cwd.display().to_string(), trusted);
+                    feed.banner(model, &cwd.display().to_string(), trusted);
                     if resume {
-                        journal::replay(&dir, &stop, |role, text, command, output| match role {
-                            Role::Assistant => feed.markdown(text),
-                            Role::User => feed.user(text),
-                            Role::Tool => {
-                                feed.tool(text, command);
-                                feed.tool_result(text, output);
-                            }
-                            Role::Other(_) => feed.line(text),
-                        })?;
+                        super::history::replay(&mut feed, &dir, &stop)?;
                     }
                     Ok(feed)
                 })
@@ -165,12 +149,16 @@ impl Ui {
                 .await??;
         }
         if resume {
-            feed.line(format!("Resumed · {}", s.meta.summary(a.context_window())))
+            let m = &s.meta;
+            feed.resumed(
+                super::ModelLabel::new(&m.model, &m.effort),
+                m.calls,
+                m.context.saturating_mul(100) / a.context_window(),
+            )
         }
         self.feed = feed;
         self.trusted = trusted;
-        self.baseline = None;
-        self.last = None;
+        self.recovery = None;
         self.project = super::feed::clean(&s.meta.cwd.display().to_string());
         if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
             && start > 0

@@ -108,8 +108,9 @@ impl Ui {
                     .await?;
                 self.feed.line(format!("MCP servers: {}", names.join(", ")));
             }
+            Slash::Undo => self.undo_turn(a, keys, term).await?,
             Slash::Diff => {
-                self.show_diff(&m.cwd, arg, keys, term).await?;
+                self.show_diff(&a.session, arg, keys, term).await?;
             }
             Slash::Model | Slash::Effort | Slash::Mode | Slash::Resume if arg.is_empty() => {
                 self.choose(a, cmd, name, keys, term).await?;
@@ -142,40 +143,28 @@ impl Ui {
 
     async fn show_diff(
         &mut self,
-        cwd: &std::path::Path,
+        session: &freehand::session::Session,
         arg: &str,
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<()> {
+        let cwd = &session.meta.cwd;
         let text = if arg == "git" {
             self.wait(keys, term, workspace::git_diff(cwd)).await?
-        } else if arg != "all"
-            && let Some(last) = &self.last
-        {
-            self.feed.diff("Last turn", last.clone(), true);
-            return Ok(());
-        } else if let Some(base) = self.baseline.clone() {
-            let dir = cwd.to_owned();
-            let stop = tokio_util::sync::CancellationToken::new();
-            let _guard = stop.clone().drop_guard();
-            self.wait(keys, term, async move {
-                Ok(tokio::task::spawn_blocking(move || {
-                    workspace::compare(&base, &workspace::rescan(&dir, &stop, Some(&base)), &stop)
-                        .text
-                })
-                .await?)
-            })
-            .await?
         } else {
-            self.feed
-                .line("Nothing to compare yet. Send a message first.");
-            return Ok(());
+            let snapshots = freehand::session::undo::Snapshots::new(session)?;
+            let (all, path) = match arg {
+                "all" => (true, ""),
+                s if s.starts_with("all ") => (true, s[4..].trim()),
+                path => (false, path),
+            };
+            self.wait(keys, term, snapshots.changes(all, path)).await?
         };
         if text.is_empty() {
             self.feed.line("No changes")
         } else {
             self.feed
-                .diff("Changes", super::feed::plain_patch(text).into(), true)
+                .diff("Changes", super::feed::plain_patch(text.into()), true)
         }
 
         Ok(())

@@ -33,6 +33,8 @@ pub enum Event {
         summary: String,
         output: String,
     },
+    Workspace(Arc<String>),
+    Checkpoints(crate::session::undo::Checkpoints),
     Steered(String),
 }
 #[derive(Default)]
@@ -59,6 +61,8 @@ enum Delivery {
 pub struct Control {
     inbox: Arc<Inbox>,
     pub cancel: CancellationToken,
+    /// Opt in to display-only workspace changes while running local commands.
+    pub workspace: Option<tokio::sync::watch::Receiver<Option<Arc<crate::session::undo::Turn>>>>,
     delivery: Delivery,
 }
 impl Control {
@@ -70,6 +74,7 @@ impl Control {
             Self {
                 inbox: Arc::default(),
                 cancel: CancellationToken::new(),
+                workspace: None,
                 delivery: Delivery::Channel(tx),
             },
             rx,
@@ -77,6 +82,7 @@ impl Control {
     }
     pub(crate) fn observed(cancel: CancellationToken, observer: impl Observer + 'static) -> Self {
         Self {
+            workspace: None,
             delivery: Delivery::Observer(Arc::new(observer)),
             inbox: Arc::default(),
             cancel,

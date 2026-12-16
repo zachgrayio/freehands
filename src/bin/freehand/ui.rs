@@ -1,11 +1,13 @@
 //! Terminal state and idle event loop. Only the active turn owns the running agent.
 mod commands;
 mod feed;
+mod history;
 mod interaction;
 mod prompt;
 mod startup;
 mod theme;
 mod turn;
+mod undo;
 mod view;
 
 use anyhow::{Result, bail};
@@ -13,15 +15,12 @@ use crossterm::event::{Event, EventStream, MouseButton, MouseEventKind};
 use feed::Feed;
 use freehand::{
     agent::{Agent, Control},
-    workspace::{self, Snapshot},
+    workspace,
 };
 use futures_util::StreamExt;
 use prompt::{Input, Prompt};
 pub(super) use startup::start;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use theme::Theme;
 
 #[derive(Default)]
@@ -32,15 +31,15 @@ struct Ui {
     host: String,
     project: String,
     interaction: interaction::Interaction,
+    draw_rate: view::DrawRate,
     connection: interaction::Connection,
-    route: String,
+    model: ModelLabel,
     plan: bool,
     api_context: bool,
     footer: String,
     percent: u64,
     window: u64,
-    baseline: Option<Arc<Snapshot>>,
-    last: Option<Arc<String>>,
+    recovery: Option<freehand::session::undo::Recovery>,
     trusted: bool,
     quitting: bool,
 }
@@ -67,16 +66,34 @@ async fn next_event(keys: &mut EventStream) -> Option<std::io::Result<Event>> {
     }
 }
 
-impl Ui {
-    async fn route(a: &Agent) -> Result<(bool, String)> {
-        let m = &a.session.meta;
-        let plan = a.settings.plan_async(m.mode).await?;
-        let route = feed::clean(&format!("{} · {}", m.model, m.effort));
-        Ok((plan, route))
+#[derive(Default)]
+struct ModelLabel {
+    name: String,
+    effort: String,
+}
+
+impl ModelLabel {
+    fn new(name: &str, effort: &str) -> Self {
+        // Keep four cells reserved so changing effort doesn't shift the shortcuts.
+        let effort = match effort {
+            "low" => "●○○○",
+            "medium" => "●●○○",
+            "high" => "●●●○",
+            "xhigh" => "●●●●",
+            other => other,
+        };
+        Self {
+            name: feed::clean(name),
+            effort: feed::clean(effort),
+        }
     }
+}
+
+impl Ui {
     async fn status(&mut self, a: &Agent) -> Result<()> {
         let m = &a.session.meta;
-        (self.plan, self.route) = Self::route(a).await?;
+        self.plan = a.settings.plan_async(m.mode).await?;
+        self.model = ModelLabel::new(&m.model, &m.effort);
         self.api_context = m.mode == freehand::session::Mode::Api;
         self.window = a.context_window();
         self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
@@ -92,7 +109,7 @@ impl Ui {
     // periodic animation tick to paint a keystroke or restore the draft.
     fn live_input(&mut self, event: Event, tick: &mut tokio::time::Interval) -> Input {
         let searching = self.feed.search.is_some();
-        let input = self.input(event);
+        let input = self.handle(event, false);
         if searching || self.feed.search.is_some() {
             tick.reset_immediately();
         }
@@ -172,12 +189,27 @@ impl Ui {
                     }
                     continue;
                 }
+                // Clear a stale FPS reading once, without a periodic idle redraw.
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.draw_rate.fps(Instant::now()).is_some() => continue,
                 _ = self.prompt.expire_quit() => continue,
                 _ = self.interaction.expire() => continue,
                 e = next_event(keys) => e,
             };
             let Some(event) = event else { break };
             match self.input(event?) {
+                Input::Undo(restore) => match restore.apply(&a.session).await {
+                    Ok(event) => {
+                        a.notes.push(format!(
+                            "[harness] the user undid the file changes to {}.",
+                            restore.path
+                        ));
+                        self.interaction.notify("File change undone");
+                        self.rejected(&a.session, event).await;
+                    }
+                    Err(e) => self
+                        .interaction
+                        .notify(format!("Undo refused: {}", feed::clean(&e.to_string()))),
+                },
                 Input::Quit => break,
                 Input::Cancel => models.abort_all(),
                 Input::Scroll(movement) => self.feed.scroll(movement),

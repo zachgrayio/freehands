@@ -4,7 +4,33 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
-use std::time::Instant;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+// Count completed TUI draws, not model events or terminal display refreshes.
+#[derive(Default)]
+pub(super) struct DrawRate(VecDeque<Instant>);
+
+impl DrawRate {
+    pub(super) fn fps(&mut self, now: Instant) -> Option<u32> {
+        while self
+            .0
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1))
+        {
+            self.0.pop_front();
+        }
+        if self.0.len() < 3 {
+            return None;
+        }
+        let span = self.0.back()?.duration_since(*self.0.front()?);
+        // A pair of near-simultaneous startup frames isn't a useful rate.
+        (span >= Duration::from_millis(250))
+            .then(|| ((self.0.len() - 1) as f64 / span.as_secs_f64()).round() as u32)
+    }
+}
 
 const QUIT_HINT: &str = "Press Ctrl+C again to quit";
 
@@ -43,17 +69,23 @@ impl Ui {
         busy: Option<(&Control, Instant)>,
     ) -> anyhow::Result<()> {
         terminal.draw(|f| self.render(f, busy))?;
+        self.draw_rate.0.push_back(Instant::now());
         Ok(())
     }
-    fn render(&mut self, f: &mut Frame, busy: Option<(&Control, Instant)>) {
+    pub(super) fn render(&mut self, f: &mut Frame, busy: Option<(&Control, Instant)>) {
         let p = self.theme.palette();
         let screen = f.area();
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
-        let area = screen.inner(Margin {
-            horizontal: if screen.width >= 60 { 2 } else { 0 },
-            vertical: u16::from(screen.height >= 26),
-        });
-        let input_width = area.width.saturating_sub(6).max(1);
+        let mut area = screen.inner(Margin::new(if screen.width >= 60 { 2 } else { 0 }, 0));
+        if screen.height >= 26 {
+            area.y += 1;
+            area.height -= 1;
+        }
+        // Keep the footer rows together, with the margin below the path.
+        area.height -= u16::from(screen.height >= 12);
+        let padding = if area.width >= 32 { 3 } else { 1 };
+        // Two border cells and two cells for the prompt marker.
+        let input_width = area.width.saturating_sub(4 + 2 * padding).max(1);
         let searching = self.feed.search.is_some();
         let rows = if searching {
             1
@@ -61,34 +93,39 @@ impl Ui {
             self.prompt.rows(input_width)
         };
         let h = rows.clamp(1, 8.min((area.height as usize / 3).max(1))) as u16;
-        let activity = self.activity(busy, p);
-        let reserved = h + 4 + activity.len() as u16;
+        let queued = self.queued(busy, p);
+        // The two-column /help sheet and its prompt need 18 rows at 80×24.
+        let reserve = if self.feed.showing_help() { 18 } else { 10 };
+        let spare = area
+            .height
+            .saturating_sub(h + 4 + queued.len() as u16 + reserve);
+        let inset = u16::from(spare >= 3);
+        let gap = (spare - 2 * inset).min(2);
+        let input_height = h + 2 + 2 * inset;
+        let reserved = input_height + gap + queued.len() as u16 + 2;
         let options = self.options(p, area.width, area.height.saturating_sub(reserved + 2));
-        let [body, status, input, menu, footer, project] = Layout::vertical([
+        let [body, queue, _, input, menu, footer, project] = Layout::vertical([
             Constraint::Min(0),
-            Constraint::Length(activity.len() as u16),
-            Constraint::Length(h + 2),
+            Constraint::Length(queued.len() as u16),
+            Constraint::Length(gap),
+            Constraint::Length(input_height),
             Constraint::Length(options.len() as u16),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
-        let gap = u16::from(body.height > 3 && busy.is_none() && screen.height > 24);
-        self.feed.draw(
-            f,
-            Rect {
-                height: body.height - gap,
-                ..body
-            },
-            p,
-        );
-        f.render_widget(Paragraph::new(activity), status);
+        self.feed.draw(f, body, p);
+        f.render_widget(Paragraph::new(queued), queue);
         let border = Block::new()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(p.edge);
-        let inner = border.inner(input).inner(Margin::new(1, 0));
+        let inner = border.inner(input).inner(Margin::new(padding, inset));
         f.render_widget(border, input);
+        let left = self.connection_badge(f, input, p);
+        if let Some((_, start)) = busy {
+            self.activity(f, left, start, p);
+        }
         let [caret, editor] =
             Layout::horizontal([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
         let picking = self.feed.selected().is_some();
@@ -98,6 +135,7 @@ impl Ui {
         };
         f.render_widget(marker.fg(p.accent).bold(), caret);
         field.set_style(Style::new().fg(p.text));
+        field.set_selection_style(Style::new().bg(p.accent).fg(p.base));
         field.set_placeholder_style(Style::new().fg(p.muted));
         field.set_cursor_style(if picking {
             Style::default()
@@ -106,12 +144,12 @@ impl Ui {
         });
         f.render_widget(&*field, editor);
         f.render_widget(Paragraph::new(options), menu);
-        self.footer(f, footer.inner(Margin::new(1, 0)), p);
-        self.project_row(f, project.inner(Margin::new(1, 0)), p);
+        let meter_x = self.footer(f, footer.inner(Margin::new(1, 0)), p);
+        self.project_row(f, project.inner(Margin::new(1, 0)), meter_x, p);
         self.overlay(f, p);
     }
 
-    fn footer(&self, f: &mut Frame, area: Rect, p: Palette) {
+    fn footer(&self, f: &mut Frame, area: Rect, p: Palette) -> Option<u16> {
         if let Some(search) = &self.feed.search {
             let count = match search.count() {
                 0 => "No matches".to_string(),
@@ -126,14 +164,14 @@ impl Ui {
                 ]),
                 area,
             );
-            return;
+            return None;
         }
         if self.feed.selected().is_some() {
             f.render_widget(
                 "↑↓ Message · Enter copy · Esc cancel".fg(p.accent).bold(),
                 area,
             );
-            return;
+            return None;
         }
         let width = area.width as usize;
         let pct = self.percent.min(100);
@@ -143,33 +181,28 @@ impl Ui {
             _ => p.error,
         };
         let mut right = Line::default();
-        let mut left = Line::from(self.route.as_str().fg(p.muted));
+        let mut left = Line::from(vec![
+            self.model.name.as_str().fg(p.muted),
+            " ".into(),
+            self.model.effort.as_str().fg(p.text),
+        ]);
         let hint = "    F3 search · ? keys";
         let cost = if self.footer.is_empty() {
             String::new()
         } else {
             format!("  {}", self.footer)
         };
-        // Keep the memory mode with the context meter, even when the model
-        // name crowds out the shortcuts or the bar.
-        let label = match (self.api_context, width) {
-            (true, 56..) => "🧠 API-managed context ",
-            (false, 56..) => "🧠 self-managed context ",
-            (true, 32..) => "🧠 API ",
-            (false, 32..) => "🧠 self ",
-            _ => "",
-        };
-        right.push_span(label.fg(p.muted));
-        let room = width.saturating_sub(left.width() + right.width() + cost.chars().count() + 7);
+        // Keep a useful meter above the context label. Shortcuts use only
+        // the space left after the meter, percentage and cost.
+        let room = width.saturating_sub(cost.chars().count() + 7);
+        let cells = room
+            .saturating_sub(left.width())
+            .clamp(12, 32)
+            .min(room.saturating_sub(12));
         let hint = hint.fg(p.muted);
-        let cells = if room >= hint.width() + 10 {
-            let cells = room - hint.width();
+        if left.width() + hint.width() + cells <= room {
             left.push_span(hint);
-            cells
-        } else {
-            room
         }
-        .min(32);
         if cells >= 8 {
             let used = (cells * pct as usize + 50) / 100;
             right.push_span("━".repeat(used).fg(color));
@@ -182,13 +215,7 @@ impl Ui {
             Layout::horizontal([Constraint::Min(0), Constraint::Length(right.width() as u16)])
                 .areas(area);
         if l.width as usize <= left.width() {
-            left = Line::from(
-                self.route
-                    .split(" · ")
-                    .next()
-                    .unwrap_or_default()
-                    .fg(p.muted),
-            );
+            left = Line::from(self.model.name.as_str().fg(p.muted));
         }
         if self.feed.is_scrolled() {
             left = Line::from("↓ Ctrl+End · latest".fg(p.accent));
@@ -197,17 +224,18 @@ impl Ui {
             left = Line::from(QUIT_HINT.fg(p.warn).bold());
             if left.width() > l.width as usize {
                 f.render_widget(left, area);
-                return;
+                return None;
             }
         }
         f.render_widget(left, l);
         f.render_widget(right.right_aligned(), r);
+        (cells >= 8).then_some(r.x)
     }
 
-    fn activity(&self, busy: Option<(&Control, Instant)>, p: Palette) -> Vec<Line<'static>> {
-        let Some((c, start)) = busy else {
-            return vec![];
-        };
+    fn activity(&self, f: &mut Frame, area: Rect, start: Instant, p: Palette) {
+        if area.width < 5 {
+            return;
+        }
         let phase = if self
             .feed
             .waiting
@@ -217,27 +245,37 @@ impl Ui {
         } else {
             self.feed.phase.clone()
         };
-        if self.feed.search.is_some() {
-            return vec![Line::from(vec![
-                " ● ".fg(p.accent),
-                phase.fg(p.text),
-                " · Ctrl+C stop".fg(p.muted),
-            ])];
+        let mut line = Line::from(vec![" ● ".fg(p.accent), phase.fg(p.text)]);
+        let elapsed = start.elapsed().as_secs();
+        let stop = if self.feed.search.is_some() {
+            " · Ctrl+C stop"
+        } else {
+            " · Esc stop"
+        };
+        for span in [
+            format!("  {elapsed}s").fg(p.muted),
+            format!(" · ↓ ~{} tokens", self.feed.bytes / 4).fg(p.muted),
+            stop.fg(p.muted),
+        ] {
+            if line.width() + span.width() >= usize::from(area.width) {
+                break;
+            }
+            line.push_span(span);
         }
-        let mut lines = vec![
-            Line::from(" ┆".fg(p.edge)),
-            Line::from(vec![
-                " ● ".fg(p.accent),
-                phase.fg(p.text),
-                format!(
-                    "  {}s · ↓ ~{} tokens · Esc stop",
-                    start.elapsed().as_secs(),
-                    self.feed.bytes / 4
-                )
-                .fg(p.muted),
-            ]),
-        ];
+        line.push_span(" ");
+        f.render_widget(line, area);
+    }
+
+    fn queued(&self, busy: Option<(&Control, Instant)>, p: Palette) -> Vec<Line<'static>> {
+        let Some((c, _)) = busy else { return vec![] };
+        if self.feed.search.is_some() {
+            return vec![];
+        }
+        let mut lines = Vec::new();
         for q in c.previews() {
+            if lines.is_empty() {
+                lines.push(Line::default());
+            }
             let label = if self.plan { "next step" } else { "steer" };
             lines.push(Line::from(vec![
                 "   ↳ ".fg(p.accent),
@@ -263,6 +301,8 @@ impl Ui {
                 ("Esc", "Cancel"),
                 ("↑", "Recall queued"),
                 ("Drag", "Copy text"),
+                ("Ctrl+A", "Select draft"),
+                ("Ctrl+X", "Cut selection"),
                 ("/copy", "Copy message"),
                 ("F3", "Search chat"),
                 ("PgUp/Dn", "Scroll"),

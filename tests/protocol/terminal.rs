@@ -9,6 +9,7 @@ use std::{
 use tokio::{sync::mpsc, time::sleep};
 
 struct Terminal {
+    _pair: portable_pty::PtyPair,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     input: Box<dyn Write + Send>,
     output: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -103,49 +104,8 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
         return Ok(());
     }
     let dir = tempfile::tempdir()?;
-    let server = TcpListener::bind("127.0.0.1:0").await?;
-    let pair = native_pty_system().openpty(PtySize {
-        rows: 30,
-        cols: 100,
-        ..Default::default()
-    })?;
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
-    cmd.args(["--auth", "api", "--memory", "self", "tui"]);
-    cmd.cwd(dir.path());
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("FREEHAND_HOME", dir.path().join("home"));
-    cmd.env("OPENAI_API_KEY", "test-key");
-    cmd.env(
-        "OPENAI_BASE_URL",
-        format!("http://{}/v1", server.local_addr()?),
-    );
-    cmd.env_remove("FREEHAND_BASH");
-    #[cfg(windows)]
-    cmd.env("FREEHAND_TEST_PROBE", std::env::current_exe()?);
-    let mut reader = pair.master.try_clone_reader()?;
-    let (tx, output) = mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let mut buf = [0; 8192];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut term = Terminal {
-        input: pair.master.take_writer()?,
-        child: pair.slave.spawn_command(cmd)?,
-        output,
-    };
-    #[cfg(windows)]
-    {
-        // ConPTY asks the terminal emulator for its initial cursor position.
-        term.until("\x1b[6n").await;
-        term.type_keys("\x1b[1;1R");
-    }
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
     term.type_keys("run\r");
     let mut ws = connect(&server).await?;
     assert_eq!(recv(&mut ws).await["input"][1]["content"][0]["text"], "run");
@@ -164,7 +124,7 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     );
     run_tool(&mut ws, "run", &command).await;
     wait_for_file(&dir.path().join("ready")).await?;
-    term.until("Bash").await;
+    term.until("isolation").await;
     term.type_keys("literal [12;34R ");
     term.type_keys("\x1b[<64;5;6M\x1b[<65;5;6M\x1b[200~[200~\x1b[201~");
     // A frame may split the typed word over several redraws. Synchronize on
@@ -233,5 +193,143 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
         }
     })
     .await?;
+    Ok(())
+}
+
+async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Terminal)> {
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let pair = native_pty_system().openpty(PtySize {
+        rows: 30,
+        cols: 100,
+        ..Default::default()
+    })?;
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
+    cmd.args(["--auth", "api", "--memory", "self", "tui"]);
+    cmd.cwd(dir);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("FREEHAND_HOME", home);
+    cmd.env("OPENAI_API_KEY", "test-key");
+    cmd.env(
+        "OPENAI_BASE_URL",
+        format!("http://{}/v1", server.local_addr()?),
+    );
+    cmd.env_remove("FREEHAND_BASH");
+    #[cfg(windows)]
+    cmd.env("FREEHAND_TEST_PROBE", std::env::current_exe()?);
+    let mut reader = pair.master.try_clone_reader()?;
+    let (tx, output) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        let mut buf = [0; 8192];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut term = Terminal {
+        input: pair.master.take_writer()?,
+        child: pair.slave.spawn_command(cmd)?,
+        output,
+        _pair: pair,
+    };
+    #[cfg(windows)]
+    {
+        // ConPTY asks the terminal emulator for its initial cursor position.
+        term.until("\x1b[6n").await;
+        term.type_keys("\x1b[1;1R");
+    }
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    Ok((server, term))
+}
+
+#[tokio::test]
+async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_back()
+-> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let keep = dir.path().join("keep.txt");
+    let added = dir.path().join("added.txt");
+    fs::write(&keep, "original")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    // Hold the same private lock a second Freehand process would take.
+    let root = dir.path().canonicalize()?;
+    let root = root.to_str().unwrap().trim_start_matches(r"\\?\");
+    let key = format!("{:x}", Sha256::digest(root.as_bytes()));
+    let store = home.path().join("snapshots").join(format!(
+        "{}-{}",
+        dir.path().file_name().unwrap().to_str().unwrap(),
+        &key[..16]
+    ));
+    fs::create_dir_all(&store)?;
+    let lock = fs::File::create(store.join("freehand.lock"))?;
+    lock.lock()?;
+    term.type_keys("edit files\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "edit",
+        "printf changed >keep.txt; printf new >added.txt",
+    )
+    .await;
+    sleep(Duration::from_millis(300)).await;
+    assert!(!added.exists());
+    drop(lock);
+    recv(&mut ws).await;
+    send(&mut ws, done("changed", say("Finished edits"))).await;
+    term.until("Worked for").await;
+    term.type_keys("/undo\r");
+    term.until("Undo these changes?").await;
+    term.type_keys("\r");
+    term.until("Kept.").await;
+    assert_eq!(fs::read_to_string(&keep)?, "changed");
+    assert!(added.exists());
+    fs::write(&keep, "mine")?;
+    term.type_keys("/undo\r");
+    term.until("Undo these changes?").await;
+    term.type_keys("\x1b[B\r");
+    term.until("Overwrite").await;
+    term.type_keys("\r");
+    term.until("Kept later edits.").await;
+    assert_eq!(fs::read_to_string(&keep)?, "mine");
+    assert!(added.exists());
+    term.type_keys("/undo\r");
+    term.until("Undo these changes?").await;
+    term.type_keys("\x1b[B\r");
+    term.until("Overwrite").await;
+    term.type_keys("\x1b[B\r");
+    term.until("Undone:").await;
+    assert_eq!(fs::read_to_string(&keep)?, "original");
+    assert!(!added.exists());
+    term.type_keys("/undo\r");
+    term.until("Put back your").await;
+    term.type_keys("\x1b[B\r");
+    timeout(Duration::from_secs(8), async {
+        while fs::read_to_string(&keep).as_deref().ok() != Some("mine") {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(fs::read_to_string(&keep)?, "mine");
+    assert!(!added.exists());
+    term.type_keys("what now?\r");
+    let request = recv(&mut ws).await;
+    for text in [
+        "the user undid the file changes",
+        "put back their own changes to these files: keep.txt",
+    ] {
+        assert!(request["input"].as_array().unwrap().iter().any(|i| {
+            i["role"] == "developer"
+                && i["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(text))
+        }));
+    }
+    send(&mut ws, done("end", say("Noted"))).await;
+    term.until("Noted").await;
+    term.type_keys("/quit\r");
     Ok(())
 }

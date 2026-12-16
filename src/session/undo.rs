@@ -1,0 +1,326 @@
+//! Python Freehand's private per-worktree Git store and per-session turn index.
+//! Patches are display data only; restore always uses Git objects.
+mod git;
+mod restore;
+#[cfg(test)]
+mod tests;
+use super::Session;
+use crate::storage;
+use anyhow::{Context, Result, ensure};
+use git::resolved;
+pub use restore::{Plan, Recovery, Rejection, Restore};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone)]
+pub struct Snapshots {
+    git: PathBuf,
+    root: PathBuf,
+    session: PathBuf,
+    ignore_case: bool,
+    timeouts: Arc<AtomicU8>,
+    #[cfg(test)]
+    timeout: std::time::Duration,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Entry {
+    commit: String,
+    label: String,
+    time: f64,
+    #[serde(default)]
+    owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_time: Option<f64>,
+}
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+fn on(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "yes" | "true" | "on"
+        )
+    })
+}
+fn windows_mount(dir: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && dir
+            .strip_prefix("/mnt")
+            .ok()
+            .and_then(|p| p.iter().next())
+            .is_some_and(|drive| {
+                drive.len() == 1 && drive.as_encoded_bytes()[0].is_ascii_alphabetic()
+            })
+        && fs::read_to_string("/proc/version")
+            .is_ok_and(|s| s.to_ascii_lowercase().contains("microsoft"))
+}
+fn valid_id(id: &str) -> Result<()> {
+    ensure!(
+        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid checkpoint ID"
+    );
+    Ok(())
+}
+fn entries(session: &Path) -> Result<Vec<Entry>> {
+    let file = session.join("snapshots.json");
+    if !file.try_exists()? {
+        return Ok(Vec::new());
+    }
+    Ok(serde_json::from_slice(&fs::read(file)?)?)
+}
+
+pub struct Turn {
+    repo: Snapshots,
+    pub start: String,
+}
+pub type Checkpoints = HashMap<String, Restore>;
+#[derive(Debug, Default)]
+pub struct Diff {
+    pub text: Arc<String>,
+    pub actions: Checkpoints,
+}
+impl Snapshots {
+    pub fn new(s: &Session) -> Result<Self> {
+        let root = resolved(&s.meta.cwd)?;
+        let session = resolved(&s.dir)?;
+        let home = session
+            .parent()
+            .and_then(Path::parent)
+            .context("Missing Freehand home")?;
+        ensure!(
+            !on("FREEHAND_NO_SNAPSHOTS"),
+            "Undo is off (FREEHAND_NO_SNAPSHOTS)"
+        );
+        ensure!(
+            root.parent().is_some()
+                && std::env::home_dir()
+                    .and_then(|p| resolved(&p).ok())
+                    .as_ref()
+                    != Some(&root),
+            "Undo is off in the home or root directory"
+        );
+        ensure!(
+            !windows_mount(&root) || on("FREEHAND_FORCE_SNAPSHOTS"),
+            "Undo is off on WSL Windows drives (set FREEHAND_FORCE_SNAPSHOTS=1 to override)"
+        );
+        ensure!(
+            !home.starts_with(&root),
+            "Undo is off inside a workspace containing FREEHAND_HOME"
+        );
+        let own = session.join("snapshots.git");
+        let git = if own.join("HEAD").exists() {
+            own
+        } else {
+            let key = format!(
+                "{:x}",
+                Sha256::digest(root.to_str().context("Invalid workspace path")?.as_bytes())
+            );
+            let name = root.file_name().unwrap().to_string_lossy();
+            home.join("snapshots")
+                .join(format!("{name}-{}", &key[..16]))
+        };
+        Ok(Self {
+            ignore_case: git::ignores_case(&root),
+            timeouts: s.snapshot_timeouts.clone(),
+            #[cfg(test)]
+            timeout: git::TIMEOUT,
+            git,
+            root,
+            session,
+        })
+    }
+    fn save(&self, entries: &[Entry]) -> Result<()> {
+        storage::atomic(&self.session.join("snapshots.json"), &entries)
+    }
+    pub async fn checkpoint(self, label: &str) -> Result<Turn> {
+        ensure!(
+            self.timeouts.load(Relaxed) < 2,
+            "Undo is off for this session after two checkpoint timeouts"
+        );
+        let _lock = self.lock().await?;
+        let label: String = label.chars().take(200).collect();
+        let result = self.commit(&format!("before: {label}")).await;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.is::<tokio::time::error::Elapsed>())
+        {
+            self.timeouts.fetch_add(1, Relaxed);
+        } else {
+            self.timeouts.store(0, Relaxed);
+        }
+        let start = result?;
+        let mut list = entries(&self.session)?;
+        list.push(Entry {
+            commit: start.clone(),
+            label,
+            time: now(),
+            owner: self
+                .session
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            end: None,
+            end_time: None,
+        });
+        self.save(&list)?;
+        Ok(Turn { repo: self, start })
+    }
+    pub async fn changes(&self, all: bool, path: &str) -> Result<String> {
+        let _lock = self.lock().await?;
+        let list = entries(&self.session)?;
+        let entry = if all { list.first() } else { list.last() }
+            .context("Nothing to compare yet. Send a message first.")?;
+        let end = self.commit("now").await?;
+        let diff = self.diff(&entry.commit, &end, None, path).await?;
+        Ok(Arc::unwrap_or_clone(diff.text))
+    }
+    async fn diff(
+        &self,
+        before: &str,
+        after: &str,
+        turn: Option<&str>,
+        path: &str,
+    ) -> Result<Diff> {
+        valid_id(before)?;
+        valid_id(after)?;
+        // One traversal. With -z Git emits raw records, numstat rows, a NUL,
+        // then the unified patches, all in the same path order.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--raw",
+            "--numstat",
+            "-z",
+            "-p",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--unified=3",
+            before,
+            after,
+            "--",
+        ];
+        if !path.is_empty() {
+            args.push(path);
+        }
+        let data = self.bytes(&args).await?;
+        if data.is_empty() {
+            return Ok(Diff::default());
+        }
+        let raw = String::from_utf8_lossy(&data);
+        let (index, patch) = raw
+            .split_once("\0\0")
+            .context("Missing Git diff metadata")?;
+        let mut records = index.split('\0').peekable();
+        let mut files = Vec::new();
+        while records.peek().is_some_and(|s| s.starts_with(':')) {
+            let status = records
+                .next()
+                .unwrap()
+                .chars()
+                .last()
+                .context("Missing file status")?;
+            let path = records.next().context("Missing diff path")?;
+            files.push((status, path));
+        }
+        let mut bodies = patch.split("\ndiff --git ");
+        let mut text = String::with_capacity(patch.len());
+        let mut actions = Checkpoints::new();
+        for (status, path) in files {
+            use std::fmt::Write;
+            let mut counts = records
+                .next()
+                .context("Missing Git numstat")?
+                .splitn(3, '\t');
+            let mut count = || {
+                counts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0)
+            };
+            let (plus, minus) = (count(), count());
+            ensure!(counts.next() == Some(path), "Inconsistent Git diff paths");
+            let body = bodies.next().context("Missing file patch")?;
+            let key = if path.chars().any(char::is_control) {
+                format!("{status} {}", path.escape_default())
+            } else {
+                format!("{status} {path}")
+            };
+            writeln!(text, "{key} +{plus} -{minus}")?;
+            if let Some((_, hunk)) = body.split_once("\n@@ ") {
+                writeln!(text, "@@ {}", hunk.trim_end_matches('\n'))?;
+            } else if let Some((_, metadata)) = body.split_once('\n') {
+                writeln!(text, "{}", metadata.trim_end_matches('\n'))?;
+            }
+            if let Some(turn) = turn
+                && restore::valid(path)
+            {
+                actions.insert(
+                    key,
+                    Restore {
+                        turn: turn.into(),
+                        before: before.into(),
+                        after: after.into(),
+                        status,
+                        path: path.into(),
+                    },
+                );
+            }
+        }
+        Ok(Diff {
+            text: Arc::new(text),
+            actions,
+        })
+    }
+}
+impl Turn {
+    pub async fn boundary(&self) -> Result<String> {
+        let _lock = self.repo.lock().await?;
+        self.repo.commit("before command").await
+    }
+    pub async fn command(&self, from: &str, preview: bool) -> Result<Diff> {
+        let _lock = self.repo.lock().await?;
+        let end = if preview {
+            self.repo.stage().await?;
+            self.repo.git(&["write-tree"]).await?.trim().to_owned()
+        } else {
+            self.repo.commit("after command").await?
+        };
+        self.repo
+            .diff(from, &end, (!preview).then_some(self.start.as_str()), "")
+            .await
+    }
+    pub async fn finish(&self) -> Result<Diff> {
+        let _lock = self.repo.lock().await?;
+        let end = self.repo.commit("now").await?;
+        let mut list = entries(&self.repo.session)?;
+        let e = list
+            .iter_mut()
+            .find(|e| e.commit == self.start)
+            .context("Missing turn checkpoint")?;
+        e.end = Some(end.clone());
+        e.end_time = Some(now());
+        self.repo.save(&list)?;
+        self.repo
+            .diff(&self.start, &end, Some(&self.start), "")
+            .await
+    }
+}

@@ -21,6 +21,7 @@ pub enum Slash {
     Mode,
     Theme,
     Trust,
+    Undo,
     Skills,
     Mcp,
     Resume,
@@ -37,7 +38,8 @@ impl Slash {
             Self::Usage => "Tokens, cache and cost",
             Self::Context => "Find the transcript",
             Self::Copy => "Copy a chat message",
-            Self::Diff => "Changes · last, all, git",
+            Self::Undo => "Restore last turn’s files",
+            Self::Diff => "Changes · all, path, git",
             Self::Thinking => "Toggle reasoning",
             Self::Model => "Choose a model",
             Self::Effort => "Set reasoning effort",
@@ -54,6 +56,7 @@ impl Slash {
 }
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 pub enum Input {
+    Undo(Box<freehand::session::undo::Restore>),
     Quit,
     Cancel,
     Submit(String),
@@ -226,6 +229,7 @@ impl Prompt {
                 return Input::Cancel;
             }
             Key::Char('?') if empty => self.help = !self.help,
+            Key::Esc if self.area.is_selecting() => self.area.cancel_selection(),
             Key::Esc if menu || self.help => self.close(),
             Key::Esc => return Input::Cancel,
             Key::PageUp => return Input::Scroll(Scroll::PageUp),

@@ -1,0 +1,344 @@
+//! All snapshot Git processes use the shell runner's terminal isolation, but
+//! never a shell. Only discovery commands run outside the private Git dir.
+use super::*;
+use std::{io::Write, process::Stdio, time::Duration};
+use tokio::io::AsyncReadExt;
+
+const IGNORED: &str = "\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n*.pyc\n.mypy_cache/\n.pytest_cache/\n.ruff_cache/\n.tox/\n.DS_Store\n";
+pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) fn resolved(path: &Path) -> Result<PathBuf> {
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        return Ok(if let Some(unc) = s.strip_prefix(r"UNC\") {
+            format!(r"\\{unc}").into()
+        } else {
+            s.into()
+        });
+    }
+    Ok(path)
+}
+
+pub(super) fn ignores_case(dir: &Path) -> bool {
+    let entries = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(200)
+        .map(|e| e.path());
+    for path in entries.chain(std::iter::once(dir.to_owned())) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let swapped: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect();
+        if name == swapped {
+            continue;
+        }
+        let other = path.with_file_name(swapped);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(a) = path.symlink_metadata() else {
+                continue;
+            };
+            return other
+                .symlink_metadata()
+                .is_ok_and(|b| a.ino() == b.ino() && a.dev() == b.dev());
+        }
+        #[cfg(not(unix))]
+        return other.exists() && other.canonicalize().ok() == path.canonicalize().ok();
+    }
+    false
+}
+
+fn literal(path: &str) -> String {
+    let mut result = String::from("/");
+    for c in path.chars() {
+        if "*?[]\\!# ".contains(c) {
+            result.push('\\')
+        }
+        result.push(c);
+    }
+    result
+}
+
+pub(super) async fn run(dir: &Path, repo: Option<&Snapshots>, args: &[&str]) -> Result<Vec<u8>> {
+    run_with_index(dir, repo, args, None).await
+}
+
+async fn run_with_index(
+    dir: &Path,
+    repo: Option<&Snapshots>,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<Vec<u8>> {
+    let mut cmd = crate::shell::command("git");
+    let git = cmd.command_mut();
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            git.env_remove(key);
+        }
+    }
+    if let Some(index) = index {
+        git.env("GIT_INDEX_FILE", index);
+    }
+    git.current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for option in [
+        "core.fsmonitor=false",
+        "core.quotePath=false",
+        "filter.lfs.smudge=",
+        "filter.lfs.clean=",
+        "filter.lfs.process=",
+        "filter.lfs.required=false",
+        "core.hooksPath=/dev/null",
+        "user.name=freehand",
+        "user.email=freehand@localhost",
+        "commit.gpgsign=false",
+        "maintenance.auto=false",
+    ] {
+        git.arg("-c").arg(option);
+    }
+    if let Some(s) = repo {
+        if s.ignore_case {
+            git.args(["-c", "core.ignorecase=true"]);
+        }
+        git.arg("--git-dir").arg(&s.git).arg("--work-tree").arg(dir);
+    }
+    git.args(args);
+    let mut child = tokio::task::spawn_blocking(move || cmd.spawn()).await??;
+    let mut stdout = child.stdout().take().unwrap();
+    let mut stderr = child.stderr().take().unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    #[cfg(test)]
+    let timeout = repo.map_or(TIMEOUT, |r| r.timeout);
+    #[cfg(not(test))]
+    let timeout = TIMEOUT;
+    let read = tokio::time::timeout(timeout, async {
+        // Make the simulated timeout deterministic even when Git has already
+        // exited before the first poll on a loaded test runner.
+        #[cfg(test)]
+        if timeout.is_zero() {
+            std::future::pending::<()>().await;
+        }
+
+        tokio::try_join!(
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err),
+            child.inner_mut().wait()
+        )
+    })
+    .await;
+    if read.is_err() {
+        let _ = child.start_kill();
+        let stopped = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        // Only the private repo runner holds freehand.lock. Never remove a
+        // project lock or an index lock still in use by a running process.
+        if matches!(stopped, Ok(Ok(_)))
+            && cfg!(unix)
+            && let Some(s) = repo
+        {
+            let _ = fs::remove_file(s.git.join("index.lock"));
+        }
+    }
+    let (_, _, status) = read.context("Snapshot took longer than 30s")??;
+    ensure!(
+        status.success(),
+        "git {}: {}",
+        args[0],
+        String::from_utf8_lossy(&err)
+            .trim()
+            .chars()
+            .take(500)
+            .collect::<String>()
+    );
+    Ok(out)
+}
+
+impl Snapshots {
+    pub(super) async fn lock(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.git)?;
+        let start = std::time::Instant::now();
+        let path = self.git.join("freehand.lock");
+        loop {
+            if let Some(file) = storage::try_lock(&path)? {
+                // Python's POSIX flock uses this same lock. Its Windows
+                // implementation doesn't lock, so don't remove an active index.
+                #[cfg(unix)]
+                let _ = fs::remove_file(self.git.join("index.lock"));
+                return Ok(file);
+            }
+            ensure!(start.elapsed() < TIMEOUT, "Snapshot repository is busy");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    pub(super) async fn bytes(&self, args: &[&str]) -> Result<Vec<u8>> {
+        run(&self.root, Some(self), args).await
+    }
+    pub(super) async fn git(&self, args: &[&str]) -> Result<String> {
+        Ok(String::from_utf8(self.bytes(args).await?)?)
+    }
+    async fn init(&self) -> Result<()> {
+        if self.git.join("HEAD").exists() {
+            return Ok(());
+        }
+        self.git(&["init", "-q"]).await?;
+        fs::create_dir_all(self.git.join("info"))?;
+        self.exclude(IGNORED)?;
+        fs::write(
+            self.git.join("workdir"),
+            format!("{}\n", self.root.display()),
+        )?;
+        let Ok(data) = run(
+            &self.root,
+            None,
+            &[
+                "rev-parse",
+                "--git-common-dir",
+                "--git-dir",
+                "--show-prefix",
+            ],
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        let text = String::from_utf8(data)?;
+        let mut lines = text.lines();
+        let (Some(common), Some(project)) = (lines.next(), lines.next()) else {
+            return Ok(());
+        };
+        let objects = resolved(&self.root.join(common).join("objects"))?;
+        if objects == self.git.join("objects") {
+            return Ok(());
+        }
+        let info = self.git.join("objects/info");
+        fs::create_dir_all(&info)?;
+        let path = objects
+            .to_str()
+            .context("Invalid project object path")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        ensure!(!path.contains(['\r', '\n']), "Invalid project object path");
+        fs::write(info.join("alternates"), format!("{path}\n"))?;
+        // A subfolder's project index also contains paths outside this worktree.
+        let project = self.root.join(project);
+        let dst = self.git.join("index");
+        if lines.next() == Some("") && !dst.exists() && !project.join("MERGE_HEAD").exists() {
+            let _ = fs::copy(project.join("index"), dst);
+        }
+        Ok(())
+    }
+    fn exclude(&self, patterns: &str) -> Result<()> {
+        Ok(fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.git.join("info/exclude"))?
+            .write_all(patterns.as_bytes())?)
+    }
+    pub(super) async fn stage(&self) -> Result<()> {
+        self.init().await?;
+        let mut unborn = Vec::new();
+        let mut big = String::new();
+        let others = self
+            .git(&["ls-files", "--others", "--exclude-standard", "-z"])
+            .await?;
+        for name in others.split_terminator('\0') {
+            let path = self.root.join(name);
+            if let Some(folder) = name.strip_suffix('/') {
+                if run(&path, None, &["rev-parse", "--verify", "-q", "HEAD"])
+                    .await
+                    .is_err()
+                {
+                    unborn.push(format!(":(exclude,literal){folder}"));
+                }
+            } else if path.symlink_metadata().is_ok_and(|m| m.len() > 1 << 20) {
+                ensure!(!name.contains(['\r', '\n']), "Invalid exclusion path");
+                big.push_str(&literal(name));
+                big.push('\n');
+            }
+        }
+        if !big.is_empty() {
+            self.exclude(&big)?;
+        }
+        let mut args = vec!["add", "-A", "--", "."];
+        args.extend(unborn.iter().map(String::as_str));
+        self.git(&args).await?;
+        Ok(())
+    }
+    pub(super) async fn commit(&self, label: &str) -> Result<String> {
+        self.stage().await?;
+        self.git(&["commit", "-q", "--allow-empty", "--no-verify", "-m", label])
+            .await?;
+        Ok(self.git(&["rev-parse", "HEAD"]).await?.trim().into())
+    }
+    // Build a revised turn from its recorded tree, never from today's workspace.
+    // Nothing here may disturb the index used by the pending restore's preflight.
+    pub(super) async fn revise(
+        &self,
+        turn: &str,
+        end: &str,
+        path: &str,
+        version: Option<(&str, &str)>,
+    ) -> Result<String> {
+        let tmp = tempfile::tempdir()?;
+        let index = tmp.path().join("index");
+        let indexed =
+            async |args: &[&str]| run_with_index(&self.root, Some(self), args, Some(&index)).await;
+        indexed(&["read-tree", end]).await?;
+        match version {
+            None => {
+                indexed(&["update-index", "--force-remove", "--", path]).await?;
+            }
+            Some((mode, id)) => {
+                indexed(&["update-index", "--add", "--cacheinfo", mode, id, path]).await?;
+            }
+        }
+        let tree = String::from_utf8(indexed(&["write-tree"]).await?)?;
+        let id = self
+            .git(&[
+                "commit-tree",
+                tree.trim(),
+                "-p",
+                end,
+                "-m",
+                "after file undo",
+            ])
+            .await?;
+        let id = id.trim();
+        // The revised turn is a side branch, not the private workspace HEAD.
+        self.git(&["update-ref", &format!("refs/freehand/undo/{turn}"), id])
+            .await?;
+        Ok(id.into())
+    }
+    pub(super) async fn merge(&self, ours: &[u8], base: &[u8], theirs: &[u8]) -> Result<Vec<u8>> {
+        let tmp = tempfile::tempdir()?;
+        for (name, data) in [
+            ("current", ours),
+            ("turn-end", base),
+            ("turn-start", theirs),
+        ] {
+            fs::write(tmp.path().join(name), data)?;
+        }
+        run(
+            tmp.path(),
+            None,
+            &["merge-file", "-p", "current", "turn-end", "turn-start"],
+        )
+        .await
+    }
+}

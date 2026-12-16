@@ -1,7 +1,7 @@
 //! Execute a batch in order, then merge transcript edits and queued input.
-use super::{Agent, Control, Event, reply::Call};
+use super::{Agent, Control, Event, live::Live, reply::Call};
 use crate::{
-    session::{LogEvent, Session, message, tool_output},
+    session::{LogEvent, Session, journal, message, tool_output},
     shell,
 };
 use anyhow::{Context, Result, ensure};
@@ -9,7 +9,12 @@ use serde_json::Value;
 use std::time::Instant;
 
 impl<R: shell::Runner> Agent<R> {
-    pub(super) async fn execute_tools(&mut self, calls: Vec<Call>, c: &Control) -> Result<()> {
+    pub(super) async fn execute_tools(
+        &mut self,
+        calls: Vec<Call>,
+        c: &Control,
+        mut live: Option<&mut Live>,
+    ) -> Result<()> {
         for (i, call) in calls.into_iter().enumerate() {
             let v = match &call {
                 Call::Local(index) => &self.session.items()[*index],
@@ -17,7 +22,15 @@ impl<R: shell::Runner> Agent<R> {
             };
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let id = v["call_id"].as_str().context("Missing call_id")?;
-            let result = Self::tool(&mut self.runner, &self.session, v, i, c).await?;
+            let result = Self::tool(
+                &mut self.runner,
+                &self.session,
+                v,
+                i,
+                c,
+                live.as_deref_mut(),
+            )
+            .await?;
             self.session.push(tool_output(id, result));
         }
         self.append_meter();
@@ -37,7 +50,14 @@ impl<R: shell::Runner> Agent<R> {
         self.session.save().await
     }
 
-    async fn tool(runner: &mut R, s: &Session, v: &Value, i: usize, c: &Control) -> Result<String> {
+    async fn tool(
+        runner: &mut R,
+        s: &Session,
+        v: &Value,
+        i: usize,
+        c: &Control,
+        mut live: Option<&mut Live>,
+    ) -> Result<String> {
         if v["name"] != "bash" {
             return Ok("Unknown tool".into());
         }
@@ -52,12 +72,7 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             &args.description
         };
-        let title: String = title
-            .split_whitespace()
-            .flat_map(|word| std::iter::once(' ').chain(word.chars()))
-            .skip(1)
-            .take(120)
-            .collect();
+        let title: String = journal::tool_title(title).collect();
         if c.has_display() {
             c.emit(Event::Tool {
                 title: title.clone(),
@@ -66,10 +81,13 @@ impl<R: shell::Runner> Agent<R> {
             .await;
         }
         let start = Instant::now();
-        let (out, code) = runner
-            .execute(&args, &s.meta.cwd, &s.dir, &path, &c.cancel)
-            .await
-            .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
+        let run = runner.execute(&args, &s.meta.cwd, &s.dir, &path, &c.cancel);
+        let (out, code) = if let Some(w) = &mut live {
+            w.during(run, c).await
+        } else {
+            run.await
+        }
+        .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
         let summary = format!(
             "{} · exit {code} · {:.1}s",
             title,
@@ -90,6 +108,9 @@ impl<R: shell::Runner> Agent<R> {
                 output: out.clone(),
             })
             .await;
+        }
+        if let Some(w) = live {
+            w.finish(s, c).await;
         }
         Ok(out)
     }

@@ -144,6 +144,7 @@ impl Session {
             previous: meta.clean.clone(),
             meta,
             lock: Arc::new(super::SessionLock(guard)),
+            snapshot_timeouts: Default::default(),
             transcript,
         })
     }
