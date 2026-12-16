@@ -1,6 +1,5 @@
-//! Live message filtering. Keep the full viewport (including its scroll anchor)
-//! intact and project matches onto its already measured, wrapped rows.
-use super::{Feed, Message, Row, Scroll, render::Viewport};
+//! Maintain a searchable text index, but measure only visible matches.
+use super::{Feed, Message, Row, render::Window};
 use crate::ui::theme::Palette;
 use memchr::memmem::Finder;
 use ratatui::prelude::*;
@@ -16,25 +15,14 @@ pub(in crate::ui) struct Search {
     // displayed text so a phrase can cross Markdown or syntax style spans.
     text: Vec<String>,
     indexed: usize,
-    hits: Vec<Hit>,
-    width: u16,
-    top: Option<usize>,
-}
-
-struct Hit {
-    message: usize,
-    end: usize,
+    hits: Vec<usize>,
+    rows: Vec<usize>,
+    pub(super) window: Window,
 }
 
 impl Search {
     pub fn count(&self) -> usize {
         self.hits.len()
-    }
-    fn total(&self) -> usize {
-        self.hits.last().map_or(0, |h| h.end)
-    }
-    pub(super) fn scroll(&mut self, movement: Scroll, height: u16) {
-        self.top = movement.apply(self.top, self.total(), height);
     }
     // Extending a query can only remove hits. Deletion or replacement can
     // also restore messages, so it needs a pass over the complete index.
@@ -47,91 +35,53 @@ impl Search {
         let finder = Finder::new(&next);
         if next.starts_with(&self.needle) {
             self.hits
-                .retain(|h| finder.find(self.text[h.message].as_bytes()).is_some());
+                .retain(|h| finder.find(self.text[*h].as_bytes()).is_some());
         } else {
             self.hits.clear();
-            self.hits
-                .extend(self.text.iter().enumerate().filter_map(|(message, text)| {
-                    finder
-                        .find(text.as_bytes())
-                        .map(|_| Hit { message, end: 0 })
-                }));
+            self.hits.extend(
+                self.text
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(message, text)| finder.find(text.as_bytes()).map(|_| message)),
+            );
         }
-        self.top = None;
+        self.window = Window::default();
         self.needle = next;
         self.query.clone_from(input);
         true
     }
-    pub(super) fn update(&mut self, messages: &[Message], rows: &[Row], view: &Viewport) {
-        let end = messages.last().map_or(0, |m| m.rows.end);
-        let changed = self.refilter();
-        let resized = self.width != view.area.width;
-        if !changed && !resized && self.indexed == end {
-            return;
+    pub(super) fn update(&mut self, messages: &[Message], rows: &[Row]) -> (&[usize], &mut Window) {
+        if self.refilter() {
+            self.rows.clear();
+            for &index in &self.hits {
+                let range = &messages[index].rows;
+                self.rows.extend(range.start..range.end.min(self.indexed));
+            }
         }
-        self.width = view.area.width;
-        // New rows can extend the last message, or start a new one. An
-        // already matched message only needs its wrapped height updated.
-        let mut measured = if changed || resized {
-            0
-        } else {
-            self.hits.len()
-        };
         let finder = Finder::new(&self.needle);
         let first = messages.partition_point(|m| m.rows.end <= self.indexed);
         self.text.resize_with(messages.len(), String::new);
         for (message, m) in messages.iter().enumerate().skip(first) {
             let text = &mut self.text[message];
             let start = text.len();
-            append_rows(text, &rows[m.rows.start.max(self.indexed)..m.rows.end]);
-            if self.hits.last().is_some_and(|h| h.message == message) {
-                measured = measured.saturating_sub(1);
+            let added = m.rows.start.max(self.indexed)..m.rows.end;
+            append_rows(text, &rows[added.clone()]);
+            if self.hits.last() == Some(&message) {
+                self.rows.extend(added);
             } else if finder.find(&text.as_bytes()[start..]).is_some() {
-                self.hits.push(Hit { message, end: 0 });
+                self.hits.push(message);
+                self.rows.extend(m.rows.clone());
             }
+            self.indexed = m.rows.end;
         }
-        self.indexed = end;
-        let mut total = self.hits[..measured].last().map_or(0, |h| h.end);
-        for hit in &mut self.hits[measured..] {
-            let range = &messages[hit.message].rows;
-            total += view.start(range.end) - view.start(range.start);
-            hit.end = total;
-        }
-        if self
-            .top
-            .is_some_and(|t| t >= total.saturating_sub(view.area.height as usize))
-        {
-            self.top = None;
-        }
+        (&self.rows, &mut self.window)
     }
-
     pub(super) fn highlighter(&self) -> Option<Highlighter<'_>> {
         (!self.needle.is_empty()).then(|| Highlighter {
             finder: Finder::new(&self.needle),
             text: String::new(),
             cells: Vec::new(),
         })
-    }
-
-    pub(super) fn visible<'a>(
-        &'a self,
-        messages: &'a [Message],
-        view: &Viewport,
-    ) -> (impl Iterator<Item = usize> + 'a, usize) {
-        let top = self
-            .top
-            .unwrap_or_else(|| self.total().saturating_sub(view.area.height as usize));
-        let first = self.hits.partition_point(|h| h.end <= top);
-        let mut hits = self.hits[first..]
-            .iter()
-            .map(|h| messages[h.message].rows.clone());
-        let mut rows = hits.next().unwrap_or_default();
-        let mut cut = 0;
-        if !rows.is_empty() {
-            let before = self.hits[..first].last().map_or(0, |h| h.end);
-            (rows.start, cut) = view.position(view.start(rows.start) + top - before);
-        }
-        (rows.chain(hits.flatten()), cut)
     }
 }
 

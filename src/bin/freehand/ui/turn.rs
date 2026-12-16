@@ -15,6 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The elapsed timer and command meter need only a heartbeat. An arriving
+// update brings the next frame forward; input never waits for that deadline.
+pub(super) const QUIET: Duration = Duration::from_millis(200);
+const STREAM: Duration = Duration::from_millis(50);
+
 struct CompletedTurn {
     agent: Agent,
     changes: Result<(Arc<String>, Checkpoints)>,
@@ -162,14 +167,15 @@ impl Ui {
         let _guard = control.cancel.clone().drop_guard();
         let mut quit = false;
         let mut draw_error = None;
-        let mut tick = tokio::time::interval(Duration::from_millis(60));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let start = Instant::now();
             self.feed.user(&text);
             self.feed.bytes = 0;
             self.feed.phase = "Recording workspace".into();
             let mut job = tokio::spawn(run_turn(a, text, control.clone()));
+            let mut next = tokio::time::Instant::now();
+            let mut earliest = next;
+            let mut scheduled = true;
             let CompletedTurn {
                 agent,
                 changes,
@@ -178,8 +184,20 @@ impl Ui {
             } = loop {
                 tokio::select! {
                     r = &mut job => break r??,
-                    _ = tick.tick() => {
+                    Some(event) = events.recv(), if !scheduled => {
+                        // Leave subsequent deltas in the bounded channel for
+                        // batch() to coalesce. Process the first in order even
+                        // if the turn finishes before the next paint.
+                        self.event(event);
+                        next = earliest;
+                        scheduled = true;
+                    }
+                    _ = tokio::time::sleep_until(next) => {
+                        let now = tokio::time::Instant::now();
                         self.batch(&mut events);
+                        earliest = now + STREAM;
+                        scheduled = !events.is_empty();
+                        next = if scheduled { earliest } else { now + QUIET };
                         if process.has_changed().unwrap_or(false) {
                             self.running = process.borrow_and_update().clone();
                         }
@@ -190,8 +208,10 @@ impl Ui {
                         }
                     }
                     e = next_event(keys), if !quit => {
+                        next = tokio::time::Instant::now();
+                        scheduled = true;
                         let input = match e {
-                            Some(Ok(e)) => self.live_input(e, &mut tick),
+                            Some(Ok(e)) => self.handle(e, false),
                             _ => Input::Quit,
                         };
                         match input {

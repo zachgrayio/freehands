@@ -1,0 +1,136 @@
+--- a/src/bin/freehand/ui/feed/render.rs
++++ b/src/bin/freehand/ui/feed/render.rs
+@@ -11,6 +11,37 @@
+ 
+ impl Row {
+     fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'_>) {
++        match self.kind {
++            Kind::Resume => {
++                let mut divider = Line::from(vec!["── ".fg(p.edge), "● Resumed".fg(p.good).bold()]);
++                for field in &self.line.spans {
++                    if divider.width() + field.width() + 6 > width as usize {
++                        continue;
++                    }
++                    divider.push_span(" · ".fg(p.muted));
++                    divider.push_span(field.content.as_ref().fg(p.muted));
++                }
++                let remaining = (width as usize).saturating_sub(divider.width() + 1);
++                if remaining > 0 {
++                    divider.push_span(format!(" {}", "─".repeat(remaining)).fg(p.edge));
++                }
++                return (Line::default(), Paragraph::new(divider));
++            }
++            Kind::Help => {
++                return (
++                    Line::default(),
++                    Paragraph::new(command_sheet(width, p)).wrap(Wrap { trim: false }),
++                );
++            }
++            _ => {}
++        }
++        let (prefix, text, style) = self.parts(p);
++        (
++            prefix,
++            Paragraph::new(text).style(style).wrap(Wrap { trim: false }),
++        )
++    }
++    fn parts(&self, p: Palette) -> (Line<'static>, Line<'_>, Style) {
+         let mut text = Line::default().style(self.line.style);
+         text.alignment = self.line.alignment;
+         text.spans.reserve(self.line.spans.len());
+@@ -38,27 +69,7 @@
+         let mut style = Style::new().fg(p.text);
+         let prefix = match self.kind {
+             Kind::Fold(_) => unreachable!("folds have their own layout"),
+-            Kind::Resume => {
+-                let mut divider = Line::from(vec!["── ".fg(p.edge), "● Resumed".fg(p.good).bold()]);
+-                for field in &self.line.spans {
+-                    if divider.width() + field.width() + 6 > width as usize {
+-                        continue;
+-                    }
+-                    divider.push_span(" · ".fg(p.muted));
+-                    divider.push_span(field.content.as_ref().fg(p.muted));
+-                }
+-                let remaining = (width as usize).saturating_sub(divider.width() + 1);
+-                if remaining > 0 {
+-                    divider.push_span(format!(" {}", "─".repeat(remaining)).fg(p.edge));
+-                }
+-                return (Line::default(), Paragraph::new(divider));
+-            }
+-            Kind::Help => {
+-                return (
+-                    Line::default(),
+-                    Paragraph::new(command_sheet(width, p)).wrap(Wrap { trim: false }),
+-                );
+-            }
++            Kind::Resume | Kind::Help => unreachable!(),
+             Kind::Heading => {
+                 style = style.bold();
+                 ""
+@@ -86,10 +97,7 @@
+         } else {
+             p.edge
+         };
+-        (
+-            Line::from(prefix.fg(prefix_color)),
+-            Paragraph::new(text).style(style).wrap(Wrap { trim: false }),
+-        )
++        (Line::from(prefix.fg(prefix_color)), text, style)
+     }
+ }
+ 
+@@ -138,6 +146,7 @@
+     // Wrapping a long line to skip its first several thousand rows can
+     // dominate each redraw. Cache just the visible cells of one such line.
+     clipped: Option<Clipped>,
++    cache: probe::Cache,
+ }
+ #[derive(PartialEq)]
+ struct ClipKey {
+@@ -198,6 +207,7 @@
+     }
+     pub(super) fn invalidate(&mut self, index: usize) {
+         self.ends.truncate(index);
++        self.cache.invalidate(index);
+     }
+     pub(super) fn start(&self, i: usize) -> usize {
+         if i == 0 { 0 } else { self.ends[i - 1] }
+@@ -308,6 +318,9 @@
+             let (first, cut) = view.position(top);
+             (Either::Right(first..self.lines.len()), cut, None)
+         };
++        let cached = view
++            .cache
++            .setup(p, area, selection.is_none() && highlight.is_none());
+         let mut offset = 0;
+         for index in indices {
+             if offset >= area.height {
+@@ -334,6 +347,21 @@
+                 cut = 0;
+                 continue;
+             }
++            if cached
++                && !matches!(kind, Kind::Resume | Kind::Help)
++                && view.ends[index] - view.start(index) <= 8
++                && view.cache.draw(
++                    f,
++                    Rect::new(area.x, y, area.width, height),
++                    row,
++                    index,
++                    cut,
++                    p,
++                )
++            {
++                cut = 0;
++                continue;
++            }
+             let (prefix, body) = row.view(p, area.width);
+             let indent = (prefix.width() as u16).min(area.width);
+             if matches!(kind, Kind::User | Kind::Continuation) {
+@@ -411,3 +439,6 @@
+         self.viewport.top.is_some()
+     }
+ }
++
++#[path = "probe.rs"]
++mod probe;

@@ -108,16 +108,6 @@ impl Ui {
             .map(|v| format!("{}${v:.3}", if self.plan { "≈" } else { "" }))
             .unwrap_or_default();
     }
-    // Search is interactive even during a turn. Don't wait for the next
-    // periodic animation tick to paint a keystroke or restore the draft.
-    fn live_input(&mut self, event: Event, tick: &mut tokio::time::Interval) -> Input {
-        let searching = self.feed.search.is_some();
-        let input = self.handle(event, false);
-        if searching || self.feed.search.is_some() {
-            tick.reset_immediately();
-        }
-        input
-    }
     // Only use this for work that can be discarded. Commit config/session
     // changes after it returns, without dropping a half-written operation.
     async fn wait<T>(
@@ -129,7 +119,7 @@ impl Ui {
         tokio::pin!(work);
         let (control, _) = Control::new();
         let start = Instant::now();
-        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let mut tick = tokio::time::interval(turn::QUIET);
         self.feed.phase = "Working".into();
         self.feed.bytes = 0;
         loop {
@@ -137,7 +127,8 @@ impl Ui {
                 result = &mut work => return result,
                 _ = tick.tick() => self.draw(term, Some((&control, start)))?,
                 event = next_event(keys) => {
-                    let input = match event {Some(Ok(e))=>self.live_input(e, &mut tick), _=>Input::Quit};
+                    tick.reset_immediately();
+                    let input = match event {Some(Ok(e))=>self.handle(e, false), _=>Input::Quit};
                     match input {
                         Input::Quit => {self.quitting = true; bail!("Interrupted")},
                         Input::Cancel => bail!("Interrupted"),
