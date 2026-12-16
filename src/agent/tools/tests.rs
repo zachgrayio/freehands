@@ -235,7 +235,6 @@ async fn bounded_waves_keep_barriers_and_checkpoint_unexpected_changes() -> Resu
 async fn coordinated_agents_and_cli() -> Result<()> {
     use crate::peer::{self, Command};
     let (_dir, mut a) = setup(shell::Local::new(2))?;
-    a.settings.peering = true;
     let home = a.settings.home.clone();
     let cwd = a.session.meta.cwd.clone();
     let id = a.session.meta.id.clone();
@@ -387,7 +386,6 @@ async fn overlapping_turns_restore_only_owned_versions() -> Result<()> {
 #[tokio::test]
 async fn peer_retirement_deltas_and_late_join() -> Result<()> {
     let (_dir, mut a) = setup(shell::Local::new(1))?;
-    a.settings.peering = true;
     a.join_workspace().await?;
     let join = async |a: &Agent| -> Result<Agent> {
         let session = Session::open(
@@ -472,7 +470,6 @@ async fn peer_retirement_deltas_and_late_join() -> Result<()> {
 #[tokio::test]
 async fn waiting_line_names_owner_overlapping_path_and_action() -> Result<()> {
     let (_dir, mut a) = setup(shell::Local::new(1))?;
-    a.settings.peering = true;
     a.join_workspace().await?;
     let s = Session::open(
         &a.settings.home,

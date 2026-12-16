@@ -50,7 +50,7 @@ pub struct Settings {
     pub self_continuation: bool,
     /// Maximum simultaneous read commands per batch (one disables parallelism).
     pub max_parallel_reads: usize,
-    /// Enable experimental same-workspace coordination for local frontends.
+    /// Coordinate local sessions that call `Agent::join_workspace` (enabled by default).
     pub peering: bool,
     /// Allow explicit peer requests for recent excerpts.
     pub peer_share: bool,
@@ -139,7 +139,7 @@ impl Settings {
             max_turns: std::num::NonZeroU64::new(1_000),
             self_continuation: false,
             max_parallel_reads: 1,
-            peering: false,
+            peering: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),
             http,

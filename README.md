@@ -59,9 +59,9 @@ Prices are estimates in USD **per token**, not per million. To set rates for a d
 
 A model's `pricing_per_token` overrides a top-level `pricing_per_token`, which overrides the built-in rates. Optional `cache_write` defaults to `input`. Custom rates are flat. Some built-in models use higher rates for the whole request above 272,000 input tokens. Without a known price or provider-reported cost, the session total is unknown. Changes apply when opening a session, not retroactively.
 
-### Experimental workspace peering
+### Automatic workspace peering
 
-Set `FREEHAND_PEERING=1` in **each** local TUI or ACP process. Use the same resolved working directory and `FREEHAND_HOME`. Sessions with different homes or working directories do not coordinate. Harbor does not join. Peering is independent of `--parallel-reads` and remains opt-in pending native macOS verification.
+Local TUI and ACP sessions automatically discover one another when they use the same resolved working directory and `FREEHAND_HOME`. Open **F2** or run `/peers` to see the other sessions. A solo session keeps the standard Bash schema until a peer joins. Harbor stays isolated. Peering is independent of `--parallel-reads`.
 
 When peers are present, Bash accepts an `editing` list of workspace-relative paths. Declare both ends of a rename. An omitted or empty list takes no peer reservation, even if the command must run alone within its own session. Freehand still verifies the workspace after the command. Overlapping edits wait up to 5 seconds by default (`FREEHAND_PEER_CLAIM_WAIT_MS=0` fails immediately; maximum 60000). After a conflict, read the affected files again before retrying. The reservation covers execution and checkpoint verification. It cannot stop an external editor or enforce what a shell command actually changes. A crash during an edit can leave the workspace blocked: confirm that child processes have stopped and inspect changes before restarting all participants. Do not delete live IPC resources.
 

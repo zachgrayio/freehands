@@ -56,7 +56,6 @@ pub(crate) async fn start_terminal(
     dir: &Path,
     home: &Path,
     browse: bool,
-    peering: bool,
 ) -> anyhow::Result<(TcpListener, Terminal)> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let pair = native_pty_system().openpty(PtySize {
@@ -70,7 +69,7 @@ pub(crate) async fn start_terminal(
         cmd.arg("--resume");
     }
     cmd.cwd(dir);
-    cmd.env("FREEHAND_PEERING", if peering { "1" } else { "0" });
+    cmd.env_remove("FREEHAND_PEERING");
     cmd.env("TERM", "xterm-256color");
     cmd.env("FREEHAND_HOME", home);
     cmd.env("OPENAI_API_KEY", "test-key");

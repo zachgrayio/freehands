@@ -1,5 +1,4 @@
-//! Same-workspace scheduling. Transport remains isolated until the roster
-//! crash-recovery gate has passed on each supported platform.
+//! Same-workspace coordination for local TUI and ACP sessions.
 mod roster;
 
 mod bus;

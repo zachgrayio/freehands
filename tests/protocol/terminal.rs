@@ -167,11 +167,31 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
 }
 
 async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Terminal)> {
-    let (server, mut term) = start_terminal(dir, home, false, false).await?;
+    let (server, mut term) = start_terminal(dir, home, false).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
     Ok((server, term))
+}
+
+#[tokio::test]
+async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let (_server_a, mut a) = launch(dir.path(), home.path()).await?;
+    // The first terminal already saved the folder trust decision.
+    let (_server_b, mut b) = start_terminal(dir.path(), home.path(), false).await?;
+    b.until("Ask anything").await;
+    let list = freehand::peer::run(home.path(), dir.path(), freehand::peer::Command::List)?;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 2);
+    for term in [&mut a, &mut b] {
+        term.type_keys("\x1bOQ"); // F2
+        term.until("(1/1)").await;
+    }
+    a.type_keys("/quit\r");
+    b.until("No live peers").await;
+    b.type_keys("/quit\r");
+    Ok(())
 }
 
 #[tokio::test]
@@ -296,7 +316,7 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
         s.save().await?;
         ids.push(s.meta.id.clone());
     }
-    let (_server, mut term) = start_terminal(here.path(), home, true, false).await?;
+    let (_server, mut term) = start_terminal(here.path(), home, true).await?;
     term.until("Initial").await;
     term.type_keys("\r");
     term.until("Trust this folder").await;

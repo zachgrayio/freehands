@@ -215,7 +215,7 @@ async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
     let workspace = root.path().join("project");
     std::fs::create_dir(&workspace)?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut peer = Peer::configured(root.path(), &server, true);
+    let mut peer = Peer::start(root.path(), &server);
     peer.init().await;
     let a = peer.new_session(&workspace, json!([])).await;
     let b = peer.new_session(&workspace, json!([])).await;
@@ -280,7 +280,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     let home = root.path().join("home");
     std::fs::create_dir(&workspace)?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut acp = Peer::configured(root.path(), &server, true);
+    let mut acp = Peer::start(root.path(), &server);
     acp.init().await;
     let session = acp.new_session(&workspace, json!([])).await;
     acp.ask(3, &session).await;
@@ -295,7 +295,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     let _ = request(&mut editor).await;
     finish(&mut editor, "done").await;
     assert!(acp.reply(3).await.get("error").is_none());
-    let (tui_server, mut terminal) = pty::start_terminal(&workspace, &home, false, true).await?;
+    let (tui_server, mut terminal) = pty::start_terminal(&workspace, &home, false).await?;
     terminal.until("Trust this folder").await;
     terminal.type_keys("n");
     terminal.until("Ask anything").await;

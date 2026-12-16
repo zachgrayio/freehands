@@ -23,13 +23,10 @@ struct Peer {
 }
 impl Peer {
     fn start(root: &Path, server: &TcpListener) -> Self {
-        Self::configured(root, server, false)
-    }
-    fn configured(root: &Path, server: &TcpListener, peering: bool) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_freehand"))
             .current_dir(root)
             .env("FREEHAND_HOME", root.join("home"))
-            .env("FREEHAND_PEERING", if peering { "1" } else { "0" })
+            .env_remove("FREEHAND_PEERING")
             .env("OPENAI_API_KEY", "dummy")
             .env(
                 "OPENAI_BASE_URL",

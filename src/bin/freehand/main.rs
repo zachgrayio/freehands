@@ -176,7 +176,6 @@ async fn start() -> Result<()> {
                 .map(|v| v.max(1));
             s.self_continuation = o.self_continuation;
             s.max_parallel_reads = o.parallel_reads.get();
-            s.peering = std::env::var("FREEHAND_PEERING").as_deref() == Ok("1");
             s.peer_share = o.peer_share;
             let wait = match std::env::var("FREEHAND_PEER_CLAIM_WAIT_MS") {
                 Ok(v) => v.parse::<u64>()?,

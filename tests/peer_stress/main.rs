@@ -50,7 +50,6 @@ impl Group {
             Auth::Api,
             Some("test-only".into()),
         )?;
-        settings.peering = true;
         let mut s = Session::open(
             &home,
             &root,
@@ -209,7 +208,6 @@ impl Group {
                 Auth::Api,
                 Some("test-only".into()),
             )?;
-            settings.peering = true;
             agent = Agent::new(settings, session, String::new());
             agent.join_workspace().await.context("rejoin")?;
             view = agent.peer_view().context("no watch on rejoin")?;
