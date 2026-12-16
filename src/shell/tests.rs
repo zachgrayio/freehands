@@ -108,3 +108,35 @@ async fn monitor_counts_a_busy_child_while_bash_waits_and_clears_on_cancel() -> 
     assert!(state.borrow().is_none());
     Ok(())
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn git_bash_launcher_parity() -> Result<()> {
+    // In a Git Bash terminal PATH can already resolve usr/bin/bash.exe.
+    let bash = bash()?;
+    let Some(root) = bash
+        .ancestors()
+        .find(|dir| dir.join("cmd/git.exe").is_file() && dir.join("mingw64/bin/git.exe").is_file())
+    else {
+        return Ok(());
+    };
+    let wrapper = root.join("bin/bash.exe");
+    let direct = launcher::Bash::resolve(wrapper.clone());
+    assert_eq!(direct.path, root.join("usr/bin/bash.exe"));
+    let probe = async |mut cmd: CommandWrap| -> Result<Vec<u8>> {
+        cmd.command_mut()
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$0" "$BASH" "$MSYSTEM" "$EXEPATH" "$PLINK_PROTOCOL" "$HOME" "$PATH" "$TERM"; type -P git sed find grep"#)
+            .env_remove("BASH_ENV")
+            .stdout(Stdio::piped());
+        let mut child = cmd.spawn()?;
+        let mut out = vec![];
+        child.stdout().take().unwrap().read_to_end(&mut out).await?;
+        ensure!(child.wait().await?.success());
+        Ok(out)
+    };
+    let expected = probe(command(wrapper)).await?;
+    let actual = probe(direct.command()).await?;
+    ensure!(actual == expected, "Bash environment differs from launcher");
+    Ok(())
+}

@@ -2,6 +2,7 @@
 //! repository and lock regression suites. Exercise real Git, not a fake tree.
 use super::*;
 use crate::session::Mode;
+mod commands;
 struct Project {
     _tmp: tempfile::TempDir,
     session: Session,

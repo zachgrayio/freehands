@@ -1,5 +1,6 @@
 //! Python Freehand's private per-worktree Git store and per-session turn index.
 //! Patches are display data only; restore always uses Git objects.
+mod embedded;
 mod git;
 mod restore;
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod tests;
 use super::Session;
 use crate::storage;
 use anyhow::{Context, Result, ensure};
+use embedded::Boundary;
 use git::resolved;
 pub use restore::{Plan, Recovery, Rejection, Restore};
 use serde::{Deserialize, Serialize};
@@ -293,17 +295,20 @@ impl Snapshots {
 }
 impl Turn {
     pub async fn boundary(&self) -> Result<String> {
-        let _lock = self.repo.lock().await?;
-        self.repo.commit("before command").await
+        let (_lock, before) = self.repo.command_tree(Boundary::Before).await?;
+        Ok(before)
     }
     pub async fn command(&self, from: &str, preview: bool) -> Result<Diff> {
-        let _lock = self.repo.lock().await?;
-        let end = if preview {
-            self.repo.stage().await?;
-            self.repo.git(&["write-tree"]).await?.trim().to_owned()
+        valid_id(from)?;
+        let phase = if preview {
+            Boundary::Preview(from.to_owned())
         } else {
-            self.repo.commit("after command").await?
+            Boundary::After(from.to_owned())
         };
+        let (_lock, end) = self.repo.command_tree(phase).await?;
+        if end == from {
+            return Ok(Diff::default());
+        }
         self.repo
             .diff(from, &end, (!preview).then_some(self.start.as_str()), "")
             .await

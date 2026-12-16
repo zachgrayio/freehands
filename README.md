@@ -6,7 +6,7 @@ A Rust coding assistant for the OpenAI Responses API. Run it from the directory 
 
 ## Start
 
-Install stable Rust and make sure Bash is available on your `PATH`. Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
+Install stable Rust and a C compiler for the bundled libgit2. Make sure Bash is available on your `PATH`. Build with `cargo build --locked` or install with `cargo install --path . --locked`. The examples use `cargo run --locked --` so no installation is necessary.
 
 ```sh
 # Choose one route:
@@ -95,7 +95,7 @@ IDs must be unique across folders. The local management commands need no API cre
 - A yellow rail shows changes during a command. For a single file it previews three changed lines with **Show more** for the full patch. Multi-file edits start collapsed. The rounded box at the end of a turn shows the net changes. Click a file to expand or collapse its patch. Notifications only trigger live previews; Git compares checkpoints after each command and turn even when notifications are unavailable. Other programs’ edits in the same folder can appear in these comparisons. Resume replays the original patches from the session’s `outputs/`, outside model history.
 - `/diff` compares the current workspace with the checkpoint before the last message. `/diff all` starts at the earliest remaining checkpoint. Add a file or folder path to either command to narrow the comparison. `/diff git` compares tracked files with the project’s HEAD instead.
 - When idle, click **Undo** on a file to reverse that command’s or turn’s change. `/undo` restores a whole turn. Confirmation defaults to **No**. A successful undo replaces the action with **Rejected** in muted grey. Undoing a command updates the turn’s patch and totals, including after resume. If other edits remain in that file, the turn’s **Undo** applies only to those edits. Freehand keeps later edits when Git can merge them cleanly. File buttons refuse conflicts. `/undo` asks separately before overwriting conflicts and offers to put those files back on the next `/undo` in the same session. A successful undo leaves the conversation intact and notifies the model with the next message.
-- The TUI requires Git for checkpoints. Sessions in the same folder share a private repository under `FREEHAND_HOME/snapshots/`. This does not change your project’s Git index or branches. Checkpoints can contain untracked files. They respect Git exclusions and skip newly discovered files larger than 1 MiB. Set `FREEHAND_NO_SNAPSHOTS=1` to disable them. They are off in the home directory, filesystem root, folders containing `FREEHAND_HOME`, and on WSL Windows mounts (`FREEHAND_FORCE_SNAPSHOTS=1` overrides the WSL restriction).
+- The TUI uses bundled libgit2 for ordinary Bash command checkpoints. It still requires the Git CLI for turn snapshots, patches, undo, and fallback when staging needs Git. Sessions in the same folder share a private repository under `FREEHAND_HOME/snapshots/`. This does not change your project’s Git index or branches. Checkpoints can contain untracked files. They respect Git exclusions and skip newly discovered files larger than 1 MiB. Set `FREEHAND_NO_SNAPSHOTS=1` to disable them. They are off in the home directory, filesystem root, folders containing `FREEHAND_HOME`, and on WSL Windows mounts (`FREEHAND_FORCE_SNAPSHOTS=1` overrides the WSL restriction).
 - User context: `~/.freehand/AGENTS.md`, `~/.agents/skills`, `~/.freehand/skills`, `~/.freehand/commands/*.md`. Trusted projects also contribute ancestor `AGENTS.md` and `CLAUDE.md`, skills under `.agents`, `.freehand` and `.assistant1`, and prompt commands under `.freehand` and `.assistant1`. Commands substitute `$ARGUMENTS`. Manual skills stay out of automatic discovery. `/trust on|off` starts a fresh session. A prior transcript can still contain previously trusted content.
 
 ## Editor integration
@@ -120,6 +120,8 @@ The user config supplies global `mcp_servers`. ACP clients can also supply sessi
 The user directory contains plaintext OAuth state and private session data. Protect it like credentials. Under `sessions/<id>/`, `session.json` records settings and usage, `journal.jsonl` records display history, and `events.jsonl` records tool calls and API telemetry. `outputs/` contains full command output. Self-managed sessions also have `transcript.json` and `last_good.json`. Do not publish these files. Removing `OPENAI_API_KEY` from Bash's environment **does not** stop commands from reading other secrets on disk.
 
 ### Development checks
+
+To benchmark command checkpoints independently of Bash or a model, run `cargo test --release --locked --lib command_checkpoint_speed -- --ignored --nocapture`.
 
 Run `cargo fetch --locked` once on each platform. The [check script](tools/check.sh) runs offline. Full suites prefer [cargo-nextest](https://nexte.st/) when installed and otherwise use `cargo test --locked --offline --all-targets`. CI still uses Cargo. Tests use temporary workspaces, real Git, Bash and loopback servers, not provider credentials.
 

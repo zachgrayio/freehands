@@ -1,6 +1,7 @@
 //! Runner interface and the local Bash implementation.
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::*;
+mod launcher;
 mod monitor;
 pub use monitor::Running;
 use std::{
@@ -49,7 +50,7 @@ pub trait Runner {
 
 #[derive(Default)]
 pub struct Local {
-    executable: Option<PathBuf>,
+    executable: Option<launcher::Bash>,
     monitor: Option<watch::Sender<Option<Running>>>,
 }
 
@@ -139,18 +140,18 @@ impl Local {
 
     // PATH discovery is pinned per runner, not per process. Explicit overrides
     // always win. Never cache a failed lookup or retry a submitted command.
-    async fn executable(&mut self) -> Result<PathBuf> {
+    async fn executable(&mut self) -> Result<launcher::Bash> {
         if let Some(path) = std::env::var_os("FREEHAND_BASH").filter(|v| !v.is_empty()) {
-            return Ok(path.into());
+            return Ok(launcher::Bash::literal(path.into()));
         }
         if let Some(path) = &self.executable
-            && tokio::fs::try_exists(path).await?
+            && tokio::fs::try_exists(&path.path).await?
         {
             return Ok(path.clone());
         }
         self.executable = None;
-        let path = tokio::task::spawn_blocking(bash).await??;
-        if path.is_absolute() {
+        let path = tokio::task::spawn_blocking(launcher::Bash::discover).await??;
+        if path.path.is_absolute() {
             self.executable = Some(path.clone());
         }
         Ok(path)
@@ -170,7 +171,7 @@ impl Local {
         let executable = self.executable().await?;
         let file = tokio::fs::File::create(path).await?.into_std().await;
         let err = file.try_clone()?;
-        let mut cmd = command(executable);
+        let mut cmd = executable.command();
         cmd.command_mut()
             .arg(if cfg!(windows) { "-c" } else { "-lc" })
             .arg(&args.command)
