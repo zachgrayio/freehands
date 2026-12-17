@@ -51,11 +51,31 @@ The [gate](../src/peer/roster/gate.rs) is an exclusive roster writer held only
 for short checks and updates. The **reservation** lasts through the entire
 command and checkpoint, including sleeps. Keep tests and builds separate from edits.
 
-| Check at admission | Result |
-|---|---|
-| Membership changed, history expired, or an overlapping edit landed since the request | Reject as stale. Reread and replan; no automatic merge. |
-| Active reservation overlaps | Wait for a wakeup and recheck. Timeout (default 5 s) or cancellation starts no command. |
-| Disjoint paths, or owner released without changes | Proceed if all other checks pass. |
+## Admission algorithm
+
+```text
+paths = normalize_and_fit(editing)        # oversize or solo → whole workspace
+with try_roster_writer() or WAIT:        # release on every exit
+    if membership changed since request: return STALE
+    if acknowledgements pending:         return WAIT
+    if any peer history expired or newer changes overlap paths: return STALE
+    if any active claim overlaps paths:  return WAIT
+    publish my claim(paths)
+run Bash and verify checkpoint           # outside the gate
+with roster_writer():
+    publish changes and clear claim in one update
+```
+
+**WAIT** retries with the *original* observation after a wakeup or short delay
+(5 s default deadline). **STALE** or timeout means Bash never ran. Reread and
+replan rather than merging automatically.
+
+### Why not Lamport's Bakery algorithm?
+
+[Lamport's 1974 paper](https://doi.org/10.1145/361082.361093) orders contenders by
+`(ticket, process ID)`. Freehand uses the Blackboard's exclusive writer instead:
+the check and claim cannot race, but waiters have **no FIFO guarantee**.
+Generations track changes, not queue positions.
 
 ## Implementation notes
 
