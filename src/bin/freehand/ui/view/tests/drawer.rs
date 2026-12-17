@@ -59,3 +59,40 @@ async fn live_drawer_stable_selection_scroll_and_resize() {
     key(&mut ui, KeyCode::F(2));
     assert!(!snapshot(&mut ui, 100, 32).contains("↕ drag"));
 }
+
+#[tokio::test]
+async fn peer_drawer_distinguishes_task_from_published_note() {
+    let mut ui = sample();
+    let (tx, rx) = tokio::sync::watch::channel(PeerView {
+        peers: vec![Peer {
+            id: "abcd1234".into(),
+            instance: "first".into(),
+            task: "Migrate consumers".into(),
+            ..Peer::default()
+        }],
+        ..PeerView::default()
+    });
+    ui.drawer.attach(Some(rx));
+    key(&mut ui, KeyCode::F(2));
+    let task = snapshot(&mut ui, 100, 36);
+    assert!(task.contains("Task: Migrate consumers") && !task.contains("No shared.md"));
+
+    tx.send_modify(|v| v.peers[0].markdown = "Keep binary compatibility".into());
+    ui.drawer.changed().await;
+    let note = snapshot(&mut ui, 100, 36);
+    assert!(note.contains("Keep binary compatibility") && !note.contains("Migrate consumers"));
+    assert!(!note.contains("No shared.md"));
+
+    tx.send_modify(|v| v.peers[0].markdown.clear());
+    ui.drawer.changed().await;
+    let cleared = snapshot(&mut ui, 100, 36);
+    assert!(
+        cleared.contains("Task: Migrate consumers")
+            && !cleared.contains("Keep binary compatibility")
+    );
+
+    tx.send_modify(|v| v.peers[0].task.clear());
+    ui.drawer.changed().await;
+    let empty = snapshot(&mut ui, 100, 36);
+    assert!(empty.contains("No shared.md") && !empty.contains("Migrate consumers"));
+}

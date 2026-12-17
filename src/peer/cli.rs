@@ -179,7 +179,7 @@ pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
                 return Ok("Published note (delivery unconfirmed)".into());
             }
             if matches!(command, Command::Diff { .. }) {
-                return patches(&home, &root, &scope, &notes);
+                return patches(&home, &root, &scope, sid, &notes);
             }
             let row = serde_json::json!({"id":sid.to_string(),"title":snapshot.title,"phase":snapshot.phase,"task":snapshot.task,"shared_md":snapshot.shared_md,"editing":active_paths,"edited":snapshot.edited,"generation":generation,"excerpts":excerpts});
             if matches!(command, Command::Context { .. }) {
@@ -191,7 +191,13 @@ pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
     }
     Ok(serde_json::to_string_pretty(&rows)?)
 }
-fn patches(home: &FsPath, root: &FsPath, scope: &str, pairs: &[String]) -> Result<String> {
+fn patches(
+    home: &FsPath,
+    root: &FsPath,
+    scope: &str,
+    sid: Uuid,
+    pairs: &[String],
+) -> Result<String> {
     if pairs.is_empty() {
         return Ok("No verified shared checkpoints".into());
     }
@@ -203,13 +209,28 @@ fn patches(home: &FsPath, root: &FsPath, scope: &str, pairs: &[String]) -> Resul
         home.join("snapshots")
             .join(format!("{name}-{}", &scope[3..])),
     )?;
+    let session = home.join("sessions").join(sid.to_string());
     let mut out = Vec::new();
     for pair in pairs {
         let (a, b) = pair.split_once(' ').context("Invalid checkpoint pair")?;
+        let paths = undo::command_paths(&session, a, b)?;
+        for (name, claimed) in &paths {
+            if !claimed {
+                use std::io::Write;
+                writeln!(out, "Observed only: {}", name.escape_debug())?;
+            }
+        }
+        if !paths.values().any(|claimed| *claimed) {
+            continue;
+        }
         let tree = |id: &str| db.find_commit(git2::Oid::from_str(id)?)?.tree();
         let (before, after) = (tree(a)?, tree(b)?);
         db.diff_tree_to_tree(Some(&before), Some(&after), None)?
-            .print(git2::DiffFormat::Patch, |_, _, line| {
+            .print(git2::DiffFormat::Patch, |delta, _, line| {
+                let path = delta.new_file().path().and_then(FsPath::to_str);
+                if path.and_then(|name| paths.get(name)) != Some(&true) {
+                    return true;
+                }
                 if matches!(line.origin(), '+' | '-' | ' ') {
                     out.push(line.origin() as u8);
                 }

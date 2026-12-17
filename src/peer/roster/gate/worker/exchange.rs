@@ -18,6 +18,7 @@ use std::{
 pub(super) const BUS: usize = 1;
 pub(in crate::peer) const REQUEST: usize = 2;
 pub(super) const RESPONSE: usize = 4;
+const HISTORY: usize = 32;
 const MAX_SAMPLE: usize = 16384;
 
 // At most one outstanding refresh per remote. The worker must keep servicing
@@ -41,6 +42,8 @@ pub(super) struct Exchange {
     server: Server<Ipc, [u8], (), [u8], ()>,
     pub view: watch::Sender<PeerView>,
     seq: u64,
+    join: Id,
+    joined_at: u64,
     info: Snapshot,
     edits: Vec<String>,
     excerpts: Vec<String>,
@@ -67,11 +70,12 @@ impl Exchange {
             .max_nodes(24)
             .max_subscribers(16)
             .max_publishers(24)
-            .subscriber_max_buffer_size(8)
+            .history_size(HISTORY)
+            .subscriber_max_buffer_size(HISTORY)
             .subscriber_max_borrowed_samples(1)
             .enable_safe_overflow(true)
             .open_or_create()?;
-        let rx = bus.subscriber_builder().buffer_size(8).create()?;
+        let rx = bus.subscriber_builder().buffer_size(HISTORY).create()?;
         let tx = bus
             .publisher_builder()
             .initial_max_slice_len(MAX_SAMPLE)
@@ -101,6 +105,8 @@ impl Exchange {
             rx,
             server,
             seq: 0,
+            join: *Uuid::new_v4().as_bytes(),
+            joined_at: 0,
             info: Snapshot::default(),
             edits: vec![],
             excerpts: vec![],
@@ -132,10 +138,14 @@ impl Session {
         self.signal(BUS)
     }
     pub(super) fn hello(&mut self, reply_to: Option<Id>) -> Result<()> {
+        let epoch = self.peer.roster()?.epoch;
+        if reply_to.is_none() {
+            self.exchange.joined_at = epoch;
+        }
         self.broadcast(Message::Hello {
-            join: *Uuid::new_v4().as_bytes(),
+            join: self.exchange.join,
             reply_to,
-            epoch: self.peer.roster()?.epoch,
+            epoch,
             generation: self.peer.state.generation(),
             snapshot: self.exchange.info.clone(),
         })
@@ -227,6 +237,24 @@ impl Session {
             if remote.seq >= frame.seq {
                 continue;
             }
+            // History may contain an earlier session's handoffs. Only a fresh
+            // introduction or a targeted refresh establishes our baseline.
+            if let Message::Hello {
+                epoch, reply_to, ..
+            } = &frame.kind
+            {
+                if *epoch < self.exchange.joined_at
+                    || reply_to.is_some_and(|id| id != self.exchange.join)
+                {
+                    if remote.seq > 0 && frame.seq == remote.seq + 1 {
+                        remote.seq = frame.seq;
+                    }
+                    continue;
+                }
+            } else if remote.seq == 0 {
+                remote.incomplete = true;
+                continue;
+            }
             if frame.seq != remote.seq + 1 && !matches!(frame.kind, Message::Hello { .. }) {
                 remote.info = Snapshot::default();
                 remote.incomplete = true;
@@ -312,7 +340,7 @@ impl Session {
                 .exchange
                 .cache
                 .get(&m.instance)
-                .is_some_and(|x| x.incomplete)
+                .is_none_or(|x| x.incomplete || x.seq == 0)
             {
                 // Departure, a busy endpoint or a dropped wake is not a
                 // membership decision. Retry on a later event or sweep.
@@ -346,6 +374,9 @@ impl Session {
                 {
                     // Do not skip queued directed notes by advancing the bus
                     // watermark beyond the last sample actually consumed.
+                    if remote.seq == 0 {
+                        remote.seq = latest_seq;
+                    }
                     remote.info = snapshot;
                     remote.incomplete = false;
                     return Ok(());

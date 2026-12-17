@@ -2,6 +2,7 @@
 //! Patches are display data only; restore always uses Git objects.
 mod embedded;
 mod evidence;
+pub(crate) use evidence::{Observation, command_paths};
 mod git;
 mod restore;
 #[cfg(test)]
@@ -232,7 +233,8 @@ impl Snapshots {
                     ev.extend(e);
                 }
             }
-            ev.finish(self, &entry.commit, &end, entry.time, &mut diff)?;
+            ev.finish(self, &entry.commit, &end, entry.time, &mut diff, false)
+                .await?;
         }
         Ok(Arc::unwrap_or_clone(diff.text))
     }
@@ -379,7 +381,9 @@ impl Turn {
             .diff(&self.start, &end, Some(&self.start), "")
             .await?;
         if let Some(evidence) = &mut e.evidence {
-            evidence.finish(&self.repo, &self.start, &end, e.time, &mut diff)?;
+            evidence
+                .finish(&self.repo, &self.start, &end, e.time, &mut diff, false)
+                .await?;
         }
         self.repo.save(&list)?;
         Ok(diff)

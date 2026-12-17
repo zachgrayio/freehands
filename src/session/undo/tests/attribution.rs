@@ -32,13 +32,15 @@ async fn interrupted_publication_does_not_grant_ownership() -> Result<()> {
     p.write("same", "identical");
     drop(unfinished); // peer exits without publishing an interval or end
     drop(other);
-    let (inline, _, _) = t.verified(&before, true, Some(&["same".into()])).await?;
+    let (inline, _) = t.verified(&before, true, Some(&["same".into()])).await?;
     let diff = t.finish().await?;
-    assert!(diff.text.contains("Unknown: same"), "{}", diff.text);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.session.dir.join("snapshots.json"))?)?;
+    assert_eq!(saved[0]["evidence"]["ownership"]["same"], "Unknown");
     assert!(diff.actions.is_empty() && inline.actions.is_empty());
     let repo = Snapshots::new(&p.session)?;
     assert!(repo.preview(None).await?.steps.is_empty());
-    assert!(repo.changes(false, "").await?.contains("Unknown: same"));
+    assert!(repo.changes(false, "").await?.contains("+identical"));
     assert_eq!(p.read("same"), "identical");
     Ok(())
 }
@@ -126,8 +128,117 @@ async fn missing_command_boundary_does_not_imply_local_ownership() -> Result<()>
     saved[0]["evidence"]["intervals"][0]["before"] = "0".repeat(40).into();
     fs::write(index, serde_json::to_vec(&saved)?)?;
     let diff = t.finish().await?;
-    assert!(diff.text.contains("Unknown: file"));
+    assert_eq!(diff.text.trim(), "Unknown: file");
     assert!(diff.actions.is_empty());
     assert!(p.repo.preview(None).await?.steps.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn peer_changes_during_a_wait_never_become_local_additions() -> Result<()> {
+    let p = Project::new()?;
+    p.write("README.md", "start\n");
+    let other = p.peer().await?;
+    let peer = Snapshots::new(&other)?
+        .checkpoint_for("append bar", true)
+        .await?;
+    let peer_start = peer.boundary().await?;
+    let notice = format!("Peer {} edited README.md", &other.meta.id[..8]);
+    p.write("README.md", "start\nbar\n");
+    // The rejected write never started. The next command only reads while
+    // the peer is still writing, then ends before the peer publishes.
+    let t = p.coordinated().await?;
+    let wait = t.boundary().await?;
+    p.write("README.md", "start\nbar\nbar\n");
+    let (inline, change) = t.verified(&wait, true, Some(&[])).await?;
+    assert_eq!(change.observed, ["README.md"]);
+    assert!(change.edited.is_empty());
+    assert!(inline.text.is_empty(), "{}", inline.text);
+    assert!(inline.actions.is_empty());
+    p.write("README.md", "start\nbar\nbar\nbar\n");
+    let path = ["README.md".to_owned()];
+    peer.verified(&peer_start, true, Some(&path)).await?;
+    peer.finish().await?;
+    drop(other);
+    // Our fresh retry succeeds on top of the peer's version.
+    let local = t.boundary().await?;
+    p.write("README.md", "start\nbar\nbar\nbar\nfoo\n");
+    let (retry, _) = t.verified(&local, true, Some(&path)).await?;
+    let total = t.finish().await?;
+    assert!(retry.actions.is_empty() && total.actions.is_empty());
+    assert!(total.text.contains(&notice), "{}", total.text);
+    let reopened = Snapshots::new(&p.session)?;
+    for text in [
+        retry.text.as_str(),
+        total.text.as_str(),
+        &reopened.changes(false, "README.md").await?,
+        &reopened.changes(true, "").await?,
+    ] {
+        assert!(
+            text.contains("Shared: README.md") && text.contains("+foo") && text.contains("+1 -0"),
+            "{text}"
+        );
+        assert!(!text.contains("+bar"), "{text}");
+    }
+    assert!(reopened.preview(None).await?.steps.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn conflict_only_turn_does_not_render_an_unfinished_peers_patch() -> Result<()> {
+    let p = Project::new()?;
+    let other = p.peer().await?;
+    let peer = Snapshots::new(&other)?
+        .checkpoint_for("append bar", true)
+        .await?;
+    let from = peer.boundary().await?;
+    let t = p.coordinated().await?;
+    p.write("README.md", "bar\n");
+    let diff = t.finish().await?;
+    assert!(!diff.text.contains("+bar"), "{}", diff.text);
+    assert!(diff.actions.is_empty());
+    peer.verified(&from, true, Some(&["README.md".into()]))
+        .await?;
+    peer.finish().await?;
+    let text = p.repo.changes(false, "").await?;
+    assert!(
+        text.contains(" edited README.md") && !text.contains("+bar"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unfinished_reader_does_not_relabel_a_verified_writer() -> Result<()> {
+    let mut p = Project::new()?;
+    p.write("README.md", "base\n");
+    let reader = p.peer().await?;
+    p.session.save().await?;
+    let t = p.coordinated().await?;
+    let baseline = t.boundary().await?;
+    let wait = Snapshots::new(&reader)?
+        .checkpoint_for("wait", true)
+        .await?;
+    let before = wait.boundary().await?;
+    p.write("README.md", "base\nfoo\n");
+    let (inline, _) = t
+        .verified(&baseline, true, Some(&["README.md".into()]))
+        .await?;
+    let (observed, _) = wait.verified(&before, true, Some(&[])).await?;
+    let finished = t.finish().await?;
+    for patch in [inline, finished] {
+        assert!(
+            patch.text.contains("+foo") && !patch.text.contains("Unknown:"),
+            "{}",
+            patch.text
+        );
+        assert!(patch.actions.is_empty());
+    }
+    assert!(p.repo.preview(None).await?.steps.is_empty());
+    let notice = format!("Peer {} edited README.md", &p.session.meta.id[..8]);
+    for patch in [observed, wait.finish().await?] {
+        assert_eq!(patch.text.trim(), notice);
+        assert!(patch.actions.is_empty());
+    }
     Ok(())
 }

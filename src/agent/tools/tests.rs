@@ -298,7 +298,28 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     published?;
     let context = || query(Command::Context { id: id[..8].into() });
     assert!(context()?.contains("Removing legacy_codec"));
-    assert!(query(Command::Diff { id: id.clone() })?.contains("finished"));
+    let public: Value = serde_json::from_str(&context()?)?;
+    assert_eq!(public["edited"], json!([]));
+    assert!(public["generation"].as_u64().is_some_and(|n| n > 0));
+    let observed = query(Command::Diff { id: id.clone() })?;
+    assert!(
+        observed.contains("Observed only: finished") && !observed.contains("diff --git"),
+        "{observed}"
+    );
+    let index = a.session.items().len();
+    let args = json!({"command":"printf 'own text' > mine; printf 'other text' > unclaimed", "editing":["mine"]});
+    a.session.push(json!({"type":"function_call", "name":"bash", "call_id":"mixed", "arguments":args.to_string()}));
+    a.execute_tools(vec![Call::Local(index)], &c, Some(&mut live))
+        .await?;
+    let public: Value = serde_json::from_str(&context()?)?;
+    assert_eq!(public["edited"], json!(["mine"]));
+    let mixed = query(Command::Diff { id: id.clone() })?;
+    assert!(
+        mixed.contains("+own text")
+            && mixed.contains("Observed only: unclaimed")
+            && !mixed.contains("other text"),
+        "{mixed}"
+    );
     let digest = prepare(&mut b).await?;
     assert!(digest.contains("Removing legacy_codec"));
     b.peer.as_mut().context("missing peer")?.accepted();
@@ -318,10 +339,10 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     )
     .await??;
     assert!(prepare(&mut b).await?.contains("withdrawn"));
-    assert!(
-        turn.finish().await?.actions.is_empty(),
-        "undeclared peer-era change must not become undoable"
-    );
+    let changes = turn.finish().await?;
+    assert_eq!(changes.actions.len(), 1);
+    assert!(changes.actions.contains_key("A mine"));
+    assert!(!changes.text.contains("other text"));
     Ok(())
 }
 
@@ -347,7 +368,13 @@ async fn overlapping_turns_restore_only_owned_versions() -> Result<()> {
     std::fs::write(root.join("a.txt"), "only A")?;
     ta.verified(&a0, true, Some(&["a.txt".into()])).await?;
     std::fs::write(root.join("b.txt"), "only B")?;
-    tb.verified(&b0, true, Some(&["b.txt".into()])).await?;
+    let declared = ["b.txt".to_string()];
+    let preview = tb.live_patch(&b0, Some(&declared)).await?;
+    assert!(preview.contains("only B") && !preview.contains("only A"));
+    let (inline, change) = tb.verified(&b0, true, Some(&declared)).await?;
+    assert_eq!(change.observed.len(), 2);
+    assert_eq!(change.edited, ["b.txt"]);
+    assert!(inline.text.contains("only B") && !inline.text.contains("only A"));
     std::fs::write(root.join("external.txt"), "editor")?;
     ta.finish().await?;
     let diff = tb.finish().await?;
@@ -447,7 +474,7 @@ async fn peer_retirement_deltas_and_late_join() -> Result<()> {
     let paths = vec!["changed".to_owned()];
     let guard = bp.claim(&paths, &control).await?;
     std::fs::write(a.session.meta.cwd.join("changed"), "new")?;
-    bp.complete(guard, Some((paths, String::new(), String::new())))
+    bp.complete(guard, Some(undo::Observation::restored(paths)))
         .await?;
     tokio::time::timeout(
         Duration::from_secs(4),

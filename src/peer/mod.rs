@@ -108,6 +108,10 @@ impl Peering {
             .await
     }
     pub async fn tool_phase(&mut self, s: &Session, phase: &str, read: bool) -> Result<()> {
+        // Publish model-provided descriptions, never copy the user's prompt.
+        if !phase.is_empty() && phase != "running" {
+            self.status.task = phase.chars().take(160).collect();
+        }
         if read && !self.solo() {
             self.status.phase = phase.chars().take(128).collect();
             self.handle.activity(self.status.phase.clone());
@@ -210,15 +214,21 @@ impl Peering {
     pub async fn complete(
         &self,
         guard: ReservationGuard,
-        result: Option<(Vec<String>, String, String)>,
+        result: Option<undo::Observation>,
     ) -> Result<()> {
-        let Some((mut files, before, after)) = result else {
+        let Some(undo::Observation {
+            observed,
+            edited: mut files,
+            before,
+            after,
+        }) = result
+        else {
             return guard.complete(Some(Paths::workspace())).await;
         };
-        if files.is_empty() {
+        if observed.is_empty() {
             return guard.complete(None).await;
         }
-        let paths = self.paths(&files).unwrap_or_else(|_| Paths::workspace());
+        let paths = self.paths(&observed).unwrap_or_else(|_| Paths::workspace());
         guard.complete(Some(paths)).await?;
         files.sort();
         if files.iter().map(String::len).sum::<usize>() > 4096 || files.len() > 128 {

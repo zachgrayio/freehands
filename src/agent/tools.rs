@@ -114,7 +114,7 @@ impl<R: shell::Runner> Agent<R> {
             };
             let run = run_wave(&self.runner, &self.session, wave, limit, c);
             let done = match live.as_deref_mut() {
-                Some(w) => w.during(run, c, commands).await,
+                Some(w) => w.during(run, c, commands, declared.as_deref()).await,
                 None => run.await,
             };
             // Close the checkpoint even if journal I/O fails or the wave was cancelled.

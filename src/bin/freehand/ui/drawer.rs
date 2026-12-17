@@ -268,11 +268,13 @@ impl Drawer {
             f.render_widget(b, area);
             let md = grid(f, inner, p, peer);
             let fallback;
-            let source = if peer.markdown.is_empty() {
-                fallback = format!("No shared.md\n\n{}", peer.task);
+            let source = if !peer.markdown.trim().is_empty() {
+                peer.markdown.as_str()
+            } else if !peer.task.trim().is_empty() {
+                fallback = format!("Task: {}", peer.task);
                 &fallback
             } else {
-                &peer.markdown
+                "No shared.md"
             };
             self.peer.render(f, md, p, source);
         }

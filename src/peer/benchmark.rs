@@ -177,9 +177,9 @@ async fn sample(n: usize, enabled: bool) -> Result<()> {
             .await?;
         ensure!(code == 0);
         let t = Instant::now();
-        let (_, files, _) = turn.verified(&from, enabled, Some(&args.editing)).await?;
+        let (_, change) = turn.verified(&from, enabled, Some(&args.editing)).await?;
         let checkpoint = before + t.elapsed();
-        ensure!(files.is_empty());
+        ensure!(change.observed.is_empty());
         if let Some(g) = guard {
             let t = Instant::now();
             g.complete(None).await?;

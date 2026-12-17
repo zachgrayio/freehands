@@ -3,7 +3,10 @@
 //! the TUI's independent comparison at the end of a turn.
 use super::{Control, Event};
 use crate::{
-    session::{Session, journal, undo::Turn},
+    session::{
+        Session, journal,
+        undo::{Observation, Turn},
+    },
     workspace,
 };
 use notify::{Config, EventKind, RecommendedWatcher, Watcher};
@@ -62,13 +65,19 @@ impl Live {
         }
         self.latest = Some(text);
     }
-    pub async fn during<F: Future>(&mut self, run: F, c: &Control, commands: usize) -> F::Output {
+    pub async fn during<F: Future>(
+        &mut self,
+        run: F,
+        c: &Control,
+        commands: usize,
+        declared: Option<&[String]>,
+    ) -> F::Output {
         self.before = self.turn.boundary().await.ok().map(|id| (id, commands));
         let _ = self.signals.try_recv();
         // Later calls in a bounded wave can start after an earlier call exits.
         // Never attach an inline preview to one of those calls. Verify the
         // complete interval once in finish(), including on cancellation.
-        if commands > 1 {
+        if commands > 1 || declared.is_some_and(<[String]>::is_empty) {
             return run.await;
         }
         tokio::pin!(run);
@@ -84,15 +93,15 @@ impl Live {
             let _ = self.signals.try_recv();
             if let Some((from, _)) = &self.before {
                 let diff = {
-                    let preview = self.turn.command(from, true);
+                    let preview = self.turn.live_patch(from, declared);
                     tokio::pin!(preview);
                     tokio::select! {
                         result=&mut run=>{let _=preview.await;return result},
                         diff=&mut preview=>diff,
                     }
                 };
-                if let Ok(diff) = diff {
-                    self.publish(c, diff.text).await;
+                if let Ok(text) = diff {
+                    self.publish(c, text).await;
                 }
             }
         }
@@ -107,20 +116,20 @@ impl Live {
         c: &Control,
         coordinated: bool,
         declared: Option<&[String]>,
-    ) -> Option<(Vec<String>, String, String)> {
+    ) -> Option<Observation> {
         let (from, commands) = self.before.take()?;
         let mut observed = None;
         // Always close the command with a real checkpoint, even when a write
         // races process exit and no notification has arrived yet.
         match self.turn.verified(&from, coordinated, declared).await {
-            Ok((diff, files, after)) => {
-                observed = Some((files, from, after));
-                if commands > 1 && !diff.text.is_empty() {
+            Ok((diff, change)) => {
+                if commands > 1 && !change.observed.is_empty() {
                     c.emit(Event::Line(
                         "Workspace changed during a parallel read batch".into(),
                     ))
                     .await;
                 }
+                observed = Some(change);
                 self.publish(c, diff.text.clone()).await;
                 if !diff.text.is_empty() {
                     match journal::record_diff(
@@ -198,6 +207,7 @@ mod tests {
             },
             &c,
             1,
+            None,
         )
         .await?;
         live.finish(&session, &c).await;

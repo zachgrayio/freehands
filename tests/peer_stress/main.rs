@@ -2,6 +2,7 @@
 //! worker and session. Files in the temporary test root synchronize phases only;
 //! intentions, membership, observations and reservations travel through IPC.
 mod model;
+mod packages;
 use anyhow::{Context, Result, ensure};
 use freehand::{
     agent::Agent,
@@ -68,6 +69,12 @@ impl Group {
         let i = self.i;
         let ids = || (0..self.n).filter(|j| *j != i);
         self.barrier("joined").await?;
+        if self.dir.join("workspace/case0").exists() {
+            self.packages(&mut model, &mut agent).await?;
+            drop(agent);
+            eprintln!("stage: stopped");
+            return Ok(());
+        }
         for round in 0..4 {
             // A fast sender can finish while another participant is still drafting.
             // Include every request in the observation window, not just the last two.
@@ -348,10 +355,22 @@ impl Drop for Children {
 fn concurrent_agents() -> Result<()> {
     let n = std::env::var("FREEHAND_STRESS_COUNT").map_or(Ok(12), |s| s.parse::<usize>())?;
     ensure!((2..=16).contains(&n));
+    run(n, false)
+}
+
+#[test]
+fn adapter_migrations() -> Result<()> {
+    run(4, true)
+}
+
+fn run(n: usize, packages: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("workspace"))?;
     fs::create_dir(root.join("home"))?;
+    if packages {
+        packages::setup(root, n)?;
+    }
     let mut children = Children(vec![]);
     for i in 0..n {
         let log = fs::File::create(root.join(format!("{i}.log")))?;
@@ -415,6 +434,9 @@ fn concurrent_agents() -> Result<()> {
             anyhow::bail!("stress deadline");
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if packages {
+        packages::report(root, n)?;
     }
     Ok(())
 }

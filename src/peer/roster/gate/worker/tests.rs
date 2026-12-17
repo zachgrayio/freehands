@@ -321,3 +321,39 @@ async fn missed_control_wakes_do_not_strand_commands_or_shutdown() -> Result<()>
     .await???;
     Ok(())
 }
+
+#[tokio::test]
+async fn history_does_not_replay_earlier_join_replies_or_handoffs() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let worker = Worker::start(root).await?;
+    let a = worker.join(root, Uuid::new_v4()).await?;
+    let id = Uuid::new_v4();
+    let mut first = worker.join(root, id).await?;
+    first.observe().await?;
+    a.update(Update::Say(None, "obsolete".into())).await?;
+    let mut old = first.view().await?;
+    timeout(
+        Duration::from_secs(4),
+        old.wait_for(|v| v.peers.iter().any(|p| p.notes == ["obsolete"])),
+    )
+    .await??;
+    first.leave().await?;
+    let mut restarted = worker.join(root, id).await?;
+    restarted.observe().await?;
+    let mut view = restarted.view().await?;
+    a.update(Update::Say(None, "current".into())).await?;
+    timeout(
+        Duration::from_secs(4),
+        view.wait_for(|v| {
+            v.peers
+                .iter()
+                .any(|p| p.notes.iter().any(|s| s == "current"))
+        }),
+    )
+    .await??;
+    assert_eq!(view.borrow().peers[0].notes, ["current"]);
+    restarted.leave().await?;
+    a.leave().await?;
+    worker.shutdown().await
+}

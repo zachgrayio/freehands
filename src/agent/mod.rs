@@ -125,7 +125,7 @@ impl<R: shell::Runner> Agent<R> {
             guard,
             result
                 .is_ok()
-                .then(|| (paths, String::new(), String::new())),
+                .then(|| crate::session::undo::Observation::restored(paths)),
         )
         .await?;
         result
@@ -158,7 +158,7 @@ impl<R: shell::Runner> Agent<R> {
         c: &Control,
     ) -> Result<Outcome> {
         if let Some(p) = &mut self.peer {
-            p.phase(&self.session, "running", Some(&text)).await?;
+            p.phase(&self.session, "running", Some("")).await?;
         }
         let r = self.run(text, images, c).await;
         if let Some(p) = &mut self.peer

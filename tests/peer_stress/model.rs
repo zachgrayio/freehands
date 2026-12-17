@@ -137,3 +137,59 @@ impl Model {
         Ok(tail)
     }
 }
+
+impl Model {
+    pub async fn edit(
+        &mut self,
+        agent: &mut Agent,
+        command: &str,
+        editing: &[String],
+        description: &str,
+    ) -> Result<()> {
+        let turn = Arc::new(
+            Snapshots::new(&agent.session)?
+                .checkpoint_for("adapter", true)
+                .await?,
+        );
+        let (mut control, _events) = Control::new();
+        control.workspace = Some(tokio::sync::watch::channel(Some(turn.clone())).1);
+        let server = async {
+            let ws = match self.socket.as_mut() {
+                Some(ws) => ws,
+                None => self
+                    .socket
+                    .insert(accept_async(self.listener.accept().await?.0).await?),
+            };
+            let body = request(ws).await?;
+            let text = body["input"]
+                .as_array()
+                .and_then(|a| a.last())
+                .context("missing peer instructions")?
+                .to_string();
+            ensure!(
+                text.contains("$FREEHAND_SESSION/shared.md") && !text.contains("private request"),
+                "incorrect peer tail: {text}"
+            );
+            let id = Uuid::new_v4().to_string();
+            let args = json!({"description":description,"command":command,"editing":editing});
+            reply(ws,json!({"type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":"bash","arguments":args.to_string()})).await?;
+            let followup = request(ws).await?;
+            let output = followup["input"]
+                .as_array()
+                .and_then(|a| {
+                    a.iter()
+                        .find(|v| v["type"] == "function_call_output" && v["call_id"] == id)
+                })
+                .and_then(|v| v["output"].as_str())
+                .context("no execution result")?;
+            ensure!(output.contains("exit 0"), "{command}: {output}");
+            reply(ws,json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await
+        };
+        timeout(WAIT, async {
+            tokio::try_join!(server, agent.turn("private request", &control))
+        })
+        .await??;
+        turn.finish().await?;
+        Ok(())
+    }
+}
