@@ -101,7 +101,7 @@ impl Plan {
 }
 
 impl Snapshots {
-    fn check_path(&self, path: &str) -> Result<()> {
+    pub(super) fn check_path(&self, path: &str) -> Result<()> {
         ensure!(valid(path), "Unsafe restore path: {path:?}");
         let target = self.root.join(path);
         let mut at = self.root.clone();
@@ -266,5 +266,37 @@ impl Recovery {
         };
         let plan = repo.plan(&[e], &self.paths).await?;
         repo.apply(&plan, false).await
+    }
+}
+
+impl Snapshots {
+    // Use the same all-path preflight as Undo, but do not truncate the turn index:
+    // the index follows the session to the destination checkout.
+    pub(super) async fn restore_base(&self, base: &str, now: &str, paths: &[String]) -> Result<()> {
+        let names = paths.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut from = self.tree(now, &names).await?;
+        let mut to = self.tree(base, &names).await?;
+        let steps = paths
+            .iter()
+            .map(|path| Step {
+                path: path.clone(),
+                status: 'M',
+                conflict: false,
+                kept: false,
+                current: from.remove(path).unwrap_or(Version::Missing),
+                result: to.remove(path).unwrap_or(Version::Missing),
+                source: base.into(),
+            })
+            .collect();
+        self.apply(
+            &Plan {
+                now: now.into(),
+                steps,
+                start: base.into(),
+                label: "worktree transfer".into(),
+            },
+            false,
+        )
+        .await
     }
 }

@@ -337,3 +337,110 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    let storage = tempfile::tempdir()?;
+    let home = storage.path();
+    let git = |dir: &Path, args: &[&str]| -> anyhow::Result<()> {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    let cli = |args: &[&str], success: bool| -> anyhow::Result<String> {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_freehand"))
+            .env("FREEHAND_HOME", home)
+            .current_dir(repo)
+            .args(args)
+            .output()?;
+        let text = if success { &out.stdout } else { &out.stderr };
+        anyhow::ensure!(out.status.success() == success, "{args:?}: {out:?}");
+        Ok(String::from_utf8_lossy(text).trim().into())
+    };
+    git(repo, &["init", "-q", "-b", "trunk"])?;
+    for (k, v) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(repo, &["config", k, v])?;
+    }
+    git(repo, &["commit", "-qm", "base", "--allow-empty"])?;
+    for bad in [
+        "CON",
+        "com1.txt",
+        "nul",
+        "LPT8",
+        "trunk",
+        "HEAD",
+        "../unsafe",
+    ] {
+        cli(&["worktree", "add", bad], false)?;
+    }
+    for opt in ["-c", "--resume"] {
+        cli(&["--worktree", "test", opt], false)?;
+    }
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = Peer::launch(
+        repo,
+        home,
+        &server,
+        &["--worktree", "feat/acp", "--base", "trunk"],
+    );
+    peer.init().await;
+    let id = peer.new_session(repo, json!([])).await;
+    let wt = freehand::session::resolve(home, &id)?.cwd;
+    assert_eq!(
+        freehand::workspace::worktree::Layout::discover(&wt)?
+            .badge()
+            .as_deref(),
+        Some("feat/acp")
+    );
+    assert!(cli(&["worktree"], true)?.contains(&id));
+    cli(&["worktree", "rm", "feat/acp"], false)?;
+    cli(&["worktree", "finish", "feat/acp"], false)?;
+    peer.ask(3, &id).await;
+    let mut ws = accept(&server).await;
+    let _ = request(&mut ws).await;
+    bash(&mut ws, "printf linked > proof").await;
+    let _ = request(&mut ws).await;
+    finish(&mut ws, "ok").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+    assert_eq!(std::fs::read(wt.join("proof"))?, b"linked");
+    assert!(!repo.join("proof").exists());
+    assert!(cli(&["sessions"], true)?.contains("[feat/acp]"));
+    let mut peer = Peer::launch(repo, home, &server, &[]);
+    peer.init().await;
+    for (i, cwd) in [(4, repo), (5, wt.as_path())] {
+        peer.send(
+            i,
+            "session/load",
+            json!({"sessionId": id, "cwd":cwd,"mcpServers":[]}),
+        )
+        .await;
+        assert_eq!(peer.reply(i).await.get("error").is_some(), i == 4);
+    }
+    peer.close().await;
+    cli(&["worktree", "merge", "feat/acp"], false)?;
+    cli(&["worktree", "rm", "feat/acp"], false)?;
+    git(&wt, &["add", "proof"])?;
+    git(&wt, &["commit", "-qm", "linked"])?;
+    let second = cli(&["worktree", "add", "feat-acp", "--base", "trunk"], true)?;
+    assert!(second.ends_with("feat-acp-2"), "{second}");
+    cli(&["worktree", "rm", &second, "-d"], true)?;
+    cli(&["worktree", "merge", "feat/acp"], true)?;
+    assert_eq!(std::fs::read(repo.join("proof"))?, b"linked");
+    cli(&["worktree", "finish", "feat/acp", "-d"], true)?;
+    assert!(!wt.exists());
+    Ok(())
+}

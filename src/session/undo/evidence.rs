@@ -28,7 +28,7 @@ enum Owner {
     Peer(String),
 }
 
-fn version(db: &Repository, commit: &str, path: &str) -> Result<Option<(Oid, i32)>> {
+pub(super) fn version(db: &Repository, commit: &str, path: &str) -> Result<Option<(Oid, i32)>> {
     let tree = db.find_commit(Oid::from_str(commit)?)?.tree()?;
     match tree.get_path(Path::new(path)) {
         Ok(e) => Ok(Some((e.id(), e.filemode_raw()))),
@@ -275,7 +275,7 @@ impl Observation {
 impl Turn {
     fn declared_paths(&self, diff: &Diff, declared: Option<&[String]>) -> BTreeMap<String, bool> {
         let normalize =
-            |names: &[&str]| Paths::normalize(&self.repo.root, self.repo.ignore_case, names);
+            |names: &[&str]| Paths::observed(&self.repo.root, self.repo.ignore_case, names);
         let claims = declared
             .and_then(|d| normalize(&d.iter().map(String::as_str).collect::<Vec<_>>()).ok());
         diff.paths
@@ -373,4 +373,15 @@ pub(crate) fn command_paths(
         .find(|i| i.before == before && i.after == after)
         .map(|i| i.paths)
         .context("Missing peer command evidence")
+}
+
+impl Evidence {
+    pub(super) fn references(&self) -> impl Iterator<Item = &str> {
+        self.intervals
+            .iter()
+            .flat_map(|i| [i.before.as_str(), i.after.as_str()])
+    }
+    pub(super) fn excludes(&self, path: &str) -> bool {
+        self.version != 1 || self.ownership.get(path).is_some_and(|o| *o != Owner::Local)
+    }
 }

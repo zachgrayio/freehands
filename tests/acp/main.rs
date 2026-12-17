@@ -23,9 +23,13 @@ struct Peer {
 }
 impl Peer {
     fn start(root: &Path, server: &TcpListener) -> Self {
+        Self::launch(root, root.join("home").as_path(), server, &[])
+    }
+    fn launch(root: &Path, home: &Path, server: &TcpListener, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_freehand"))
             .current_dir(root)
-            .env("FREEHAND_HOME", root.join("home"))
+            .env("FREEHAND_HOME", home)
+            .args(args)
             .env_remove("FREEHAND_PEERING")
             .env("OPENAI_API_KEY", "dummy")
             .env(

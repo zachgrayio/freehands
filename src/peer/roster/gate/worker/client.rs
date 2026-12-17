@@ -61,6 +61,11 @@ impl PeerHandle {
         drop(pool);
         worker.join(root, sid).await
     }
+    pub async fn fence(&self, own: Option<Uuid>) -> Result<()> {
+        self.worker
+            .request(|r| Command::Fence(self.sid, own, r))
+            .await
+    }
     pub async fn view(&self) -> Result<watch::Receiver<crate::peer::PeerView>> {
         self.worker.request(|r| Command::View(self.sid, r)).await
     }
@@ -169,8 +174,7 @@ impl PeerHandle {
         }
     }
 
-    #[cfg(test)]
-    pub(super) async fn leave(self) -> Result<()> {
+    pub(in crate::peer) async fn leave(self) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
         while !self.worker.request(|r| Command::Leave(self.sid, r)).await? {
             ensure!(Instant::now() < deadline, "Peer departure gate timeout");

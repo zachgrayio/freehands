@@ -1,4 +1,5 @@
 //! Expand custom prompts or dispatch terminal commands without starting a turn.
+mod worktree;
 use super::{Terminal, Theme, Ui, prompt::Slash};
 use anyhow::{Result, bail, ensure};
 use clap::ValueEnum;
@@ -54,6 +55,7 @@ impl Ui {
         match cmd {
             Slash::Quit => return Ok(true),
             Slash::Copy => self.start_copy(),
+            Slash::Worktree => self.worktree(a, arg, keys, term).await?,
             Slash::Peers => self.feed.line(a.peers(arg).await?),
             Slash::Help => self.feed.help(),
             Slash::Theme => {

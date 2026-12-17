@@ -36,7 +36,7 @@ enum Command {
     Observe(Uuid, Reply<Option<Watermark>>),
     Admit(Uuid, Watermark, u64, Paths, Reply<Decision>),
     Complete(Uuid, u64, Option<Paths>, Reply<bool>),
-    #[cfg(test)]
+    Fence(Uuid, Option<Uuid>, Reply<()>),
     Leave(Uuid, Reply<bool>),
     View(Uuid, Reply<watch::Receiver<PeerView>>),
     Update(Uuid, Update, Reply<()>),
@@ -164,11 +164,16 @@ impl Owner {
                 });
                 let _ = reply.send(result);
             }
-            #[cfg(test)]
+            Command::Fence(sid, own, reply) => {
+                let _ = reply.send(self.session(sid).and_then(|s| s.peer.fence(own)));
+            }
             Command::Leave(sid, reply) => {
                 let result = self.session(sid).and_then(|s| s.peer.leave());
-                if matches!(result, Ok(true)) {
-                    self.sessions.remove(&sid);
+                if matches!(result, Ok(true))
+                    && let Some(mut session) = self.sessions.remove(&sid)
+                {
+                    session.bye();
+                    let _ = session.signal(LEFT);
                 }
                 let _ = reply.send(result);
             }

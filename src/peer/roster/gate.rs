@@ -72,7 +72,7 @@ impl Roster {
         );
         for (i, m) in self.entries().iter().enumerate() {
             ensure!(
-                matches!((m.joining, m.active), (0, 1) | (1, 0)),
+                matches!((m.joining, m.active), (0, 1 | 2) | (1, 0)),
                 "Invalid membership"
             );
             ensure!(
@@ -98,6 +98,10 @@ impl Roster {
             .checked_add(1)
             .context("Membership epoch overflow")?;
         for member in &mut self.members[..usize::from(self.count)] {
+            // A removal fence survives other sessions leaving the checkout.
+            if member.active == 2 {
+                continue;
+            }
             member.joining = 1;
             member.active = 0;
         }
@@ -112,7 +116,7 @@ impl Roster {
     }
 
     fn ready(&self) -> bool {
-        self.entries().iter().all(|m| m.active == 1)
+        self.entries().iter().all(|m| m.active != 0)
     }
 }
 
@@ -252,6 +256,10 @@ impl Participant {
             };
             ensure!(name == &expected, "Wrong peer identity");
         }
+        ensure!(
+            r.entries().iter().all(|m| m.active != 2),
+            "Checkout is being removed"
+        );
         let i = usize::from(r.count);
         *r.members.get_mut(i).context("Roster full")? = self.me;
         r.count += 1;
@@ -396,6 +404,38 @@ impl Participant {
         self.publish(next);
         drop(gate);
         Ok(true)
+    }
+
+    // The fence is owned by the lifecycle participant. Removal from the
+    // roster also clears it. Check live nodes (including pending joins) outside
+    // the gate, then recheck authoritative membership under the writer.
+    fn fence(&mut self, own: Option<Uuid>) -> Result<()> {
+        ensure!(self.state.busy(), "Removal requires workspace admission");
+        let prefix = format!("{}/", self.scope);
+        let allowed = |id: Uuid| id.as_bytes() == &self.me.session || Some(id) == own;
+        let live = self
+            .live()?
+            .context("Cannot verify live Freehand sessions")?;
+        for name in live.values() {
+            if let Some(s) = name.strip_prefix(&prefix) {
+                ensure!(
+                    allowed(Uuid::parse_str(s)?),
+                    "Another Freehand session is active in the worktree"
+                );
+            }
+        }
+        let mut gate = self.try_gate()?.context("Removal gate busy")?;
+        let r = &mut gate.roster;
+        ensure!(
+            r.entries()
+                .iter()
+                .all(|m| allowed(Uuid::from_bytes(m.session))),
+            "Worktree in use by Freehand"
+        );
+        let i = r.position(self.me.instance)?;
+        r.members[i].active = 2;
+        r.members[i].joining = 0;
+        gate.publish()
     }
 
     pub fn leave(&mut self) -> Result<bool> {

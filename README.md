@@ -61,7 +61,7 @@ A model's `pricing_per_token` overrides a top-level `pricing_per_token`, which o
 
 ### Automatic workspace peering
 
-Local TUI and ACP sessions automatically discover one another when they use the same resolved working directory and `FREEHAND_HOME`. Open **F2** or run `/peers` to see the other sessions. A solo session keeps the standard Bash schema until a peer joins. Harbor stays isolated. Peering is independent of `--parallel-reads`.
+Local TUI and ACP sessions automatically discover one another when they use the same resolved working directory and `FREEHAND_HOME`. Open **F2** or run `/peers` to see the other sessions. A drawer labeled **Task** shows the model’s Bash description, not a published plan. Peered models are asked to publish a plan before coordinating edits. A solo session keeps the standard Bash schema until a peer joins. Harbor stays isolated. Peering is independent of `--parallel-reads`.
 
 When peers are present, Bash accepts an `editing` list of workspace-relative paths. Declare both ends of a rename. An omitted or empty list takes no peer reservation, even if the command must run alone within its own session. Freehand still verifies the workspace after the command. Overlapping edits wait up to 5 seconds by default (`FREEHAND_PEER_CLAIM_WAIT_MS=0` fails immediately; maximum 60000). After a conflict, read the affected files again before retrying. The reservation covers execution and checkpoint verification. It cannot stop an external editor or enforce what a shell command actually changes. A crash during an edit can leave the workspace blocked: confirm that child processes have stopped and inspect changes before restarting all participants. Do not delete live IPC resources.
 
@@ -70,11 +70,28 @@ When peers are present, Bash accepts an `editing` list of workspace-relative pat
 - Run `freehand peer list`, `freehand peer context <id>` or `freehand peer diff <id>` in the workspace. IDs may be unambiguous prefixes. From a session's Bash, `freehand peer say --to <id> "message"` targets one peer; omit `--to` to broadcast. Delivery is not guaranteed.
 - Treat public status, task summaries, notes and diffs as visible to other local sessions and their model providers. Do not put secrets in them. Recent transcript excerpts are off by default. `--peer-share` or `/peers share on` permits a peer to request up to 8 KiB of recent text. `/peers share off` stops future requests, not copies already received.
 
+## Git worktrees
+
+Use `freehand --worktree feat/parser` to start a new TUI session in a linked checkout. Add `--base <ref>` to choose the starting revision. Omit the branch to generate one. ACP also accepts `--worktree`. Use `/worktree` inside an existing session instead of combining the launch flag with `--resume` or `-c`.
+
+From a checkout root, run `/worktree feat/parser` between turns to move the current session. The conversation and Undo checkpoints follow it. Freehand copies verified local edits and restores their originals only after saving the destination and checking both copies. Peer edits stay in the source. Review warnings about staged, shared or uncertain changes. For pre-existing solo edits choose `--move-all`, `--keep-main` (copy without restoring the source), or `--clean` (start from the committed revision). To copy selected ignored files, list patterns such as `.env.local` in `.worktreeinclude`. Do not include secrets unless you intend to copy them.
+
+Commit your changes in the linked checkout and leave both checkouts clean. `/worktree merge` merges into the branch checked out in the main checkout and keeps the linked checkout. `/worktree finish` also moves this session back and removes the checkout. Close other sessions there before finishing. Add `--delete-branch` to request safe branch deletion. If removal fails after the merge, close any open handles and run `/worktree rm feat/parser` from main.
+
+```sh
+freehand worktree list
+freehand worktree add feat/parser --base HEAD
+# After committing in the new checkout, run from main:
+freehand worktree finish feat/parser --delete-branch
+```
+
+`freehand worktree merge <branch-or-path>` and `freehand worktree rm <branch-or-path>` are also available separately. Worktrees have independent indexes and peer groups. `/resume` and `freehand sessions` include registered sibling checkouts. `-c` and ACP `session/load` still require the exact folder.
+
 ## Sessions
 
 `freehand --resume` opens the session browser. In the TUI, `/resume` opens it without the current session. Type to filter by title, folder, model or ID. Use ↑/↓ or PgUp/PgDn to select and Enter to resume. Esc starts a new session at launch or returns to your current session in the TUI.
 
-- **Ctrl+A** toggles between this folder and all folders. Resuming elsewhere switches the working folder, project trust and `@` file suggestions. The folder must still exist.
+- **Ctrl+A** toggles between the default scope and all folders. Resuming elsewhere switches the working folder, project trust and `@` file suggestions. The folder must still exist.
 - **Ctrl+R** renames the selected session. `/rename <title>` names the current session. Unnamed sessions use the first line of the first user message.
 - **Ctrl+D** asks before moving the selected session to `FREEHAND_HOME/trash/` (default **No**). Move its directory back into `sessions/` to restore it. Close a session before managing it from another terminal.
 - `/export` writes `freehand-<id>.html` in the working folder. Use `/export notes.md` for Markdown. Exports include recorded messages, commands, output and patches, even after compaction. Review them before sharing.
@@ -82,7 +99,7 @@ When peers are present, Bash accepts an `editing` list of workspace-relative pat
 ```sh
 freehand -c                              # continue the latest conversation here
 freehand --resume ID_PREFIX              # or /resume ID_PREFIX in the TUI
-freehand sessions                        # latest 30 in this folder
+freehand sessions                        # latest 30 in the default scope
 freehand sessions list --all --limit 10
 freehand sessions export ID_PREFIX       # Markdown to stdout
 freehand sessions export ID_PREFIX --html -o chat.html

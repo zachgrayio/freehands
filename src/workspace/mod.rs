@@ -2,6 +2,7 @@
 mod changes;
 mod context;
 mod scan;
+pub mod worktree;
 use crate::{config, configure};
 use anyhow::Result;
 pub use changes::{Changes, changes, compare, git_diff};

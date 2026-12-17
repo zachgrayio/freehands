@@ -2,7 +2,9 @@
 //! Patches are display data only; restore always uses Git objects.
 mod embedded;
 mod evidence;
+mod migration;
 pub(crate) use evidence::{Observation, command_paths};
+
 mod git;
 mod restore;
 #[cfg(test)]
@@ -11,7 +13,7 @@ use super::Session;
 use crate::storage;
 use anyhow::{Context, Result, ensure};
 use embedded::Boundary;
-pub(crate) use git::{ignores_case, resolved};
+pub(crate) use git::{ignores_case, project_git, resolved};
 pub use restore::{Plan, Recovery, Rejection, Restore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

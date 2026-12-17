@@ -365,3 +365,67 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Result<()> {
+    use freehand::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let git = |dir: &Path, args: &[&str]| -> anyhow::Result<()> {
+        let result = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    };
+    let repo = root.path();
+    git(repo, &["init", "-q", "-b", "trunk"])?;
+    for (key, value) in [
+        ("user.name", "Tester"),
+        ("user.email", "tester@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(repo, &["config", key, value])?;
+    }
+    git(repo, &["commit", "--allow-empty", "-qm", "init"])?;
+    let (server, mut term) = launch(repo, home.path()).await?;
+    fs::write(repo.join("pending"), "pre-session")?;
+    term.type_keys("/worktree feat/terminal\r");
+    term.until("Pre-session").await;
+    term.type_keys("2");
+    term.until("Moved").await;
+    let layout = Layout::discover(repo)?;
+    let wt = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/terminal")
+        .expect("linked checkout")
+        .0;
+    assert_eq!(fs::read(repo.join("pending"))?, b"pre-session");
+    assert_eq!(fs::read(wt.join("pending"))?, b"pre-session");
+    fs::remove_file(repo.join("pending"))?;
+    term.type_keys("verify current working directory\r");
+    let mut ws = connect(&server).await?;
+    let input = recv(&mut ws).await;
+    assert!(input.to_string().contains("feat/terminal"), "{input}");
+    run_tool(&mut ws, "wt", "printf linked > proof").await;
+    let _ = recv(&mut ws).await;
+    assert_eq!(fs::read(wt.join("proof"))?, b"linked");
+    assert!(!repo.join("proof").exists());
+    send(&mut ws, done("completed", say("verified!"))).await;
+    term.until("verified!").await;
+    git(&wt, &["add", "-A"])?;
+    git(&wt, &["commit", "-qm", "linked changes"])?;
+    term.type_keys("/worktree finish -d\r");
+    term.until("Merged").await;
+    assert_eq!(fs::read(repo.join("proof"))?, b"linked");
+    assert!(!wt.exists());
+    assert_eq!(freehand::session::list(home.path(), &layout.main)?.len(), 1);
+    term.type_keys("/quit\r");
+    Ok(())
+}

@@ -3,6 +3,7 @@
 mod dotenv;
 mod sessions;
 mod ui;
+mod worktrees;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use freehand::{
@@ -38,6 +39,12 @@ struct Cli {
 }
 #[derive(Args)]
 struct Options {
+    /// Launch in a new managed Git worktree.
+    #[arg(long,global=true, conflicts_with_all=["latest","resume"],value_name="BRANCH")]
+    worktree: Option<Option<String>>,
+    /// Starting Git revision for --worktree.
+    #[arg(long, global = true, value_name = "REF")]
+    base: Option<String>,
     #[arg(
         short = 'c',
         long = "continue",
@@ -87,6 +94,8 @@ enum Action {
     Doctor,
     /// List, export or delete local sessions.
     Sessions(sessions::Args),
+    /// List, add, merge, remove or finish linked Git checkouts.
+    Worktree(worktrees::Args),
     /// Inspect and coordinate with live sessions in this workspace.
     Peer {
         #[command(subcommand)]
@@ -113,6 +122,17 @@ async fn start() -> Result<()> {
             .join(".freehand"),
     };
     let cwd = std::env::current_dir()?;
+    anyhow::ensure!(
+        o.worktree.is_none() || matches!(cli.command, None | Some(Action::Acp | Action::Tui)),
+        "Use --worktree only at TUI or ACP launch"
+    );
+    if let Some(Action::Worktree(args)) = cli.command {
+        return worktrees::run(&home, &cwd, args, o.base.as_deref()).await;
+    }
+    anyhow::ensure!(
+        o.base.is_none() || o.worktree.is_some(),
+        "Use --base with --worktree or worktree add"
+    );
     if let Some(Action::Sessions(args)) = cli.command {
         return sessions::run(&home, &cwd, args);
     }
@@ -127,7 +147,7 @@ async fn start() -> Result<()> {
     )?;
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
-        Action::Sessions(_) => unreachable!(),
+        Action::Sessions(_) | Action::Worktree(_) => unreachable!(),
         Action::Doctor => {
             let models = s.models(o.memory).await?;
             println!(
@@ -186,16 +206,28 @@ async fn start() -> Result<()> {
             };
             anyhow::ensure!(wait <= 60000, "Peer wait must be 0..=60000 ms");
             s.peer_wait = std::time::Duration::from_millis(wait);
+            let dest = match o.worktree.take() {
+                Some(branch) => Some(
+                    freehand::workspace::worktree::add(
+                        &s.home,
+                        &cwd,
+                        branch.as_deref(),
+                        o.base.as_deref(),
+                    )
+                    .await?,
+                ),
+                None => None,
+            };
             if matches!(action, Action::Acp) {
                 anyhow::ensure!(
                     !o.latest && o.resume.is_none(),
                     "Use session/load to resume over ACP"
                 );
-                let result = freehand::acp::serve(s, o.memory, model, effort).await;
+                let result = freehand::acp::serve_at(s, o.memory, model, effort, dest).await;
                 supervisor.finish_rotations().await;
                 return result;
             }
-            let result = ui::start(s, cwd, o, model, effort).await;
+            let result = ui::start(s, dest.unwrap_or(cwd), o, model, effort).await;
             supervisor.finish_rotations().await;
             result
         }

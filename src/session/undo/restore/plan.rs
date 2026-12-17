@@ -40,6 +40,30 @@ impl Snapshots {
                 }
             }
         }
+        // A session can migrate while a peer is still reading the workspace.
+        // Read archives *after* live metadata and deduplicate during handoff.
+        let archive = self.git.join("departures");
+        if archive.try_exists()? {
+            let mut seen = peers
+                .iter()
+                .map(|e| (e.owner.clone(), e.commit.clone()))
+                .collect::<BTreeSet<_>>();
+            for mover in fs::read_dir(archive)? {
+                let mover = mover?;
+                let id = mover.file_name();
+                if Some(id.as_os_str()) == self.session.file_name() {
+                    continue;
+                }
+                for other in entries(&mover.path())? {
+                    if other.owner.as_str() == id
+                        && !other.end_time.is_some_and(|t| t <= since)
+                        && seen.insert((other.owner.clone(), other.commit.clone()))
+                    {
+                        peers.push(other);
+                    }
+                }
+            }
+        }
         Ok(peers)
     }
     fn check_overlap(&self, range: &[Entry], paths: &BTreeSet<String>) -> Result<()> {

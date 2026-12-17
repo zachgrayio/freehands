@@ -23,6 +23,7 @@ pub(super) async fn open(
     out: Output,
 ) -> Result<Lane, Error> {
     let load = resume.is_some();
+    let cwd = if load { cwd } else { d.checkout.unwrap_or(cwd) };
     let home_path = d.settings.home.clone();
     let (mut session, context, bindings) =
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {

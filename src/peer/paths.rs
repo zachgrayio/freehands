@@ -7,6 +7,16 @@ pub(crate) struct Paths(Vec<Vec<u8>>);
 
 impl Paths {
     pub fn normalize(root: &Path, fold_case: bool, names: &[&str]) -> Result<Self> {
+        Self::keys_for(root, fold_case, names, false)
+    }
+
+    // A Git diff names the link entry itself, never its referent. After
+    // creation, match it to the declared path without relaxing admission.
+    pub(crate) fn observed(root: &Path, fold_case: bool, names: &[&str]) -> Result<Self> {
+        Self::keys_for(root, fold_case, names, true)
+    }
+
+    fn keys_for(root: &Path, fold_case: bool, names: &[&str], observed: bool) -> Result<Self> {
         let mut keys = Vec::with_capacity(names.len());
         for name in names {
             let name = name.trim().replace('\\', "/");
@@ -20,7 +30,8 @@ impl Paths {
             );
             let mut path = root.to_owned();
             let mut parts = Vec::new();
-            for part in name.split('/') {
+            let mut components = name.split('/').peekable();
+            while let Some(part) = components.next() {
                 match part {
                     "." | "" => continue,
                     ".." => {
@@ -31,7 +42,11 @@ impl Paths {
                         // Do not collapse `link/..` through an unresolved symlink.
                         path.push(part);
                         match path.symlink_metadata() {
-                            Ok(m) => ensure!(!is_alias(&m), "Ambiguous editing path: {name}"),
+                            Ok(m) => ensure!(
+                                !is_alias(&m)
+                                    || (observed && m.is_symlink() && components.peek().is_none()),
+                                "Ambiguous editing path: {name}"
+                            ),
                             Err(e) if e.kind() == ErrorKind::NotFound => (),
                             Err(e) => return Err(e.into()),
                         }
@@ -148,6 +163,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::os::unix::fs::symlink("missing", dir.path().join("alias"))?;
         assert!(Paths::normalize(dir.path(), false, &["alias/../x"]).is_err());
+        assert!(Paths::normalize(dir.path(), false, &["alias"]).is_err());
+        assert!(Paths::observed(dir.path(), false, &["alias"]).is_ok());
+        assert!(Paths::observed(dir.path(), false, &["alias/../x"]).is_err());
+        assert!(Paths::observed(dir.path(), false, &["alias/child"]).is_err());
         Ok(())
     }
 }

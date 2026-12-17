@@ -79,11 +79,27 @@ pub fn resume(home: &Path, prefix: &str) -> Result<session::Session> {
     session::Session::open(home, &m.cwd, m.mode, m.model, m.effort, Some(&m.id))
 }
 
+pub fn siblings(cwd: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    let mut branches = freehand::workspace::worktree::Layout::discover(cwd)
+        .and_then(|l| l.branches())
+        .unwrap_or_default();
+    branches.remove(cwd);
+    branches
+}
+
 pub fn run(home: &Path, cwd: &Path, args: Args) -> Result<()> {
     let mut out = io::stdout().lock();
     match args.action.unwrap_or(Action::List) {
         Action::List => {
-            let rows = session::browse(home, (!args.all).then_some(cwd))?;
+            let siblings = siblings(cwd);
+            let rows = if args.all {
+                session::browse(home, None)?
+            } else {
+                session::browse_paths(
+                    home,
+                    std::iter::once(cwd).chain(siblings.keys().map(PathBuf::as_path)),
+                )?
+            };
             if rows.is_empty() {
                 writeln!(
                     out,
@@ -103,7 +119,9 @@ pub fn run(home: &Path, cwd: &Path, args: Args) -> Result<()> {
                     date(m),
                     m.calls,
                     m.input as f64 / 1e6,
-                    title(m)
+                    siblings
+                        .get(&m.cwd)
+                        .map_or_else(|| title(m), |b| format!("[{b}] {}", title(m)))
                 )?;
                 if args.all {
                     write!(out, "  {}", single(&m.cwd.to_string_lossy()))?;
