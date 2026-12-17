@@ -25,7 +25,7 @@ def seconds(stage):
     ).total_seconds()
 
 
-def extract(root):
+def extract(root, *, partial=False):
     checks = json.loads((root / 'extended-checks.json').read_text())
     draw = Path(__file__).with_name('selection.json').read_bytes()
     if hashlib.sha256(draw).hexdigest() != checks['selection_sha256']:
@@ -37,15 +37,20 @@ def extract(root):
     }
     usage = [json.loads(line) for line in (root / 'usage.jsonl').read_text().splitlines()]
     jobs = {f'{key}-{arm}' for key in checks['selected'] for arm in ARMS}
+    actual = {f.name for f in (root / 'jobs').iterdir() if f.is_dir()}
     if (
-        jobs != {f.name for f in (root / 'jobs').iterdir() if f.is_dir()}
-        or (root / 'unresolved').exists()
+        (root / 'unresolved').exists()
+        or not actual <= jobs
+        or (not partial and actual != jobs)
+        or (partial and any(r['job'] not in actual for r in usage))
     ):
         raise ValueError('Incomplete or unmatched run')
     rows = []
     for key in checks['selected']:
         for arm in ARMS:
             job = f'{key}-{arm}'
+            if job not in actual:
+                continue
             (path,) = (root / 'jobs' / job).glob('*/result.json')
             trial = json.loads(path.read_text())
             parts = trial.get('step_results') or [trial]
@@ -98,6 +103,8 @@ def extract(root):
                     edits=sum(m['transcript_edits'] for m in meta) if arm == 'self' else None,
                 )
             )
+    if partial:
+        return rows
     print('All metered USD:', sum(c['usd'] for c in usage), file=sys.stderr)
     for job in sorted({c['job'] for c in usage} - jobs):
         print('Excluded:', job, sum(c['usd'] for c in usage if c['job'] == job), file=sys.stderr)
@@ -108,6 +115,8 @@ def summarize(rows):
     for suite in [None, *SUITES.values()]:
         for arm in ARMS:
             x = [r for r in rows if r['arm'] == arm and (not suite or r['suite'] == suite)]
+            if not x:
+                continue
             print(
                 suite or 'all',
                 arm,
