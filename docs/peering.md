@@ -170,8 +170,8 @@ edits. Wake events tell workers to drain messages. A gap triggers a targeted
 
 ## Sharing intent
 
-In contrast to heavy harnesses, in the freehand spirit, this harness gets out
-of the way, but building on the freehand philosophy, we allow the model to
+In contrast to other, heavier harnesses, in the freehand spirit, this one gets out
+of the way. But building on the freehand core principals, we allow the model to
 discover and collaborate with other parallel sessions in the same workspace.
 
 The file locking cooridnation above allows for safety in concurrent edits to
