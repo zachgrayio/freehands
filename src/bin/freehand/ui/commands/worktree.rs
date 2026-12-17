@@ -1,6 +1,7 @@
 //! Worktree mutations must run to completion, never in cancellable `Ui::wait`.
-use super::{Agent, EventStream, Result, Terminal, Ui, workspace};
-use anyhow::{bail, ensure};
+mod menu;
+use super::{Agent, EventStream, Result, Session, Terminal, Ui, workspace};
+use anyhow::{Context, bail, ensure};
 use clap::Parser;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use workspace::worktree::{self, Policy};
@@ -20,6 +21,53 @@ struct Options {
     clean: bool,
     #[arg(long, short = 'd')]
     delete_branch: bool,
+}
+enum Action {
+    Move(Option<String>, Option<String>, Policy),
+    Fresh(String, Option<String>),
+    List,
+    Merge(Option<String>),
+    Remove(Option<String>, bool),
+    Finish(bool),
+}
+impl Action {
+    fn parse(arg: &str) -> Result<Self> {
+        let opts = Options::try_parse_from(
+            std::iter::once("/worktree".into()).chain(shell_words::split(arg)?),
+        )?;
+        let policy = if opts.move_all {
+            Policy::MoveAll
+        } else if opts.keep_main {
+            Policy::Keep
+        } else if opts.clean {
+            Policy::Clean
+        } else {
+            Policy::Auto
+        };
+        let action = opts.action.as_deref();
+        let target = opts.target.as_deref();
+        let delete = opts.delete_branch;
+        ensure!(
+            !delete || matches!(action, Some("rm" | "finish")),
+            "Use --delete-branch only with rm or finish"
+        );
+        ensure!(
+            target.is_none() || matches!(action, Some("merge" | "rm")),
+            "Unexpected worktree argument"
+        );
+        ensure!(
+            !matches!(action, Some("list" | "merge" | "rm" | "finish"))
+                || (opts.base.is_none() && policy == Policy::Auto),
+            "Use transfer flags only with a new branch"
+        );
+        Ok(match action {
+            Some("list") => Self::List,
+            Some("merge") => Self::Merge(opts.target),
+            Some("rm") => Self::Remove(opts.target, delete),
+            Some("finish") => Self::Finish(delete),
+            _ => Self::Move(opts.action, opts.base, policy),
+        })
+    }
 }
 impl Ui {
     async fn ask_wip(&mut self, keys: &mut EventStream, term: &mut Terminal) -> Result<Policy> {
@@ -49,43 +97,53 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<()> {
-        let opts = Options::try_parse_from(
-            std::iter::once("/worktree".into()).chain(shell_words::split(arg)?),
-        )?;
-        let policy = if opts.move_all {
-            Policy::MoveAll
-        } else if opts.keep_main {
-            Policy::Keep
-        } else if opts.clean {
-            Policy::Clean
-        } else {
-            Policy::Auto
-        };
         let home = a.settings.home.clone();
         let cwd = a.session.meta.cwd.clone();
-        let action = opts.action.as_deref();
-        let target = opts.target.as_deref();
-        let delete = opts.delete_branch;
-        ensure!(
-            !delete || matches!(action, Some("rm" | "finish")),
-            "Use --delete-branch only with rm or finish"
-        );
-        ensure!(
-            target.is_none() || matches!(action, Some("merge" | "rm")),
-            "Unexpected worktree argument"
-        );
-        ensure!(
-            !matches!(action, Some("list" | "merge" | "rm" | "finish"))
-                || (opts.base.is_none() && policy == Policy::Auto),
-            "Use transfer flags only with a new branch"
-        );
+        let action = if arg.is_empty() {
+            let Some(choice) = menu::pick(self, &cwd, keys, term).await? else {
+                return Ok(());
+            };
+            choice
+        } else {
+            Action::parse(arg)?
+        };
         let result = match action {
-            Some("list") => worktree::list(&home, &cwd),
-            Some("merge") => worktree::manage(&home, &cwd, target, true, false, false).await,
-            Some("rm") => worktree::manage(&home, &cwd, target, false, true, delete).await,
-            Some("finish") => a.finish_worktree(delete).await,
-            branch => {
-                let base = opts.base.as_deref();
+            Action::List => worktree::list(&home, &cwd),
+            Action::Merge(target) => {
+                worktree::manage(&home, &cwd, target.as_deref(), true, false, false).await
+            }
+            Action::Remove(target, delete) => {
+                worktree::manage(&home, &cwd, target.as_deref(), false, true, delete).await
+            }
+            Action::Finish(delete) => a.finish_worktree(delete).await,
+            Action::Fresh(branch, base) => {
+                let dest = worktree::add(&home, &cwd, Some(&branch), base.as_deref()).await?;
+                // Do not move the original session's metadata or Undo history.
+                let open = async {
+                    let m = &a.session.meta;
+                    let mut next = Session::open(
+                        &home,
+                        &dest,
+                        m.mode,
+                        m.model.clone(),
+                        m.effort.clone(),
+                        None,
+                    )?;
+                    next.save().await?;
+                    let trusted = workspace::trust(&home, &dest)?.unwrap_or(false);
+                    let context = workspace::Context::discover(&home, &dest, trusted)?;
+                    self.activate_session(a, next, false, (trusted, context), keys, term)
+                        .await
+                };
+                return open.await.with_context(|| {
+                    format!(
+                        "Created {} but could not open the new session",
+                        dest.display()
+                    )
+                });
+            }
+            Action::Move(branch, base, policy) => {
+                let (branch, base) = (branch.as_deref(), base.as_deref());
                 match a.move_worktree(branch, base, policy, self.trusted).await {
                     Err(e)
                         if policy == Policy::Auto

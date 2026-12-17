@@ -148,8 +148,22 @@ impl PeerState {
         Ok(self)
     }
 
+    pub fn command(&self) -> u64 {
+        self.command
+    }
+
     pub fn busy(&self) -> bool {
         self.command != 0
+    }
+
+    // A dead member cannot acknowledge a new epoch. Only recovery may
+    // inspect its older final value while the roster still requests an ack.
+    pub fn validate_final(&self, roster: &Roster, member: &Member) -> Result<()> {
+        let mut final_epoch = *roster;
+        if member.joining == 1 && (1..roster.epoch).contains(&self.epoch) {
+            final_epoch.epoch = self.epoch;
+        }
+        self.validate(&final_epoch, member)
     }
 
     pub fn validate(&self, roster: &Roster, member: &Member) -> Result<()> {

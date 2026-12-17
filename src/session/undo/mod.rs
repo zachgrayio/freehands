@@ -129,6 +129,40 @@ impl Snapshots {
     pub fn new(s: &Session) -> Result<Self> {
         let root = resolved(&s.meta.cwd)?;
         let session = resolved(&s.dir)?;
+        Self::for_workspace(root, session, s.snapshot_timeouts.clone())
+    }
+
+    /// Record a fresh tree, not an authorship claim. Never close a dead
+    /// session's turn or add an Undo action to a surviving session.
+    pub(crate) async fn reverify(home: &Path, root: &Path, sid: uuid::Uuid) -> Result<()> {
+        let session = home.join("sessions").join(sid.to_string());
+        let root = resolved(root)?;
+        match Self::for_workspace(root.clone(), session, Arc::default()) {
+            Ok(repo) => {
+                let _lock = repo.lock().await?;
+                repo.commit("verify interrupted workspace edit").await?;
+            }
+            Err(_) => {
+                // Respect disabled snapshots: inspect without creating a private repository.
+                match git2::Repository::open(&root) {
+                    Ok(db) => {
+                        let mut opts = git2::StatusOptions::new();
+                        opts.include_untracked(true).recurse_untracked_dirs(true);
+                        db.statuses(Some(&mut opts))?;
+                    }
+                    Err(e) if e.code() == git2::ErrorCode::NotFound => {
+                        for entry in ignore::WalkBuilder::new(&root).hidden(false).build() {
+                            entry?.metadata()?;
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn for_workspace(root: PathBuf, session: PathBuf, timeouts: Arc<AtomicU8>) -> Result<Self> {
         let home = session
             .parent()
             .and_then(Path::parent)
@@ -170,7 +204,7 @@ impl Snapshots {
         };
         Ok(Self {
             ignore_case: git::ignores_case(&root),
-            timeouts: s.snapshot_timeouts.clone(),
+            timeouts,
             #[cfg(test)]
             timeout: git::TIMEOUT,
             git,

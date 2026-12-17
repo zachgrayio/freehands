@@ -86,6 +86,13 @@ fn subprocess_peer() -> Result<()> {
         if mode == "editing" {
             assert_eq!(b.admit(&seen, 10, paths(home, AUTH)?)?, Clear);
         }
+        let _tracker = if mode == "epoch" {
+            let w = crate::shell::writers::Writers::new(Uuid::from_bytes(b.me.session))?;
+            assert_eq!(b.admit(&seen, w.id, paths(home, AUTH)?)?, Clear);
+            Some(w)
+        } else {
+            None
+        };
         step("ready")?;
         anyhow::bail!("Expected termination")
     }
@@ -148,9 +155,9 @@ fn cross_process_disjoint_overlap_and_stale() -> Result<()> {
 }
 
 #[test]
-fn confirmed_process_death_requires_idle_state() -> Result<()> {
+fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
     use super::recovery::Sweep;
-    for mode in ["idle", "editing"] {
+    for mode in ["idle", "editing", "epoch"] {
         let dir = tempfile::tempdir()?;
         let home = dir.path();
         let mut a = start(home)?;
@@ -184,15 +191,32 @@ fn confirmed_process_death_requires_idle_state() -> Result<()> {
                 .map_while(Result::ok)
                 .any(|s| s.contains("GATE:ready"))
         );
+        if mode == "epoch" {
+            // Force a join and leave while the writer is blocked, before it
+            // acknowledges either membership change. Normal reads stay strict.
+            let mut third = start(home)?;
+            assert!(third.leave()?);
+            assert!(!a.reconcile()?);
+            assert!(a.peer(&a.roster()?, &removed).is_err());
+        }
         child.kill()?;
         child.wait()?;
         let slot = a.board.writer_builder().create()?;
-        assert_eq!(a.sweep()?, Sweep::Retry);
+        assert_eq!(
+            a.sweep()?,
+            if mode != "idle" {
+                Sweep::Interrupted(removed.instance)
+            } else {
+                Sweep::Retry
+            }
+        );
         drop(slot);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let status = loop {
             let status = a.sweep()?;
-            if status != Sweep::Retry {
+            if status != Sweep::Retry
+                && !(mode == "epoch" && matches!(status, Sweep::Interrupted(_)))
+            {
                 break status;
             }
             ensure!(

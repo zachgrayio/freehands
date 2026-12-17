@@ -18,7 +18,6 @@ use std::{
 pub(super) const BUS: usize = 1;
 pub(in crate::peer) const REQUEST: usize = 2;
 pub(super) const RESPONSE: usize = 4;
-const HISTORY: usize = 32;
 const MAX_SAMPLE: usize = 16384;
 
 // At most one outstanding refresh per remote. The worker must keep servicing
@@ -70,12 +69,14 @@ impl Exchange {
             .max_nodes(24)
             .max_subscribers(16)
             .max_publishers(24)
-            .history_size(HISTORY)
-            .subscriber_max_buffer_size(HISTORY)
             .subscriber_max_borrowed_samples(1)
             .enable_safe_overflow(true)
             .open_or_create()?;
-        let rx = bus.subscriber_builder().buffer_size(HISTORY).create()?;
+        // Keep both generations on one bus. Sequence gaps on a smaller
+        // buffer use the same snapshot refresh as any other overflow.
+        let capacity = bus.static_config().subscriber_max_buffer_size();
+        anyhow::ensure!(capacity >= 8, "Unsupported peer bus capacity: {capacity}");
+        let rx = bus.subscriber_builder().buffer_size(capacity).create()?;
         let tx = bus
             .publisher_builder()
             .initial_max_slice_len(MAX_SAMPLE)
@@ -444,7 +445,7 @@ impl Session {
                 return false;
             }
             for old in &v.peers {
-                if (old.generation > 0 || !old.edited.is_empty())
+                if (old.generation > 0 || !old.edited.is_empty() || !old.paths.is_empty())
                     && !peers.iter().any(|p| p.instance == old.instance)
                 {
                     if v.departures.len() == 16 {
@@ -458,4 +459,51 @@ impl Session {
         });
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rolling_upgrade_uses_existing_bus_until_last_peer_leaves() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let node = Participant::open(home.path(), home.path(), Uuid::new_v4())?;
+    let name = format!("{}/bus", node.scope).as_str().try_into()?;
+    {
+        // Previous versions used eight receive slots and no publisher history.
+        let legacy = node
+            .node
+            .service_builder(&name)
+            .publish_subscribe::<[u8]>()
+            .payload_alignment(Alignment::new(16).context("alignment")?)
+            .max_nodes(24)
+            .max_subscribers(16)
+            .max_publishers(24)
+            .history_size(0)
+            .subscriber_max_buffer_size(8)
+            .subscriber_max_borrowed_samples(1)
+            .enable_safe_overflow(true)
+            .create()?;
+        let subscriber = legacy.subscriber_builder().buffer_size(8).create()?;
+        let joined = Exchange::open(&node, Uuid::new_v4())?;
+        assert_eq!(joined.rx.buffer_size(), 8);
+        let mut send = joined.tx.loan_slice(4)?;
+        send.payload_mut().copy_from_slice(b"plan");
+        send.send()?;
+        assert_eq!(
+            subscriber.receive()?.context("missing plan")?.payload(),
+            b"plan"
+        );
+    }
+    let current = Exchange::open(&node, Uuid::new_v4())?;
+    assert_eq!(current.rx.buffer_size(), 32);
+    let bus = node
+        .node
+        .service_builder(&name)
+        .publish_subscribe::<[u8]>()
+        .payload_alignment(Alignment::new(16).context("alignment")?)
+        .history_size(32)
+        .subscriber_max_buffer_size(32)
+        .open()?;
+    // An old client can still join the new service.
+    let _old = bus.subscriber_builder().buffer_size(8).create()?;
+    Ok(())
 }

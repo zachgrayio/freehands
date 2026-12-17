@@ -189,7 +189,11 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
         term.until("(1/1)").await;
     }
     a.type_keys("/quit\r");
-    b.until("No live peers").await;
+    // Raw PTY output skips unchanged cells: an `e` in the previous peer
+    // ID can split "No live peers" with a cursor move after the `p`.
+    b.until("No live p").await;
+    let list = freehand::peer::run(home.path(), dir.path(), freehand::peer::Command::List)?;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 1);
     b.type_keys("/quit\r");
     Ok(())
 }
@@ -371,28 +375,8 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
     use freehand::workspace::worktree::Layout;
     let home = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
-    let git = |dir: &Path, args: &[&str]| -> anyhow::Result<()> {
-        let result = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .output()?;
-        anyhow::ensure!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        Ok(())
-    };
     let repo = root.path();
-    git(repo, &["init", "-q", "-b", "trunk"])?;
-    for (key, value) in [
-        ("user.name", "Tester"),
-        ("user.email", "tester@example.org"),
-        ("commit.gpgsign", "false"),
-    ] {
-        git(repo, &["config", key, value])?;
-    }
-    git(repo, &["commit", "--allow-empty", "-qm", "init"])?;
+    init_worktree_repo(repo)?;
     let (server, mut term) = launch(repo, home.path()).await?;
     fs::write(repo.join("pending"), "pre-session")?;
     term.type_keys("/worktree feat/terminal\r");
@@ -426,6 +410,148 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
     assert_eq!(fs::read(repo.join("proof"))?, b"linked");
     assert!(!wt.exists());
     assert_eq!(freehand::session::list(home.path(), &layout.main)?.len(), 1);
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let result = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}
+fn init_worktree_repo(repo: &Path) -> anyhow::Result<()> {
+    git(repo, &["init", "-q", "-b", "trunk"])?;
+    for (key, value) in [
+        ("user.name", "Tester"),
+        ("user.email", "tester@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(repo, &["config", key, value])?;
+    }
+    git(repo, &["commit", "--allow-empty", "-qm", "init"])
+}
+
+#[tokio::test]
+async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Result<()> {
+    use freehand::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let layout = Layout::discover(repo)?;
+    let (_server, mut term) = launch(repo, home.path()).await?;
+    term.type_keys("/worktree\r");
+    term.until("Create and move").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    term.type_keys("\r");
+    term.until("Branch").await;
+    term.type_keys("discard-me\x1b");
+    sleep(Duration::from_millis(120)).await;
+    term.type_keys("/rename KeptHere\r");
+    term.until("Renamed").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    term.type_keys("/worktree\r\r\r");
+    term.until("Enter a branch name").await;
+    term.type_keys("trunk\r");
+    term.until("already exists").await;
+    term.type_keys("\x01../invalid\r");
+    term.until("Invalid branch").await;
+    term.type_keys("\x01feat/named\tmissing-ref\r");
+    term.until("Invalid base").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    fs::write(repo.join("local.txt"), "leave here")?;
+    term.type_keys("\x01trunk\t\x1b[C\x1b[C\r");
+    term.until("Moved").await;
+    let wt = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/named")
+        .expect("named branch")
+        .0;
+    assert!(wt.ends_with("feat-named"));
+    assert!(!wt.join("local.txt").exists());
+    assert_eq!(fs::read(repo.join("local.txt"))?, b"leave here");
+    fs::remove_file(repo.join("local.txt"))?;
+    term.type_keys("/worktree\r\x1b[A\r");
+    term.until("checkout · keep branch").await;
+    term.type_keys("\r"); // Default is Cancel, never destructive.
+    assert!(wt.is_dir());
+    term.type_keys("/worktree\r\x1b[A\r\x1b[B\r");
+    term.until("Merged").await;
+    assert!(!wt.exists());
+    git(repo, &["rev-parse", "--verify", "refs/heads/feat/named"])?;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_picker_new_session_preserves_original() -> anyhow::Result<()> {
+    use freehand::{session, workspace::worktree::Layout};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let layout = Layout::discover(repo)?;
+    let (_server, mut term) = launch(repo, home.path()).await?;
+    term.type_keys("/rename Original\r");
+    term.until("Renamed").await;
+    let original = session::list(home.path(), &layout.main)?[0].id.clone();
+    fs::write(repo.join("pending"), "keep this")?;
+    term.type_keys("/worktree\r\x1b[B\r");
+    term.until("New isolated session").await;
+    term.type_keys("feat/isolated\r");
+    term.until("wt: feat/isolated").await;
+    let wt = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/isolated")
+        .expect("isolated branch")
+        .0;
+    assert!(!wt.join("pending").exists());
+    assert_eq!(fs::read(repo.join("pending"))?, b"keep this");
+    assert_eq!(session::resolve(home.path(), &original)?.cwd, layout.main);
+    let rows = session::list(home.path(), &wt)?;
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].id, original);
+    assert!(rows[0].title.is_empty());
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let wt = freehand::workspace::worktree::add(home.path(), repo, Some("feature"), None).await?;
+    fs::write(wt.join("proof"), "committed")?;
+    git(&wt, &["add", "proof"])?;
+    git(&wt, &["commit", "-qm", "add proof"])?;
+    let (_server, mut term) = launch(repo, home.path()).await?;
+    term.type_keys("/worktree\r\t\t\r\r");
+    term.until("Merge and keep").await;
+    assert!(!repo.join("proof").exists());
+    term.type_keys("\t\r");
+    term.until("Merged").await;
+    assert_eq!(fs::read(repo.join("proof"))?, b"committed");
+    assert!(wt.exists());
+    term.type_keys("/worktree\r\x1b[A\r\r");
+    term.until("keep branch").await;
+    term.type_keys("\r/worktree\r");
+    term.until("Create and move").await;
+    assert!(wt.exists(), "Default confirmation must cancel");
+    term.type_keys("\x1b[A\r\r\t\r");
+    term.until("Removed").await;
+    assert!(!wt.exists());
+    git(repo, &["rev-parse", "--verify", "refs/heads/feature"])?;
     term.type_keys("/quit\r");
     Ok(())
 }

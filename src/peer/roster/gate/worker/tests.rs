@@ -357,3 +357,5 @@ async fn history_does_not_replay_earlier_join_replies_or_handoffs() -> Result<()
     a.leave().await?;
     worker.shutdown().await
 }
+
+mod crash;

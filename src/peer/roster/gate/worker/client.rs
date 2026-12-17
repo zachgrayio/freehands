@@ -1,6 +1,7 @@
 //! Tokio side: no transport loans or interprocess writer guards. An immutable
 //! observation belongs to one model request, not to one claim attempt.
 use super::{Command, Decision, Duration, FsPath, Paths, Uuid, Watermark, Worker, watch};
+use crate::shell::writers::{self, Writers};
 use anyhow::{Context, Result, ensure};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -24,7 +25,6 @@ pub(in crate::peer) struct PeerHandle {
     _detach: WakeOnDetach,
     worker: Worker,
     sid: Uuid,
-    next: u64,
 }
 
 impl Worker {
@@ -38,7 +38,6 @@ impl Worker {
             _detach: detach,
             sid,
             updates,
-            next: 0,
         })
     }
 }
@@ -88,7 +87,7 @@ impl PeerHandle {
         ReservationGuard {
             worker: self.worker.clone(),
             sid: self.sid,
-            command: 0,
+            writers: None,
         }
     }
 
@@ -126,8 +125,8 @@ impl PeerHandle {
         let deadline = Instant::now()
             .checked_add(wait)
             .context("Invalid wait interval")?;
-        self.next = self.next.checked_add(1).context("Command ID overflow")?;
-        let command = self.next;
+        let writers = Writers::new(self.sid)?;
+        let command = writers.id;
         let mut report = Some(waiting);
         loop {
             ensure!(!cancel.is_cancelled(), "Interrupted");
@@ -143,7 +142,7 @@ impl PeerHandle {
                     let guard = ReservationGuard {
                         worker: self.worker.clone(),
                         sid: self.sid,
-                        command,
+                        writers: Some(writers),
                     };
                     if cancel.is_cancelled() {
                         guard.complete(None).await?;
@@ -190,20 +189,25 @@ impl PeerHandle {
 pub(crate) struct ReservationGuard {
     worker: Worker,
     sid: Uuid,
-    command: u64,
+    pub(crate) writers: Option<Writers>,
 }
 
 impl ReservationGuard {
+    pub(crate) async fn track<T>(&self, work: impl Future<Output = T>) -> T {
+        writers::track(self.writers.iter().cloned().collect(), work).await
+    }
+
     /// None means verified unchanged or never launched. Invalidate the whole
     /// workspace when a final observation could not be verified.
     pub async fn complete(self, changes: Option<Paths>) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
-        if self.command == 0 && changes.is_none() {
+        let command = self.writers.as_ref().map_or(0, |w| w.id);
+        if command == 0 && changes.is_none() {
             return Ok(());
         }
         while !self
             .worker
-            .request(|r| Command::Complete(self.sid, self.command, changes.clone(), r))
+            .request(|r| Command::Complete(self.sid, command, changes.clone(), r))
             .await?
         {
             ensure!(

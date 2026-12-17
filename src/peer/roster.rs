@@ -35,6 +35,7 @@ pub(super) fn named_node(home: &FsPath, name: &str) -> Result<Node<Ipc>> {
 // Only wake hints use this alternate node. State, membership, bus and RPC
 // always use the canonical home, even if a short wake directory is unavailable.
 const SOCKET_ROOT_LIMIT: usize = 46;
+const BUS_CAPACITY: usize = 32;
 
 pub(super) fn wake_node(home: &FsPath, name: &str) -> Result<Node<Ipc>> {
     configured_node(home, name, true)
@@ -81,6 +82,10 @@ fn configured_node(home: &FsPath, name: &str, wake: bool) -> Result<Node<Ipc>> {
     std::fs::create_dir_all(&root)?;
     let root = root.to_str().context("IPC home is not UTF-8")?;
     let mut cfg = Config::default();
+    // These are creation defaults, not minimums for opening a live service.
+    // Older peers created the same bus with eight slots and no history.
+    cfg.defaults.publish_subscribe.publisher_history_size = BUS_CAPACITY;
+    cfg.defaults.publish_subscribe.subscriber_max_buffer_size = BUS_CAPACITY;
     let hash = format!("{:x}", Sha256::digest(root));
     let short = wake && root.len() > SOCKET_ROOT_LIMIT;
     let alternate;
@@ -100,8 +105,12 @@ fn configured_node(home: &FsPath, name: &str, wake: bool) -> Result<Node<Ipc>> {
     cfg.global.prefix = FileName::new(prefix.as_bytes())?;
     // Keep the control and workspace socket paths below the AF_UNIX limit.
     cfg.global.service.event_connection_suffix = FileName::new(b".e")?;
-    cfg.global.node.cleanup_dead_nodes_on_creation = true;
-    cfg.global.node.cleanup_dead_nodes_on_destruction = true;
+    // Blind cleanup destroys the only proof of a crashed writer's identity
+    // before the roster can check its children. Only the separate short wake
+    // namespace has no state to protect.
+    cfg.global.node.cleanup_dead_nodes_on_creation = short;
+    cfg.global.node.cleanup_dead_nodes_on_destruction = short;
+    cfg.global.service.cleanup_dead_nodes_on_open = short;
     Ok(NodeBuilder::new()
         .name(&NodeName::new(name)?)
         .config(&cfg)

@@ -115,6 +115,24 @@ impl Layout {
         ensure!(target != self.main, "Cannot use main as a linked worktree");
         Ok(target)
     }
+    fn slug(name: &str) -> Result<String> {
+        let slug = name.replace(['/', '<', '>', ':', '"', '|', '?', '*', '\\'], "-");
+        let first: String = slug.chars().take(48).collect();
+        let slug = first.trim_end_matches(['.', ' ']);
+        let device = slug
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_uppercase();
+        ensure!(
+            !slug.is_empty()
+                && !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                && !(1..=9).any(|n| device == format!("COM{n}") || device == format!("LPT{n}")),
+            "Reserved worktree name"
+        );
+        Ok(slug.to_owned())
+    }
     fn destination(&self, home: &Path, name: &str) -> Result<PathBuf> {
         let base = self
             .main
@@ -142,24 +160,10 @@ impl Layout {
             !parent.starts_with(&self.main) && !parent.starts_with(&self.current),
             "Worktree directory would be nested inside a checkout"
         );
-        let slug = name.replace(['/', '<', '>', ':', '"', '|', '?', '*', '\\'], "-");
-        let first: String = slug.chars().take(48).collect();
-        let slug = first.trim_end_matches(['.', ' ']);
-        let device = slug
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_uppercase();
-        ensure!(
-            !slug.is_empty()
-                && !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                && !(1..=9).any(|n| device == format!("COM{n}") || device == format!("LPT{n}")),
-            "Reserved worktree name"
-        );
+        let slug = Self::slug(name)?;
         for n in 1..=9999 {
             let p = parent.join(if n == 1 {
-                slug.into()
+                slug.clone()
             } else {
                 format!("{slug}-{n}")
             });
@@ -169,27 +173,36 @@ impl Layout {
         }
         bail!("No available worktree directory")
     }
+    /// Validate a new checkout without creating a directory, branch or reservation.
+    /// Creation checks again under the lifecycle reservation.
+    pub fn validate_start(&self, name: &str, base: Option<&str>) -> Result<String> {
+        ensure!(!name.is_empty(), "Enter a branch name");
+        ensure!(
+            !name.starts_with('-') && name != "HEAD" && git2::Branch::name_is_valid(name)?,
+            "Invalid branch name: {name}"
+        );
+        Self::slug(name)?;
+        let repo = Repository::open(&self.current)?;
+        match repo.find_branch(name, git2::BranchType::Local) {
+            Ok(_) => bail!("Branch already exists: {name}"),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let base = base.unwrap_or("HEAD");
+        Ok(repo
+            .revparse_single(base)
+            .and_then(|o| o.peel_to_commit())
+            .with_context(|| format!("Invalid base revision: {base}"))?
+            .id()
+            .to_string())
+    }
     pub(crate) async fn create(
         &self,
         home: &Path,
         name: &str,
         base: Option<&str>,
     ) -> Result<Checkout> {
-        ensure!(
-            !name.starts_with('-') && name != "HEAD" && git2::Branch::name_is_valid(name)?,
-            "Invalid branch name: {name}"
-        );
-        let commit = {
-            let repo = Repository::open(&self.current)?;
-            ensure!(
-                repo.find_branch(name, git2::BranchType::Local).is_err(),
-                "Branch already exists: {name}"
-            );
-            repo.revparse_single(base.unwrap_or("HEAD"))?
-                .peel_to_commit()?
-                .id()
-                .to_string()
-        };
+        let commit = self.validate_start(name, base)?;
         let path = self.destination(home, name)?;
         project_git(
             &self.current,
@@ -216,27 +229,28 @@ pub async fn add(
     let auto = format!("freehand/{}", &Uuid::new_v4().to_string()[..8]);
     let trust = super::trust(home, cwd)?;
     let leases = Leases::acquire(home, &[&layout.current]).await?;
-    let result = async {
-        let mut checkout = layout.create(home, name.unwrap_or(&auto), base).await?;
-        let path = checkout.root.clone();
-        let target = Leases::acquire(home, &[&path])
-            .await
-            .with_context(|| format!("Created {} but could not reserve it", path.display()))?;
-        let setup = async {
-            target.exclusive(&path, None).await?;
-            checkout.includes(&layout.current).await?;
-            if let Some(value) = trust {
-                super::set_trust(home, &path, value)?;
+    let result = leases
+        .track(async {
+            let mut checkout = layout.create(home, name.unwrap_or(&auto), base).await?;
+            let path = checkout.root.clone();
+            let target = Leases::acquire(home, &[&path])
+                .await
+                .with_context(|| format!("Created {} but could not reserve it", path.display()))?;
+            let setup = async {
+                target.exclusive(&path, None).await?;
+                checkout.includes(&layout.current).await?;
+                if let Some(value) = trust {
+                    super::set_trust(home, &path, value)?;
+                }
+                Ok(())
             }
-            Ok(())
-        }
+            .await;
+            let outcome = checkout.resolve(home, &layout.main, &target, setup).await;
+            target.release(&[], "").await?;
+            outcome?;
+            Ok(path)
+        })
         .await;
-        let outcome = checkout.resolve(home, &layout.main, &target, setup).await;
-        target.release(&[], "").await?;
-        outcome?;
-        Ok(path)
-    }
-    .await;
     leases.release(&[], "").await?;
     result
 }
@@ -336,38 +350,39 @@ pub async fn manage(
     let leases = Leases::acquire(home, &roots).await?;
     let mut changed = vec![];
     let mut notice = String::new();
-    let result = async {
-        ensure!(
-            layout.branches()?.contains_key(&linked),
-            "Worktree registration changed"
-        );
-        if delete_checkout {
-            leases.exclusive(&linked, None).await?;
+    let result = leases
+        .track(async {
             ensure!(
-                active(home, &linked)?.is_empty(),
-                "Worktree in use by Freehand"
+                layout.branches()?.contains_key(&linked),
+                "Worktree registration changed"
             );
-        }
-        let mut report = String::new();
-        if integrate {
-            report = merge(main, &linked).await?;
-            changed.push(main.as_path());
-            notice = format!("{report}: {}", head(main)?);
-        }
-        if delete_checkout {
-            remove(main, &linked, delete_branch)
-                .await
-                .with_context(|| {
-                    format!(
-                        "{report} Could not complete removal of {}",
-                        linked.display()
-                    )
-                })?;
-            report += &format!(" Removed {}", linked.display());
-        }
-        Ok(report)
-    }
-    .await;
+            if delete_checkout {
+                leases.exclusive(&linked, None).await?;
+                ensure!(
+                    active(home, &linked)?.is_empty(),
+                    "Worktree in use by Freehand"
+                );
+            }
+            let mut report = String::new();
+            if integrate {
+                report = merge(main, &linked).await?;
+                changed.push(main.as_path());
+                notice = format!("{report}: {}", head(main)?);
+            }
+            if delete_checkout {
+                remove(main, &linked, delete_branch)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "{report} Could not complete removal of {}",
+                            linked.display()
+                        )
+                    })?;
+                report += &format!(" Removed {}", linked.display());
+            }
+            Ok(report)
+        })
+        .await;
     leases.release(&changed, &notice).await?;
     result
 }
@@ -484,7 +499,7 @@ impl Checkout {
             let rollback = async {
                 lease.exclusive(&self.root, None).await?;
                 ensure!(active(home, &self.root)?.is_empty(), "Worktree in use");
-                self.rollback(main).await
+                lease.track(self.rollback(main)).await
             }
             .await;
             if let Err(clean) = rollback {

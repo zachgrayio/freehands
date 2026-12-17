@@ -257,3 +257,46 @@ async fn h2_client_multiplexes_concurrent_and_sequential_requests_on_one_connect
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn premature_http_end_distinguishes_done_eof_and_truncated_frame() -> Result<()> {
+    use axum::{Router, routing::post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let cases = [
+        ("done", "data: [DONE]\n\n", "[DONE]"),
+        ("end", "", "EOF"),
+        (
+            "partial",
+            "data: {\"type\":\"response.completed\"}\n",
+            "EOF during an SSE frame",
+        ),
+    ];
+    let mut app = Router::new();
+    for (path, tail, _) in cases {
+        app = app.route(&format!("/{path}/responses"), post(move || async move {
+            format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"private\"}}\n\n{tail}")
+        }));
+    }
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings::new(dir.path().into(), base.clone(), Auth::Api, None)?;
+    settings.http = reqwest::Client::builder().http2_prior_knowledge().build()?;
+    for (path, _, reason) in cases {
+        settings.base = format!("{base}/{path}");
+        let mut transport = Transport::default();
+        let request = Request::summary("test".into(), "model".into(), "low".into(), "input".into());
+        let err = transport
+            .request(&settings, true, "fake", request, &Control::new().0)
+            .await
+            .err()
+            .expect("incomplete response");
+        assert_eq!(
+            err.to_string(),
+            format!("HTTP stream ended without response.completed ({reason}; events received: 1)")
+        );
+        assert!(!transport.rejected);
+    }
+    server.abort();
+    Ok(())
+}

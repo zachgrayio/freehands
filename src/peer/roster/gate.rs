@@ -124,10 +124,12 @@ impl Roster {
 /// this session are serialized there. Entry handles keep their ports alive.
 pub(super) struct Participant {
     scope: String,
+    home: std::path::PathBuf,
+    root: std::path::PathBuf,
     workspace: Id,
     me: Member,
     state: PeerState,
-    output: Producer<PeerState>,
+    output: Option<Producer<PeerState>>,
     others: HashMap<Id, View<PeerState>>,
     health: recovery::Health,
     view: View<Roster>,
@@ -147,32 +149,42 @@ impl Participant {
             ..Member::default()
         };
         let state = PeerState::idle(workspace, me.session, me.instance, 0);
-        let own = node
-            .service_builder(&format!("{scope}/s/{sid}").as_str().try_into()?)
-            .blackboard_creator::<u8>()
-            .max_readers(16)
-            .max_nodes(24)
-            .add(0, state)
-            .create()?;
-        let output = own.writer_builder().create()?.entry::<PeerState>(&0)?;
+        #[cfg(windows)]
+        recovery::recover_last_owner(&node, &scope, home, resolved)?;
         let board = open_roster(
             &node,
             &format!("{scope}/roster").as_str().try_into()?,
             workspace,
         )?;
         let view = board.reader_builder().create()?.entry::<Roster>(&0)?;
-        Ok(Self {
+        let mut this = Self {
             scope,
+            home: home.into(),
+            root: resolved.into(),
             workspace,
             me,
             state,
-            output,
+            output: None,
             others: HashMap::new(),
             health: recovery::Health::default(),
             view,
             board,
             node,
-        })
+        };
+        // Keep the old state boards pinned through explicit crash cleanup,
+        // even when reopening the crashed session itself.
+        this.recover_before_join()?;
+        let own = this
+            .node
+            .service_builder(&format!("{}/s/{sid}", this.scope).as_str().try_into()?)
+            .blackboard_creator::<u8>()
+            .max_readers(16)
+            .max_nodes(24)
+            .add(0, state)
+            .create()?;
+        let output = own.writer_builder().create()?.entry::<PeerState>(&0)?;
+        this.output = Some(output);
+        Ok(this)
     }
 
     fn roster(&self) -> Result<Roster> {
@@ -198,7 +210,10 @@ impl Participant {
     }
 
     fn publish(&mut self, state: PeerState) {
-        self.output.update_with_copy(state);
+        self.output
+            .as_ref()
+            .expect("registered participant")
+            .update_with_copy(state);
         self.state = state;
     }
 
@@ -281,6 +296,21 @@ impl Participant {
     pub fn reconcile(&mut self) -> Result<bool> {
         let r = self.roster()?;
         let i = r.position(self.me.instance)?;
+        self.readers(&r)?;
+        if r.members[i].joining == 1 {
+            let Some(gate) = self.try_gate()? else {
+                return Ok(false);
+            };
+            if gate.roster.revision != r.revision {
+                return Ok(false);
+            }
+            self.acknowledge(gate, i)?;
+        }
+        let current = self.roster()?;
+        Ok(current.epoch == r.epoch && current.ready())
+    }
+
+    fn readers(&mut self, r: &Roster) -> Result<()> {
         self.others.retain(|id, _| r.position(*id).is_ok());
         for peer in r
             .entries()
@@ -299,17 +329,7 @@ impl Participant {
                 slot.insert(board.reader_builder().create()?.entry::<PeerState>(&0)?);
             }
         }
-        if r.members[i].joining == 1 {
-            let Some(gate) = self.try_gate()? else {
-                return Ok(false);
-            };
-            if gate.roster.revision != r.revision {
-                return Ok(false);
-            }
-            self.acknowledge(gate, i)?;
-        }
-        let current = self.roster()?;
-        Ok(current.epoch == r.epoch && current.ready())
+        Ok(())
     }
 
     fn peer(&self, r: &Roster, member: &Member) -> Result<PeerState> {

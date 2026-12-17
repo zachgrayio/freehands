@@ -130,7 +130,7 @@ impl<R: shell::Runner> Agent<R> {
             return apply(&self.session).await;
         }
         let guard = peer.restore(&paths).await?;
-        let result = apply(&self.session).await;
+        let result = guard.track(apply(&self.session)).await;
         peer.complete(
             guard,
             result

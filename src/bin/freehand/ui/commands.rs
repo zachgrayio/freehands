@@ -272,11 +272,24 @@ impl Ui {
                 .await?;
             (trusted, context)
         };
+        self.activate_session(a, next, resume, (trusted, context), keys, term)
+            .await
+    }
+
+    async fn activate_session(
+        &mut self,
+        a: &mut Agent,
+        next: Session,
+        resume: bool,
+        (trusted, context): (bool, Context),
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<()> {
         let mut agent = Agent::new(a.settings.clone(), next, context.block);
         agent.join_workspace().await?;
         self.open(&agent, resume, trusted, keys, term).await?;
         self.prompt.commands = context.commands;
-        if agent.session.meta.cwd != *cwd {
+        if agent.session.meta.cwd != a.session.meta.cwd {
             self.prompt.set("");
             self.feed.line(format!(
                 "Working folder: {}",

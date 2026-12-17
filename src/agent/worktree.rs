@@ -63,7 +63,7 @@ impl Agent {
         let from = Snapshots::new(&self.session)?;
         let leases = Leases::acquire(&home, &[root]).await?;
         let mut changed = vec![];
-        let result = async {
+        let result = leases.track(async {
             let peers = leases.other_sessions(root, &self.session.meta.id).await?;
             let head = worktree::head(root)?;
             let plan = from.transfer(head.clone(), policy, peers).await?;
@@ -120,7 +120,7 @@ impl Agent {
             self.rejoin(&mut report).await?;
             release?;
             Ok(report)
-        }
+        })
         .await;
         leases
             .release(&changed, &format!("Moved to worktree {name}"))
@@ -141,7 +141,7 @@ impl Agent {
         let leases = Leases::acquire(&home, &[main, old]).await?;
         let mut changed = vec![];
         let mut notice = String::new();
-        let result = async {
+        let result = leases.track(async {
             leases.exclusive(old, Some(&self.session.meta.id)).await?;
             ensure!(
                 worktree::active(&home, old)?.iter().all(|s| *s == self.session.meta.id),
@@ -175,7 +175,7 @@ impl Agent {
                 }
             }
             Ok(report)
-        }.await;
+        }).await;
         leases.release(&changed, &notice).await?;
         result
     }

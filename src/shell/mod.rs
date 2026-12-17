@@ -9,6 +9,7 @@ mod classify;
 pub(crate) use classify::is_parallel_read_safe;
 mod launcher;
 mod monitor;
+pub(crate) mod writers;
 pub use monitor::Running;
 use std::{
     path::{Path, PathBuf},
@@ -117,6 +118,7 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     #[cfg(unix)]
     cmd.wrap(ProcessSession); // setsid also creates the group used for cancellation.
     cmd.wrap(KillOnDrop);
+    writers::attach(&mut cmd);
     cmd
 }
 

@@ -186,6 +186,7 @@ impl Owner {
         let mut dirty = HashSet::new();
         let mut scopes = HashMap::<Id, (Uuid, bool)>::new();
         let mut retry = false;
+        let mut interrupted = false;
         self.sessions.retain(|_, s| {
             if s.updates.is_closed() && !s.peer.state.busy() {
                 if matches!(s.peer.leave(), Ok(true)) {
@@ -240,6 +241,7 @@ impl Owner {
                 continue;
             }
             let result = self.session(id)?.peer.sweep();
+            interrupted |= matches!(result, Ok(Sweep::Interrupted(_)));
             let healthy = matches!(result, Ok(Sweep::Healthy));
             for session in self
                 .sessions
@@ -263,6 +265,8 @@ impl Owner {
         }
         if retry {
             self.next_sweep = Some(now + Duration::from_millis(20));
+        } else if interrupted {
+            self.next_sweep = Some(now + CONTROL_RETRY);
         } else if scopes.is_empty() {
             self.next_sweep = None;
         } else if due || self.next_sweep.is_none() {

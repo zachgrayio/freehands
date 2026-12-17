@@ -113,6 +113,12 @@ impl<R: shell::Runner> Agent<R> {
                 None
             };
             let run = run_wave(&self.runner, &self.session, wave, limit, c);
+            let run = async {
+                match &guard {
+                    Some(g) => g.track(run).await,
+                    None => run.await,
+                }
+            };
             let done = match live.as_deref_mut() {
                 Some(w) => w.during(run, c, commands, declared.as_deref()).await,
                 None => run.await,

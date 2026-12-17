@@ -12,6 +12,16 @@ use uuid::Uuid;
 
 pub(crate) struct Leases(Vec<(PathBuf, PeerHandle, ReservationGuard)>);
 impl Leases {
+    // A merge or removal can write to either checkout.
+    pub(crate) async fn track<T>(&self, work: impl Future<Output = T>) -> T {
+        let groups = self
+            .0
+            .iter()
+            .filter_map(|(_, _, g)| g.writers.clone())
+            .collect();
+        crate::shell::writers::track(groups, work).await
+    }
+
     pub async fn acquire(home: &Path, roots: &[&Path]) -> Result<Self> {
         std::fs::create_dir_all(home)?;
         let home = resolved(home)?;
