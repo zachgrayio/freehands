@@ -1,5 +1,7 @@
 # Harbor comparison
 
+**Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
+
 `examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
 
 To compare serial and parallel reads, set `FREEHAND_PARALLEL_READS=1` (default) or `FREEHAND_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
@@ -44,3 +46,43 @@ python3 evals/summarize.py --diagnostic "$RECHECK"
 ```
 
 Each diagnostic trial starts a new session. It does not replay the interrupted transcript or guarantee that the model chooses the same tools. Do not substitute diagnostic scores into the primary report.
+
+## Five-benchmark release audit (2026-12-16)
+
+The comparison above is **not** a replication of [Freehand, Appendix C, Table 4](https://arxiv.org/pdf/2612.02442#page=20). The nine legacy task IDs have no overlap with the current Terminal-Bench manifest. Do not pool their scores.
+
+Run `~/.venvs/harbor/bin/python evals/check_releases.py` (Python 3.12, Harbor 0.28.0 and httpx). This makes public metadata and source requests only. [Pins](releases.json) are immutable; the Harbor checks also fail on `latest` drift. Non-Harbor checks validate the recorded revisions, not future releases. Review upstream releases before updating pins.
+
+| Upstream | Public release checked | Paper | Scope of check |
+|---|---|---:|---|
+| [Terminal-Bench](https://github.com/harbor-framework/terminal-bench/releases/tag/v4.1.0) | [Hub revision 6](https://hub.harborframework.com/datasets/terminal-bench/terminal-bench/latest) (4.1.1), 66 tasks | 63 | All 63 [CPU-only](https://hub.harborframework.com/datasets/terminal-bench/terminal-bench-cpu-only/latest) task revisions are in the full release. Paper IDs not confirmed. |
+| [Terminal-Bench Science](https://github.com/harbor-framework/terminal-bench-science/releases/tag/v0.1.0) | v0.1.0, Hub revision 10, 70 tasks | 70 | Resolvable Harbor manifest; no task execution. |
+| [Agents' Last Exam](https://github.com/rdi-berkeley/agents-last-exam/blob/main/docs/releases/v1.1.md) | v1.1, 122 active | 105 | Five list checksums; 119 CPU + 3 GPU, 78 Docker-supported. No paper subset inferred. |
+| [OSWorld](https://github.com/xlang-ai/OSWorld-V2/tree/osworld-v2.1) | 2.1, 108 tasks | 108 | Hash manifest, filenames and both Hugging Face revisions match. Task and asset access is gated; local bytes and guest VM not verified. |
+| [AutomationBench](https://github.com/zapier/AutomationBench/releases/tag/1.5.0.1) | 1.5.0.1, 30 public tasks | 600 | Git blobs and task factory counts in six domains. The public set was replaced, not just patched. |
+
+This is a release inventory, **not** a runtime readiness check. Before paying for trials, review task eligibility, provision isolated environments and required assets, and test eligible verifiers with known-good and negative controls. Keep infrastructure errors separate from model failures. A paper reproduction needs original manifests, model/effort, harness pins and scoring; matching counts alone do not establish equivalence.
+
+### Local no-model preflight (2026-12-16)
+
+`~/.venvs/harbor/bin/python evals/check_releases.py --configs` checked all 136 distinct Harbor registry digests and parsed their configs with Harbor 0.28.0. This does not verify the contents of all image layers. The following are separate local runs, not model scores:
+
+| Suite | Local evidence | Remaining limit |
+|---|---|---|
+| Terminal-Bench | One screened Docker task: oracle 1, no-op 0, no trial exceptions | 1 of 66 exercised, not a suite-wide verifier pass |
+| Terminal-Bench Science | One screened Docker task: oracle 1, no-op 0, no trial exceptions | 1 of 70 exercised |
+| ALE | Host preflight passed for 62 selected entry points, 29 locked dependencies; published Docker digest matched. 42/43 upstream host, data and judge-preflight tests passed. Adding the missing `formulas` import probe in a separate copy gave 43/43. | Reference download returned HTTP 401. No live judge or VM. NVIDIA driver/library mismatch on this host. |
+| OSWorld | 12 release and evaluator error tests passed. KVM API 12 accessible. | Both pinned Hugging Face datasets returned HTTP 401 `GatedRepo`; no guest tasks graded. |
+| AutomationBench | 2,104 upstream tests passed. All 30 seeded worlds scored zero on partial and full credit before any actions. | No successful workflow replay for each individual task. |
+
+Request access through the official [ALE reference](https://huggingface.co/datasets/agents-last-exam/agents-last-exam-reference), [OSWorld tasks](https://huggingface.co/datasets/xlangai/osworld_v2_tasks) and [OSWorld assets](https://huggingface.co/datasets/xlangai/osworld_v2_assets_gated) pages. Keep access tokens and data outside the repository. No dataset, grader or score from the legacy run was modified.
+
+## Native pilot and legacy data
+
+[Legacy findings](native-linux-legacy.md) and [CSV](native-linux-legacy.csv) cover 54 scheduled legacy trials. Do not pool those trials with the new pilot.
+
+[The frozen draw](selection.json) records seed 42, the ordered candidate pools and 12-task quotas. [Control results](pilot-controls.json) contain sanitized reference and no-op measurements; `f1` and `f3` had nonzero exits while applying the reference patch despite receiving reward 1, so `f4` was promoted. No model scores were used to make replacements. The [30-task extension plan](extension.json) preserves the draw and requires the same checks. Run `python evals/check_pilot.py /path/to/pilot-onPH/jobs` with Python 3.12 and optionally `--extended`. The check uses sibling `tasks/` manifests for multistep checkpoint counts. Pending and failed controls are not eligible. These are infrastructure checks, not scores for either model harness.
+
+The native pilot runs only Rust self and Codex 0.178.0, GPT-6.3-astra medium. The first Codex calibration attempt on v0 had a missing code-mode host, so it is an installation failure, not evidence of model performance. Preserve the cost and report any diagnostic rerun separately. The paid pilot uses a private local request meter and an 8,192 token per-response ceiling, not the unmetered legacy runner. Do not run `run_eval.sh` to reproduce the pilot.
+
+[Final native pilot results](native-linux-pilot.md) · [Sanitized paired CSV](native-linux-pilot.csv)

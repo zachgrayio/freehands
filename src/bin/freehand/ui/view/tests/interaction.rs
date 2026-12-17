@@ -63,7 +63,7 @@ fn badge_stays_above_input_and_retains_last_timings_until_replaced() {
             .nth_back(1)
             .expect("lower footer row")
             .contains("~/projects/freehand")
-            && idle.contains("● http2 —ms")
+            && idle.contains("• http2 —ms")
     );
     ui.event(Update::FirstResponse(Duration::from_millis(45)));
     ui.event(Update::Response {
@@ -76,7 +76,7 @@ fn badge_stays_above_input_and_retains_last_timings_until_replaced() {
         .lines()
         .find(|row| row.contains('╭'))
         .expect("composer top border");
-    assert!(border.ends_with(" ● http2 45ms ─╮  "));
+    assert!(border.ends_with(" • http2 45ms ─╮  "));
     assert!(
         !ready
             .lines()
@@ -142,7 +142,7 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
         assert!(rows[i - 4].trim().is_empty());
         assert!(rows[i - 3].contains("queued question"));
         assert!(rows[i - 2].trim().is_empty() && rows[i - 1].trim().is_empty());
-        assert!(rows[i].contains("╭─ ● Thinking") && rows[i].contains("● http2 —ms ─╮"));
+        assert!(rows[i].contains("╭─ • Thinking") && rows[i].contains("• http2 —ms ─╮"));
         assert_eq!(rows[i].contains("~12 tokens · Esc stop"), width == 80);
         assert!(rows[i + 1].trim_matches([' ', '│']).is_empty());
         assert!(rows[i + 2].contains("│   ▸ draft"));
@@ -169,7 +169,7 @@ fn badge_measures_completed_draw_intervals_and_forgets_idle_samples() {
     }
     ui.event(Update::FirstResponse(Duration::from_millis(27)));
     let screen = snapshot(&mut ui, 80, 24);
-    assert!(screen.contains("● ws 27ms · 17 fps ─╮"));
+    assert!(screen.contains("• ws 27ms · 17 fps ─╮"));
     click(&mut ui, &screen, "17 fps");
     assert!(snapshot(&mut ui, 80, 24).contains("First WS event  27ms"));
     assert_eq!(ui.draw_rate.fps(now + Duration::from_secs(2)), None);

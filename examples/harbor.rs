@@ -160,14 +160,24 @@ async fn start() -> Result<()> {
     let effort = init["effort"]
         .as_str()
         .context("Missing reasoning effort")?;
-    let key = std::env::var("OPENAI_API_KEY").ok().or_else(|| {
-        dotenvy::from_path_iter(".env")
-            .ok()?
-            .flatten()
-            .find(|(k, _)| k == "OPENAI_API_KEY")
-            .map(|(_, v)| v)
-    });
-    let mut settings = Settings::new(home.clone(), BASE.into(), Auth::Api, key)?;
+    // A local usage meter must never receive the checkout's provider credential.
+    let (base, key) = match std::env::var("FREEHAND_METER_PORT") {
+        Ok(port) => (
+            format!("http://127.0.0.1:{}/v1", port.parse::<u16>()?),
+            Some(std::env::var("FREEHAND_METER_TOKEN").context("Missing local meter token")?),
+        ),
+        Err(_) => (
+            BASE.into(),
+            std::env::var("OPENAI_API_KEY").ok().or_else(|| {
+                dotenvy::from_path_iter(".env")
+                    .ok()?
+                    .flatten()
+                    .find(|(k, _)| k == "OPENAI_API_KEY")
+                    .map(|(_, v)| v)
+            }),
+        ),
+    };
+    let mut settings = Settings::new(home.clone(), base, Auth::Api, key)?;
     if let Some(limit) = init.get("max_turns") {
         settings.max_turns = Some(
             limit
@@ -177,14 +187,27 @@ async fn start() -> Result<()> {
         );
     }
     settings.token(mode, None).await?;
-    let session = Session::open(
+    let mut session = Session::open(
         &home,
-        Path::new("/app"),
+        Path::new(init["cwd"].as_str().unwrap_or("/app")),
         mode,
         model.into(),
         effort.into(),
         None,
     )?;
+    if let Some(threshold) = init.get("compaction_threshold") {
+        anyhow::ensure!(
+            mode == Mode::Local,
+            "compaction_threshold requires self mode"
+        );
+        session.meta.compaction.enabled = true;
+        session.meta.compaction.threshold_tokens = Some(
+            threshold
+                .as_u64()
+                .and_then(std::num::NonZeroU64::new)
+                .context("Expected a positive compaction_threshold")?,
+        );
+    }
     let ready = json!({"op":"ready","session_id":session.meta.id});
     bridge(10, move || send(ready)).await?;
     let mut agent = Agent::with_runner(

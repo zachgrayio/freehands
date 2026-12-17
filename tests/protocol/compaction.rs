@@ -440,3 +440,47 @@ async fn unknown_self_window_does_not_use_display_default_as_a_limit() {
         .expect("turn should succeed");
     server.await.expect("mock server task panicked");
 }
+
+// Replay the first measured inputs above 64k from the native pilot. Only the
+// usage numbers are real; the local history and responses are synthetic.
+#[tokio::test]
+async fn pilot_self_compaction_is_opt_in_at_64k() {
+    for (task, measured) in [("t6", 66_223), ("t7", 65_383)] {
+        for enabled in [false, true] {
+            let (_temp, listener, mut agent) = seeded().await;
+            agent.session.meta.model = "gpt-6.3-astra".into();
+            agent.session.meta.effort = "medium".into();
+            if enabled {
+                let policy = &mut agent.session.meta.compaction;
+                policy.enabled = true;
+                policy.threshold_tokens = std::num::NonZeroU64::new(64_000);
+            }
+            let server = tokio::spawn(async move {
+                let mut ws = connect(&listener).await;
+                let first = recv(&mut ws).await;
+                assert_eq!(first["tools"][0]["name"], "bash");
+                let mut reply = done("first", say("first answer"));
+                reply["response"]["usage"]["input_tokens"] = json!(measured);
+                send(&mut ws, reply).await;
+                let mut next = recv(&mut ws).await;
+                if enabled {
+                    assert_eq!(next["tools"], json!([]));
+                    send(&mut ws, done("summary", say("pilot handoff"))).await;
+                    next = recv(&mut ws).await;
+                }
+                assert_eq!(next["tools"][0]["name"], "bash");
+                assert_eq!(next["input"].to_string().contains("pilot handoff"), enabled);
+                send(&mut ws, done("second", say("done"))).await;
+            });
+            let (control, _) = Control::new();
+            agent.turn("first", &control).await.expect("first turn");
+            assert_eq!(agent.session.meta.context, measured);
+            agent.turn("next", &control).await.expect("next turn");
+            server.await.expect("pilot loopback server");
+            let log = fs::read_to_string(agent.session.dir.join("events.jsonl"))
+                .expect("read compaction events");
+            assert_eq!(log.contains("compaction_start"), enabled, "{task}");
+            assert!(!log.contains("compaction_failed"), "{task}: summary failed");
+        }
+    }
+}

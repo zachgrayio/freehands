@@ -1,0 +1,156 @@
+"""Export sanitized per-trial pilot scores and metered usage from a completed run."""
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+from statistics import mean, median
+
+SUITES = {
+    't': 'Terminal-Bench',
+    'v': 'SWE-bench Verified',
+    'r': 'SWE-Gen Rust',
+    'f': 'FeatureBench Lite',
+    's': 'SlopCodeBench',
+}
+ARMS = ('self', 'codex')
+
+
+def seconds(stage):
+    return (
+        datetime.fromisoformat(stage['finished_at']) - datetime.fromisoformat(stage['started_at'])
+    ).total_seconds()
+
+
+def extract(root):
+    checks = json.loads((root / 'extended-checks.json').read_text())
+    draw = Path(__file__).with_name('selection.json').read_bytes()
+    if hashlib.sha256(draw).hexdigest() != checks['selection_sha256']:
+        raise ValueError('Selection hash mismatch')
+    names = {
+        x['id']: x['task']
+        for suite in json.loads(draw)['suites'].values()
+        for x in suite['candidates']
+    }
+    usage = [json.loads(line) for line in (root / 'usage.jsonl').read_text().splitlines()]
+    jobs = {f'{key}-{arm}' for key in checks['selected'] for arm in ARMS}
+    if (
+        jobs != {f.name for f in (root / 'jobs').iterdir() if f.is_dir()}
+        or (root / 'unresolved').exists()
+    ):
+        raise ValueError('Incomplete or unmatched run')
+    rows = []
+    for key in checks['selected']:
+        for arm in ARMS:
+            job = f'{key}-{arm}'
+            (path,) = (root / 'jobs' / job).glob('*/result.json')
+            trial = json.loads(path.read_text())
+            parts = trial.get('step_results') or [trial]
+            if (
+                trial['task_name'] != names[key]
+                or trial['exception_info']
+                or not trial['reward_valid']
+                or any(x['exception_info'] for x in parts)
+                or any(
+                    c['status'] != 'ok' or c['checksum'] != trial['task_checksum']
+                    for c in checks['controls'][key].values()
+                )
+            ):
+                raise ValueError(f'Invalid trial: {job}')
+            calls = [r for r in usage if r['job'] == job]
+            if not calls:
+                raise ValueError(f'Missing metered calls: {job}')
+            metric = 'strict_pass_rate' if key.startswith('s') else 'reward'
+            score = trial['verifier_result']['rewards'][metric]
+            counts = {k: sum(c[k] for c in calls) for k in ('input', 'cached', 'write', 'output')}
+            for k, field in [
+                ('input', 'n_input_tokens'),
+                ('cached', 'n_cache_tokens'),
+                ('output', 'n_output_tokens'),
+            ]:
+                if counts[k] != sum(p['agent_result'][field] for p in parts):
+                    raise ValueError(f'Usage mismatch for {job}: {k}')
+            agent = trial['agent_info']
+            meta = [(p['agent_result'].get('metadata') or {}) for p in parts]
+            rows.append(
+                dict(
+                    id=key,
+                    suite=SUITES[key[0]],
+                    task=names[key],
+                    arm=arm,
+                    version=agent['version'],
+                    model=agent['model_info']['name'],
+                    effort=trial['config']['agent']['kwargs']['reasoning_effort'],
+                    metric=metric,
+                    score=score,
+                    checkpoints=len(parts),
+                    execution_s=round(sum(seconds(p['agent_execution']) for p in parts), 4),
+                    calls=len(calls),
+                    **counts,
+                    estimated_usd=round(sum(c['usd'] for c in calls), 7),
+                    flat_usd=round(
+                        (10 * counts['input'] - 9 * counts['cached'] + 50 * counts['output']) / 1e6,
+                        7,
+                    ),
+                    edits=sum(m['transcript_edits'] for m in meta) if arm == 'self' else None,
+                )
+            )
+    print('All metered USD:', sum(c['usd'] for c in usage), file=sys.stderr)
+    for job in sorted({c['job'] for c in usage} - jobs):
+        print('Excluded:', job, sum(c['usd'] for c in usage if c['job'] == job), file=sys.stderr)
+    return rows
+
+
+def summarize(rows):
+    for suite in [None, *SUITES.values()]:
+        for arm in ARMS:
+            x = [r for r in rows if r['arm'] == arm and (not suite or r['suite'] == suite)]
+            print(
+                suite or 'all',
+                arm,
+                len(x),
+                'sum score',
+                round(sum(r['score'] for r in x), 5),
+                'USD, flat, sec, calls, input, cache, write, output:',
+                *(
+                    round(sum(r[k] for r in x), 5)
+                    for k in (
+                        'estimated_usd',
+                        'flat_usd',
+                        'execution_s',
+                        'calls',
+                        'input',
+                        'cached',
+                        'write',
+                        'output',
+                    )
+                ),
+                'med cost/time',
+                *(round(median(r[k] for r in x), 4) for k in ('estimated_usd', 'execution_s')),
+                file=sys.stderr,
+            )
+    for k in ('estimated_usd', 'execution_s', 'input', 'score'):
+        deltas = [a[k] - b[k] for a, b in zip(rows[::2], rows[1::2])]
+        print(
+            k,
+            'self lower/equal/higher',
+            sum(x < 0 for x in deltas),
+            deltas.count(0),
+            sum(x > 0 for x in deltas),
+            'mean diff',
+            mean(deltas),
+            file=sys.stderr,
+        )
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('run', type=Path)
+    rows = extract(parser.parse_args().run)
+    summarize(rows)
+    writer = csv.DictWriter(sys.stdout, fieldnames=rows[0], lineterminator='\n')
+    writer.writeheader()
+    writer.writerows(rows)
