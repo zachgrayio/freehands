@@ -130,6 +130,11 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             // stores yet. Once we see an incomplete service, only retry open:
             // never replace a potentially live roster, even if it disappears.
             Err(BlackboardOpenError::ServiceInCorruptedState) => open_only = true,
+            #[cfg(windows)]
+            Err(
+                BlackboardOpenError::InternalFailure | BlackboardOpenError::InsufficientPermissions,
+            ) => open_only = true,
+            Err(BlackboardOpenError::DoesNotExist) if open_only => (),
             Err(BlackboardOpenError::DoesNotExist) if !open_only => {
                 match node
                     .service_builder(name)
@@ -152,6 +157,15 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
                         | BlackboardCreateError::IsBeingCreatedByAnotherInstance,
                     ) => (),
                     Err(BlackboardCreateError::ServiceInCorruptedState) => open_only = true,
+                    // A concurrent Windows creator can still be setting the
+                    // backing files' ACLs. The PAL can report that race as an
+                    // internal failure instead of AlreadyExists. Only open the
+                    // winner's service; never create a second roster on retry.
+                    #[cfg(windows)]
+                    Err(
+                        BlackboardCreateError::InternalFailure
+                        | BlackboardCreateError::InsufficientPermissions,
+                    ) => open_only = true,
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -368,8 +382,13 @@ mod lifecycle {
     #[test]
     fn simultaneous_creators_share_one_writer() -> Result<()> {
         let home = tempfile::tempdir()?;
-        let name = "fh/0000000000000001/roster".try_into()?;
         let nodes = [node(home.path())?, node(home.path())?];
+        for i in 0..32 {
+            race_creators(&nodes, &format!("fh/{i:016x}/roster").as_str().try_into()?)?;
+        }
+        Ok(())
+    }
+    fn race_creators(nodes: &[Node<Ipc>; 2], name: &ServiceName) -> Result<()> {
         let barrier = std::sync::Barrier::new(2);
         let [first, second] = thread::scope(|s| {
             nodes
@@ -377,7 +396,7 @@ mod lifecycle {
                 .map(|n| {
                     s.spawn(|| {
                         barrier.wait();
-                        open(n, &name)
+                        open(n, name)
                     })
                 })
                 .map(|handle| handle.join().expect("roster opener"))
