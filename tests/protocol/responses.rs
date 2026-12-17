@@ -52,6 +52,18 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         send(&mut ws, done("tool", output)).await;
         let second = recv(&mut ws).await;
         assert_eq!(first["prompt_cache_key"], second["prompt_cache_key"]);
+        // SELF reports the previous measured input separately from the newly
+        // appended tool output, including when no automatic policy is enabled.
+        let output = second["input"][4]["output"].as_str().expect("tool output");
+        let meter = second["input"][5]["content"][0]["text"]
+            .as_str()
+            .expect("usage meter");
+        assert!(meter.contains("context 8 / 272000 tokens"));
+        assert!(meter.contains("fallback window"));
+        assert!(meter.contains(&format!(
+            "new tool output ~{} tokens",
+            output.chars().count().div_ceil(4)
+        )));
         assert_eq!(
             second["input"][2],
             json!({"type":"reasoning","encrypted_content":"opaque"})

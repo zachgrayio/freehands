@@ -218,7 +218,7 @@ impl<R: shell::Runner> Agent<R> {
         }
         if calls.is_empty() {
             if !retry_empty && self.session.meta.mode == Mode::Local {
-                self.append_meter();
+                self.append_meter(0);
             }
             self.session.save().await?;
         } else {

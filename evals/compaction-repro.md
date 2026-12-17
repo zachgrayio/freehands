@@ -37,6 +37,14 @@ The Rust test is a **loopback positive and negative control**. It feeds the firs
 3. [The local check](../src/agent/summary.rs) uses a configured or known window, not that display fallback. With no known window and no enabled fixed threshold, [the policy](../src/session/compaction/policy.rs) returns no proactive limit. The check exits **before** estimating prompt size. Overflow recovery remains possible. See `unknown_self_window_does_not_use_display_default_as_a_limit` in [the protocol tests](../tests/protocol/compaction.rs).
 4. [Reply handling](../src/agent/reply.rs) saves the measured prefix for [estimation](../src/session/compaction/estimate.rs) only with local compaction enabled. [Tool handling](../src/agent/tools.rs) appends the last measured prompt count, not this estimate. This is separate from the model choosing to edit its transcript. No request log records *why* the model chose not to shorten it.
 
+## SELF integration test in the t7 container (no paid calls)
+
+This tests **voluntary transcript edits**, not the threshold-based summary control above. After downloading the pinned task and building the worker as below, run `python evals/check_self_edit.py "$OUT/t7"` from the Harbor venv with `aiohttp` installed. The test uses the real adapter, Rust worker and task image. It supplies a scripted local Responses server with dummy credentials and disables the task grader. No task solution is attempted.
+
+The script requests a ~24k-character source file listing, then edits just that output in `$ASSISTANT_SESSION/transcript.json` from inside the task container. It checks the next request for the replacement note, unchanged initial messages and the editing tool's result. The usage counts are synthetic (the first is t7's recorded peak). The meter should distinguish that previous measurement from the roughly 6k new tokens. This checks the transport and telemetry, **not** whether a model would decide to edit, or whether editing improves cost or reward.
+
+The updated SELF prompt asks the model to manage its own history and keep important decisions. It does not force edits at any percentage. The original pilot predates this change; keep those results separate from any new runs.
+
 ## Optional live check of the pinned tasks
 
 This is **not** required for the offline tests. Use a dedicated Linux Docker host and a fresh private output directory. The example below downloads only t6, t7 and t1. Run each control in a new container. Never mount `.env`, the checkout or previous session directories into a task. Do not commit raw session files.
@@ -48,7 +56,7 @@ umask 077
 OUT=$(mktemp -d "$HOME/freehand-context.XXXXXX")
 python3.12 -m venv "$OUT/venv"
 source "$OUT/venv/bin/activate"
-python -m pip install 'harbor==0.28.0'
+python -m pip install 'harbor==0.28.0' aiohttp
 export PYTHONPATH="$PWD"
 export CARGO_TARGET_DIR="$OUT/target"
 export FREEHAND_WORKER="$CARGO_TARGET_DIR/debug/examples/harbor"
@@ -62,7 +70,8 @@ for t in json.load(open('evals/selection.json'))['suites']['t']['candidates']:
         subprocess.run(['harbor','tasks','download',t['task']+'@'+t['ref'],'-o',str(out/'tasks')],check=True)
         (out/t['id']).symlink_to(out/'tasks'/t['task'].split('/')[-1])
 PY
-# Change to t7 or t1 for the other cases.
+python evals/check_self_edit.py "$OUT/t7"
+# Stop here for the edit test alone. Change to t7 or t1 for the other cases.
 id=t6
 task=$(readlink -f "$OUT/$id")
 for agent in oracle nop; do

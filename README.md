@@ -138,7 +138,7 @@ On Windows the host uses `target/windows-check` unless `CARGO_TARGET_DIR` is set
 
 In `self` mode, the model can prune `transcript.json` itself. A pending steer can require a reply containing only tool results. It does not confirm an edit: the previous history remains available for rollback until the provider accepts the updated history.
 
-The transcript includes a usage line after tool batches and completed answers. Elapsed time is wall time since session creation, including idle time and resumes. For older sessions without a start timestamp it begins on first resume.
+The transcript includes a usage line after tool batches and completed answers. `context` is the last measured API input, **not** the size after new tool results or edits. SELF shows the returned tool text separately (roughly four characters per token) and labels an unknown window as a fallback. Neither figure triggers a transcript edit. Elapsed time is wall time since session creation, including idle time and resumes. For older sessions without a start timestamp it begins on first resume.
 
 By default, `self` mode only attempts a fallback summary when the estimated request exceeds a known window minus the reserve (255,616 tokens for a 272,000-token window). With no known window, it waits for a provider overflow. An overflow can trigger one recovery attempt even if the estimate is low. The retry repeats the model request, not the last tool.
 

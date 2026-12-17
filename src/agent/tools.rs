@@ -15,6 +15,7 @@ impl<R: shell::Runner> Agent<R> {
         c: &Control,
         mut live: Option<&mut Live>,
     ) -> Result<()> {
+        let mut tool_chars = 0;
         for (i, call) in calls.into_iter().enumerate() {
             let v = match &call {
                 Call::Local(index) => &self.session.items()[*index],
@@ -31,9 +32,12 @@ impl<R: shell::Runner> Agent<R> {
                 live.as_deref_mut(),
             )
             .await?;
+            if self.session.meta.mode == crate::session::Mode::Local {
+                tool_chars += result.chars().count();
+            }
             self.session.push(tool_output(id, result));
         }
-        self.append_meter();
+        self.append_meter(tool_chars);
         self.edits(c).await?;
         ensure!(!c.cancel.is_cancelled(), "Interrupted");
         if !self.transport.pending() {

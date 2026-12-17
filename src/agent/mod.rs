@@ -91,8 +91,22 @@ impl<R: shell::Runner> Agent<R> {
             .unwrap_or_else(|| self.session.meta.window())
             .max(1)
     }
-    fn append_meter(&mut self) {
-        let line = self.session.meta.meter(self.context_window());
+    fn append_meter(&mut self, tool_chars: usize) {
+        let meta = &self.session.meta;
+        let mut line = meta.meter(self.context_window());
+        if meta.mode == crate::session::Mode::Local {
+            if self.settings.context_window.is_none() && meta.known_window().is_none() {
+                line.push_str(" | fallback window");
+            }
+            // The API measured the previous input. Report just the new output,
+            // not a guessed total: the tool may have replaced the saved prefix.
+            if tool_chars > 0 {
+                line.push_str(&format!(
+                    " | new tool output ~{} tokens",
+                    tool_chars.div_ceil(4)
+                ));
+            }
+        }
         self.session.push(message("developer", line));
     }
     pub(crate) fn into_runner(self) -> R {
