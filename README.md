@@ -28,3 +28,5 @@ freehand acp                      # Launch command for an ACP-compatible editor
 - `/help` — See all commands and keyboard shortcuts.
 - `/undo` — Review and restore files changed in the last turn.
 - `/worktree` — Move this session to a Git worktree or start an isolated one.
+
+See [How Freehand peers coordinate](docs/peering.md) for shared plans, file reservations and conflict handling.
