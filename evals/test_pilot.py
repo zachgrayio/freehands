@@ -10,7 +10,7 @@ import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from evals.export_pilot import extract
+from evals.export_pilot import codex_version, extract
 from evals.pilot_meter import MODEL, Meter, spent
 
 REQUEST = {'type': 'response.create', 'model': MODEL, 'reasoning': {'effort': 'high'}}
@@ -26,6 +26,24 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.meter = Meter(self.root, 'v0-self', 'fake-key', 0.001)
+
+    def test_codex_warning_requires_consistent_rollouts(self):
+        warning = 'WARNING: proceeding, even though we could not create PATH aliases: tmp'
+        trial = {'agent_info': {'version': warning}, 'step_results': []}
+        for step in ('a', 'b'):
+            trial['step_results'].append({'step_name': step})
+            folder = self.root / 'steps' / step / 'agent' / 'sessions'
+            folder.mkdir(parents=True)
+            rollout = folder / 'rollout-test.jsonl'
+            header = {'type': 'session_meta', 'payload': {'cli_version': '0.178.0'}}
+            rollout.write_text(json.dumps(header))
+        self.assertEqual(codex_version(self.root, trial), '0.178.0')
+        header['payload']['cli_version'] = '0.177.0'
+        rollout.write_text(json.dumps(header))
+        with self.assertRaises(ValueError):
+            codex_version(self.root, trial)
+        trial['agent_info']['version'] = '0.176.0'
+        self.assertEqual(codex_version(self.root, trial), '0.176.0')
 
     def test_high_only_and_unresolved_usage(self):
         for changes in (

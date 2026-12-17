@@ -25,6 +25,28 @@ def seconds(stage):
     ).total_seconds()
 
 
+def codex_version(folder, trial):
+    version = trial['agent_info']['version']
+    # Harbor 0.28 takes the first nonempty line of `codex --version`. In
+    # SlopCodeBench this can be a PATH warning, not the CLI version line.
+    if not str(version).startswith(
+        'WARNING: proceeding, even though we could not create PATH aliases:'
+    ):
+        return version
+    versions = set()
+    for step in trial['step_results']:
+        sessions = folder / 'steps' / step['step_name'] / 'agent' / 'sessions'
+        (rollout,) = sessions.rglob('rollout-*.jsonl')
+        with rollout.open() as f:
+            header = json.loads(f.readline())
+        if header['type'] != 'session_meta':
+            raise ValueError(f'Missing Codex session metadata: {rollout}')
+        versions.add(header['payload']['cli_version'])
+    if len(versions) != 1:
+        raise ValueError(f'Inconsistent Codex checkpoint versions: {versions}')
+    return versions.pop()
+
+
 def extract(root, *, partial=False):
     checks = json.loads((root / 'extended-checks.json').read_text())
     draw = Path(__file__).with_name('selection.json').read_bytes()
@@ -79,6 +101,10 @@ def extract(root, *, partial=False):
                 if counts[k] != sum(p['agent_result'][field] for p in parts):
                     raise ValueError(f'Usage mismatch for {job}: {k}')
             agent = trial['agent_info']
+            # Preserve the original raw version field in historical CSVs.
+            version = agent['version']
+            if arm == 'codex' and 'worker_sha256' in checks and trial.get('step_results'):
+                version = codex_version(path.parent, trial)
             meta = [(p['agent_result'].get('metadata') or {}) for p in parts]
             rows.append(
                 dict(
@@ -86,7 +112,7 @@ def extract(root, *, partial=False):
                     suite=SUITES[key[0]],
                     task=names[key],
                     arm=arm,
-                    version=agent['version'],
+                    version=version,
                     model=agent['model_info']['name'],
                     effort=trial['config']['agent']['kwargs']['reasoning_effort'],
                     metric=metric,
