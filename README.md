@@ -29,4 +29,12 @@ freehand acp                      # Launch command for an ACP-compatible editor
 - `/undo` — Review and restore files changed in the last turn.
 - `/worktree` — Move this session to a Git worktree or start an isolated one.
 
-See [How Freehand peers coordinate](docs/peering.md) for shared plans, file reservations and conflict handling.
+## Working with other sessions
+
+Sessions in the same folder discover each other automatically. Press **F2** or use `/peers` to see plans and reserved files.
+
+One agent can edit `file_a.rs` while another updates `README.md` concurrently. If both declare edits to `file_a.rs`, the second waits. If the first changes it, the second must reread it before retrying.
+
+Use `/worktree` for an isolated checkout, in which case peering is not a factor unless you explicitly share the same worktree across multiple terminal sessions.
+
+[How peering works](docs/peering.md) explains reservations, Git checkpoints, conflict detection and recovery.
