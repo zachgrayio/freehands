@@ -98,6 +98,31 @@ fn subprocess_peer() -> Result<()> {
         ensure!(lines.next().context("Parent closed")?? == "next");
         Ok(())
     };
+    if std::env::var_os("FREEHAND_TEST_MONITOR_PROBE").is_some() {
+        // Emulate a Windows F_GETLK probe long enough for the parent to scan.
+        // Keep the real state lock held and never touch the peer's data.
+        let cfg = &b.node.config().global;
+        let name = format!(
+            "{}{}{}_owner_lock",
+            cfg.prefix,
+            b.node.id().value(),
+            cfg.node.monitor_suffix
+        );
+        let path = FsPath::new(cfg.node_dir().as_str()).join(name);
+        let probe = std::fs::File::options().write(true).open(path)?;
+        #[cfg(windows)]
+        probe.try_lock()?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: probe is open for writing until after the handshake.
+            if unsafe { libc::lockf(probe.as_raw_fd(), libc::F_TLOCK, 0) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        step("probing")?;
+        drop(probe);
+    }
     step("registered")?;
     ensure!(b.reconcile()?);
     let seen = b.observe()?;
@@ -139,6 +164,7 @@ fn cross_process_disjoint_overlap_and_stale() -> Result<()> {
             "--nocapture",
         ])
         .env(CHILD, home)
+        .env("FREEHAND_TEST_MONITOR_PROBE", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -155,7 +181,23 @@ fn cross_process_disjoint_overlap_and_stale() -> Result<()> {
         Ok(())
     };
     let mut input = child.stdin.take().context("child stdin")?;
+    step("probing")?;
+    let mut suspect = None;
+    Node::<Ipc>::list(a.node.config(), |n| {
+        if let NodeState::Dead(d) = n {
+            suspect = Some(d);
+        }
+        CallbackProgression::Continue
+    })?;
+    let suspect = suspect.context("Expected an overlapping owner probe to look dead")?;
+    writeln!(input, "next")?;
     step("registered")?;
+    assert!(!recovery::confirmed_dead(&a.node, &suspect)?);
+    assert!(
+        a.roster()?
+            .position(suspect.id().value().to_be_bytes())
+            .is_ok()
+    );
     assert!(!a.reconcile()?);
     assert!(c.reconcile()?);
     let watermark = c.observe()?;

@@ -36,6 +36,24 @@ pub(super) enum Sweep {
     Interrupted(Id),
 }
 
+// Iceoryx maps CleaningUp to Dead. On Windows, F_GETLK itself briefly
+// locks the owner file, so two concurrent probes can produce that result
+// for a live peer. Recheck only suspects, by physical ID, before touching
+// writer state or asking the cleaner. Cleanup success is still mandatory.
+pub(super) fn confirmed_dead(
+    node: &Node<Ipc>,
+    suspect: &iceoryx2::node::DeadNodeView<Ipc>,
+) -> Result<bool> {
+    match Node::<Ipc>::state_of(node.config(), *suspect.id())? {
+        Some(NodeState::Alive(_)) => Ok(false),
+        Some(NodeState::Dead(_)) => Ok(true),
+        _ => anyhow::bail!(
+            "Cannot confirm failed peer monitor {}",
+            suspect.id().value()
+        ),
+    }
+}
+
 impl Participant {
     pub(super) fn recover_before_join(&mut self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -140,32 +158,25 @@ impl Participant {
         if unknown || self.roster()?.revision != snapshot.revision {
             return Ok(Sweep::Retry);
         }
-        // An opening participant already holds this guard. Existing workers
-        // must not race a new monitor's ACL setup or block while servicing
-        // commands. If startup is in progress, discard this scan and retry.
-        #[cfg(windows)]
-        let _startup = if self.output.is_some() && !dead_nodes.is_empty() {
-            let Some(guard) = crate::storage::try_lock(&self.home.join("peers/startup.lock"))?
-            else {
-                return Ok(Sweep::Retry);
-            };
-            Some(guard)
-        } else {
-            None
-        };
         let mut interrupted = None;
         for dead in dead_nodes {
             let id = dead.id().value().to_be_bytes();
             let member = snapshot.position(id).ok();
-            if let Some(i) = member {
-                if !self.safe_to_clean(&snapshot, &snapshot.members[i])? {
-                    interrupted = Some(id);
-                    continue;
-                }
-            } else if !dead.details().as_ref().is_some_and(|d| {
-                let name = d.name().as_str();
-                name.starts_with(&self.scope) || name.starts_with("fh-")
-            }) {
+            if member.is_none()
+                && !dead.details().as_ref().is_some_and(|d| {
+                    let name = d.name().as_str();
+                    name.starts_with(&self.scope) || name.starts_with("fh-")
+                })
+            {
+                continue;
+            }
+            if !confirmed_dead(&self.node, &dead)? {
+                return Ok(Sweep::Retry);
+            }
+            if let Some(i) = member
+                && !self.safe_to_clean(&snapshot, &snapshot.members[i])?
+            {
+                interrupted = Some(id);
                 continue;
             }
             match dead.try_remove_stale_resources() {
@@ -290,8 +301,7 @@ pub(super) fn recover_last_owner(
             NodeState::Undefined(_) | NodeState::Inaccessible(_) => survivor = true,
             _ => (),
         }
-        // A single possible survivor rules out last-owner cleanup. Don't
-        // probe every monitor while other processes wait to start.
+        // A single possible survivor rules out last-owner cleanup.
         if survivor {
             CallbackProgression::Stop
         } else {
@@ -299,6 +309,12 @@ pub(super) fn recover_last_owner(
         }
     })?;
     if !survivor {
+        // One live instance rules out last-owner recovery for the entire set.
+        for (d, _) in &dead {
+            if !confirmed_dead(node, d)? {
+                return Ok(());
+            }
+        }
         for (d, sid) in dead {
             ensure!(
                 writers::session_quiet(sid)?,

@@ -40,28 +40,6 @@ const BUS_CAPACITY: usize = 32;
 // registration, but allow for multiple scans when a node is still starting.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
 
-// On Windows the monitor file appears before its ACL and owner lock are
-// installed. A concurrent last-owner scan can misidentify it as dead. Share
-// the startup fence across processes in the same IPC home; never hold the
-// roster writer while waiting for it. The OS drops the lock on process exit.
-#[cfg(windows)]
-fn startup_guard(home: &FsPath) -> Result<std::fs::File> {
-    let dir = home.join("peers");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("startup.lock");
-    let deadline = Instant::now() + JOIN_TIMEOUT;
-    loop {
-        if let Some(guard) = crate::storage::try_lock(&path)? {
-            return Ok(guard);
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "Peer monitor initialization timed out"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[cfg(unix)]
 fn state_root(root: &FsPath, hash: &str) -> Result<std::path::PathBuf> {
     // A connection name can include a 40-byte service hash and two decimal
@@ -183,14 +161,6 @@ fn open(node: &Node<Ipc>, name: &ServiceName) -> Result<Board> {
 }
 
 fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Result<Board> {
-    // On Windows creation spans several files and ACL updates. Do not let
-    // two local creators both observe a partially initialized backing store.
-    #[cfg(windows)]
-    let _opening = {
-        static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        OPEN.lock()
-            .map_err(|_| anyhow::anyhow!("Roster opener panicked"))?
-    };
     let start = Instant::now();
     let mut open_only = false;
     loop {
