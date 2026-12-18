@@ -3,7 +3,6 @@
 ## Current issues
 
 - [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
-- [ ] **Large diffs:** Collapse long file lists into a single expandable summary with file and line counts. Keep per-file review and Undo available when expanded.
 - [ ] **JetBrains verification:** Reopen a conversation in AI Chat after restarting the IDE. Stdio tests pass, but the live IDE flow has not been verified.
 
 ## CI and Nextest
@@ -19,6 +18,7 @@
 
 ## Completed fixes
 
+- [x] **Large diffs:** Inline and turn diffs with eight or more file or notice rows start as one expandable summary. File counts, additions, deletions and separate notice counts remain visible. Expanding restores per-file review and Undo; the footer hides the list without resetting open files.
 - [x] **F1 self view:** When peered, F1 uses the F2 layout with the local session ID, activity, live file reservations and shared note or task. Solo F1 retains the note size display. Covered by drawer and worker tests.
 - [x] **Reservation errors:** Show invalid edit paths without labeling them as peer conflicts.
 - [x] **Multiline paste:** Normalize CRLF and keep multiline Windows ConPTY input in the draft until explicit submission. Covered by a real PTY test.
