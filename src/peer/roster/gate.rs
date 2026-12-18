@@ -142,6 +142,10 @@ impl Participant {
         let hash = Sha256::digest(resolved.to_str().context("Invalid workspace path")?);
         let workspace: Id = hash[..16].try_into()?;
         let scope = format!("fh/{:016x}", u64::from_be_bytes(hash[..8].try_into()?));
+        // Serialize monitor publication and crash recovery, not registration,
+        // reader reconciliation, or commands on already open sessions.
+        #[cfg(windows)]
+        let _startup = super::startup_guard(home)?;
         let node = named_node(home, &format!("{scope}/{sid}"))?;
         let me = Member {
             session: *sid.as_bytes(),
@@ -150,7 +154,8 @@ impl Participant {
         };
         let state = PeerState::idle(workspace, me.session, me.instance, 0);
         #[cfg(windows)]
-        recovery::recover_last_owner(&node, &scope, home, resolved)?;
+        recovery::recover_last_owner(&node, &scope, home, resolved)
+            .context("Checking previous Windows roster owner")?;
         let board = open_roster(
             &node,
             &format!("{scope}/roster").as_str().try_into()?,
@@ -173,7 +178,8 @@ impl Participant {
         };
         // Keep the old state boards pinned through explicit crash cleanup,
         // even when reopening the crashed session itself.
-        this.recover_before_join()?;
+        this.recover_before_join()
+            .context("Checking roster before join")?;
         let own = this
             .node
             .service_builder(&format!("{}/s/{sid}", this.scope).as_str().try_into()?)

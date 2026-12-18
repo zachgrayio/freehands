@@ -140,6 +140,19 @@ impl Participant {
         if unknown || self.roster()?.revision != snapshot.revision {
             return Ok(Sweep::Retry);
         }
+        // An opening participant already holds this guard. Existing workers
+        // must not race a new monitor's ACL setup or block while servicing
+        // commands. If startup is in progress, discard this scan and retry.
+        #[cfg(windows)]
+        let _startup = if self.output.is_some() && !dead_nodes.is_empty() {
+            let Some(guard) = crate::storage::try_lock(&self.home.join("peers/startup.lock"))?
+            else {
+                return Ok(Sweep::Retry);
+            };
+            Some(guard)
+        } else {
+            None
+        };
         let mut interrupted = None;
         for dead in dead_nodes {
             let id = dead.id().value().to_be_bytes();
@@ -277,7 +290,13 @@ pub(super) fn recover_last_owner(
             NodeState::Undefined(_) | NodeState::Inaccessible(_) => survivor = true,
             _ => (),
         }
-        CallbackProgression::Continue
+        // A single possible survivor rules out last-owner cleanup. Don't
+        // probe every monitor while other processes wait to start.
+        if survivor {
+            CallbackProgression::Stop
+        } else {
+            CallbackProgression::Continue
+        }
     })?;
     if !survivor {
         for (d, sid) in dead {
