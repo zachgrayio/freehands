@@ -11,10 +11,10 @@
 
 ## ACP v1 editor methods
 
-- [ ] Advertise and implement `session/list` (absolute cwd filter, pagination), `session/resume` (no history replay), and `session/close` (cancel active work, close MCP clients, release the lock before replying).
-- [ ] Support `session/set_title` for open and closed sessions, and `session/delete` via recoverable trash. Reject partial IDs and respect locks held by other sessions.
-- [ ] Return model and reasoning effort selectors on new, load and resume. Validate and persist `session/set_config_option` without changing memory mode. Report credential configuration via read-only `auth/status` without network calls or secrets.
-- [ ] Exercise the above over real stdio, including invalid requests, cancellation, reopening and journal replay. Document capability boundaries: CLI login/logout, memory changes that require fresh sessions, and experimental methods such as `session/fork` are not editor operations.
+- [x] Advertise and implement `session/list` (absolute cwd filter, pagination), `session/resume` (no history replay), and `session/close` (cancel active work, close MCP clients, release the lock before replying).
+- [x] Support `session/set_title` for open and closed sessions, and `session/delete` via recoverable trash. Reject partial IDs and respect locks held by other sessions.
+- [x] Return model and reasoning effort selectors on new, load and resume. Validate and persist `session/set_config_option` without changing memory mode. Report credential configuration via read-only `auth/status` without network calls or secrets.
+- [x] Exercise the above over real stdio, including invalid requests, cancellation, reopening and journal replay. Document capability boundaries: CLI login/logout, memory changes that require fresh sessions, and experimental methods such as `session/fork` are not editor operations.
 
 ## Reference test coverage
 

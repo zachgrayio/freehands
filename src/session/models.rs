@@ -63,6 +63,17 @@ enum VerbosityPreference {
 }
 
 impl Meta {
+    pub(crate) fn model_choices(&self) -> Vec<&str> {
+        let mut ids = CATALOG
+            .keys()
+            .chain(self.models.model_overrides.keys())
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     // Explicit per-ID settings also allow opting in a compatible custom model.
     // Global preferences apply only where the catalog advertises support.
     pub(crate) fn verbosity(&self) -> Option<Verbosity> {

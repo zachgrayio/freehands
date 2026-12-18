@@ -1,14 +1,15 @@
 //! Decode requests and move each session between idle and busy ownership.
 use super::{
-    Dispatcher, Finished,
+    Active, Dispatcher, Finished, Lane, management,
     session::{open, turn},
     updates::Updates,
     wire::Frame,
 };
-use crate::agent::Control;
+use crate::{agent::Control, session};
 use agent_client_protocol_schema::v1::{
-    CancelNotification, Error, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-    PromptRequest, RequestId,
+    AuthStatusRequest, CancelNotification, CloseSessionRequest, DeleteSessionRequest, Error,
+    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+    RequestId, ResumeSessionRequest, SetSessionConfigOptionRequest, SetSessionTitleRequest,
 };
 use serde_json::{Value, json};
 
@@ -33,9 +34,9 @@ impl Dispatcher {
         if msg.get("id").is_none() {
             if msg["method"] == "session/cancel"
                 && let Ok(cancel) = params::<CancelNotification>(args)
-                && let Some(token) = self.busy.get(cancel.session_id.0.as_ref())
+                && let Some(active) = self.busy.get(cancel.session_id.0.as_ref())
             {
-                token.cancel();
+                active.cancel.cancel();
             }
             return;
         }
@@ -69,7 +70,8 @@ impl Dispatcher {
             return Ok(Some(
                 json!({"protocolVersion":1,"agentInfo":{"name":"freehands","version":env!("CARGO_PKG_VERSION")},"authMethods":[],"agentCapabilities":{
                     "loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},
-                    "mcpCapabilities":{"http":true,"sse":false}
+                    "mcpCapabilities":{"http":true,"sse":false}, "auth":{"status":{}},
+                    "sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}
                 }}),
             ));
         }
@@ -77,18 +79,87 @@ impl Dispatcher {
             return Err(Error::invalid_request());
         }
         match method {
-            "session/new" | "session/load" => {
+            "auth/status" => {
+                let _: AuthStatusRequest = params(args)?;
+                let defaults = self.defaults.clone();
+                self.background(id, None, move |_| management::auth_status(&defaults))?;
+            }
+            "session/list" => {
+                let request: ListSessionsRequest = params(args)?;
+                let home = self.defaults.settings.home.clone();
+                self.background(id, None, move |_| management::list(&home, request))?;
+            }
+            "session/close" => {
+                let request: CloseSessionRequest = params(args)?;
+                let sid = request.session_id.0.as_ref();
+                if let Some(active) = self.busy.get_mut(sid) {
+                    if active.close.is_some() {
+                        return Err(busy());
+                    }
+                    active.close = Some(id);
+                    active.cancel.cancel();
+                } else {
+                    let agent = self.ready.remove(sid).ok_or_else(Error::invalid_params)?;
+                    self.release(id, agent);
+                }
+            }
+            "session/delete" => {
+                let request: DeleteSessionRequest = params(args)?;
+                let sid = request.session_id.to_string();
+                if self.ready.contains_key(&sid) || self.busy.contains_key(&sid) {
+                    return Err(busy());
+                }
+                let home = self.defaults.settings.home.clone();
+                self.background(id, None, move |_| {
+                    session::trash(&home, &sid).map_err(|_| Error::invalid_params())?;
+                    Ok(json!({}))
+                })?;
+            }
+            "session/set_title" => {
+                let request: SetSessionTitleRequest = params(args)?;
+                let title = request.title.trim().to_owned();
+                if title.is_empty()
+                    || title.chars().count() > 256
+                    || title.chars().any(char::is_control)
+                {
+                    return Err(Error::invalid_params());
+                }
+                let sid = request.session_id.to_string();
+                let home = self.defaults.settings.home.clone();
+                self.background(id, Some(&sid), move |agent| {
+                    match agent {
+                        Some(agent) => agent.session.rename(&title),
+                        None => session::rename(&home, &request.session_id.0, &title),
+                    }
+                    .map_err(|_| Error::invalid_params())?;
+                    Ok(json!({"title":title}))
+                })?;
+            }
+            "session/set_config_option" => {
+                let request: SetSessionConfigOptionRequest = params(args)?;
+                let sid = request.session_id.to_string();
+                self.background(id, Some(&sid), move |agent| {
+                    let agent = agent.ok_or_else(Error::invalid_params)?;
+                    management::configure(&mut agent.session, request)
+                })?;
+            }
+            "session/new" | "session/load" | "session/resume" => {
+                let replay = method == "session/load";
                 let (cwd, servers, resume) = if method == "session/new" {
                     let arg: NewSessionRequest = params(args)?;
                     (arg.cwd, arg.mcp_servers, None)
-                } else {
+                } else if replay {
                     let arg: LoadSessionRequest = params(args)?;
-                    let sid = arg.session_id.to_string();
-                    if self.busy.contains_key(&sid) || self.ready.contains_key(&sid) {
-                        return Err(busy());
-                    }
-                    (arg.cwd, arg.mcp_servers, Some(sid))
+                    (arg.cwd, arg.mcp_servers, Some(arg.session_id.to_string()))
+                } else {
+                    let arg: ResumeSessionRequest = params(args)?;
+                    (arg.cwd, arg.mcp_servers, Some(arg.session_id.to_string()))
                 };
+                if let Some(sid) = &resume
+                    && (self.busy.contains_key(sid) || self.ready.contains_key(sid))
+                {
+                    return Err(busy());
+                }
                 if self.ready.len() + self.jobs.len() >= 64 {
                     return Err(Error::new(-32000, "Too many sessions"));
                 }
@@ -96,13 +167,12 @@ impl Dispatcher {
                 let out = self.out.clone();
                 self.jobs.spawn(async move {
                     let load = resume.is_some();
-                    match open(defaults, cwd, servers, resume, out).await {
+                    match open(defaults, cwd, servers, resume, replay, out).await {
                         Ok(agent) => {
-                            let result = if load {
-                                json!({})
-                            } else {
-                                json!({"sessionId":agent.session.meta.id})
-                            };
+                            let mut result = management::config(&agent.session.meta);
+                            if !load {
+                                result["sessionId"] = json!(agent.session.meta.id);
+                            }
                             Finished {
                                 id,
                                 lane: Some(agent),
@@ -125,7 +195,13 @@ impl Dispatcher {
                 }
                 let mut lane = self.ready.remove(sid).ok_or_else(Error::invalid_params)?;
                 let cancel = self.out.closed.child_token();
-                self.busy.insert(sid.to_owned(), cancel.clone());
+                self.busy.insert(
+                    sid.to_owned(),
+                    Active {
+                        cancel: cancel.clone(),
+                        close: None,
+                    },
+                );
                 let updates = Updates::new(self.out.clone(), request.session_id.clone());
                 self.jobs.spawn(async move {
                     let control = Control::observed(cancel, updates);
@@ -140,5 +216,43 @@ impl Dispatcher {
             _ => return Err(Error::method_not_found()),
         }
         Ok(None)
+    }
+
+    // Metadata I/O must not block receipt of cancellation for another session.
+    fn background(
+        &mut self,
+        id: RequestId,
+        sid: Option<&str>,
+        job: impl FnOnce(Option<&mut Lane>) -> Frame + Send + 'static,
+    ) -> Result<(), Error> {
+        if self.jobs.len() >= 128 || sid.is_some_and(|sid| self.busy.contains_key(sid)) {
+            return Err(busy());
+        }
+        let mut lane = sid.and_then(|sid| self.ready.remove(sid));
+        if let Some(agent) = &lane {
+            self.busy.insert(
+                agent.session.meta.id.clone(),
+                Active {
+                    cancel: self.out.closed.child_token(),
+                    close: None,
+                },
+            );
+        }
+        self.jobs.spawn_blocking(move || {
+            let result = job(lane.as_mut());
+            Finished { id, lane, result }
+        });
+        Ok(())
+    }
+
+    pub(super) fn release(&mut self, id: RequestId, agent: Lane) {
+        self.jobs.spawn(async move {
+            super::release(std::iter::once(agent)).await;
+            Finished {
+                id,
+                lane: None,
+                result: Ok(json!({})),
+            }
+        });
     }
 }

@@ -20,6 +20,7 @@ pub(super) async fn open(
     cwd: PathBuf,
     servers: Vec<McpServer>,
     resume: Option<String>,
+    replay: bool,
     out: Output,
 ) -> Result<Lane, Error> {
     let load = resume.is_some();
@@ -51,9 +52,9 @@ pub(super) async fn open(
             )
         })?;
     let updates = Updates::new(out, SessionId::new(session.meta.id.as_str()));
-    if load {
+    if replay {
         updates.replay(&session.dir).await?;
-    } else {
+    } else if !load {
         session.save().await.map_err(|_| Error::internal_error())?;
     }
     let editor = Editor {

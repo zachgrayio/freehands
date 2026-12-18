@@ -1,6 +1,7 @@
 //! ACP v1 stdio frontend. The dispatcher owns idle agents. A turn moves its
 //! agent into one task, leaving a cancellation token, never a locked agent.
 mod dispatch;
+mod management;
 mod prompt;
 mod servers;
 mod session;
@@ -32,12 +33,16 @@ struct Finished {
     lane: Option<Lane>,
     result: Frame,
 }
+struct Active {
+    cancel: CancellationToken,
+    close: Option<RequestId>,
+}
 struct Dispatcher {
     defaults: Defaults,
     out: Output,
     initialized: bool,
     ready: HashMap<String, Lane>,
-    busy: HashMap<String, CancellationToken>,
+    busy: HashMap<String, Active>,
     jobs: JoinSet<Finished>,
 }
 
@@ -82,7 +87,11 @@ pub async fn serve_at(
                 let Ok(done)=done else {break;};
                 if let Some(agent)=done.lane {
                     let sid=agent.session.meta.id.clone();
-                    d.busy.remove(&sid);
+                    if let Some(close) = d.busy.remove(&sid).and_then(|a| a.close) {
+                        d.out.reply(done.id,done.result);
+                        d.release(close,agent);
+                        continue;
+                    }
                     d.ready.insert(sid,agent);
                 }
                 d.out.reply(done.id,done.result);
@@ -94,9 +103,6 @@ pub async fn serve_at(
         }
     }
     d.out.closed.cancel();
-    for cancel in d.busy.values() {
-        cancel.cancel();
-    }
     // Let the normal interruption path reap subprocesses and repair/save history.
     let drain = async {
         while let Some(done) = d.jobs.join_next().await {
@@ -114,17 +120,19 @@ pub async fn serve_at(
     {
         d.jobs.shutdown().await;
     }
-    // rmcp's Drop initiates asynchronous cancellation. Give idle servers a
-    // chance to finish before the runtime exits, with one shared deadline.
-    let clients = d
-        .ready
-        .drain()
-        .flat_map(|(_, agent)| agent.into_runner().bindings.clients());
+    release(d.ready.drain().map(|(_, agent)| agent)).await;
+    drop(d);
+    tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
+    Ok(())
+}
+
+async fn release(agents: impl Iterator<Item = Lane>) {
+    // Drop the agents and their locks before waiting on idle MCP servers.
+    let clients: Vec<_> = agents
+        .flat_map(|agent| agent.into_runner().bindings.clients())
+        .collect();
     let close = stream::iter(clients).for_each_concurrent(32, |client| async move {
         let _ = client.cancel().await;
     });
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), close).await;
-    drop(d);
-    tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
-    Ok(())
 }

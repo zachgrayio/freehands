@@ -98,7 +98,10 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
         json!({"sessionId":id,"cwd":root.path(),"mcpServers":[]}),
     )
     .await;
-    assert_eq!(peer.reply(4).await["result"], json!({}));
+    assert_eq!(
+        peer.reply(4).await["result"]["configOptions"][0]["id"],
+        "model"
+    );
     peer.ask(5, &id).await;
     let mut ws = accept(&server).await;
     request(&mut ws).await;

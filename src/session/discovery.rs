@@ -57,8 +57,13 @@ pub(crate) fn active_under(home: &Path, root: &Path) -> Result<Vec<String>> {
 
 /// List sessions belonging to `cwd`, ordered newest first.
 pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
-    let mut rows: Vec<_> = matching(home, Some(cwd), "")?.collect();
-    rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
+    inventory(home, Some(cwd))
+}
+
+// ACP includes empty sessions. Use IDs to break ties for stable pagination.
+pub(crate) fn inventory(home: &Path, cwd: Option<&Path>) -> Result<Vec<Meta>> {
+    let mut rows: Vec<_> = matching(home, cwd, "")?.collect();
+    rows.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     Ok(rows)
 }
 pub(super) fn find(home: &Path, cwd: &Path, prefix: &str) -> Result<Meta> {
