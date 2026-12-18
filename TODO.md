@@ -11,7 +11,11 @@
 
 - [x] **Rollout:** `cargo nt` is the shared local and CI command. CI pins Nextest 0.9.154, caches Cargo downloads and compiled dependencies, and runs the Windows capacity fixture separately from other tests.
 - [x] **Linux and macOS:** [PR #2 run at 5f5a564](https://github.com/zachgrayio/freehands/actions/runs/50391893441) restored both caches and compiled only `freehands`. The full suite and all three peer stress repeats passed on both platforms.
-- [ ] **Windows:** Confirm a warm cache hit and all three capacity runs. A [previous stress run](https://github.com/zachgrayio/freehands/actions/runs/50387881057/job/155457680879) failed while joining a workspace with an unsettled writer.
+- [x] **Windows cold build:** [Run at ebca343](https://github.com/zachgrayio/freehands/actions/runs/50389573892/job/155463596187) passed 299 tests and all three stress repeats, then saved the first Windows cache (~512 MiB). The next three runs started before the upload finished.
+- [ ] **Windows warm build:** Confirm a cache hit on a run started after that upload. Check that only `freehands` recompiles and compare fetch and build times against the cold run (48s and 7m 01s).
+- [ ] **Cache on test failure:** Enable `cache-on-failure: true` for `Swatinem/rust-cache` and verify a failed test does not force the next run to rebuild dependencies.
+- [ ] **Superseded PR runs:** Once warm restores are verified, cancel older runs for the same PR using Actions concurrency. Keep `main` cache-seeding runs independent.
+- [ ] **Windows test performance:** Profile the suite (5m 45s) and three peer stress repeats (5m 40s) separately from compilation. Investigate [unsettled writer failures during join](https://github.com/zachgrayio/freehands/actions/runs/50387881057/job/155457680879) and replace unnecessary waits with event-driven synchronization.
 - [ ] **After merge:** Verify that `main` seeds a cache reusable by a different PR. Confirm cache key changes on toolchain updates. The iceoryx2 repin already changed the dependency key on Linux and macOS.
 
 ## Completed fixes
