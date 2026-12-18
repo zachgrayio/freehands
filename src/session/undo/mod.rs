@@ -1,9 +1,13 @@
 //! Python Freehand's private per-worktree Git store and per-session turn index.
 //! Patches are display data only; restore always uses Git objects.
+mod command;
+pub(crate) use command::CommandEdits;
 mod embedded;
 mod evidence;
 mod migration;
+mod peers;
 pub(crate) use evidence::{Observation, command_paths};
+pub use peers::PeerTurns;
 
 mod git;
 mod restore;
@@ -110,8 +114,12 @@ pub struct Diff {
     pub text: Arc<String>,
     /// Undoable per-file actions keyed by diff header line.
     pub actions: Checkpoints,
+    pub(crate) edits: Option<CommandEdits>,
+    pub(crate) external: Vec<String>,
     paths: Vec<String>,
     offsets: Vec<usize>,
+    // Exact peer command boundaries already shown as notices in this turn.
+    peer_notices: Vec<(String, String)>,
 }
 impl Diff {
     /// Create a diff payload from rendered patch text and undo actions.
@@ -119,8 +127,7 @@ impl Diff {
         Self {
             text,
             actions,
-            paths: Vec::new(),
-            offsets: vec![],
+            ..Self::default()
         }
     }
 }
@@ -376,6 +383,7 @@ impl Snapshots {
             paths,
             text: Arc::new(text),
             actions,
+            ..Diff::default()
         })
     }
 }

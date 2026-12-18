@@ -250,3 +250,52 @@ fn grouped_diff_reports_notices_separately_from_file_totals() {
     );
     assert!(!expanded.contains("+new-"));
 }
+
+#[test]
+fn peer_turns_have_green_outlines_during_and_between_turns() {
+    let mut ui = Ui::default();
+    let title = "Peer a1b2c3d4 · Turn changes";
+    let notice = "Peer a1b2c3d4 edited README.md\n".to_owned();
+    ui.event(Update::Workspace(notice.clone().into()));
+    ui.feed.diff("Turn changes", notice.into(), false);
+    ui.feed.peer_diff(
+        title,
+        "A foo.md +1 -0\n@@ -0,0 +1 @@\n+hello\n".to_owned().into(),
+    );
+    ui.feed.peer_diff(title, many_files(8).into());
+    let screen = snapshot(&mut ui, 94, 40);
+    assert!(screen.contains("▸ Peer a1b2c3d4 · Turn changes · 8 files · +16 −8"));
+    assert!(screen.contains("╭─ Peer a1b2c3d4 · Turn changes"));
+    assert!(!screen.contains("Undo") && !screen.contains("external edits"));
+    for theme in [Theme::Slate, Theme::Grove, Theme::Paper] {
+        ui.theme = theme;
+        let mut t = Terminal::new(TestBackend::new(94, 40)).expect("terminal");
+        t.draw(|f| ui.render(f, None)).expect("draw ui");
+        let cells = t.backend().buffer();
+        let mut corners = 0;
+        for (y, line) in screen.lines().enumerate() {
+            if !line.trim_start().starts_with('│') || !line.starts_with("   ") {
+                continue;
+            }
+            if line.contains("╭─") || line.contains("╰─") {
+                corners += 1;
+            }
+            for (x, c) in line.chars().enumerate() {
+                if x >= 6 && matches!(c, '┃' | '│' | '╭' | '╮' | '╯' | '╰') {
+                    assert_eq!(
+                        cells[(x as u16, y as u16)].fg,
+                        theme.palette().good,
+                        "{line}"
+                    );
+                }
+            }
+        }
+        assert_eq!(corners, 4);
+    }
+    click(&mut ui, &screen, "foo.md");
+    let opened = snapshot(&mut ui, 94, 40);
+    assert!(opened.contains("+hello") && !opened.contains("Undo"));
+    click(&mut ui, &opened, "8 files");
+    let large = snapshot(&mut ui, 94, 40);
+    assert!(large.contains("file-7.rs") && !large.contains("Undo"));
+}

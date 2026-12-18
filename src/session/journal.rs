@@ -1,5 +1,8 @@
 //! Append-only display history. The editable model transcript is independent.
-use super::{Session, undo::Checkpoints};
+use super::{
+    Session,
+    undo::{Checkpoints, CommandEdits},
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -129,6 +132,8 @@ pub(crate) enum Entry<Text = String, Images = Vec<String>> {
         // Legacy tool summaries may have no captured output.
         #[serde(default)]
         output: Text,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edits: Option<CommandEdits>,
     },
 }
 
@@ -172,8 +177,14 @@ impl Session {
                 text,
                 command,
                 output,
+                edits,
                 ..
-            } => text.len() + command.unwrap_or_default().len() + output.len(),
+            } => {
+                text.len()
+                    + command.unwrap_or_default().len()
+                    + output.len()
+                    + edits.as_ref().map_or(0, CommandEdits::size)
+            }
         };
         Ok(self.append(JOURNAL, checked(row, bytes).await?).await?.data)
     }
@@ -221,15 +232,17 @@ impl Session {
         command: String,
         exit: i32,
         output: String,
+        edits: Option<CommandEdits>,
     ) -> Result<(String, String)> {
-        let (text, _, _, output) = self
+        let (text, _, _, output, _) = self
             .record(
-                (text, command, exit, output),
-                |(text, command, exit, output)| Entry::Tool {
+                (text, command, exit, output, edits),
+                |(text, command, exit, output, edits)| Entry::Tool {
                     text,
                     command: Some(command),
                     exit: *exit,
                     output,
+                    edits: edits.clone(),
                 },
             )
             .await?;

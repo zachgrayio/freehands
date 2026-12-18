@@ -38,6 +38,7 @@ struct Ui {
     theme: Theme,
     feed: Feed,
     drawer: drawer::Drawer,
+    peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
     host: String,
     project: String,
@@ -104,6 +105,14 @@ impl ModelLabel {
 }
 
 impl Ui {
+    fn attach_peers(&mut self, a: &Agent) {
+        use freehands::session::undo::{PeerTurns, Snapshots};
+        let view = a.peer_view();
+        self.drawer.attach(view.clone());
+        self.peer_turns = view
+            .and_then(|rx| Some(PeerTurns::subscribe(Snapshots::new(&a.session).ok()?, rx)))
+            .unwrap_or_default();
+    }
     async fn status(&mut self, a: &Agent) -> Result<()> {
         let m = &a.session.meta;
         self.plan = a.settings.plan_async(m.mode).await?;
@@ -176,6 +185,15 @@ impl Ui {
             self.draw(term, None)?;
             let event = tokio::select! {
                 ()=self.drawer.changed()=>continue,
+                (title, patch) = self.peer_turns.next() => {
+                    if let Err(e) = freehands::session::journal::record_diff(
+                        "peer_diff", &a.session, title.clone(), patch.clone(), Default::default()
+                    ).await {
+                        self.interaction.notify(format!("Cannot save peer changes: {}", clean(&e.to_string())));
+                    }
+                    self.feed.peer_diff(&title, feed::plain_patch(patch));
+                    continue;
+                }
                 r = &mut index, if indexing => {
                     indexing = false;
                     if self.prompt.files.is_empty() {

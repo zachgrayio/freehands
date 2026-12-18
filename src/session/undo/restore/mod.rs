@@ -7,6 +7,7 @@ use super::{
 use std::collections::BTreeMap;
 
 mod plan;
+pub(super) use plan::same_folder;
 mod selective;
 
 /// Selective undo handle targeting one file at a command or turn checkpoint.

@@ -88,7 +88,11 @@ impl<R: shell::Runner> Agent<R> {
             // workspace edits needs no reservation. Still verify every wave.
             let serial = !wave[0].read;
             let no_edits = args.editing.is_empty();
-            let mut declared = None;
+            // A solo editor has no mandatory editing field. Respect explicit
+            // paths when present and never label concurrent saves as edits
+            // by a known read-only tool.
+            let mut declared =
+                (c.observer().is_some() && (!serial || !no_edits)).then(|| args.editing.clone());
             let guard = if let Some(p) = &mut self.peer {
                 p.tool_phase(&self.session, &args.description, no_edits)
                     .await?;
@@ -126,17 +130,31 @@ impl<R: shell::Runner> Agent<R> {
                 Some(w) => w.during(run, c, commands, declared.as_deref()).await,
                 None => run.await,
             };
-            // Close the checkpoint even if journal I/O fails or the wave was cancelled.
-            let recorded = record(&mut self.session, done).await;
-            let observation = match live.as_deref_mut() {
+            // Verify before journaling the tool, but keep the inline disclosure
+            // after its tool row. Release reservations before any editor I/O.
+            let verified = match live.as_deref_mut() {
                 Some(w) => {
-                    w.settle(&self.session, c, self.peer.is_some(), declared.as_deref())
-                        .await
+                    w.verify(
+                        c,
+                        self.peer.is_some() || c.observer().is_some(),
+                        declared.as_deref(),
+                    )
+                    .await
                 }
                 None => None,
             };
-            if let (Some(p), Some(guard)) = (&mut self.peer, guard) {
-                p.complete(guard, observation).await?;
+            let (mut diff, observation) = verified.unzip();
+            let released = match (&self.peer, guard) {
+                (Some(p), Some(guard)) => p.complete(guard, observation).await,
+                _ => Ok(()),
+            };
+            let edits = diff.as_mut().and_then(|d| d.edits.take());
+            let recorded = record(&mut self.session, done, c, edits).await;
+            if let (Some(w), Some(diff)) = (live.as_deref_mut(), diff) {
+                w.save(&self.session, c, diff, commands).await;
+            }
+            released?;
+            if let Some(p) = &mut self.peer {
                 if serial {
                     p.reload(&self.session, c).await?;
                 }
@@ -224,7 +242,12 @@ async fn run_wave(
     results.into_iter().flatten().collect()
 }
 
-async fn record(s: &mut Session, done: Vec<Completed>) -> Result<usize> {
+async fn record(
+    s: &mut Session,
+    done: Vec<Completed>,
+    c: &Control,
+    mut edits: Option<crate::session::undo::CommandEdits>,
+) -> Result<usize> {
     let mut tool_chars = 0;
     for Completed {
         job,
@@ -234,6 +257,12 @@ async fn record(s: &mut Session, done: Vec<Completed>) -> Result<usize> {
         summary,
     } in done
     {
+        let edits = edits.take();
+        if let Some(observer) = c.observer() {
+            observer
+                .completed(&job.path, &out, code, edits.as_ref(), &c.cancel)
+                .await;
+        }
         s.log_event(LogEvent::ToolCall {
             command: job.args.command.clone(),
             exit_code: code,
@@ -241,7 +270,9 @@ async fn record(s: &mut Session, done: Vec<Completed>) -> Result<usize> {
             duration_s,
         })
         .await?;
-        let (_, out) = s.record_tool(summary, job.args.command, code, out).await?;
+        let (_, out) = s
+            .record_tool(summary, job.args.command, code, out, edits)
+            .await?;
         if s.meta.mode == crate::session::Mode::Local {
             tool_chars += out.chars().count();
         }

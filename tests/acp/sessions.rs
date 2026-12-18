@@ -316,15 +316,28 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     .await;
     let _ = request(&mut ui).await;
     finish(&mut ui, "agreed").await;
-    terminal.until("agreed").await;
+    terminal.until("Worked for").await;
+    terminal.type_keys("\x1bOQ"); // Close F2 so only the conversation can show the new path.
     acp.ask(4, &session).await;
     let next = request(&mut editor).await;
     assert!(
         next["input"].to_string().contains("extend codec_core"),
         "{next}"
     );
+    let args = json!({"command":"echo hello >foo.md", "editing":["foo.md"], "description":"Create a greeting"});
+    send(
+        &mut editor,
+        json!({"type":"response.completed","response":{
+            "id":"write", "output":[{"type":"function_call", "name":"bash", "call_id":"edit",
+            "arguments":args.to_string()}]
+        }}),
+    )
+    .await;
+    let _ = request(&mut editor).await;
+    assert!(workspace.join("foo.md").is_file());
     finish(&mut editor, "confirmed").await;
     assert!(acp.reply(4).await.get("error").is_none());
+    terminal.until("A foo.md").await;
     acp.close().await;
     terminal.type_keys("/quit\r");
     timeout(WAIT, async {

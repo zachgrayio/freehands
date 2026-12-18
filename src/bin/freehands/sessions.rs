@@ -235,17 +235,19 @@ fn export(dir: &Path, m: &Meta, html: bool) -> Result<String> {
                 section(&label, &format!("$ {command}\n{output}"), "console");
             }
             Role::Other(role) => match role.as_str() {
-                "diff" | "inline_diff" | "revised_diff" => match journal::read_diff(dir, text) {
-                    Ok((summary, patch, _)) => {
-                        let label = if role == "revised_diff" {
-                            "Changes after undo".into()
-                        } else {
-                            single(&summary)
-                        };
-                        section(&label, &patch, "diff");
+                "diff" | "inline_diff" | "peer_diff" | "revised_diff" => {
+                    match journal::read_diff(dir, text) {
+                        Ok((summary, patch, _)) => {
+                            let label = if role == "revised_diff" {
+                                "Changes after undo".into()
+                            } else {
+                                single(&summary)
+                            };
+                            section(&label, &patch, "diff");
+                        }
+                        Err(_) => section("Changes", "Saved diff unavailable", ""),
                     }
-                    Err(_) => section("Changes", "Saved diff unavailable", ""),
-                },
+                }
                 "rejected" => section("Undo", "File changes rejected", ""),
                 _ => section(&single(&role), text, ""),
             },

@@ -142,6 +142,11 @@ checkpoints. If they confirm A made the edit, B sees a green **Peer A edited
 `src/parser.rs`** notice. B’s `/undo` won’t revert it. Shared or uncertain edits
 are also excluded from automatic Undo.
 
+Between turns, the terminal shows a green, read-only **Peer · Turn changes**
+card for each completed peer prompt with verified edits. Expand a file to
+review its patch. The card uses the peer’s recorded checkpoints, not today’s
+working tree, and omits the prompt text and edits already shown as peer notices.
+
 ## IPC: state versus messages
 
 **Blackboards decide admission. Messages explain activity.** A missed broadcast

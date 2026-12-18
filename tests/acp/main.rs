@@ -1,4 +1,5 @@
 //! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local Bash.
+mod edits;
 mod mcp;
 #[path = "../common/pty.rs"]
 mod pty;

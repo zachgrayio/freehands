@@ -226,7 +226,7 @@ impl Ui {
                 m.context.saturating_mul(100) / a.context_window(),
             )
         }
-        self.drawer.attach(a.peer_view());
+        self.attach_peers(a);
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

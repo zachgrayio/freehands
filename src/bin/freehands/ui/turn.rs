@@ -6,7 +6,7 @@ use freehands::{
     agent::{Agent, Control, Event as Update},
     session::{
         journal,
-        undo::{Checkpoints, Snapshots},
+        undo::{Diff, Snapshots},
     },
     workspace,
 };
@@ -22,7 +22,7 @@ const STREAM: Duration = Duration::from_millis(50);
 
 struct CompletedTurn {
     agent: Agent,
-    changes: Result<(Arc<String>, Checkpoints)>,
+    changes: Result<Diff>,
     files: Vec<super::prompt::Candidate>,
     result: Result<()>,
 }
@@ -50,20 +50,19 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
             .collect()
     });
     let changes = async {
-        let diff = turn?.finish().await?;
-        let saved = if diff.text.is_empty() {
-            Checkpoints::new()
-        } else {
-            journal::record_diff(
+        let mut diff = turn?.finish().await?;
+        if !diff.text.is_empty() {
+            diff.actions = journal::record_diff(
                 "diff",
                 &agent.session,
                 "Turn changes".into(),
                 diff.text.clone(),
                 diff.actions,
             )
-            .await?
-        };
-        Ok((super::feed::plain_patch(diff.text), saved))
+            .await?;
+            diff.text = super::feed::plain_patch(diff.text);
+        }
+        Ok(diff)
     }
     .await;
     Ok(CompletedTurn {
@@ -264,9 +263,10 @@ impl Ui {
                 self.prompt.files = files;
             }
             match changes {
-                Ok((patch, saved)) if !patch.is_empty() => {
-                    self.feed.diff("Turn changes", patch, false);
-                    self.feed.checkpoints(saved);
+                Ok(diff) if !diff.text.is_empty() => {
+                    self.peer_turns.displayed(&diff);
+                    self.feed.diff("Turn changes", diff.text, false);
+                    self.feed.checkpoints(diff.actions);
                 }
                 Ok(_) => (),
                 Err(e) => self
