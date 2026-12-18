@@ -38,12 +38,7 @@ impl Bindings {
             .into_values()
             .filter_map(|s| s.client.into_inner())
     }
-    pub fn new(
-        home: &Path,
-        session: &Session,
-        servers: Vec<McpServer>,
-        globals: &[String],
-    ) -> Result<Self> {
+    fn parse(servers: Vec<McpServer>) -> Result<BTreeMap<String, Slot>> {
         ensure!(servers.len() <= 64, "Too many MCP servers");
         let mut slots = BTreeMap::new();
         for server in servers {
@@ -97,10 +92,7 @@ impl Bindings {
                         .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
                 "Invalid name"
             );
-            ensure!(
-                !globals.contains(&name) && !slots.contains_key(&name),
-                "Duplicate MCP server"
-            );
+            ensure!(!slots.contains_key(&name), "Duplicate MCP server");
             slots.insert(
                 name,
                 Slot {
@@ -109,6 +101,33 @@ impl Bindings {
                 },
             );
         }
+        Ok(slots)
+    }
+
+    // Normalize names, headers and environment ordering just as at first open.
+    // Never log, persist or return binding values (they may contain secrets).
+    pub fn matches(&self, servers: Vec<McpServer>) -> bool {
+        Self::parse(servers).is_ok_and(|slots| {
+            slots.len() == self.slots.len()
+                && slots.iter().all(|(name, slot)| {
+                    self.slots
+                        .get(name)
+                        .is_some_and(|live| live.spec == slot.spec)
+                })
+        })
+    }
+
+    pub fn new(
+        home: &Path,
+        session: &Session,
+        servers: Vec<McpServer>,
+        globals: &[String],
+    ) -> Result<Self> {
+        let slots = Self::parse(servers)?;
+        ensure!(
+            !slots.keys().any(|name| globals.contains(name)),
+            "Duplicate MCP server"
+        );
         let names = slots
             .keys()
             .map(String::as_str)

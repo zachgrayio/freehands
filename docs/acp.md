@@ -36,6 +36,22 @@ The usual CLI defaults apply. For example, `"args": ["--model", "your-model", "a
 
 The connection supports 64 open sessions, up to 64 editor MCP servers per session and newline-delimited JSON-RPC frames up to 16 MiB on input. Keep reading notifications during requests. The writer reserves capacity for replies. Under pressure it skips intermediate tool previews and slows the producing turn. A stalled update can cancel that turn. A blocked write lasting 10 seconds or an exhausted reply queue can disconnect the editor.
 
+## Reconnecting an editor
+
+An idle session can be resumed or loaded again on the same connection. Reuse the original `cwd`, full UUID and equivalent MCP bindings. `session/resume` keeps the editor's existing history; `session/load` replays the journal. To change MCP servers or credentials, first close the session and wait for the reply. Repeated closes and deletes of missing sessions succeed. Close an active session before deleting it.
+
+When an IDE starts a replacement process, Freehands retries **only lock contention** for up to three seconds. It never takes over a live writer. There is no need to delete `session.lock` or sign in again. For JetBrains, use **Get ACP Logs** as described in the [AI Assistant documentation](https://www.jetbrains.com/help/ai-assistant/acp.html) and check the method and error code. Redact tokens, headers, environment variables and private chat content before sharing logs.
+
+| Error | Meaning and next step |
+| --- | --- |
+| `1001` | Session busy on this connection. Finish or cancel the current operation before reopening. |
+| `1002` | Too many sessions or requests. Close unused sessions or wait for pending requests. |
+| `1003` | Another process owns the session. Close that instance and retry. |
+| `-32002` | Session missing or not active for this operation. Check `data.sessionId` against `session/list` and load or resume it before prompting. |
+| `-32602` | Invalid parameters. Check the full ID, original project folder and MCP configuration. |
+
+The positive codes are Freehands-specific. [ACP v1](https://agentclientprotocol.com/protocol/v1/error) reserves `-32000` for authentication, not session ownership.
+
 ## Editor MCP servers
 
 Give each entry in `mcpServers` a unique `name` that is not already in your global configuration. The other fields depend on how Freehands connects:

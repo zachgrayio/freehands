@@ -1,19 +1,62 @@
 //! Map editor requests to engine sessions and ACP stop reasons.
 use super::{
-    Defaults, Lane, prompt, servers,
+    Defaults, Lane, errors, prompt, servers,
     updates::{Editor, Updates},
     wire::{Frame, Output},
 };
 use crate::{
     agent::{Agent, Control, Limit, Outcome},
-    session::Session,
+    session::{AccessError, Session},
     workspace,
 };
 use agent_client_protocol_schema::v1::{
     Error, McpServer, PromptRequest, PromptResponse, SessionId, StopReason,
 };
 use serde_json::json;
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+// A replacement editor process can start while its predecessor drains a turn.
+// Never wait on a blocking worker or keep the Windows move gate between tries.
+async fn acquire(
+    d: &Defaults,
+    cwd: &Path,
+    sid: Option<&str>,
+    out: &Output,
+) -> Result<Session, Error> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut delay = Duration::from_millis(25);
+    loop {
+        let home = d.settings.home.clone();
+        let (mode, model, effort) = (d.mode, d.model.clone(), d.effort.clone());
+        let (folder, id) = (cwd.to_owned(), sid.map(str::to_owned));
+        let result = tokio::task::spawn_blocking(move || {
+            Session::open(&home, &folder, mode, model, effort, id.as_deref())
+        })
+        .await
+        .map_err(|_| Error::internal_error())?;
+        match result {
+            Ok(session) => return Ok(session),
+            Err(e)
+                if sid.is_some()
+                    && tokio::time::Instant::now() < deadline
+                    && e.downcast_ref::<AccessError>() == Some(&AccessError::Locked) =>
+            {
+                tokio::select! {
+                    _ = out.closed.cancelled() => return Err(Error::internal_error()),
+                    _ = tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + delay)) => {
+                        delay = (delay * 2).min(Duration::from_millis(250));
+                    },
+                }
+            }
+            Err(e) => {
+                return Err(sid.map_or_else(Error::internal_error, |id| errors::storage(id, &e)));
+            }
+        }
+    }
+}
 
 pub(super) async fn open(
     d: Defaults,
@@ -24,33 +67,32 @@ pub(super) async fn open(
     out: Output,
 ) -> Result<Lane, Error> {
     let load = resume.is_some();
-    let cwd = if load { cwd } else { d.checkout.unwrap_or(cwd) };
-    let home_path = d.settings.home.clone();
-    let (mut session, context, bindings) =
-        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            anyhow::ensure!(cwd.is_absolute() && cwd.is_dir(), "Invalid cwd");
-            if let Some(id) = &resume {
-                anyhow::ensure!(uuid::Uuid::parse_str(id)?.to_string() == *id, "Invalid ID");
-            }
-            let home = &home_path;
-            let session = Session::open(home, &cwd, d.mode, d.model, d.effort, resume.as_deref())?;
-            anyhow::ensure!(
-                resume.as_ref().is_none_or(|id| id == &session.meta.id),
-                "Expected exact session ID"
-            );
-            let project = workspace::Project::new(&cwd, &crate::config(home)?);
-            let context = project.context(home, &cwd)?.block;
-            let bindings = servers::Bindings::new(home, &session, servers, &project.servers)?;
-            Ok((session, context, bindings))
-        })
-        .await
-        .map_err(|_| Error::internal_error())?
-        .map_err(|_| {
-            Error::new(
-                -32602,
-                "Check cwd, session ID, session lock and MCP servers",
-            )
-        })?;
+    let cwd = if load {
+        cwd
+    } else {
+        d.checkout.clone().unwrap_or(cwd)
+    };
+    if !cwd.is_absolute() || !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+        return Err(Error::new(
+            -32602,
+            "Expected an existing absolute working directory",
+        ));
+    }
+    let session = acquire(&d, &cwd, resume.as_deref(), &out).await?;
+    let home = d.settings.home.clone();
+    let (mut session, context, bindings) = tokio::task::spawn_blocking(move || {
+        let cfg = crate::config(&home).map_err(|_| Error::internal_error())?;
+        let project = workspace::Project::new(&cwd, &cfg);
+        let context = project
+            .context(&home, &cwd)
+            .map_err(|_| Error::internal_error())?
+            .block;
+        let bindings = servers::Bindings::new(&home, &session, servers, &project.servers)
+            .map_err(|_| Error::new(-32602, "Invalid or conflicting MCP server configuration"))?;
+        Ok::<_, Error>((session, context, bindings))
+    })
+    .await
+    .map_err(|_| Error::internal_error())??;
     let updates = Updates::new(out, SessionId::new(session.meta.id.as_str()));
     if replay {
         updates.replay(&session.dir).await?;
@@ -66,7 +108,7 @@ pub(super) async fn open(
     agent
         .join_workspace()
         .await
-        .map_err(|e| Error::new(-32000, format!("Cannot join workspace: {e:#}")))?;
+        .map_err(|_| Error::new(-32603, "Cannot join workspace"))?;
     Ok(agent)
 }
 pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) -> Frame {
@@ -108,7 +150,7 @@ pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) 
                 Some(Limit::Filtered) => StopReason::Refusal,
                 None => {
                     return Err(Error::new(
-                        -32000,
+                        -32603,
                         "Turn failed. Check Freehands credentials, model and session logs.",
                     ));
                 }

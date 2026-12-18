@@ -13,7 +13,7 @@ mod store;
 mod tests;
 pub mod undo;
 
-pub(crate) use discovery::{active_under, inventory};
+pub(crate) use discovery::{AccessError, active_under, inventory};
 pub use discovery::{browse, browse_paths, list, remove, rename, resolve, trash};
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;

@@ -2,6 +2,7 @@
 mod mcp;
 #[path = "../common/pty.rs"]
 mod pty;
+mod reconnect;
 mod sessions;
 
 use futures_util::{SinkExt, StreamExt};

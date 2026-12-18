@@ -1,6 +1,7 @@
 //! ACP v1 stdio frontend. The dispatcher owns idle agents. A turn moves its
 //! agent into one task, leaving a cancellation token, never a locked agent.
 mod dispatch;
+mod errors;
 mod management;
 mod prompt;
 mod servers;
@@ -30,19 +31,19 @@ struct Defaults {
 type Lane = Box<Agent<Editor>>;
 struct Finished {
     id: RequestId,
+    // A failed open also has to clear its busy entry.
+    opening: Option<String>,
     lane: Option<Lane>,
     result: Frame,
-}
-struct Active {
-    cancel: CancellationToken,
-    close: Option<RequestId>,
 }
 struct Dispatcher {
     defaults: Defaults,
     out: Output,
     initialized: bool,
     ready: HashMap<String, Lane>,
-    busy: HashMap<String, Active>,
+    busy: HashMap<String, CancellationToken>,
+    closing: HashMap<String, Vec<RequestId>>,
+    releases: JoinSet<String>,
     jobs: JoinSet<Finished>,
 }
 
@@ -77,6 +78,8 @@ pub async fn serve_at(
         initialized: false,
         ready: HashMap::new(),
         busy: HashMap::new(),
+        closing: HashMap::new(),
+        releases: JoinSet::new(),
         jobs: JoinSet::new(),
     };
     loop {
@@ -85,16 +88,23 @@ pub async fn serve_at(
             _=d.out.closed.cancelled()=>break,
             Some(done)=d.jobs.join_next(),if !d.jobs.is_empty()=>{
                 let Ok(done)=done else {break;};
+                d.out.reply(done.id,done.result);
                 if let Some(agent)=done.lane {
                     let sid=agent.session.meta.id.clone();
-                    if let Some(close) = d.busy.remove(&sid).and_then(|a| a.close) {
-                        d.out.reply(done.id,done.result);
-                        d.release(close,agent);
-                        continue;
+                    d.busy.remove(&sid);
+                    if d.closing.contains_key(&sid) {
+                        d.release(sid,agent);
+                    } else {
+                        d.ready.insert(sid,agent);
                     }
-                    d.ready.insert(sid,agent);
+                } else if let Some(sid) = done.opening {
+                    d.busy.remove(&sid);
+                    d.closed(&sid);
                 }
-                d.out.reply(done.id,done.result);
+            }
+            Some(done)=d.releases.join_next(),if !d.releases.is_empty()=> {
+                let Ok(sid)=done else {break;};
+                d.closed(&sid);
             }
             frame=input.recv()=>match frame {
                 None=>break,
@@ -120,7 +130,9 @@ pub async fn serve_at(
     {
         d.jobs.shutdown().await;
     }
-    release(d.ready.drain().map(|(_, agent)| agent)).await;
+    tokio::join!(release(d.ready.drain().map(|(_, agent)| agent)), async {
+        while d.releases.join_next().await.is_some() {}
+    });
     drop(d);
     tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
     Ok(())

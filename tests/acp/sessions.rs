@@ -145,7 +145,7 @@ async fn concurrent_sessions_reject_overlap_and_cancel_independently() {
     let mut waiting = accept(&server).await;
     request(&mut waiting).await;
     peer.ask(4, &first).await;
-    assert_eq!(peer.reply(4).await["error"]["code"], -32000);
+    assert_eq!(peer.reply(4).await["error"]["code"], 1001);
     peer.ask(5, &second).await;
     let mut ws = accept(&server).await;
     request(&mut ws).await;
