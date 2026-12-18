@@ -1,5 +1,9 @@
 # Third-party notices
 
+The SELF prompt (`src/agent/request/prompt.txt`) and Bash description guidance
+(`src/shell/description.txt`) are from [Microsoft Freehand v0.1.5](https://github.com/microsoft/freehand/tree/v0.1.5/src/freehand)
+(`prompt.md` and `runtime/agent.py`), under the Microsoft MIT license below.
+
 The SELF context compaction policy, estimation, planning, and summary prompts
 in `src/session/compaction*` are adapted from [Microsoft Freehand](https://github.com/microsoft/freehand)
 (`src/freehand/runtime/compaction.py`, revision `e1ba24d`), itself adapted from

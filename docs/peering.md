@@ -10,8 +10,8 @@ worker uses `iceoryx2` shared memory. There is no broker.
 
 ## Write intent starts with the model
 
-Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). Peering adds
-one optional argument, `editing`, for the paths the model intends to change:
+Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). The model supplies `command` and `description`, with optional `timeout_s`.
+Peering adds `editing` for the workspace paths a command will change. A read needs no `editing` field:
 
 ```json
 {

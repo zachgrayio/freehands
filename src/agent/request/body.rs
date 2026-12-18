@@ -5,14 +5,13 @@ use crate::{
     shell,
 };
 use async_openai::types::responses::{
-    ContextManagementParamType, FunctionTool, ReasoningSummary, Tool,
+    ContextManagementParamType, FunctionTool, ReasoningContext, Tool, Verbosity,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-// The advertised schema requires a description even though execution tolerates
-// its omission. Generate it once for both transports.
+// Only sessions sharing a workspace need to advertise write intent.
 static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {
@@ -24,18 +23,17 @@ static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
-// Derive the original schema from the
-// same type so that the runner and both schemas stay in sync.
+// Derive the solo schema from the same type, preserving legacy call decoding.
 static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let mut tools = TOOLS_ADVISORY.clone();
     let Tool::Function(tool) = &mut tools[0] else {
         unreachable!()
     };
     let params = tool.parameters.as_mut().expect("Bash parameters");
-    params["properties"]
+    let properties = params["properties"]
         .as_object_mut()
-        .expect("Bash properties")
-        .remove("editing");
+        .expect("Bash properties");
+    properties.remove("editing");
     tools
 });
 
@@ -46,7 +44,12 @@ pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
 struct Reasoning {
     effort: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<ReasoningSummary>,
+    context: Option<ReasoningContext>,
+}
+
+#[derive(Serialize)]
+struct Text {
+    verbosity: Verbosity,
 }
 
 // The session policy supports thresholds wider than the SDK's u32.
@@ -63,6 +66,8 @@ pub(in crate::agent) struct Request {
     model: String,
     instructions: String,
     reasoning: Reasoning,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<Text>,
     tools: &'static [Tool],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
@@ -95,7 +100,7 @@ impl Request {
     ) -> Self {
         let m = &session.meta;
         let threshold = match m.mode {
-            Mode::Api => m.compaction.budgets(&m.model, window).0,
+            Mode::Api => m.compaction_budgets(window).0,
             Mode::Local => None,
         };
         Self {
@@ -104,8 +109,9 @@ impl Request {
             instructions,
             reasoning: Reasoning {
                 effort: m.effort.clone(),
-                summary: Some(ReasoningSummary::Auto),
+                context: m.reasoning_context(),
             },
+            text: m.verbosity().map(|verbosity| Text { verbosity }),
             tools: &*TOOLS_BASE,
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -130,8 +136,9 @@ impl Request {
             instructions: compaction::INSTRUCTIONS.into(),
             reasoning: Reasoning {
                 effort,
-                summary: None,
+                context: None,
             },
+            text: None,
             tools: &[],
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -144,7 +151,7 @@ impl Request {
 mod schema_tests {
     use super::*;
     #[test]
-    fn solo_schema_never_advertises_editing() {
+    fn only_peers_see_editing_and_both_schemas_require_descriptions() {
         let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
@@ -153,6 +160,12 @@ mod schema_tests {
             .remove("editing")
             .expect("advisory editing field");
         assert_eq!(editing["items"]["type"], "string");
+        let description = &parameters["properties"]["description"];
+        assert_eq!(description["type"], "string");
+        assert_eq!(
+            description["description"],
+            include_str!("../../shell/description.txt").trim_end()
+        );
         assert_eq!(
             parameters["required"],
             serde_json::json!(["command", "description"])
@@ -162,6 +175,7 @@ mod schema_tests {
             .as_object()
             .expect("Bash properties");
         assert_eq!(properties.len(), 3);
+        assert!(properties.contains_key("command"));
         assert!(properties.contains_key("timeout_s"));
     }
 }
@@ -171,6 +185,59 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use serde_json::{Value, to_value};
+
+    #[test]
+    fn model_preferences_resolve_per_field_and_follow_model_switches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = serde_json::json!({
+            "verbosity": "medium",
+            "reasoning_context": "all_turns",
+            "model_overrides": {
+                "gpt-6.3-astra": {"reasoning_context":"auto"},
+                "gpt-6.2-astra": {"verbosity":"provider"},
+                "custom": {"verbosity":"high", "reasoning_context":"current_turn"}
+            }
+        });
+        std::fs::write(dir.path().join("config.json"), config.to_string())?;
+        for mode in [Mode::Local, Mode::Api] {
+            let mut s = Session::open(
+                dir.path(),
+                dir.path(),
+                mode,
+                "gpt-6.3-astra".into(),
+                "high".into(),
+                None,
+            )?;
+            for (model, verbosity, context) in [
+                ("gpt-6.3-astra", Some("medium"), None),
+                ("gpt-6.2-astra", None, Some("all_turns")),
+                ("gpt-6-sol", Some("medium"), Some("all_turns")),
+                ("gpt-5.5", Some("medium"), None),
+                ("gpt-4.1", None, None),
+                ("gpt-6.3-astra-preview", None, None),
+                ("custom", Some("high"), Some("current_turn")),
+            ] {
+                s.meta.model = model.into();
+                let body = to_value(Request::turn(&s, String::new(), "", s.meta.window()))?;
+                assert_eq!(body["reasoning"]["effort"], "high");
+                assert!(body["reasoning"].get("summary").is_none());
+                assert_eq!(
+                    body["reasoning"].get("context"),
+                    context.map(Value::from).as_ref()
+                );
+                assert_eq!(
+                    body.get("text"),
+                    verbosity
+                        .map(|v| serde_json::json!({"verbosity":v}))
+                        .as_ref()
+                );
+                if mode == Mode::Api && model == "gpt-6.3-astra" {
+                    assert_eq!(body["context_management"][0]["compact_threshold"], 922_000);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn peer_tail_preserves_wire_prefix_and_never_enters_transcript() -> Result<()> {

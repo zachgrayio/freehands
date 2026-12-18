@@ -97,6 +97,10 @@ async fn run_with_index(
             git.env_remove(key);
         }
     }
+    if repo.is_some() && args.first() == Some(&"add") {
+        // The private snapshot retry below matches Git diagnostics, not paths.
+        git.env("LC_ALL", "C");
+    }
     if let Some(index) = index {
         git.env("GIT_INDEX_FILE", index);
     }
@@ -186,6 +190,14 @@ async fn run_with_index(
     Ok(out)
 }
 
+fn vanished_during_add(message: &str) -> bool {
+    message.starts_with("git add: ")
+        && message.lines().any(|line| {
+            (line.contains("unable to stat '") || line.contains("open(\""))
+                && line.ends_with(": No such file or directory")
+        })
+}
+
 impl Snapshots {
     pub(super) async fn lock(&self) -> Result<fs::File> {
         fs::create_dir_all(&self.git)?;
@@ -268,6 +280,21 @@ impl Snapshots {
     }
     pub(super) async fn stage(&self) -> Result<()> {
         self.init().await?;
+        // A disjoint writer may rename a temporary file after Git enumerates
+        // the workspace but before it stats that file. Re-scan exclusions as
+        // well as the private index. Never re-run a commit or a user command.
+        for delay in [10, 30, 90] {
+            match self.stage_once().await {
+                Err(e) if vanished_during_add(&e.to_string()) => {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+                result => return result,
+            }
+        }
+        self.stage_once().await
+    }
+
+    async fn stage_once(&self) -> Result<()> {
         let mut unborn = Vec::new();
         let mut big = String::new();
         let others = self
@@ -357,5 +384,23 @@ impl Snapshots {
             &["merge-file", "-p", "current", "turn-end", "turn-start"],
         )
         .await
+    }
+}
+
+#[test]
+fn retry_only_transient_private_staging_errors() {
+    assert!(vanished_during_add(
+        "git add: fatal: unable to stat 'case1/adapter0.sh.new': No such file or directory"
+    ));
+    assert!(vanished_during_add(
+        "git add: error: open(\"temp\"): No such file or directory\nfatal: adding files failed"
+    ));
+    for message in [
+        "git add: fatal: unable to stat 'locked': Permission denied",
+        "git add: fatal: Unable to create 'index.lock': File exists",
+        "git ls-files: fatal: unable to stat 'temp': No such file or directory",
+        "Snapshot took longer than 30s",
+    ] {
+        assert!(!vanished_during_add(message));
     }
 }

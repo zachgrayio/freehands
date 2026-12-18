@@ -19,7 +19,11 @@ use std::{path::PathBuf, time::Duration};
 use tokio::time::{sleep, timeout};
 
 const CHILD: &str = "FREEHANDS_STRESS_INDEX";
-const WAIT: Duration = Duration::from_secs(20);
+// Windows runners spawn Git for Windows and Git Bash for the checkpoint and
+// terminal fixtures. Allow for process startup across 16 peers, while still
+// bounding each phase independently of the whole test's watchdog.
+const WAIT: Duration = Duration::from_secs(if cfg!(windows) { 45 } else { 20 });
+const RUN_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 240 } else { 90 });
 struct Group {
     dir: PathBuf,
     i: usize,
@@ -415,7 +419,7 @@ fn run(n: usize, packages: bool) -> Result<()> {
             }
             break;
         }
-        if start.elapsed() >= Duration::from_secs(90) {
+        if start.elapsed() >= RUN_TIMEOUT {
             for (i, child) in children.0.iter_mut().enumerate() {
                 if child.try_wait()?.is_none() {
                     let log = fs::read_to_string(root.join(format!("{i}.log")))?;

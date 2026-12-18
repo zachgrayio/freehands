@@ -150,7 +150,8 @@ impl Participant {
         };
         let state = PeerState::idle(workspace, me.session, me.instance, 0);
         #[cfg(windows)]
-        recovery::recover_last_owner(&node, &scope, home, resolved)?;
+        recovery::recover_last_owner(&node, &scope, home, resolved)
+            .context("Checking previous Windows roster owner")?;
         let board = open_roster(
             &node,
             &format!("{scope}/roster").as_str().try_into()?,
@@ -173,7 +174,8 @@ impl Participant {
         };
         // Keep the old state boards pinned through explicit crash cleanup,
         // even when reopening the crashed session itself.
-        this.recover_before_join()?;
+        this.recover_before_join()
+            .context("Checking roster before join")?;
         let own = this
             .node
             .service_builder(&format!("{}/s/{sid}", this.scope).as_str().try_into()?)
@@ -245,19 +247,22 @@ impl Participant {
     /// Start an epoch. No writes until every owner has published its state for
     /// this epoch. A completed solo dispatch is never resurrected by a join.
     pub fn register(&mut self) -> Result<bool> {
-        let epoch = self.roster()?.epoch;
         let Some(live) = self.live()? else {
             return Ok(false);
         };
+        self.register_live(&live)
+    }
+
+    fn register_live(&mut self, live: &HashMap<Id, String>) -> Result<bool> {
         let Some(mut gate) = self.try_gate()? else {
             return Ok(false);
         };
         let r = &mut gate.roster;
-        // Enumeration is deliberately outside the gate. A competing join
-        // or departure invalidates that snapshot, not the new member.
-        if epoch != r.epoch {
-            return Ok(false);
-        }
+        // A node is visible before it registers. Concurrent joins need not
+        // invalidate each other's OS scans: validate the *current* roster by
+        // physical instance and session below. An unseen instance forces a
+        // rescan. No command is admitted here; all peers must still ack the
+        // new epoch, and admission still checks the request's watermark.
         ensure!(
             r.entries()
                 .iter()

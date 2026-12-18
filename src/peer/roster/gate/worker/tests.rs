@@ -191,7 +191,11 @@ async fn one_control_event_drains_more_than_one_batch() -> Result<()> {
 #[tokio::test]
 async fn long_home_keeps_the_same_workspace_and_wake_channel() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let home = temp.path().join("nested-project-configuration-".repeat(2));
+    // Exercise the 255-byte connection-name limit even with a short TMPDIR.
+    let depth = if cfg!(unix) { 4 } else { 2 };
+    let home = temp
+        .path()
+        .join("nested-project-configuration-".repeat(depth));
     std::fs::create_dir_all(&home)?;
     let worker = Worker::start(&home).await?;
     let mut a = worker.join(temp.path(), Uuid::new_v4()).await?;
@@ -359,3 +363,30 @@ async fn history_does_not_replay_earlier_join_replies_or_handoffs() -> Result<()
 }
 
 mod crash;
+
+#[tokio::test]
+async fn same_batch_leave_and_rejoin_releases_cached_readers() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let mut owner = Owner {
+        home: root.to_owned(),
+        sessions: HashMap::new(),
+        next_sweep: None,
+    };
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let _a = owner.join(root.to_owned(), a)?;
+    let _b = owner.join(root.to_owned(), b)?;
+    owner.refresh()?;
+    let instance = owner.session(b)?.peer.me.instance;
+    assert!(owner.session(a)?.peer.others.contains_key(&instance));
+    let (tx, rx) = oneshot::channel();
+    owner.dispatch(Command::Leave(b, tx));
+    assert!(rx.await??);
+    // The owner can process up to 16 commands between refreshes.
+    let _next = owner.join(root.to_owned(), b)?;
+    assert_ne!(owner.session(b)?.peer.me.instance, instance);
+    assert!(owner.session(b)?.peer.leave()?);
+    assert!(owner.session(a)?.peer.leave()?);
+    Ok(())
+}

@@ -1,0 +1,210 @@
+"""Preflight or run the frozen native Linux pairs. Invoke with python -m evals.run_pilot."""
+
+import argparse
+import asyncio
+import fcntl
+import hashlib
+import json
+import math
+import os
+import random
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import harbor
+from dotenv import dotenv_values
+from harbor.models.task.task import Task
+
+from .export_pilot import ARMS, extract
+from .pilot_meter import EFFORT, MODEL, Meter, spent
+from .pinned_codex import FILES
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+HARBOR = Path(sys.executable).with_name('harbor')
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def preflight(args):
+    if harbor.__version__ != '0.28.0' or not HARBOR.is_file():
+        raise SystemExit('Use the Harbor 0.28.0 virtualenv')
+    checks = json.loads((HERE / 'pilot-extended-controls.json').read_text())
+    if digest(HERE / 'selection.json') != checks['selection_sha256']:
+        raise SystemExit('Frozen selection changed')
+    if args.only:
+        if not set(args.only) <= set(checks['selected']):
+            raise SystemExit('Unknown or ineligible task ID')
+        checks['selected'] = [k for k in checks['selected'] if k in args.only]
+    for k in checks['selected']:
+        task = Task((args.tasks / k).resolve(strict=True))
+        # Compare against the exact directory hash used by the 0.28 controls.
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', 'Task.checksum', DeprecationWarning)
+            checksum = task.checksum
+        for control in ('oracle', 'nop'):
+            recorded = checks['controls'][k][control]
+            if recorded['status'] != 'ok' or recorded['checksum'] != checksum:
+                raise SystemExit(f'Control or task mismatch: {k}')
+    for name, expected in FILES.items():
+        if digest(args.codex / name) != expected:
+            raise SystemExit(f'Wrong Codex distribution: {name}')
+    if not os.access(args.worker, os.X_OK) or not args.worker.is_file():
+        raise SystemExit('Build the Harbor worker first')
+    bridge = subprocess.check_output(
+        ['docker', 'network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}'],
+        text=True,
+    ).strip()
+    print(f'{MODEL} {EFFORT}, Rust self vs Codex 0.178.0, Docker bridge {bridge}')
+    print(len(checks['selected']), 'pairs:', *checks['selected'], flush=True)
+    return checks, bridge
+
+
+async def launch(args, key, bridge, task, arm):
+    root = args.run
+    job = f'{task}-{arm}'
+    meter = Meter(root, job, key, args.budget)
+    host = '127.0.0.1' if arm == 'self' else bridge
+    port = await meter.start(host)
+    try:
+        # Do not pass the provider credential (or other host auth) to Harbor.
+        env = {
+            'PATH': os.environ['PATH'],
+            'HOME': os.environ['HOME'],
+            'PYTHONPATH': str(REPO),
+            'DOCKER_CONFIG': str(root / 'docker'),
+            'PILOT_CODEX': str(args.codex.resolve()),
+            'FREEHANDS_WORKER': str(args.worker.resolve()),
+            'FREEHANDS_METER_PORT': str(port),
+            'FREEHANDS_METER_TOKEN': meter.token,
+            'OPENAI_API_KEY': meter.token,
+            'OPENAI_BASE_URL': f'http://{host}:{port}/v1',
+        }
+        agent = (
+            ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self']
+            if arm == 'self'
+            else ['evals.pinned_codex:PinnedCodex']
+        )
+        cmd = [
+            HARBOR,
+            'run',
+            '-p',
+            (args.tasks / task).resolve(),
+            '-n',
+            '1',
+            '-r',
+            '0',
+            '-o',
+            root / 'jobs',
+            '--job-name',
+            job,
+            '-m',
+            'openai/' + MODEL,
+            '--ak',
+            'reasoning_effort=' + EFFORT,
+            '-a',
+            *agent,
+        ]
+        print('Starting', job, flush=True)
+        with (root / f'{job}.log').open('x') as log:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=log, stderr=log, env=env, cwd=root
+            )
+            rc = await proc.wait()
+    finally:
+        meter.active = False
+        await meter.runner.cleanup()
+    if rc or meter.pending.exists():
+        raise SystemExit(f'Stopped: inspect {job}.log and usage before continuing')
+
+
+def audit(root):
+    rows = extract(root, partial=True)
+    for row in rows:
+        if (
+            row['model'] != MODEL
+            or row['effort'] != EFFORT
+            or (row['arm'] == 'codex' and row['version'] != '0.178.0')
+        ):
+            raise SystemExit('Unexpected agent settings')
+    return {f'{r["id"]}-{r["arm"]}': r for r in rows}
+
+
+async def run(args, checks, bridge, key):
+    root = args.run.resolve()
+    args.run = root
+    if root.is_relative_to(REPO):
+        raise SystemExit('Keep private runs outside the checkout')
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / 'pilot.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        plan = root / 'extended-checks.json'
+        checks.update(worker_sha256=digest(args.worker), model=MODEL, effort=EFFORT)
+        if plan.exists():
+            if json.loads(plan.read_text()) != checks:
+                raise SystemExit('Different run settings or worker; choose a new directory')
+        else:
+            if any(p.name != 'pilot.lock' for p in root.iterdir()):
+                raise SystemExit('Expected an empty run directory')
+            (root / 'docker').mkdir()
+            (root / 'jobs').mkdir()
+            (root / 'usage.jsonl').touch()
+            plan.write_text(json.dumps(checks, indent=2))
+        done = audit(root)
+        tasks = checks['selected'].copy()
+        random.Random(42).shuffle(tasks)
+        for task in tasks:
+            arms = list(ARMS)
+            random.Random('42:' + task).shuffle(arms)
+            for arm in arms:
+                job = f'{task}-{arm}'
+                if job in done:
+                    continue
+                if spent(root) >= args.budget:
+                    raise SystemExit('Estimated run budget reached')
+                await launch(args, key, bridge, task, arm)
+                done = audit(root)
+                print(
+                    job,
+                    'score',
+                    done[job]['score'],
+                    'total estimated USD',
+                    round(spent(root), 4),
+                    flush=True,
+                )
+        print('Complete:', root)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--tasks', type=Path, required=True, help='Directory containing pilot ID links'
+    )
+    parser.add_argument(
+        '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
+    )
+    parser.add_argument('--worker', type=Path, default=REPO / 'target/debug/examples/harbor')
+    parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
+    parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')
+    parser.add_argument(
+        '--budget', type=float, help='Estimated USD stop threshold for the whole run'
+    )
+    args = parser.parse_args()
+    if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
+        parser.error('--run requires a finite positive --budget')
+    checks, bridge = preflight(args)
+    if args.run:
+        key = os.getenv('OPENAI_API_KEY') or dotenv_values(REPO / '.env').get('OPENAI_API_KEY')
+        if not key:
+            parser.error('Set OPENAI_API_KEY')
+        asyncio.run(run(args, checks, bridge, key))
+
+
+if __name__ == '__main__':
+    main()

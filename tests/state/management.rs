@@ -29,7 +29,12 @@ fn success(run: Output) -> String {
 async fn lists_by_folder_and_exports_journal_including_tool_output_and_patches()
 -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
+    // The CLI uses current_dir(), which resolves /var to /private/var on macOS.
     let cwd = tmp.path();
+    #[cfg(unix)]
+    let cwd = cwd.canonicalize()?;
+    #[cfg(unix)]
+    let cwd = cwd.as_path();
     let home = cwd.join("home");
     let mut local = Session::open(
         &home,

@@ -1,7 +1,7 @@
 //! One owner thread for a process's sessions. Notifications only wake the
 //! owner; membership, reservations and the local queue remain authoritative.
 use super::{Decision, Id, Ipc, Participant, Paths, Uuid, Watermark, recovery::Sweep};
-use crate::peer::roster::wake_node;
+use crate::peer::roster::{JOIN_TIMEOUT, wake_node};
 use anyhow::{Context, Result, ensure};
 use iceoryx2::{
     port::{listener::Listener, notifier::Notifier},
@@ -100,10 +100,13 @@ impl Owner {
     fn join(&mut self, root: PathBuf, sid: Uuid) -> Result<watch::Receiver<u64>> {
         ensure!(!self.sessions.contains_key(&sid), "Already registered");
         let mut session = Session::new(&self.home, &root, sid)?;
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + JOIN_TIMEOUT;
+        let mut backoff = Duration::from_millis(2);
         while !session.peer.register()? {
             ensure!(Instant::now() < deadline, "Roster busy during join");
-            thread::sleep(Duration::from_millis(2));
+            // Avoid synchronized retries: each attempt enumerates OS nodes.
+            thread::sleep(backoff + Duration::from_millis(u64::from(sid.as_bytes()[0] % 13)));
+            backoff = (backoff * 2).min(Duration::from_millis(80));
         }
         let receiver = session.updates.subscribe();
         self.sessions.insert(sid, session);
@@ -172,6 +175,12 @@ impl Owner {
                 if matches!(result, Ok(true))
                     && let Some(mut session) = self.sessions.remove(&sid)
                 {
+                    // A following join can reuse this session ID in the same
+                    // dispatch batch, before refresh drops departed readers.
+                    // Release the old instance only after publishing leave.
+                    for sibling in self.sessions.values_mut() {
+                        sibling.peer.others.remove(&session.peer.me.instance);
+                    }
                     session.bye();
                     let _ = session.signal(LEFT);
                 }

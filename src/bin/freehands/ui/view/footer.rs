@@ -3,7 +3,8 @@ use crate::ui::feed::clean;
 use unicode_width::UnicodeWidthStr;
 
 impl Ui {
-    pub(super) fn footer(&self, f: &mut Frame, area: Rect, project: Rect, p: Palette) {
+    pub(super) fn footer(&mut self, f: &mut Frame, area: Rect, project: Rect, p: Palette) {
+        self.context.area = Rect::default();
         if let Some(search) = &self.feed.search {
             let count = match search.count() {
                 0 => "No matches".to_string(),
@@ -141,16 +142,42 @@ impl Ui {
             f.render_widget(line, label);
         }
         let [top, bottom] = column(right, context);
+        self.context.area = top.union(bottom);
+        let at = if self.api_context {
+            self.context.limits.auto
+        } else {
+            self.context
+                .limits
+                .working_budget()
+                .or(self.context.limits.auto)
+        };
         let pct = self.percent.min(100);
         let color = match pct {
-            0..65 => p.accent,
-            65..85 => p.warn,
+            0..65 if at.is_none_or(|n| self.context.used < n) => p.accent,
+            0..85 => p.warn,
             _ => p.error,
         };
         let mut meter = Line::default();
         let cells = context.saturating_sub(suffix);
         if cells >= 6 {
-            bar(&mut meter, cells, pct as f64, color, p.edge);
+            if let Some(n) = at.filter(|&n| n < self.window) {
+                let pos = (cells as f64 * n as f64 / self.window as f64).round() as usize;
+                let marker = pos.clamp(1, cells - 2);
+                let used =
+                    (cells as f64 * self.context.used as f64 / self.window as f64).round() as usize;
+                for i in 0..cells {
+                    meter.push_span(if i == marker {
+                        "┃".fg(p.warn).bold()
+                    } else if i < used {
+                        "━".fg(color)
+                    } else {
+                        "━".fg(p.edge)
+                    });
+                }
+                meter.push_span(" ");
+            } else {
+                bar(&mut meter, cells, pct as f64, color, p.edge);
+            }
         }
         meter.push_span(format!("{pct:>3}%").bold().fg(color));
         meter.push_span(cost.fg(p.good));

@@ -218,3 +218,60 @@ fn footer_fits_command_and_usage_on_smaller_terminals() {
         );
     }
 }
+
+#[test]
+fn context_marker_opens_editor_without_changing_the_full_scale_or_draft() {
+    use crate::ui::Input;
+    let mut ui = sample();
+    ui.prompt.set("keep my draft");
+    ui.window = 1_050_000;
+    ui.context.limits.default_budget = Some(250_000);
+    ui.context.limits.price_break = Some(272_000);
+    ui.context.limits.max_input = Some(922_000);
+    ui.context.limits.limit = 922_000;
+    ui.usage(250_000, Some(0.9));
+    let screen = snapshot(&mut ui, 90, 23);
+    let meter = screen
+        .lines()
+        .find(|s| s.contains("23%  $0.900"))
+        .expect("meter");
+    assert!(meter.contains("━━┃━━━━━━━"));
+    click(&mut ui, &screen, "┃");
+    let dialog = snapshot(&mut ui, 90, 23);
+    for label in [
+        "Context limits",
+        "250,000 / 1,050,000",
+        "272,000 input tokens",
+        "Maximum input     922,000",
+        "Working budget",
+        "default · 250,000",
+        "default · 922,000",
+    ] {
+        assert!(dialog.contains(label), "missing {label}");
+    }
+    for c in "215000".chars() {
+        key(&mut ui, KeyCode::Char(c));
+    }
+    click(&mut ui, &dialog, "Auto compact");
+    for c in "260000".chars() {
+        key(&mut ui, KeyCode::Char(c));
+    }
+    let enter = || InputEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(ui.handle(enter(), false), Input::None));
+    assert!(matches!(
+        ui.input(enter()),
+        Input::SaveContext(Some(215000), Some(260000))
+    ));
+    key(&mut ui, KeyCode::Esc);
+    assert!(ui.context.dialog.is_none());
+    assert_eq!(ui.prompt.area.lines()[0], "keep my draft");
+    key(&mut ui, KeyCode::F(6));
+    assert!(snapshot(&mut ui, 32, 10).contains("Resize"));
+    assert!(matches!(ui.input(enter()), Input::None));
+    key(&mut ui, KeyCode::Esc);
+    ui.api_context = true;
+    let screen = snapshot(&mut ui, 80, 20);
+    assert!(!screen.contains('┃'));
+    click(&mut ui, &screen, "API-managed");
+    assert!(snapshot(&mut ui, 80, 20).contains("API handles compaction"));
+}

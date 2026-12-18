@@ -40,6 +40,7 @@ impl<R: shell::Runner> Agent<R> {
         c: &Control,
         mut live: Option<&mut Live>,
     ) -> Result<()> {
+        let mut tool_chars = 0;
         let limit = self.runner.max_concurrency().max(1);
         let mut pending = Vec::with_capacity(calls.len());
         for (i, call) in calls.into_iter().enumerate() {
@@ -69,6 +70,7 @@ impl<R: shell::Runner> Agent<R> {
             let first = match next {
                 Ok(job) => job,
                 Err((id, text)) => {
+                    tool_chars += text.chars().count();
                     self.session.push(tool_output(&id, text));
                     continue;
                 }
@@ -102,6 +104,7 @@ impl<R: shell::Runner> Agent<R> {
                             text = format!("[conflict] Cannot reserve workspace: {text}");
                         }
                         c.emit(Event::Line(text.clone())).await;
+                        tool_chars += text.chars().count() * wave.len();
                         for job in wave {
                             self.session.push(tool_output(&job.id, &text));
                         }
@@ -139,9 +142,9 @@ impl<R: shell::Runner> Agent<R> {
                 }
                 p.tool_phase(&self.session, "running", no_edits).await?;
             }
-            recorded?;
+            tool_chars += recorded?;
         }
-        self.append_meter();
+        self.append_meter(tool_chars);
         self.edits(c).await?;
         ensure!(!c.cancel.is_cancelled(), "Interrupted");
         if !self.transport.pending() {
@@ -221,7 +224,8 @@ async fn run_wave(
     results.into_iter().flatten().collect()
 }
 
-async fn record(s: &mut Session, done: Vec<Completed>) -> Result<()> {
+async fn record(s: &mut Session, done: Vec<Completed>) -> Result<usize> {
+    let mut tool_chars = 0;
     for Completed {
         job,
         out,
@@ -238,9 +242,12 @@ async fn record(s: &mut Session, done: Vec<Completed>) -> Result<()> {
         })
         .await?;
         let (_, out) = s.record_tool(summary, job.args.command, code, out).await?;
+        if s.meta.mode == crate::session::Mode::Local {
+            tool_chars += out.chars().count();
+        }
         s.push(tool_output(&job.id, out));
     }
-    Ok(())
+    Ok(tool_chars)
 }
 
 #[cfg(test)]

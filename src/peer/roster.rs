@@ -36,6 +36,35 @@ pub(super) fn named_node(home: &FsPath, name: &str) -> Result<Node<Ipc>> {
 // always use the canonical home, even if a short wake directory is unavailable.
 const SOCKET_ROOT_LIMIT: usize = 46;
 const BUS_CAPACITY: usize = 32;
+// At capacity a Windows node scan touches many file-backed monitors. Bound
+// registration, but allow for multiple scans when a node is still starting.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
+
+#[cfg(unix)]
+fn state_root(root: &FsPath, hash: &str) -> Result<std::path::PathBuf> {
+    // A connection name can include a 40-byte service hash and two decimal
+    // u128 port IDs. iceoryx2 constructs it in a 255-byte Path even on Unix.
+    const CONNECTION_BYTES: usize = 1 + 15 + 40 + 2 + 2 * 39 + 11;
+    if root.as_os_str().len() + CONNECTION_BYTES <= 255 {
+        return Ok(root.to_owned());
+    }
+    // Use an alias, not a second directory: roster state must remain under
+    // the same canonical home, including for cleanup after a crashed owner.
+    let alias = short_root()?.join(format!("state-{}", &hash[..32]));
+    let target = root.canonicalize()?;
+    match std::os::unix::fs::symlink(&target, &alias) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                alias.read_link()? == target,
+                "Unexpected IPC alias: {}",
+                alias.display()
+            );
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(alias)
+}
 
 pub(super) fn wake_node(home: &FsPath, name: &str) -> Result<Node<Ipc>> {
     configured_node(home, name, true)
@@ -88,6 +117,8 @@ fn configured_node(home: &FsPath, name: &str, wake: bool) -> Result<Node<Ipc>> {
     cfg.defaults.publish_subscribe.subscriber_max_buffer_size = BUS_CAPACITY;
     let hash = format!("{:x}", Sha256::digest(root));
     let short = wake && root.len() > SOCKET_ROOT_LIMIT;
+    #[cfg(unix)]
+    let alias;
     let alternate;
     let path = if short {
         alternate = short_root()?;
@@ -98,6 +129,12 @@ fn configured_node(home: &FsPath, name: &str, wake: bool) -> Result<Node<Ipc>> {
         );
         dir
     } else {
+        #[cfg(unix)]
+        {
+            alias = state_root(FsPath::new(root), &hash)?;
+            alias.to_str().context("IPC alias is not UTF-8")?
+        }
+        #[cfg(windows)]
         root
     };
     cfg.global.set_root_path(&Path::new(path.as_bytes())?);
@@ -181,11 +218,10 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             Err(BlackboardOpenError::IsMarkedForDestruction) => (),
             Err(e) => return Err(e.into()),
         }
-        ensure!(
-            start.elapsed() < Duration::from_secs(2),
-            "Roster opening timed out"
+        ensure!(start.elapsed() < JOIN_TIMEOUT, "Roster opening timed out");
+        thread::sleep(
+            (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
         );
-        thread::sleep(Duration::from_millis(2));
     }
 }
 

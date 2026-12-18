@@ -23,8 +23,14 @@ pub(super) struct Live {
 
 impl Live {
     pub async fn new(s: &Session, turn: Arc<Turn>) -> Self {
-        let dir = s.meta.cwd.clone();
-        let session = s.dir.clone();
+        // FSEvents reports canonical paths (notably /private/var rather than
+        // /var on macOS). Match those paths against canonical watch roots.
+        let dir = s
+            .meta
+            .cwd
+            .canonicalize()
+            .unwrap_or_else(|_| s.meta.cwd.clone());
+        let session = s.dir.canonicalize().unwrap_or_else(|_| s.dir.clone());
         let (send, signals) = mpsc::channel(1);
         let root = dir.clone();
         let watcher = spawn_blocking(move || -> notify::Result<_> {

@@ -169,6 +169,28 @@ pub(super) fn digest(previous: &PeerView, view: &PeerView, stored: bool) -> Stri
 mod tests {
     use super::*;
     #[test]
+    fn collaboration_hint_only_accompanies_live_peers() {
+        let solo = PeerView::default();
+        let mut live = PeerView::default();
+        live.peers.push(crate::peer::Peer {
+            id: "12345678".into(),
+            instance: "test".into(),
+            generation: 1,
+            ..Default::default()
+        });
+        let note = digest(&solo, &live, false);
+        assert_eq!(
+            note.lines()
+                .filter(|l| l.contains("Declare writes in editing"))
+                .count(),
+            1
+        );
+        assert!(note.contains("freehands peer context <id>"));
+        assert!(!digest(&live, &solo, false).contains("Declare writes in editing"));
+        assert!(digest(&solo, &solo, false).is_empty());
+    }
+
+    #[test]
     fn stored_history_skips_activity_and_keeps_unread_questions() {
         let mut previous = PeerView::default();
         previous.peers.push(crate::peer::Peer {

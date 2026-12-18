@@ -1,6 +1,7 @@
 //! Terminal state and idle event loop. Only the active turn owns the running agent.
 mod browser;
 mod commands;
+mod context;
 mod drawer;
 mod feed;
 mod history;
@@ -46,6 +47,7 @@ struct Ui {
     plan: bool,
     api_context: bool,
     footer: String,
+    context: context::Context,
     percent: u64,
     window: u64,
     recovery: Option<freehands::session::undo::Recovery>,
@@ -111,10 +113,12 @@ impl Ui {
         self.model = ModelLabel::new(&m.model, &m.effort);
         self.api_context = m.mode == freehands::session::Mode::Api;
         self.window = a.context_window();
+        self.context.limits = m.context_limits(self.window);
         self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
         Ok(())
     }
     fn usage(&mut self, context: u64, cost: Option<f64>) {
+        self.context.used = context;
         self.percent = context.saturating_mul(100) / self.window.max(1);
         self.footer = cost
             .map(|v| format!("{}${v:.3}", if self.plan { "≈" } else { "" }))
@@ -204,6 +208,26 @@ impl Ui {
             };
             let Some(event) = event else { break };
             match self.input(event?) {
+                Input::SaveContext(working, auto) => {
+                    match a.session.meta.save_context_limits(
+                        &a.settings.home,
+                        self.window,
+                        working,
+                        auto,
+                    ) {
+                        Ok(()) => {
+                            self.context.dialog = None;
+                            self.status(&a).await?;
+                            self.interaction
+                                .notify("Context settings saved for this model");
+                        }
+                        Err(e) => {
+                            if let Some(d) = &mut self.context.dialog {
+                                d.error = feed::clean(&e.to_string());
+                            }
+                        }
+                    }
+                }
                 Input::Undo(restore) => match a
                     .restore(vec![restore.path.clone()], async |s| restore.apply(s).await)
                     .await

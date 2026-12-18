@@ -107,15 +107,28 @@ impl Meta {
     pub(crate) fn known_window(&self) -> Option<u64> {
         self.models.known_window(&self.model)
     }
+    #[cfg(test)]
+    pub(crate) fn freeze_elapsed(&mut self) {
+        // The meter uses saturating subtraction. Keep elapsed time at zero
+        // across independently timed loopback sessions.
+        self.started = u64::MAX;
+    }
     pub(crate) fn meter(&self, window: u64) -> String {
         let cost = if self.cost_unknown {
             "cost unknown".to_owned()
         } else {
             format!("est. ${:.4}", self.cost)
         };
+        // This is the model's status line, not the physical window used by the UI
+        // or the independent threshold used by automatic summarization.
+        let budget = match self.mode {
+            Mode::Local => self.context_limits(window).working_budget(),
+            Mode::Api => None,
+        };
+        let (denominator, unit) = budget.map_or((window, "tokens"), |n| (n, "working tokens"));
         let elapsed = crate::now().saturating_sub(self.started) as f64 / 60.;
         format!(
-            "[harness] turn {} | context {} / {window} tokens | total in {} (cached {}) out {} | {cost} | {elapsed:.1} min elapsed",
+            "[harness] turn {} | context {} / {denominator} {unit} | total in {} (cached {}) out {} | {cost} | {elapsed:.1} min elapsed",
             self.calls, self.context, self.input, self.cached, self.output
         )
     }

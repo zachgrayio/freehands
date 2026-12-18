@@ -2,7 +2,7 @@
   "seed": 42,
   "procedure": "For each pinned package sort task IDs by (org,name,ref), then independently random.Random(42).shuffle. Zero-based draw indices. Retain first screened candidates to quota, same-suite replacements in draw order only. Difficulty recorded, no universal labels; use suite strata. Do not replace based on model performance.",
   "agents": [
-    "Freehands self",
+    "Freehand Rust self",
     "Codex"
   ],
   "model": "gpt-6.3-astra",

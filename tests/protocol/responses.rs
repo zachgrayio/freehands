@@ -3,6 +3,12 @@ use super::*;
 #[tokio::test]
 async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
+    let expected_prompt = include_str!("../../src/agent/request/prompt.txt")
+        .replace(
+            "{transcript_path}",
+            &a.session.dir.join("transcript.json").display().to_string(),
+        )
+        .replace("{image_part}", "an input_image part");
     let server = tokio::spawn(async move {
         let mut ws = accept_async(
             listener
@@ -15,6 +21,8 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         .expect("failed to complete websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("context_management").is_none());
+        assert_eq!(first["reasoning"], json!({"effort":"low"}));
+        assert!(first.get("text").is_none());
         let spec = &first["tools"][0];
         assert_eq!(
             first["tools"]
@@ -24,23 +32,16 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             1
         );
         assert_eq!(spec["name"], "bash");
-        assert_eq!(
-            spec["parameters"]["required"],
-            json!(["command", "description"])
-        );
         let parameters = &spec["parameters"];
         assert_eq!(parameters["additionalProperties"], false);
         assert_eq!(parameters["required"], json!(["command", "description"]));
+        assert_eq!(parameters["properties"]["description"]["type"], "string");
+        assert!(parameters["properties"].get("editing").is_none());
         let timeout = &parameters["properties"]["timeout_s"];
         assert_eq!(timeout["type"], "integer");
         assert_eq!(timeout["minimum"].as_f64(), Some(1.0));
         assert_eq!(timeout["maximum"].as_f64(), Some(86400.0));
-        assert!(
-            first["instructions"]
-                .as_str()
-                .expect("instructions should be a string")
-                .contains("transcript.json")
-        );
+        assert_eq!(first["instructions"], expected_prompt);
         let mut output = tool();
         output
             .as_array_mut()
@@ -52,6 +53,18 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         send(&mut ws, done("tool", output)).await;
         let second = recv(&mut ws).await;
         assert_eq!(first["prompt_cache_key"], second["prompt_cache_key"]);
+        // SELF reports the previous measured input separately from the newly
+        // appended tool output, including when no automatic policy is enabled.
+        let output = second["input"][4]["output"].as_str().expect("tool output");
+        let meter = second["input"][5]["content"][0]["text"]
+            .as_str()
+            .expect("usage meter");
+        assert!(meter.contains("context 8 / 272000 tokens"));
+        assert!(meter.contains("fallback window"));
+        assert!(meter.contains(&format!(
+            "new tool output ~{} tokens",
+            output.chars().count().div_ceil(4)
+        )));
         assert_eq!(
             second["input"][2],
             json!({"type":"reasoning","encrypted_content":"opaque"})
@@ -549,4 +562,42 @@ async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() ->
             .is_ok_and(|e| e["kind"] == "api_error" && e["data"]["status"] == 503)
     }));
     Ok(())
+}
+
+#[tokio::test]
+async fn astra_uses_low_verbosity_and_provider_context_without_changing_effort() {
+    let (_dir, listener, mut agent) = setup(Mode::Local).await;
+    agent.session.meta.model = "gpt-6.3-astra".into();
+    agent.session.meta.effort = "high".into();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.expect("accept").0)
+            .await
+            .expect("websocket handshake");
+        let mut command_only = tool();
+        command_only[0]["arguments"] = json!(json!({"command":"echo hello"}).to_string());
+        for (id, output) in [("tool", command_only), ("end", say("done"))] {
+            let body = recv(&mut ws).await;
+            assert_eq!(body["reasoning"], json!({"effort":"high"}));
+            assert_eq!(body["text"], json!({"verbosity":"low"}));
+            if id == "end" {
+                let meter = body["input"]
+                    .as_array()
+                    .expect("input")
+                    .last()
+                    .expect("meter");
+                let text = meter["content"][0]["text"].as_str().expect("meter text");
+                assert!(text.contains("250000 / 250000 working tokens"));
+                assert!(text.contains("est. $"));
+                assert!(!text.contains("trim stale") && !text.contains("higher rates"));
+            }
+            assert_eq!(body["tools"][0]["name"], "bash");
+            let mut response = done(id, output);
+            if id == "tool" {
+                response["response"]["usage"]["input_tokens"] = json!(250_000);
+            }
+            send(&mut ws, response).await;
+        }
+    });
+    agent.turn("run", &Control::new().0).await.expect("turn");
+    server.await.expect("server");
 }

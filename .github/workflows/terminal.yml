@@ -25,7 +25,10 @@ jobs:
         run: echo "FREEHANDS_BASH=$(cygpath -w "$(command -v bash)")" >> "$GITHUB_ENV"
       - run: cargo fetch --locked
       - name: Run offline suite including the real terminal and loopback provider
-        run: cargo test --offline --locked --all-targets
+        # Iceoryx changes process-wide umask when binding datagrams. macOS has
+        # no CLONE_FS isolation, so unrelated Git tests must not share that
+        # interval. The concurrent multi-process stress cases still run in full.
+        run: cargo test --offline --locked --all-targets ${{ runner.os == 'macOS' && '-- --test-threads=1' || '' }}
       - name: Repeat peer joins, handoffs and contention at capacity
         shell: bash
         run: |

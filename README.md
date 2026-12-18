@@ -32,12 +32,15 @@ Python sessions, credentials and folder trust stay in the old profile. Sign in a
 ## In a session
 
 - `/help` — See all commands and keyboard shortcuts.
+- **F6** — Edit the working context budget and automatic compaction threshold. See [model settings](docs/models.md).
 - `/undo` — Review and restore files changed in the last turn.
 - `/worktree` — Move this session to a Git worktree or start an isolated one.
 
 ## Working with other sessions
 
 Sessions in the same folder discover each other automatically. Press **F2** or use `/peers` to see plans and reserved files.
+
+Bash requests include a command and a plain-language description, with an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
 
 One agent can edit `file_a.rs` while another updates `README.md` concurrently. If both declare edits to `file_a.rs`, the second waits. If the first changes it, the second must reread it before retrying.
 

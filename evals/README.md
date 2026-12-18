@@ -83,6 +83,56 @@ Request access through the official [ALE reference](https://huggingface.co/datas
 
 [The frozen draw](selection.json) records seed 42, the ordered candidate pools and 12-task quotas. [Control results](pilot-controls.json) contain sanitized reference and no-op measurements; `f1` and `f3` had nonzero exits while applying the reference patch despite receiving reward 1, so `f4` was promoted. No model scores were used to make replacements. The [30-task extension plan](extension.json) preserves the draw and requires the same checks. Run `python evals/check_pilot.py /path/to/pilot-onPH/jobs` with Python 3.12 and optionally `--extended`. The check uses sibling `tasks/` manifests for multistep checkpoint counts. Pending and failed controls are not eligible. These are infrastructure checks, not scores for either model harness.
 
-The native pilot runs only Rust self and Codex 0.178.0, GPT-6.3-astra medium. The first Codex calibration attempt on v0 had a missing code-mode host, so it is an installation failure, not evidence of model performance. Preserve the cost and report any diagnostic rerun separately. The paid pilot uses a private local request meter and an 8,192 token per-response ceiling, not the unmetered legacy runner. Do not run `run_eval.sh` to reproduce the pilot.
+The native pilot runs only Rust self and Codex 0.178.0, GPT-6.3-astra medium. The first Codex calibration attempt on v0 had a missing code-mode host, so it is an installation failure, not evidence of model performance. Preserve the cost and report any diagnostic rerun separately. The recorded paid pilot used a private local request meter and an 8,192 token per-response ceiling, not the unmetered legacy runner. Do not run `run_eval.sh` to reproduce the pilot.
 
 [Final native pilot results](native-linux-pilot.md) · [Sanitized paired CSV](native-linux-pilot.csv)
+
+## Run the 26 native pairs at high effort
+
+`python -m evals.run_pilot` compares **Freehand Rust self** with **Codex 0.178.0** on `openai/gpt-6.3-astra`, reasoning effort `high`. This is a new experiment on the retained tasks, not a rerun of the medium scores or a complete benchmark release. It covers 6 Terminal-Bench, 9 SWE-bench Verified, 7 SWE-Gen Rust, 2 FeatureBench Lite and 2 SlopCodeBench tasks. The extension's `ready: false` refers to the unfilled 30-task quota. Only the 26 `selected` IDs with passing controls are eligible.
+
+Use a dedicated Linux x86-64 Docker host with the local Harbor 0.28.0 Python 3.12 environment (including aiohttp 3.14, python-dotenv and zstandard). The example uses the original local cache, **not** the historical worker or scores:
+
+- `--tasks` contains the ID links (`v0`, `t0`, etc.) pointing at the extracted task directories from [the frozen draw](selection.json). Directory checksums must match both [recorded controls](pilot-extended-controls.json). Preflight does not download datasets, rerun controls or verify Docker image availability.
+- `--codex` contains `bin/codex`, `bin/codex-code-mode-host` and `codex-path/rg` from `@openai/codex@0.178.0-linux-x64` (`vendor/x86_64-unknown-linux-musl`). All three SHA-256 hashes are checked. The system `codex` is not used.
+- Set `OPENAI_API_KEY` in the environment or the checkout's ignored `.env`. The host meter uses the real key; Harbor gets a temporary token. Codex containers must be able to reach the host's Docker bridge gateway. Keep raw runs outside Git.
+
+From the repository root, in Bash:
+
+```bash
+# Activate your Harbor virtualenv and set TASKS and CODEX_VENDOR to the paths above.
+RUNS="${RUNS:-$HOME/benchmark-runs}"
+mkdir -p "$RUNS"
+pilot=(python -m evals.run_pilot --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
+cargo build --locked --example harbor --target-dir target
+python -m unittest evals.test_harbor evals.test_pilot
+"${pilot[@]}"  # preflight only; no model requests
+
+# Optional paid smoke pair. Do not pool it with the full run.
+SMOKE=$(mktemp -d "$RUNS/astra-high-smoke-XXXXXX")
+"${pilot[@]}" --only v0 --run "$SMOKE" --budget 5
+python evals/export_pilot.py "$SMOKE" > "$SMOKE/results.csv"
+
+# Paid: 52 serial trials, no automatic retries. Choose your own USD threshold.
+OUT=$(mktemp -d "$RUNS/astra-high-XXXXXX")
+echo "$OUT"
+"${pilot[@]}" --run "$OUT" --budget 100 &&
+    python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
+```
+
+The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input, with an 8,192-token output ceiling per response. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
+
+To resume **between** trials, reuse the same `--run` path, selection and worker. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
+
+## Reproduce the measured deltas offline
+
+The [high-effort CSV](native-linux-high.csv) contains 26 matched pairs from the original GPT-6.3-Astra run (Rust SELF at `4100c3e`, Codex 0.178.0, Harbor 0.28.0). No diagnostic reruns are substituted. The worker predates the Astra request changes and built-in 6.3 price feedback. The separate meter captured costs, but Rust reported `cost unknown` to the agent. A current run is a new experiment.
+
+```bash
+python3 evals/pilot_deltas.py --tasks
+python3 evals/pilot_deltas.py evals/native-linux-pilot.csv  # separate medium run
+```
+
+Negative means less than Codex: `100 * (SELF / Codex - 1)`. The main row compares totals; the equal-suite row compares averages of within-suite means. `time_s` is Harbor agent execution summed over checkpoints, not end-to-end job time or normalized paper timing. `meter_usd` uses the run's estimates. `paper_usd` reprices the same tokens at [Appendix C](https://arxiv.org/pdf/2612.02442#page=19) short rates of $10/$1/$12.50/$50 per million ordinary/read/write/output tokens. Both native runs stayed below 272k input per request. Writes are part of noncached input; the legacy `flat_usd` field charges them at $10, not $12.50. Reasoning is already included in output. Intervals resample matched task pairs 4,000 times (seed 42); they do not capture run-to-run variance.
+
+These are different tasks, models and harness versions from the paper. Only six tasks are from the Terminal-Bench family. Table 4 pins Codex 0.156.1 and GPT-6-astra for Terminal-Bench 4 (63 tasks, five rounds). Appendix H reports both calibrated times and a separate simultaneous rerun; our trials were serial. Do not infer an implementation regression or a replication of the paper from the ratio alone.
