@@ -2,6 +2,7 @@
 
 ## Current issues
 
+- [ ] **F1 self view:** When peered, use the same layout and fields as the peer view. Show this session's own locked files and update them as reservations are acquired and released.
 - [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
 - [ ] **Large diffs:** Collapse long file lists into a single expandable summary with file and line counts. Keep per-file review and Undo available when expanded.
 - [ ] **Multiline paste:** Pasting multiple lines can submit the first line immediately. Reproduce on Windows and check other terminals. Test LF and CRLF, bracketed paste and terminals that deliver newlines as Enter events. Keep the entire paste in the draft until explicit submission.
