@@ -105,12 +105,14 @@ async fn waiting_for_a_verified_bash_edit() -> Result<()> {
     let mut b = worker.join(cwd, Uuid::new_v4()).await?;
     let observed = a.observe().await?;
     let old = b.observe().await?;
+    let view = a.view().await?;
     let path = Paths::normalize(cwd, cfg!(windows), &["a.txt"])?;
     let token = CancellationToken::new();
     let wait = Duration::from_secs(5);
     let claim = a
         .reserve(&observed, path.clone(), wait, &token, || {})
         .await?;
+    assert_eq!(view.borrow().local.paths, ["a.txt"]);
     let before = turn.boundary().await?;
     let args: Args =
         serde_json::from_str(r#"{"command":"printf 'observed\n' > a.txt", "editing":["a.txt"]}"#)?;
@@ -149,6 +151,10 @@ async fn waiting_for_a_verified_bash_edit() -> Result<()> {
         }
     );
     finished?;
+    assert!(
+        view.borrow().local.paths.is_empty(),
+        "released local claim still visible"
+    );
     assert!(denied.is_err_and(|e| e.to_string().contains("invalidated")));
     let fresh = b.observe().await?;
     b.reserve(&fresh, path, wait, &token, || {})

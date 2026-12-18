@@ -3,6 +3,7 @@ use super::{Id, Ipc, Participant, Session, Uuid, watch};
 use crate::peer::{
     Peer, PeerView,
     bus::{self, Envelope, Message, Snapshot},
+    state::{Member, PeerState},
 };
 use anyhow::{Context, Result};
 use iceoryx2::pending_response::PendingResponse;
@@ -116,6 +117,21 @@ impl Exchange {
         })
     }
 }
+fn participant(m: &Member, info: &Snapshot, state: Option<&PeerState>, notes: &[String]) -> Peer {
+    Peer {
+        id: Uuid::from_bytes(m.session).to_string(),
+        instance: Uuid::from_bytes(m.instance).to_string(),
+        title: info.title.clone(),
+        phase: info.phase.clone(),
+        task: info.task.clone(),
+        markdown: info.shared_md.clone().unwrap_or_default(),
+        paths: state.map(PeerState::paths).unwrap_or_default(),
+        edited: info.edited.clone(),
+        notes: notes.to_vec(),
+        generation: state.map_or(0, PeerState::generation),
+    }
+}
+
 impl Session {
     fn envelope(&self, kind: Message) -> Envelope {
         Envelope {
@@ -172,14 +188,6 @@ impl Session {
                 if status.shared_md == old.shared_md {
                     status.shared_md = None;
                 }
-                self.exchange.view.send_if_modified(|v| {
-                    let text = self.exchange.info.shared_md.as_deref().unwrap_or_default();
-                    if v.own == text {
-                        return false;
-                    }
-                    v.own = text.into();
-                    true
-                });
                 Message::Status(status)
             }
             Update::Edited(files, before, after, summary) => {
@@ -213,8 +221,29 @@ impl Session {
             }
             Update::Say(to, text) => Message::Note { to, text },
         };
+        self.refresh_local();
         self.broadcast(msg)
     }
+
+    // Our own bus messages are discarded. Publish the authoritative gate
+    // state directly, without waiting for a remote wakeup or roster sweep.
+    pub(super) fn refresh_local(&self) {
+        let local = participant(
+            &self.peer.me,
+            &self.exchange.info,
+            Some(&self.peer.state),
+            &[],
+        );
+        self.exchange.view.send_if_modified(|v| {
+            if v.local == local {
+                return false;
+            }
+            v.own.clone_from(&local.markdown);
+            v.local = local;
+            true
+        });
+    }
+
     pub(super) fn bye(&mut self) {
         let _ = self.broadcast(Message::Bye { reason: None });
     }
@@ -425,19 +454,7 @@ impl Session {
         {
             let state = self.peer.peer(&r, m).ok();
             let remote = self.exchange.cache.entry(m.instance).or_default();
-            let info = &remote.info;
-            peers.push(Peer {
-                id: Uuid::from_bytes(m.session).to_string(),
-                instance: Uuid::from_bytes(m.instance).to_string(),
-                title: info.title.clone(),
-                phase: info.phase.clone(),
-                task: info.task.clone(),
-                markdown: info.shared_md.clone().unwrap_or_default(),
-                paths: state.as_ref().map(|s| s.paths()).unwrap_or_default(),
-                edited: info.edited.clone(),
-                notes: remote.notes.clone(),
-                generation: state.as_ref().map_or(0, |s| s.generation()),
-            });
+            peers.push(participant(m, &remote.info, state.as_ref(), &remote.notes));
         }
         peers.sort_by(|a, b| a.id.cmp(&b.id));
         self.exchange.view.send_if_modified(|v| {
