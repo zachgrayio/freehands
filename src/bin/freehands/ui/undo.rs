@@ -1,8 +1,8 @@
 //! Modal confirmation: only an explicit Yes may reach the idle restore path.
+use super::EventStream;
 use super::theme::Palette;
 use super::{Terminal, Ui, feed::clean, next_event};
 use anyhow::Result;
-use crossterm::event::EventStream;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use freehands::{
     agent::Agent,

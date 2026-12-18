@@ -1,10 +1,8 @@
 //! Terminal setup, trust prompt and loading a session into a fresh feed.
-use super::{Feed, Input, Prompt, Terminal, Theme, Ui, next_event, view};
+use super::{EventStream, Feed, Input, Prompt, Terminal, Theme, Ui, next_event, view};
 use anyhow::Result;
 use clap::ValueEnum;
-use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EventStream,
-};
+use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste};
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use freehands::{agent::Agent, auth::Settings, session::Session, workspace};
 use std::path::{Path, PathBuf};
@@ -39,7 +37,7 @@ pub(crate) async fn start(
     #[cfg(not(windows))]
     let mouse = crossterm::style::Print("\x1b[?1002h\x1b[?1006h");
     crossterm::execute!(std::io::stdout(), EnableBracketedPaste, mouse)?;
-    let mut keys = EventStream::new();
+    let mut keys = super::events::read();
     let home = &settings.home;
     let theme = freehands::config(home)?["theme"]
         .as_str()

@@ -1,9 +1,9 @@
 //! Expand custom prompts or dispatch terminal commands without starting a turn.
 mod worktree;
+use super::EventStream;
 use super::{Terminal, Theme, Ui, prompt::Slash};
 use anyhow::{Result, bail, ensure};
 use clap::ValueEnum;
-use crossterm::event::EventStream;
 use freehands::{
     agent::Agent,
     mcp,

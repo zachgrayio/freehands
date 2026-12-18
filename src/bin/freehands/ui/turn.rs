@@ -1,7 +1,7 @@
 //! Active turn scheduling, progress rendering and steering input.
-use super::{Input, Terminal, Ui, feed::clean, next_event};
+use super::EventStream;
+use super::{Input, Terminal, Ui, feed::clean, prompt_event};
 use anyhow::Result;
-use crossterm::event::EventStream;
 use freehands::{
     agent::{Agent, Control, Event as Update},
     session::{
@@ -217,7 +217,7 @@ impl Ui {
                             control.cancel.cancel();
                         }
                     }
-                    e = next_event(keys), if !quit => {
+                    e = prompt_event(keys), if !quit => {
                         next = tokio::time::Instant::now();
                         scheduled = true;
                         let input = match e {

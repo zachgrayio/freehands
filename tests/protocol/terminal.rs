@@ -605,3 +605,21 @@ async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Resu
     term.type_keys("/quit\r");
     Ok(())
 }
+
+#[tokio::test]
+async fn multiline_paste_waits_for_explicit_submit() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("\x1b[200~first\r\nsecond\n\nthird\rlastline\r\n\x1b[201~");
+    term.until("lastline").await;
+    term.type_keys("suffix");
+    term.until("suffix").await;
+    term.type_keys("\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        recv(&mut ws).await["input"][1]["content"][0]["text"],
+        "first\nsecond\n\nthird\nlastline\nsuffix"
+    );
+    Ok(())
+}

@@ -1,10 +1,9 @@
 //! Shared startup and in-session browser. Keep edits local until Enter confirms.
-use super::{Terminal, Theme, next_event, theme::Palette, undo::Dialog};
+use super::{EventStream, Terminal, Theme, next_event, theme::Palette, undo::Dialog};
 use crate::sessions::{date, single, title};
 use anyhow::Result;
 use crossterm::event::{
-    Event, EventStream, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton,
-    MouseEventKind,
+    Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton, MouseEventKind,
 };
 use freehands::session::{self, Meta};
 use ratatui::{

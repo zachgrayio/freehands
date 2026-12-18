@@ -3,6 +3,7 @@ mod browser;
 mod commands;
 mod context;
 mod drawer;
+mod events;
 mod feed;
 mod history;
 mod interaction;
@@ -15,14 +16,15 @@ mod undo;
 mod view;
 
 use anyhow::{Result, bail};
-use crossterm::event::{Event, EventStream, MouseButton, MouseEventKind};
+use crossterm::event::{Event, MouseButton, MouseEventKind};
+use events::EventStream;
+use events::prompt_event;
 use feed::Feed;
 pub(crate) use feed::clean;
 use freehands::{
     agent::{Agent, Control},
     workspace,
 };
-use futures_util::StreamExt;
 use prompt::{Input, Prompt};
 pub(super) use startup::start;
 use std::time::{Duration, Instant};
@@ -59,22 +61,17 @@ type Terminal = ratatui::DefaultTerminal;
 // the entire terminal for a mouse move, or feed it into the text editor.
 async fn next_event(keys: &mut EventStream) -> Option<std::io::Result<Event>> {
     loop {
-        match keys.next().await {
-            Some(Ok(Event::Mouse(mouse)))
-                if !matches!(
-                    mouse.kind,
-                    MouseEventKind::ScrollUp
-                        | MouseEventKind::ScrollDown
-                        | MouseEventKind::Down(MouseButton::Left)
-                        | MouseEventKind::Drag(MouseButton::Left)
-                        | MouseEventKind::Up(MouseButton::Left)
-                ) =>
-            {
-                continue;
-            }
-            event => return event,
+        let item = keys.next().await?;
+        if !ignored_motion(&item) {
+            return Some(item);
         }
     }
+}
+fn ignored_motion(item: &std::io::Result<Event>) -> bool {
+    matches!(item, Ok(Event::Mouse(mouse)) if !matches!(mouse.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown |
+        MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) |
+        MouseEventKind::Up(MouseButton::Left)))
 }
 
 #[derive(Default)]
@@ -142,7 +139,7 @@ impl Ui {
             tokio::select! {
                 result = &mut work => return result,
                 _ = tick.tick() => self.draw(term, Some((&control, start)))?,
-                event = next_event(keys) => {
+                event = prompt_event(keys) => {
                     tick.reset_immediately();
                     let input = match event {Some(Ok(e))=>self.handle(e, false), _=>Input::Quit};
                     match input {
@@ -204,7 +201,7 @@ impl Ui {
                 _ = tokio::time::sleep(Duration::from_secs(1)), if self.draw_rate.fps(Instant::now()).is_some() => continue,
                 _ = self.prompt.expire_quit() => continue,
                 _ = self.interaction.expire() => continue,
-                e = next_event(keys) => e,
+                e = prompt_event(keys) => e,
             };
             let Some(event) = event else { break };
             match self.input(event?) {
