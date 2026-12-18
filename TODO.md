@@ -1,8 +1,18 @@
-# Freehands reference test coverage
+# Freehands TODO
+
+## Current issues
+
+- [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
+- [ ] **Large diffs:** Collapse long file lists into a single expandable summary with file and line counts. Keep per-file review and Undo available when expanded.
+- [ ] **Multiline paste:** Pasting multiple lines can submit the first line immediately. Reproduce on Windows and check other terminals. Test LF and CRLF, bracketed paste and terminals that deliver newlines as Enter events. Keep the entire paste in the draft until explicit submission.
+- [ ] **Windows peer shutdown:** After resuming a second session in the same workspace, exit with Ctrl+C or `/quit`. Two `SetFileSecurityA` errors (Win32 2, file not found) appear after terminal restoration. In iceoryx2 `9b6f480`, `iceoryx2-pal/posix/src/windows/stdio.rs::remove` calls `chmod` on emulated `.fh-wake` socket names before unregistering them. Handle registered sockets first, preserve real file errors, then update the dependency pin. Add a Windows PTY regression that reads through exit and checks the surviving peer roster.
+- [ ] **CI caching and Nextest:** Finish rolling out `cargo nt` as the default test command. Verify Nextest 0.9.154, the full suite and repeated peer stress runs on Linux, macOS and Windows. Compare a cold build on `main` with a warm PR build to confirm compiled dependencies are reused. Verify cache invalidation after dependency or toolchain changes.
+
+## Reference test coverage
 
 Reference: upstream Freehand at `e1ba24d`, not `assistant1`. The reference has 151 `tests/test_*.py` files and 1,395 `def test_...` definitions before parametrization. This is an inventory, not a pytest run or a line-coverage percentage. The original comparison expanded the Rust suite from 16 to 36 passing tests. Some cover multiple Python assertions. **This is not full parity.**
 
-See [development checks](README.md#development-checks) for focused and full test commands. The Rust suite uses temporary files, Bash and loopback servers. It does not need real accounts, Docker, a browser or paid model calls.
+See [development checks](README.md#development) for focused and full test commands. The Rust suite uses temporary files, Bash and loopback servers. It does not need real accounts, Docker, a browser or paid model calls.
 
 ## Shared behaviors covered locally
 
