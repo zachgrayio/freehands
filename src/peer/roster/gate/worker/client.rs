@@ -6,7 +6,9 @@ use anyhow::{Context, Result, ensure};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-const SETTLE: Duration = Duration::from_secs(2);
+// Waiting for membership acknowledgements can include an OS liveness sweep
+// and opening every new reader. This is separate from the edit lock timeout.
+const SETTLE: Duration = Duration::from_secs(if cfg!(windows) { 15 } else { 2 });
 const RETRY: Duration = Duration::from_millis(50);
 
 // Drop the unique receiver before waking the owner. Closing it is the

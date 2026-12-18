@@ -245,19 +245,22 @@ impl Participant {
     /// Start an epoch. No writes until every owner has published its state for
     /// this epoch. A completed solo dispatch is never resurrected by a join.
     pub fn register(&mut self) -> Result<bool> {
-        let epoch = self.roster()?.epoch;
         let Some(live) = self.live()? else {
             return Ok(false);
         };
+        self.register_live(&live)
+    }
+
+    fn register_live(&mut self, live: &HashMap<Id, String>) -> Result<bool> {
         let Some(mut gate) = self.try_gate()? else {
             return Ok(false);
         };
         let r = &mut gate.roster;
-        // Enumeration is deliberately outside the gate. A competing join
-        // or departure invalidates that snapshot, not the new member.
-        if epoch != r.epoch {
-            return Ok(false);
-        }
+        // A node is visible before it registers. Concurrent joins need not
+        // invalidate each other's OS scans: validate the *current* roster by
+        // physical instance and session below. An unseen instance forces a
+        // rescan. No command is admitted here; all peers must still ack the
+        // new epoch, and admission still checks the request's watermark.
         ensure!(
             r.entries()
                 .iter()

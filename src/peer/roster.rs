@@ -36,9 +36,9 @@ pub(super) fn named_node(home: &FsPath, name: &str) -> Result<Node<Ipc>> {
 // always use the canonical home, even if a short wake directory is unavailable.
 const SOCKET_ROOT_LIMIT: usize = 46;
 const BUS_CAPACITY: usize = 32;
-// At capacity every competing registration can invalidate a full node scan.
-// Bound the wait, but allow for several epochs on a small or loaded machine.
-const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
+// At capacity a Windows node scan touches many file-backed monitors. Bound
+// registration, but allow for multiple scans when a node is still starting.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
 
 #[cfg(unix)]
 fn state_root(root: &FsPath, hash: &str) -> Result<std::path::PathBuf> {

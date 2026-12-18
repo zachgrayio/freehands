@@ -15,6 +15,25 @@ fn paths(home: &FsPath, name: &str) -> Result<Paths> {
 }
 
 #[test]
+fn simultaneous_joins_require_coverage_of_the_current_roster() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut a = Participant::open(home, home, Uuid::new_v4())?;
+    let early = a.live()?.context("Missing node scan")?;
+    let mut b = Participant::open(home, home, Uuid::new_v4())?;
+    let both = a.live()?.context("Missing second node scan")?;
+    assert!(b.register_live(&both)?);
+    assert!(!a.register_live(&early)?);
+    assert_eq!(a.roster()?.count, 1);
+    assert!(a.register_live(&both)?);
+    assert!(!a.roster()?.ready());
+    assert!(b.reconcile()?);
+    assert!(a.reconcile()?);
+    assert!(a.leave()? && b.leave()?);
+    Ok(())
+}
+
+#[test]
 fn solo_dispatch_and_membership_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
