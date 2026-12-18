@@ -2,15 +2,28 @@
 
 ## Current issues
 
-- [ ] **F1 self view:** When peered, use the same layout and fields as the peer view. Show this session's own locked files and update them as reservations are acquired and released.
 - [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
 - [ ] **Large diffs:** Collapse long file lists into a single expandable summary with file and line counts. Keep per-file review and Undo available when expanded.
+- [ ] **Windows crash recovery:** Investigate the separate Win32 error 3 (path not found) observed during a forced process restart. Normal Ctrl+C and `/quit` shutdown are covered below.
+- [ ] **JetBrains verification:** Reopen a conversation in AI Chat after restarting the IDE. Stdio tests pass, but the live IDE flow has not been verified.
+
+## CI and Nextest
+
+- [x] **Rollout:** `cargo nt` is the shared local and CI command. CI pins Nextest 0.9.154, caches Cargo downloads and compiled dependencies, and runs the Windows capacity fixture separately from other tests.
+- [x] **Linux and macOS:** [PR #2 run at 5f5a564](https://github.com/zachgrayio/freehands/actions/runs/50391893441) restored both caches and compiled only `freehands`. The full suite and all three peer stress repeats passed on both platforms.
+- [ ] **Windows:** Confirm a warm cache hit and all three capacity runs. A [previous stress run](https://github.com/zachgrayio/freehands/actions/runs/50387881057/job/155457680879) failed while joining a workspace with an unsettled writer.
+- [ ] **After merge:** Verify that `main` seeds a cache reusable by a different PR. Confirm cache key changes on toolchain updates. The iceoryx2 repin already changed the dependency key on Linux and macOS.
+
+## Completed fixes
+
+- [x] **F1 self view:** When peered, F1 uses the F2 layout with the local session ID, activity, live file reservations and shared note or task. Solo F1 retains the note size display. Covered by drawer and worker tests.
+- [x] **Reservation errors:** Show invalid edit paths without labeling them as peer conflicts.
 - [x] **Multiline paste:** Normalize CRLF and keep multiline Windows ConPTY input in the draft until explicit submission. Covered by a real PTY test.
 - [x] **Windows peer shutdown:** Pinned iceoryx2 `fcf8b5d8` removes registered wake sockets without attempting `SetFileSecurityA`. ConPTY regression covers resumed Ctrl+C, surviving roster and final `/quit` through EOF.
-- [ ] **CI caching and Nextest:** Finish rolling out `cargo nt` as the default test command. Verify Nextest 0.9.154, the full suite and repeated peer stress runs on Linux, macOS and Windows. Compare a cold build on `main` with a warm PR build to confirm compiled dependencies are reused. Verify cache invalidation after dependency or toolchain changes.
 
 ## ACP v1 editor methods
 
+- [x] **Reconnect:** Reuse idle sessions with matching folder and MCP bindings, retry a contended lock for up to three seconds, and keep exclusive ownership. Repeated close/delete succeeds. Missing sessions, busy sessions and held locks no longer look like authentication failures. Covered by real stdio process handoffs and forced restarts.
 - [x] Advertise and implement `session/list` (absolute cwd filter, pagination), `session/resume` (no history replay), and `session/close` (cancel active work, close MCP clients, release the lock before replying).
 - [x] Support `session/set_title` for open and closed sessions, and `session/delete` via recoverable trash. Reject partial IDs and respect locks held by other sessions.
 - [x] Return model and reasoning effort selectors on new, load and resume. Validate and persist `session/set_config_option` without changing memory mode. Report credential configuration via read-only `auth/status` without network calls or secrets.
