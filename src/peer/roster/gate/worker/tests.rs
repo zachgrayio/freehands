@@ -191,7 +191,11 @@ async fn one_control_event_drains_more_than_one_batch() -> Result<()> {
 #[tokio::test]
 async fn long_home_keeps_the_same_workspace_and_wake_channel() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let home = temp.path().join("nested-project-configuration-".repeat(2));
+    // Exercise the 255-byte connection-name limit even with a short TMPDIR.
+    let depth = if cfg!(unix) { 4 } else { 2 };
+    let home = temp
+        .path()
+        .join("nested-project-configuration-".repeat(depth));
     std::fs::create_dir_all(&home)?;
     let worker = Worker::start(&home).await?;
     let mut a = worker.join(temp.path(), Uuid::new_v4()).await?;

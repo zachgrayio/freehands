@@ -198,6 +198,11 @@ pub(super) fn quiet(id: u64, _: uuid::Uuid) -> io::Result<bool> {
             return Ok(false);
         }
         let e = io::Error::last_os_error();
+        // A group can exist without any signalable members during teardown.
+        // EPERM is evidence of a busy group, never proof of quiescence.
+        if e.raw_os_error() == Some(libc::EPERM) {
+            return Ok(false);
+        }
         if e.raw_os_error() != Some(libc::ESRCH) {
             return Err(e);
         }
