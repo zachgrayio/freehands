@@ -9,9 +9,15 @@ use freehand::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 fn send(v: Value) -> Result<()> {
@@ -30,7 +36,6 @@ fn receive() -> Result<Value> {
     Ok(serde_json::from_str(&line)?)
 }
 // Do not tie up a runtime worker or join a stuck pipe during shutdown.
-// A timeout is terminal: this protocol has no IDs to disambiguate late replies.
 async fn bridge<T: Send + 'static>(
     secs: u64,
     op: impl FnOnce() -> Result<T> + Send + 'static,
@@ -44,13 +49,63 @@ async fn bridge<T: Send + 'static>(
         .context("Harbor deadline exceeded")?
         .context("Harbor worker stopped")?
 }
-struct Harbor;
+// Closing the reader drops every outstanding sender and rejects new calls.
+type Pending = Option<HashMap<u64, oneshot::Sender<Value>>>;
+struct Harbor {
+    limit: usize,
+    next: AtomicU64,
+    pending: Arc<Mutex<Pending>>,
+}
+impl Harbor {
+    fn new(limit: usize) -> Self {
+        let pending = Arc::new(Mutex::new(Some(
+            HashMap::<u64, oneshot::Sender<Value>>::new(),
+        )));
+        let reader = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            while let Ok(reply) = receive() {
+                let Some(id) = reply["id"].as_u64() else {
+                    break;
+                };
+                let tx = reader
+                    .lock()
+                    .expect("pending replies")
+                    .as_mut()
+                    .and_then(|map| map.remove(&id));
+                if let Some(tx) = tx {
+                    let _ = tx.send(reply);
+                }
+            }
+            reader.lock().expect("pending replies").take();
+        });
+        Self {
+            limit,
+            next: AtomicU64::new(1),
+            pending,
+        }
+    }
+
+    async fn request(&self, id: u64, op: Value) -> Result<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .expect("pending replies")
+            .as_mut()
+            .context("Harbor reader stopped")?
+            .insert(id, tx);
+        bridge(10, move || send(op)).await?;
+        rx.await.context("Harbor reader stopped")
+    }
+}
 impl Runner for Harbor {
     fn transcript(&self, _: &Path) -> PathBuf {
         "/tmp/.assistant1/transcript.json".into()
     }
+    fn max_concurrency(&self) -> usize {
+        self.limit
+    }
     async fn execute(
-        &mut self,
+        &self,
         args: &Args,
         _: &Path,
         _: &Path,
@@ -63,13 +118,18 @@ impl Runner for Harbor {
             .file_name()
             .context("Missing output file name")?
             .to_string_lossy();
-        let op = json!({"op":"bash","command":args.command,"timeout":secs,"output":file});
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let op = json!({"op":"bash","id":id,"command":args.command,"timeout":secs,"output":file});
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
-            r = bridge(secs + 10, move || {send(op)?; receive()}) => r,
+            _ = cancel.cancelled() => Err(anyhow::anyhow!("Interrupted")),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(secs + 10)) => Err(anyhow::anyhow!("Harbor deadline exceeded")),
+            r = self.request(id, op) => r,
         };
         if result.is_err() {
+            if let Some(map) = self.pending.lock().expect("pending replies").as_mut() {
+                map.remove(&id);
+            }
             cancel.cancel();
         }
         let result = result?;
@@ -85,6 +145,12 @@ fn main() -> Result<()> {
 
 async fn start() -> Result<()> {
     let init = bridge(60, receive).await?;
+    let limit = init
+        .get("max_parallel_reads")
+        .map_or(Some(1), Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .context("Expected a positive max_parallel_reads")?;
     let mode: Mode = serde_json::from_value(init["memory_mode"].clone())?;
     let home = PathBuf::from(init["home"].as_str().context("Missing log directory")?);
     let model = init["model"]
@@ -148,7 +214,7 @@ async fn start() -> Result<()> {
         settings,
         session,
         init["context"].as_str().context("Missing context")?.into(),
-        Harbor,
+        Harbor::new(limit),
     );
     let (control, _) = Control::new();
     agent

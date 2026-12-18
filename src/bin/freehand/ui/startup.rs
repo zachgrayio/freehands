@@ -70,7 +70,8 @@ pub(crate) async fn start(
         .host_str()
         .unwrap_or_default()
         .to_string();
-    let agent = Agent::new(settings, session, ctx.block);
+    let mut agent = Agent::new(settings, session, ctx.block);
+    agent.join_workspace().await?;
     let mut ui = Ui {
         theme,
         prompt: Prompt {
@@ -147,6 +148,19 @@ pub(super) async fn project(
 }
 
 impl Ui {
+    pub(super) fn show_workspace(&mut self, cwd: &Path) {
+        self.project = super::feed::clean(&cwd.display().to_string());
+        if let Ok(layout) = workspace::worktree::Layout::discover(cwd)
+            && let Some(branch) = layout.badge()
+        {
+            self.project.push_str(&format!(" · wt: {branch}"));
+        }
+        if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
+            && start > 0
+        {
+            self.project.replace_range(..start + ch.len_utf8(), "…");
+        }
+    }
     pub(super) async fn open(
         &mut self,
         a: &Agent,
@@ -188,16 +202,12 @@ impl Ui {
                 m.context.saturating_mul(100) / a.context_window(),
             )
         }
+        self.drawer.attach(a.peer_view());
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;
         self.running = None;
-        self.project = super::feed::clean(&s.meta.cwd.display().to_string());
-        if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
-            && start > 0
-        {
-            self.project.replace_range(..start + ch.len_utf8(), "…");
-        }
+        self.show_workspace(&s.meta.cwd);
         self.connection = Default::default();
         self.prompt.models.clear();
         self.status(a).await

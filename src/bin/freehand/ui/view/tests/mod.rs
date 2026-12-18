@@ -1,6 +1,7 @@
 //! Shared terminal fixtures and input helpers for rendering tests.
 mod commands;
 mod diffs;
+mod drawer;
 mod footer;
 mod interaction;
 mod layout;

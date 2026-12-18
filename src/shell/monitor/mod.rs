@@ -1,6 +1,10 @@
 //! Latest-only, display-only accounting. No sampler runs for headless tools.
 use process_wrap::tokio::ChildWrapper;
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 
 #[cfg(windows)]
@@ -45,32 +49,54 @@ struct Reading {
     ram: Option<f64>,
 }
 
-struct Active<'a>(&'a watch::Sender<Option<Running>>);
+// Each output path identifies one call, even for duplicate command strings.
+// The footer shows one active sample. Finishing a sibling must not end it.
+pub(super) struct Monitor {
+    tx: watch::Sender<Option<Running>>,
+    active: Mutex<indexmap::IndexMap<PathBuf, Running>>,
+}
+impl Monitor {
+    pub(super) fn new(tx: watch::Sender<Option<Running>>) -> Self {
+        Self {
+            tx,
+            active: Mutex::default(),
+        }
+    }
+}
+struct Active<'a>(&'a Monitor, &'a Path);
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|state| {
-            if let Some(command) = state {
-                command.finished = true;
-            }
-        });
+        let mut calls = self.0.active.lock().expect("process samples");
+        if let Some(mut finished) = calls.shift_remove(self.1) {
+            finished.finished = true;
+            self.0.tx.send_replace(Some(
+                calls.last().map(|(_, r)| r.clone()).unwrap_or(finished),
+            ));
+        }
     }
 }
 
 // Build the sampler before borrowing the child mutably to wait. The future is
 // scoped to that wait; cancellation and failed waits also end sampling.
 pub(super) fn observe<'a>(
-    tx: Option<&'a watch::Sender<Option<Running>>>,
+    monitor: Option<&'a Monitor>,
+    path: &'a Path,
     command: &str,
     child: &dyn ChildWrapper,
 ) -> impl Future<Output = std::convert::Infallible> + use<'a> {
-    let active = tx.filter(|tx| !tx.is_closed()).map(|tx| {
-        tx.send_replace(Some(Running {
+    let active = monitor.filter(|m| !m.tx.is_closed()).map(|m| {
+        let sample = Running {
             command: crate::session::journal::tool_title(command).collect(),
             cpu: None,
             ram: None,
             finished: false,
-        }));
-        (Active(tx), Sampler::new(child))
+        };
+        {
+            let mut calls = m.active.lock().expect("process samples");
+            calls.insert(path.to_owned(), sample.clone());
+            m.tx.send_replace(Some(sample));
+        }
+        (Active(m, path), Sampler::new(child))
     });
     async move {
         if let Some((active, sampler)) = active {
@@ -88,12 +114,15 @@ pub(super) fn observe<'a>(
                     previous = (now, s.cpu);
                     (delta >= 0.0).then(|| (100.0 * delta / elapsed).min(100.0))
                 });
-                active.0.send_modify(|running| {
-                    if let Some(r) = running {
-                        r.cpu = cpu;
-                        r.ram = sample.and_then(|s| s.ram);
+                let mut calls = active.0.active.lock().expect("process samples");
+                let selected = calls.last().is_some_and(|(id, _)| id == path);
+                if let Some(r) = calls.get_mut(path) {
+                    r.cpu = cpu;
+                    r.ram = sample.and_then(|s| s.ram);
+                    if selected {
+                        active.0.tx.send_replace(Some(r.clone()));
                     }
-                });
+                }
             }
         }
         std::future::pending().await

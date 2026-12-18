@@ -1,6 +1,6 @@
 //! Paint the visible portion of a laid-out diff without changing disclosure state.
 use super::super::{Palette, preview_line, push_text, segment};
-use super::{Action, COLLAPSE_ALL, Counts, Diff, File};
+use super::{Action, COLLAPSE_ALL, Counts, Diff, File, Notice};
 use ratatui::prelude::*;
 
 impl Diff {
@@ -16,6 +16,8 @@ impl Diff {
             return;
         };
         let bottom = last.row + last.height();
+        let files = self.file_count();
+        let counted = self.files.iter().any(|f| f.counts.is_some());
         for (i, row) in (cut..).zip(rect.rows()) {
             frame.render_widget(" │".fg(p.edge), row);
             if row.width < 10 || self.inline && (i == 0 || i == bottom) {
@@ -28,6 +30,7 @@ impl Diff {
                 .file_at(i)
                 .filter(|_| i < bottom)
                 .map(|idx| &self.files[idx]);
+            let peer = file.is_some_and(|f| f.notice == Some(Notice::Peer));
             let border = if self.rejected == self.files.len()
                 || file.is_some_and(|f| matches!(f.action, Some(Action::Rejected)))
             {
@@ -35,8 +38,11 @@ impl Diff {
             } else {
                 p.warn
             };
-            if self.inline {
-                frame.render_widget("┃".fg(border), edge);
+            if self.inline || peer {
+                frame.render_widget("┃".fg(if peer { p.good } else { border }), edge);
+                if !self.inline {
+                    frame.render_widget("│".fg(border), at(w - 1, 1));
+                }
             } else if i == 0 || i == bottom + 1 {
                 let (a, b) = if i == 0 {
                     ("╭", "╮")
@@ -54,24 +60,26 @@ impl Diff {
             let inner = at(2, w - 4);
             if i == usize::from(self.inline) {
                 let n = if self.inline {
-                    self.files.len()
+                    files
                 } else {
-                    self.files.len() - self.rejected
+                    files - self.rejected
                 };
                 let noun = if n == 1 { "file" } else { "files" };
                 let mut stats = Line::from(format!(" {n} {noun} · ").fg(p.muted));
                 self.total.append(&mut stats, p);
                 if self.inline {
-                    frame.render_widget(stats, inner);
+                    if files > 0 {
+                        frame.render_widget(stats, inner);
+                    }
                     continue;
                 }
-                let label = if last.counts.is_none() || matches!(title, "Changes" | "Last turn") {
+                let label = if !counted || matches!(title, "Changes" | "Last turn") {
                     title
                 } else {
                     "Turn changes"
                 };
                 let line = Line::from(format!(" {label} ").fg(p.text).bold());
-                if last.counts.is_some() {
+                if counted {
                     stats.push_span(" ");
                     if stats.width() <= inner.width as usize {
                         let used = stats.width();
@@ -82,7 +90,7 @@ impl Diff {
                     }
                 }
                 frame.render_widget(line, inner);
-            } else if !self.inline && i == bottom && last.counts.is_some() {
+            } else if !self.inline && i == bottom && counted {
                 let mut available = inner.width;
                 if let Some(button) = self.collapse_button(inner) {
                     frame.render_widget(COLLAPSE_ALL.fg(p.accent).underlined(), button);
@@ -114,6 +122,11 @@ impl Counts {
 
 impl File {
     fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette) {
+        if let Some(kind) = self.notice {
+            let color = if kind == Notice::Peer { p.good } else { p.warn };
+            frame.render_widget(Line::from(self.name().fg(color)), row);
+            return;
+        }
         let offset = i - self.row;
         let mut line = Line::default();
         if offset == 0 {

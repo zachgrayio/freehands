@@ -1,0 +1,285 @@
+use super::*;
+use Decision::{Clear, Conflict, Wait};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+
+fn start(home: &FsPath) -> Result<Participant> {
+    let mut p = Participant::open(home, home, Uuid::new_v4())?;
+    ensure!(p.register()?);
+    Ok(p)
+}
+fn paths(home: &FsPath, name: &str) -> Result<Paths> {
+    Paths::normalize(home, cfg!(windows), &[name])
+}
+
+#[test]
+fn solo_dispatch_and_membership_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut a = start(home)?;
+    let solo = a.observe()?;
+    assert_eq!(a.admit(&solo, 1, paths(home, "one")?)?, Clear);
+    let mut b = start(home)?;
+    assert!(!b.reconcile()?);
+    assert!(b.observe().is_err());
+    assert!(a.reconcile()?);
+    assert!(b.reconcile()?);
+    let paired = b.observe()?;
+    assert_eq!(b.admit(&paired, 2, paths(home, "two")?)?, Wait);
+    assert!(a.leave().is_err());
+    assert!(a.complete(1, Some(&paths(home, "one")?))?);
+    assert_eq!(a.admit(&solo, 3, paths(home, "one")?)?, Conflict);
+    assert_eq!(b.admit(&paired, 4, paths(home, "one")?)?, Conflict);
+    assert_eq!(b.admit(&paired, 5, paths(home, "two")?)?, Clear);
+    assert!(b.complete(5, None)?);
+    assert!(a.leave()?);
+    drop(a);
+    assert!(b.reconcile()?);
+    assert_eq!(b.admit(&paired, 6, paths(home, "two")?)?, Conflict);
+    assert!(b.leave()?);
+    Ok(())
+}
+
+#[test]
+fn completion_before_ack_does_not_resurrect_reservation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = start(dir.path())?;
+    assert_eq!(a.admit(&a.observe()?, 1, Paths::workspace())?, Clear);
+    let mut b = start(dir.path())?;
+    assert!(a.complete(1, None)?);
+    assert!(a.reconcile()?);
+    assert!(b.reconcile()?);
+    let w = b.observe()?;
+    let slot = a.board.writer_builder().create()?;
+    assert_eq!(b.admit(&w, 2, Paths::workspace())?, Wait);
+    drop(slot);
+    assert_eq!(b.admit(&w, 2, Paths::workspace())?, Clear);
+    assert!(b.complete(2, None)?);
+    assert!(b.leave()? && a.leave()?);
+    Ok(())
+}
+
+const CHILD: &str = "FREEHAND_GATE_TEST_PEER";
+const AUTH: &str = "src/auth/mod.rs";
+const CONFIG: &str = "src/config.rs";
+
+#[test]
+fn subprocess_peer() -> Result<()> {
+    let Some(home) = std::env::var_os(CHILD) else {
+        return Ok(());
+    };
+    let home = FsPath::new(&home);
+    let mut b = start(home)?;
+    let mut lines = std::io::stdin().lock().lines();
+    let mut step = |s: &str| -> Result<()> {
+        println!("GATE:{s}");
+        std::io::stdout().flush()?;
+        ensure!(lines.next().context("Parent closed")?? == "next");
+        Ok(())
+    };
+    step("registered")?;
+    ensure!(b.reconcile()?);
+    let seen = b.observe()?;
+    if let Ok(mode) = std::env::var("FREEHAND_GATE_CRASH") {
+        if mode == "editing" {
+            assert_eq!(b.admit(&seen, 10, paths(home, AUTH)?)?, Clear);
+        }
+        let _tracker = if mode == "epoch" {
+            let w = crate::shell::writers::Writers::new(Uuid::from_bytes(b.me.session))?;
+            assert_eq!(b.admit(&seen, w.id, paths(home, AUTH)?)?, Clear);
+            Some(w)
+        } else {
+            None
+        };
+        step("ready")?;
+        anyhow::bail!("Expected termination")
+    }
+    assert_eq!(b.admit(&seen, 10, paths(home, AUTH)?)?, Wait);
+    assert_eq!(b.admit(&seen, 11, paths(home, CONFIG)?)?, Clear);
+    step("editing")?;
+    ensure!(b.complete(11, None)?);
+    assert_eq!(b.admit(&seen, 12, paths(home, AUTH)?)?, Conflict);
+    assert_eq!(b.admit(&b.observe()?, 13, paths(home, AUTH)?)?, Clear);
+    ensure!(b.complete(13, None)?);
+    ensure!(b.leave()?);
+    Ok(())
+}
+
+#[test]
+fn cross_process_disjoint_overlap_and_stale() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut a = start(home)?;
+    let mut c = start(home)?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "peer::roster::gate::tests::subprocess_peer",
+            "--nocapture",
+        ])
+        .env(CHILD, home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().context("child stdout")?).lines();
+    let mut step = |s: &str| -> Result<()> {
+        let expected = format!("GATE:{s}");
+        ensure!(
+            lines
+                .by_ref()
+                .map_while(Result::ok)
+                .any(|l| l.contains(&expected)),
+            "Missing {expected}"
+        );
+        Ok(())
+    };
+    let mut input = child.stdin.take().context("child stdin")?;
+    step("registered")?;
+    assert!(!a.reconcile()?);
+    assert!(c.reconcile()?);
+    let watermark = c.observe()?;
+    assert_eq!(a.admit(&a.observe()?, 1, paths(home, "src/auth")?)?, Clear);
+    writeln!(input, "next")?;
+    step("editing")?;
+    for file in [AUTH, CONFIG] {
+        assert_eq!(c.admit(&watermark, 2, paths(home, file)?)?, Wait);
+    }
+    assert!(a.complete(1, Some(&paths(home, AUTH)?))?);
+    assert_eq!(c.admit(&watermark, 3, paths(home, "src")?)?, Conflict);
+    writeln!(input, "next")?;
+    assert!(child.wait()?.success());
+    assert!(c.leave()? && a.leave()?);
+    Ok(())
+}
+
+#[test]
+fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
+    use super::recovery::Sweep;
+    for mode in ["idle", "editing", "epoch"] {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let mut a = start(home)?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "peer::roster::gate::tests::subprocess_peer",
+                "--nocapture",
+            ])
+            .env(CHILD, home)
+            .env("FREEHAND_GATE_CRASH", mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut lines = BufReader::new(child.stdout.take().context("child stdout")?).lines();
+        ensure!(
+            lines
+                .by_ref()
+                .map_while(Result::ok)
+                .any(|s| s.contains("GATE:registered"))
+        );
+        assert!(a.reconcile()?);
+        assert_eq!(a.sweep()?, Sweep::Healthy);
+        let old = a.observe()?;
+        let removed = a.roster()?.entries()[1];
+        let mut input = child.stdin.take().context("child stdin")?;
+        writeln!(input, "next")?;
+        ensure!(
+            lines
+                .by_ref()
+                .map_while(Result::ok)
+                .any(|s| s.contains("GATE:ready"))
+        );
+        if mode == "epoch" {
+            // Force a join and leave while the writer is blocked, before it
+            // acknowledges either membership change. Normal reads stay strict.
+            let mut third = start(home)?;
+            assert!(third.leave()?);
+            assert!(!a.reconcile()?);
+            assert!(a.peer(&a.roster()?, &removed).is_err());
+        }
+        child.kill()?;
+        child.wait()?;
+        let slot = a.board.writer_builder().create()?;
+        assert_eq!(
+            a.sweep()?,
+            if mode != "idle" {
+                Sweep::Interrupted(removed.instance)
+            } else {
+                Sweep::Retry
+            }
+        );
+        drop(slot);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let status = loop {
+            let status = a.sweep()?;
+            if status != Sweep::Retry
+                && !(mode == "epoch" && matches!(status, Sweep::Interrupted(_)))
+            {
+                break status;
+            }
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "Death detection timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        if mode == "editing" {
+            assert_eq!(status, Sweep::Interrupted(removed.instance));
+            assert_eq!(a.sweep()?, status);
+            assert_eq!(a.admit(&old, 1, paths(home, AUTH)?)?, Wait);
+            assert_eq!(a.roster()?.count, 2);
+        } else {
+            assert_eq!(status, Sweep::Retired);
+            assert!(a.reconcile()?);
+            assert_eq!(a.sweep()?, Sweep::Healthy);
+            assert_eq!(a.admit(&old, 1, paths(home, AUTH)?)?, Conflict);
+            let mut replacement = Participant::open(home, home, Uuid::from_bytes(removed.session))?;
+            assert_ne!(replacement.me.instance, removed.instance);
+            assert!(replacement.register()?);
+            assert!(a.reconcile()? && replacement.reconcile()?);
+            assert_eq!(a.sweep()?, Sweep::Healthy);
+            assert_eq!(a.roster()?.count, 2);
+            assert!(replacement.leave()?);
+        }
+        assert!(a.leave()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_roster_refuses_admission_without_replacement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = start(dir.path())?;
+    let seen = a.observe()?;
+    let valid = a.roster()?;
+    for invalid in [
+        Roster {
+            version: PROTOCOL + 1,
+            ..valid
+        },
+        Roster { count: 17, ..valid },
+        Roster {
+            workspace: [0; 16],
+            ..valid
+        },
+        Roster {
+            count: 2,
+            members: [valid.members[0]; 16],
+            ..valid
+        },
+    ] {
+        let slot = a.board.writer_builder().create()?;
+        slot.entry::<Roster>(&0)?.update_with_copy(invalid);
+        drop(slot);
+        assert!(a.admit(&seen, 1, Paths::workspace()).is_err());
+        assert!(!a.state.busy());
+        assert_eq!(a.view.get().revision, valid.revision);
+    }
+    let slot = a.board.writer_builder().create()?;
+    slot.entry::<Roster>(&0)?.update_with_copy(valid);
+    drop(slot);
+    assert!(a.leave()?);
+    Ok(())
+}

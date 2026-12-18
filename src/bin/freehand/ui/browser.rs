@@ -15,6 +15,7 @@ use ratatui_textarea::TextArea;
 use std::path::Path;
 
 struct Browser {
+    branches: std::collections::BTreeMap<std::path::PathBuf, String>,
     rows: Vec<Meta>,
     hits: Vec<usize>,
     selected: usize,
@@ -39,6 +40,7 @@ impl Browser {
         let mut filter = TextArea::default();
         filter.set_placeholder_text("Filter by title, folder, model or ID");
         Self {
+            branches: Default::default(),
             rows,
             hits: Vec::new(),
             selected: 0,
@@ -56,8 +58,12 @@ impl Browser {
         self.hits.clear();
         self.hits
             .extend(self.rows.iter().enumerate().filter_map(|(i, m)| {
-                let matches = (self.all || m.cwd == cwd)
+                let matches = (self.all || m.cwd == cwd || self.branches.contains_key(&m.cwd))
                     && (q.is_empty()
+                        || self
+                            .branches
+                            .get(&m.cwd)
+                            .is_some_and(|b| b.to_lowercase().contains(&q))
                         || m.id.contains(&q)
                         || m.title.to_lowercase().contains(&q)
                         || m.model.to_lowercase().contains(&q)
@@ -226,7 +232,18 @@ impl Browser {
             let y = list.y + ((i - self.top) * 2) as u16;
             let selected = i == self.selected;
             let arrow = if selected { "▸ " } else { "  " };
-            let heading = format!("{arrow}{}", title(m));
+            let badge = self
+                .branches
+                .get(&m.cwd)
+                .map(|b| format!("[{b}] "))
+                .unwrap_or_else(|| {
+                    if m.cwd.is_dir() {
+                        String::new()
+                    } else {
+                        "[missing] ".into()
+                    }
+                });
+            let heading = format!("{arrow}{badge}{}", title(m));
             let cost = if !m.cost_unknown && m.cost >= 0.01 {
                 format!(" · ${:.2}", m.cost)
             } else {
@@ -306,6 +323,7 @@ pub(super) async fn pick(
         return Ok(None);
     }
     let mut picker = Browser::new(rows);
+    picker.branches = crate::sessions::siblings(cwd);
     picker.refresh(cwd);
     loop {
         term.draw(|f| picker.draw(f, theme.palette(), current.is_none()))?;

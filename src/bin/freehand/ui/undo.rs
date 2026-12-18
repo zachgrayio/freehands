@@ -187,7 +187,10 @@ impl Ui {
                 .await?
             {
                 if let Some(recovery) = &self.recovery {
-                    recovery.put_back(&repo).await?;
+                    a.restore(recovery.paths.clone(), async |_| {
+                        recovery.put_back(&repo).await
+                    })
+                    .await?;
                 }
                 self.recovery = None;
                 a.notes.push(format!(
@@ -247,7 +250,12 @@ impl Ui {
             self.feed.line("Nothing restored. Kept later edits.");
             return Ok(());
         }
-        self.recovery = repo.undo(&plan, conflicts > 0).await?;
+        self.recovery = a
+            .restore(
+                plan.steps.iter().map(|s| s.path.clone()).collect(),
+                async |_| repo.undo(&plan, conflicts > 0).await,
+            )
+            .await?;
         self.rejected(&a.session, plan.rejection()).await;
         a.notes.push(format!("[harness] the user undid the file changes made since their message “{}”; these files are back to their earlier state: {files}.",plan.label));
         self.feed.line(format!(

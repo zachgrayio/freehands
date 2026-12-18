@@ -7,7 +7,7 @@ use tokio::io::AsyncReadExt;
 const IGNORED: &str = "\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n*.pyc\n.mypy_cache/\n.pytest_cache/\n.ruff_cache/\n.tox/\n.DS_Store\n";
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn resolved(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
     let path = path.canonicalize()?;
     #[cfg(windows)]
     if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
@@ -20,7 +20,7 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn ignores_case(dir: &Path) -> bool {
+pub(crate) fn ignores_case(dir: &Path) -> bool {
     let entries = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -73,14 +73,18 @@ fn literal(path: &str) -> String {
 }
 
 pub(super) async fn run(dir: &Path, repo: Option<&Snapshots>, args: &[&str]) -> Result<Vec<u8>> {
-    run_with_index(dir, repo, args, None).await
+    run_with_index(dir, repo, args, None, false).await
 }
 
+pub(crate) async fn project_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    run_with_index(dir, None, args, None, true).await
+}
 async fn run_with_index(
     dir: &Path,
     repo: Option<&Snapshots>,
     args: &[&str],
     index: Option<&Path>,
+    project: bool,
 ) -> Result<Vec<u8>> {
     let mut cmd = crate::shell::command("git");
     let git = cmd.command_mut();
@@ -112,7 +116,15 @@ async fn run_with_index(
         "commit.gpgsign=false",
         "maintenance.auto=false",
     ] {
-        git.arg("-c").arg(option);
+        // Project merges use the developer's own identity, filters and signing policy.
+        if !project
+            || matches!(
+                option,
+                "core.fsmonitor=false" | "core.quotePath=false" | "maintenance.auto=false"
+            )
+        {
+            git.arg("-c").arg(option);
+        }
     }
     if let Some(s) = repo {
         if s.ignore_case {
@@ -156,7 +168,11 @@ async fn run_with_index(
             let _ = fs::remove_file(s.git.join("index.lock"));
         }
     }
-    let (_, _, status) = read.context("Snapshot took longer than 30s")??;
+    let (_, _, status) = read.context(if project {
+        "Git operation took longer than 30s"
+    } else {
+        "Snapshot took longer than 30s"
+    })??;
     ensure!(
         status.success(),
         "git {}: {}",
@@ -297,8 +313,9 @@ impl Snapshots {
     ) -> Result<String> {
         let tmp = tempfile::tempdir()?;
         let index = tmp.path().join("index");
-        let indexed =
-            async |args: &[&str]| run_with_index(&self.root, Some(self), args, Some(&index)).await;
+        let indexed = async |args: &[&str]| {
+            run_with_index(&self.root, Some(self), args, Some(&index), false).await
+        };
         indexed(&["read-tree", end]).await?;
         match version {
             None => {

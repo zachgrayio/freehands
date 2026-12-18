@@ -5,7 +5,7 @@ use super::{
 };
 use std::collections::BTreeSet;
 
-fn same_folder(dir: &Path, root: &Path) -> bool {
+pub(in crate::session::undo) fn same_folder(dir: &Path, root: &Path) -> bool {
     [("session.json", "cwd"), ("config.json", "workdir")]
         .into_iter()
         .any(|(file, key)| {
@@ -18,13 +18,8 @@ fn same_folder(dir: &Path, root: &Path) -> bool {
 }
 
 impl Snapshots {
-    fn check_overlap(&self, range: &[Entry]) -> Result<()> {
-        let first = &range[0];
-        let end = range
-            .last()
-            .context("Empty checkpoint range")?
-            .end_time
-            .context("Missing turn end time")?;
+    pub(in crate::session::undo) fn competing(&self, since: f64) -> Result<Vec<Entry>> {
+        let mut peers = vec![];
         let sessions_dir = self
             .session
             .parent()
@@ -38,20 +33,72 @@ impl Snapshots {
                 continue;
             }
             for other in entries(&dir)? {
-                if Some(other.owner.as_ref()) != dir.file_name()
-                    || range.iter().any(|e| e.commit == other.commit)
+                if Some(other.owner.as_ref()) == dir.file_name()
+                    && !other.end_time.is_some_and(|t| t <= since)
                 {
+                    peers.push(other);
+                }
+            }
+        }
+        // A session can migrate while a peer is still reading the workspace.
+        // Read archives *after* live metadata and deduplicate during handoff.
+        let archive = self.git.join("departures");
+        if archive.try_exists()? {
+            let mut seen = peers
+                .iter()
+                .map(|e| (e.owner.clone(), e.commit.clone()))
+                .collect::<BTreeSet<_>>();
+            for mover in fs::read_dir(archive)? {
+                let mover = mover?;
+                let id = mover.file_name();
+                if Some(id.as_os_str()) == self.session.file_name() {
                     continue;
                 }
+                for other in entries(&mover.path())? {
+                    if other.owner.as_str() == id
+                        && !other.end_time.is_some_and(|t| t <= since)
+                        && seen.insert((other.owner.clone(), other.commit.clone()))
+                    {
+                        peers.push(other);
+                    }
+                }
+            }
+        }
+        Ok(peers)
+    }
+    fn check_overlap(&self, range: &[Entry], paths: &BTreeSet<String>) -> Result<()> {
+        let end = range
+            .last()
+            .and_then(|e| e.end_time)
+            .context("Missing turn end time")?;
+        for other in self.competing(range[0].time)? {
+            if range.iter().any(|e| e.commit == other.commit) {
+                continue;
+            }
+            if let Some(evidence) = &other.evidence
+                && range.iter().all(|e| e.evidence.is_some())
+            {
                 ensure!(
-                    other.time >= end || other.end_time.is_some_and(|t| t <= first.time),
+                    paths.is_empty() || (other.end.is_some() && other.end_time.is_some()),
+                    "Peer {} has an unfinished checkpoint. Cannot verify ownership before restoring.",
+                    other.owner.chars().take(8).collect::<String>()
+                );
+                for p in paths {
+                    ensure!(
+                        !evidence.claimed(p),
+                        "Peer {} also edited {p}. Review the changes before restoring.",
+                        other.owner.chars().take(8).collect::<String>()
+                    );
+                }
+            } else {
+                ensure!(
+                    other.time >= end,
                     "Another session overlapped this turn in the same folder. Authorship is ambiguous."
                 );
             }
         }
         Ok(())
     }
-
     pub(super) async fn tree(&self, id: &str, paths: &[&str]) -> Result<HashMap<String, Version>> {
         valid_id(id)?;
         let mut result = HashMap::new();
@@ -112,7 +159,7 @@ impl Snapshots {
             !range.is_empty() && range.iter().all(|e| e.end.is_some()),
             "No recorded turn end. Review the changes in Git instead."
         );
-        self.check_overlap(range)?;
+
         let mut paths = BTreeSet::new();
         for e in range {
             let end = e.end.as_ref().context("Missing turn end commit")?;
@@ -133,11 +180,22 @@ impl Snapshots {
                 .await?
                 .split_terminator('\0')
             {
+                if !only.is_empty() && !only.iter().any(|p| p == name) {
+                    continue;
+                }
+                if e.evidence.as_ref().is_some_and(|v| !v.eligible(name)) {
+                    ensure!(
+                        only.is_empty(),
+                        "Cannot restore {name}: shared or uncertain authorship"
+                    );
+                    continue;
+                }
                 if only.is_empty() || only.iter().any(|p| p == name) {
                     paths.insert(name.to_owned());
                 }
             }
         }
+        self.check_overlap(range, &paths)?;
         let now = self.commit("before safe restore").await?;
         let names: Vec<_> = paths.iter().map(String::as_str).collect();
         let mut trees = HashMap::new();
@@ -161,6 +219,9 @@ impl Snapshots {
             for e in range.iter().rev() {
                 let end = e.end.as_ref().context("Missing turn end commit")?;
                 let (before, after) = (get(&e.commit), get(end));
+                if e.evidence.as_ref().is_some_and(|v| !v.eligible(path)) && before != after {
+                    anyhow::bail!("Cannot undo across a peer or unverified change to {path}");
+                }
                 if before == after {
                     continue;
                 }

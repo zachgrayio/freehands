@@ -32,6 +32,7 @@ struct History {
     start: usize,
     // Per-request editor bindings are neither prompt text nor persistent history.
     runner_context: Option<Value>,
+    peer_context: Option<Value>,
     results: Option<Vec<usize>>,
 }
 
@@ -50,6 +51,7 @@ impl Session {
                 start: 0,
                 runner_context: (!runner_context.is_empty())
                     .then(|| super::message("developer", runner_context)),
+                peer_context: None,
                 results: None,
             }),
         }
@@ -67,6 +69,13 @@ impl Session {
 }
 
 impl ModelInput {
+    pub(crate) fn peer_tail(&mut self, text: &str) {
+        if !text.is_empty()
+            && let Items::History(h) = &mut self.input
+        {
+            h.peer_context = Some(super::message("developer", text));
+        }
+    }
     pub(crate) fn standalone(prompt_cache_key: String, prompt: String) -> Self {
         Self {
             prompt_cache_key,
@@ -82,7 +91,7 @@ impl ModelInput {
         (self.prompt_cache_key, self.previous_response_id)
     }
     pub(crate) fn can_resume(&self) -> bool {
-        matches!(&self.input,Items::History(h) if h.local && h.runner_context.is_none() && h.results.is_none())
+        matches!(&self.input,Items::History(h) if h.local && h.runner_context.is_none() && h.peer_context.is_none() && h.results.is_none())
     }
     pub(crate) fn resume(&mut self, anchor: uuid::Uuid, through: usize, id: String) -> bool {
         let Items::History(h) = &mut self.input else {
@@ -141,6 +150,7 @@ impl History {
         self.runner_context
             .iter()
             .chain(self.items[self.start..].iter())
+            .chain(self.peer_context.iter())
             .filter_map(|item| {
                 (item["type"] != "reasoning"
                     || item["encrypted_content"]
@@ -156,7 +166,7 @@ impl Serialize for History {
             return serializer.collect_seq(indices.iter().map(|&i| &self.items[i]));
         }
         if !self.local {
-            return self.items.serialize(serializer);
+            return serializer.collect_seq(self.items.iter().chain(self.peer_context.iter()));
         }
         serializer.collect_seq(self.sendable())
     }

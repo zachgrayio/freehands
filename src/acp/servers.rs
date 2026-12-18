@@ -134,7 +134,7 @@ impl Bindings {
     }
     pub async fn execute(
         &self,
-        shell: &mut shell::Local,
+        shell: &shell::Local,
         args: &shell::Args,
         cwd: &Path,
         dir: &Path,

@@ -1,9 +1,11 @@
 //! Terminal state and idle event loop. Only the active turn owns the running agent.
 mod browser;
 mod commands;
+mod drawer;
 mod feed;
 mod history;
 mod interaction;
+mod markdown;
 mod prompt;
 mod startup;
 mod theme;
@@ -32,6 +34,7 @@ const EMPTY_DOT: char = '◦';
 struct Ui {
     theme: Theme,
     feed: Feed,
+    drawer: drawer::Drawer,
     prompt: Prompt,
     host: String,
     project: String,
@@ -171,6 +174,7 @@ impl Ui {
             }
             self.draw(term, None)?;
             let event = tokio::select! {
+                ()=self.drawer.changed()=>continue,
                 r = &mut index, if indexing => {
                     indexing = false;
                     if self.prompt.files.is_empty() {
@@ -200,7 +204,10 @@ impl Ui {
             };
             let Some(event) = event else { break };
             match self.input(event?) {
-                Input::Undo(restore) => match restore.apply(&a.session).await {
+                Input::Undo(restore) => match a
+                    .restore(vec![restore.path.clone()], async |s| restore.apply(s).await)
+                    .await
+                {
                     Ok(event) => {
                         a.notes.push(format!(
                             "[harness] the user undid the file changes to {}.",

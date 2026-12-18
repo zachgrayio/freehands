@@ -18,6 +18,7 @@ use wire::{Frame, Output};
 
 #[derive(Clone)]
 struct Defaults {
+    checkout: Option<std::path::PathBuf>,
     settings: Settings,
     mode: Mode,
     model: String,
@@ -47,10 +48,21 @@ pub async fn serve(
     model: String,
     effort: String,
 ) -> anyhow::Result<()> {
+    serve_at(settings, mode, model, effort, None).await
+}
+/// Optionally direct new ACP sessions to an explicitly launched checkout. Loads remain exact-cwd.
+pub async fn serve_at(
+    settings: Settings,
+    mode: Mode,
+    model: String,
+    effort: String,
+    checkout: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
     let mut input = wire::input();
     let (out, writer) = Output::start();
     let mut d = Dispatcher {
         defaults: Defaults {
+            checkout,
             settings,
             mode,
             model,

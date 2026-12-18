@@ -1,13 +1,13 @@
 use super::*;
 
 #[test]
-fn f3_filters_whole_messages_without_submitting_or_editing_the_draft() {
+fn f4_filters_whole_messages_without_submitting_or_editing_the_draft() {
     let mut ui = sample();
     ui.feed.user("Cargo build\nsecond line");
     ui.prompt.set("/mo");
     ui.prompt.suggest();
     let original = snapshot(&mut ui, 100, 38);
-    key(&mut ui, KeyCode::F(3));
+    key(&mut ui, KeyCode::F(4));
     let all = snapshot(&mut ui, 100, 38);
     assert!(all.contains("3 messages") && all.contains("Filter messages"));
     assert!(!all.contains("List project files") && !all.contains("Worked for"));
@@ -32,7 +32,7 @@ fn f3_filters_whole_messages_without_submitting_or_editing_the_draft() {
 fn search_highlights_repeated_matches_across_styles_and_wide_glyphs() {
     let mut ui = Ui::default();
     ui.feed.markdown("x **猫**É `猫é` y");
-    key(&mut ui, KeyCode::F(3));
+    key(&mut ui, KeyCode::F(4));
     ui.input(InputEvent::Paste("\x1b[31m猫é".into()));
     let mut t = Terminal::new(TestBackend::new(70, 20)).expect("test terminal");
     let p = ui.theme.palette();
@@ -46,7 +46,7 @@ fn search_highlights_repeated_matches_across_styles_and_wide_glyphs() {
         .map(|c| c.symbol())
         .collect::<String>();
     assert_eq!(marked, "猫É猫é");
-    key(&mut ui, KeyCode::F(3));
+    key(&mut ui, KeyCode::F(4));
     t.draw(|f| ui.render(f, None)).expect("draw ui");
     assert!(t.backend().buffer().content.iter().all(|c| c.bg != p.warn));
 }
@@ -55,7 +55,7 @@ fn search_highlights_repeated_matches_across_styles_and_wide_glyphs() {
 fn search_updates_only_as_streamed_messages_become_visible() {
     let mut ui = Ui::default();
     ui.event(Update::Text("Intro\n\n".into()));
-    key(&mut ui, KeyCode::F(3));
+    key(&mut ui, KeyCode::F(4));
     ui.input(InputEvent::Paste("test".into()));
     assert!(snapshot(&mut ui, 78, 22).contains("No matches"));
     ui.event(Update::Text("**Test** code\n\n".into()));
@@ -82,7 +82,7 @@ fn filtered_scroll_uses_wrapped_heights_and_restores_the_previous_view() {
     snapshot(&mut ui, 45, 19);
     ui.feed.scroll(Scroll::PageUp);
     let original = snapshot(&mut ui, 45, 19);
-    key(&mut ui, KeyCode::F(3));
+    key(&mut ui, KeyCode::F(4));
     ui.input(InputEvent::Paste("keep".into()));
     let latest = snapshot(&mut ui, 45, 19);
     assert!(latest.contains("keep 29") && !latest.contains("omit"));
@@ -116,7 +116,7 @@ fn highlights_follow_wrapped_words_and_leave_cached_scroll_cells_clean() {
             .collect::<String>()
     };
     assert_eq!(highlights(&mut ui), "");
-    key(&mut ui, KeyCode::F(3));
+    key(&mut ui, KeyCode::F(4));
     ui.input(InputEvent::Paste("uniqueneedle".into()));
     assert_eq!(highlights(&mut ui), "UniqueNeedle");
     key(&mut ui, KeyCode::Esc);

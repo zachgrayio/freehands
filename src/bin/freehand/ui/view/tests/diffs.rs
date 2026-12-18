@@ -150,3 +150,27 @@ fn collapse_all_only_closes_the_clicked_diff_and_not_on_disclaimer_clicks() {
     let second = snapshot(&mut ui, 90, 38);
     assert!(second.contains("+two") && !second.contains("+one") && second.contains("Collapse all"));
 }
+
+#[test]
+fn confirmed_peer_is_a_green_notice_not_an_undoable_local_file() {
+    let mut ui = Ui::default();
+    ui.feed.diff("Turn changes", "Peer a1b2c3d4 edited README.md\nM mine.txt +1 -0\n@@ -1 +1 @@\n+mine\nShared: other.txt · not undoable\n".to_owned().into(), false);
+    let screen = snapshot(&mut ui, 96, 25);
+    assert!(screen.contains("Peer a1b2c3d4 edited README.md"));
+    assert!(screen.contains("Shared: other.txt") && !screen.contains("not undoable"));
+    assert!(screen.contains("1 file · +1 −0"));
+    assert!(!screen.contains("Undo") && !screen.contains("Patch"));
+    let p = ui.theme.palette();
+    let mut t = Terminal::new(TestBackend::new(96, 25)).expect("terminal");
+    t.draw(|f| ui.render(f, None)).expect("draw");
+    for (name, color) in [
+        ("Peer a1b2c3d4", p.good),
+        ("mine.txt", p.warn),
+        ("Shared: other", p.warn),
+    ] {
+        let y = screen.lines().position(|l| l.contains(name)).expect("row") as u16;
+        assert_eq!(t.backend().buffer()[(6, y)].fg, color, "{name}");
+    }
+    click(&mut ui, &screen, "mine.txt");
+    assert!(snapshot(&mut ui, 96, 25).contains("+mine"));
+}

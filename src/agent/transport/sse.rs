@@ -9,6 +9,10 @@ pub(super) struct Events {
 }
 
 impl Events {
+    pub(super) fn unfinished(&self) -> bool {
+        !self.partial.is_empty() || !self.data.is_empty()
+    }
+
     pub(super) fn next(&mut self, input: &mut &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
         while !input.is_empty() {
             if std::mem::take(&mut self.after_cr) {

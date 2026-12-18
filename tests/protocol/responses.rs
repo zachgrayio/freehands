@@ -84,12 +84,14 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
                 assert!(bytes > 0);
                 progress.push("response");
             }
-            Event::Tool { title, command } => {
+            Event::Tool { title, command, .. } => {
                 assert_eq!(title, "write once");
                 assert!(command.contains("echo hello"));
                 progress.push("start");
             }
-            Event::ToolResult { summary, output } => {
+            Event::ToolResult {
+                summary, output, ..
+            } => {
                 assert!(summary.contains("exit 0") && output.starts_with("output"));
                 progress.push("result");
             }
@@ -504,4 +506,59 @@ async fn headless_budget_stops_after_checkpointing_the_last_batch() {
             .trim(),
         "hello"
     );
+}
+
+#[tokio::test]
+async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() -> anyhow::Result<()>
+{
+    let (dir, listener, mut agent) = setup(Mode::Local).await;
+    let server = async {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        let _ = recv(&mut ws).await;
+        send(&mut ws, done("write", tool())).await;
+        let followup = recv(&mut ws).await;
+        assert!(followup["input"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["type"] == "function_call_output" && row["call_id"] == "c1")
+        }));
+        send(&mut ws, json!({"type":"error", "status":503, "error":{"message":"Service temporarily unavailable"}})).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (control, mut events) = Control::new();
+    let (sent, result) = timeout(Duration::from_secs(12), async {
+        tokio::join!(server, agent.turn("write once", &control))
+    })
+    .await?;
+    sent?;
+    let error = result
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("503 was treated as completion"))?;
+    assert!(
+        error.to_string().contains("temporarily unavailable"),
+        "{error:#}"
+    );
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, freehand::agent::Event::Retry(_)));
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))?.trim(),
+        "hello"
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(agent.session.dir.join("transcript.json"))?)?;
+    assert_eq!(
+        saved["items"]
+            .as_array()
+            .expect("saved transcript must include items")
+            .iter()
+            .filter(|v| v["type"] == "function_call_output" && v["call_id"] == "c1")
+            .count(),
+        1
+    );
+    let log = std::fs::read_to_string(agent.session.dir.join("events.jsonl"))?;
+    assert!(log.lines().any(|line| {
+        serde_json::from_str::<Value>(line)
+            .is_ok_and(|e| e["kind"] == "api_error" && e["data"]["status"] == 503)
+    }));
+    Ok(())
 }

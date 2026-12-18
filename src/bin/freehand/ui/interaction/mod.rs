@@ -116,6 +116,10 @@ impl Ui {
         match event {
             Event::Resize(..) => ui.drag = None,
             Event::Mouse(mouse) => {
+                if self.drawer.mouse(mouse) {
+                    ui.drag = None;
+                    return Input::None;
+                }
                 let pos = Position::new(mouse.column, mouse.row);
                 match mouse.kind {
                     MouseEventKind::Down(MouseButton::Left) => {
@@ -164,7 +168,13 @@ impl Ui {
                 {
                     return Input::None;
                 }
-                if k.code == KeyCode::F(3) {
+                if let KeyCode::F(n @ 1..=3) = k.code {
+                    if k.kind == KeyEventKind::Press {
+                        self.drawer.key(n);
+                    }
+                    return Input::None;
+                }
+                if k.code == KeyCode::F(4) {
                     if k.kind == KeyEventKind::Press {
                         ui.toast = None;
                         if self.feed.selected().is_some() {

@@ -1,54 +1,8 @@
 //! Exercise the real TUI on its own PTY (ConPTY on Windows), never the test runner's console.
+use super::pty::{Terminal, start_terminal};
 use super::*;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use std::{
-    fs,
-    io::{Read, Write},
-    path::Path,
-};
-use tokio::{sync::mpsc, time::sleep};
-
-struct Terminal {
-    _pair: portable_pty::PtyPair,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
-    input: Box<dyn Write + Send>,
-    output: mpsc::UnboundedReceiver<Vec<u8>>,
-}
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-impl Terminal {
-    async fn until(&mut self, marker: &str) {
-        let mut screen = Vec::new();
-        let found = timeout(Duration::from_secs(10), async {
-            while let Some(bytes) = self.output.recv().await {
-                let start = screen.len().saturating_sub(marker.len());
-                screen.extend(bytes);
-                if memchr::memmem::find(&screen[start..], marker.as_bytes()).is_some() {
-                    return true;
-                }
-            }
-            false
-        })
-        .await;
-        assert!(
-            matches!(found, Ok(true)),
-            "waiting for {marker:?}, terminal tail: {:?}",
-            String::from_utf8_lossy(&screen[screen.len().saturating_sub(512)..])
-        );
-    }
-    fn type_keys(&mut self, text: &str) {
-        self.input
-            .write_all(text.as_bytes())
-            .expect("failed to write keys to PTY");
-        self.input.flush().expect("failed to flush PTY input");
-    }
-}
+use std::{fs, path::Path};
+use tokio::time::sleep;
 
 // Run this test executable again *inside* Bash. CREATE_NO_WINDOW can give a
 // program a private console, so check for the TUI's PID, not just a handle.
@@ -135,9 +89,9 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     // a single visible glyph that does not occur in the activity line.
     term.type_keys("draftZ");
     term.until("Z").await;
-    // F3 during a running command must neither send the filter nor drop
-    // the draft. SS3 R is the xterm F3 sequence.
-    term.type_keys("\x1bOR");
+    // F4 during a running command must neither send the filter nor drop
+    // the draft. SS3 S is the xterm F4 sequence.
+    term.type_keys("\x1bOS");
     term.until("Search").await;
     term.type_keys("impossible");
     term.until("No match").await;
@@ -220,57 +174,28 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
     Ok((server, term))
 }
 
-async fn start_terminal(
-    dir: &Path,
-    home: &Path,
-    browse: bool,
-) -> anyhow::Result<(TcpListener, Terminal)> {
-    let server = TcpListener::bind("127.0.0.1:0").await?;
-    let pair = native_pty_system().openpty(PtySize {
-        rows: 30,
-        cols: 100,
-        ..Default::default()
-    })?;
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
-    cmd.args(["--auth", "api", "--memory", "self", "tui"]);
-    if browse {
-        cmd.arg("--resume");
+#[tokio::test]
+async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let (_server_a, mut a) = launch(dir.path(), home.path()).await?;
+    // The first terminal already saved the folder trust decision.
+    let (_server_b, mut b) = start_terminal(dir.path(), home.path(), false).await?;
+    b.until("Ask anything").await;
+    let list = freehand::peer::run(home.path(), dir.path(), freehand::peer::Command::List)?;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 2);
+    for term in [&mut a, &mut b] {
+        term.type_keys("\x1bOQ"); // F2
+        term.until("(1/1)").await;
     }
-    cmd.cwd(dir);
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("FREEHAND_HOME", home);
-    cmd.env("OPENAI_API_KEY", "test-key");
-    cmd.env(
-        "OPENAI_BASE_URL",
-        format!("http://{}/v1", server.local_addr()?),
-    );
-    cmd.env_remove("FREEHAND_BASH");
-    #[cfg(windows)]
-    cmd.env("FREEHAND_TEST_PROBE", std::env::current_exe()?);
-    let mut reader = pair.master.try_clone_reader()?;
-    let (tx, output) = mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let mut buf = [0; 8192];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut term = Terminal {
-        input: pair.master.take_writer()?,
-        child: pair.slave.spawn_command(cmd)?,
-        output,
-        _pair: pair,
-    };
-    #[cfg(windows)]
-    {
-        // ConPTY asks the terminal emulator for its initial cursor position.
-        term.until("\x1b[6n").await;
-        term.type_keys("\x1b[1;1R");
-    }
-    Ok((server, term))
+    a.type_keys("/quit\r");
+    // Raw PTY output skips unchanged cells: an `e` in the previous peer
+    // ID can split "No live peers" with a cursor move after the `p`.
+    b.until("No live p").await;
+    let list = freehand::peer::run(home.path(), dir.path(), freehand::peer::Command::List)?;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 1);
+    b.type_keys("/quit\r");
+    Ok(())
 }
 
 #[tokio::test]
@@ -442,5 +367,191 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
             .join("session.json")
             .is_file()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Result<()> {
+    use freehand::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let (server, mut term) = launch(repo, home.path()).await?;
+    fs::write(repo.join("pending"), "pre-session")?;
+    term.type_keys("/worktree feat/terminal\r");
+    term.until("Pre-session").await;
+    term.type_keys("2");
+    term.until("Moved").await;
+    let layout = Layout::discover(repo)?;
+    let wt = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/terminal")
+        .expect("linked checkout")
+        .0;
+    assert_eq!(fs::read(repo.join("pending"))?, b"pre-session");
+    assert_eq!(fs::read(wt.join("pending"))?, b"pre-session");
+    fs::remove_file(repo.join("pending"))?;
+    term.type_keys("verify current working directory\r");
+    let mut ws = connect(&server).await?;
+    let input = recv(&mut ws).await;
+    assert!(input.to_string().contains("feat/terminal"), "{input}");
+    run_tool(&mut ws, "wt", "printf linked > proof").await;
+    let _ = recv(&mut ws).await;
+    assert_eq!(fs::read(wt.join("proof"))?, b"linked");
+    assert!(!repo.join("proof").exists());
+    send(&mut ws, done("completed", say("verified!"))).await;
+    term.until("verified!").await;
+    git(&wt, &["add", "-A"])?;
+    git(&wt, &["commit", "-qm", "linked changes"])?;
+    term.type_keys("/worktree finish -d\r");
+    term.until("Merged").await;
+    assert_eq!(fs::read(repo.join("proof"))?, b"linked");
+    assert!(!wt.exists());
+    assert_eq!(freehand::session::list(home.path(), &layout.main)?.len(), 1);
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let result = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}
+fn init_worktree_repo(repo: &Path) -> anyhow::Result<()> {
+    git(repo, &["init", "-q", "-b", "trunk"])?;
+    for (key, value) in [
+        ("user.name", "Tester"),
+        ("user.email", "tester@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(repo, &["config", key, value])?;
+    }
+    git(repo, &["commit", "--allow-empty", "-qm", "init"])
+}
+
+#[tokio::test]
+async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Result<()> {
+    use freehand::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let layout = Layout::discover(repo)?;
+    let (_server, mut term) = launch(repo, home.path()).await?;
+    term.type_keys("/worktree\r");
+    term.until("Create and move").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    term.type_keys("\r");
+    term.until("Branch").await;
+    term.type_keys("discard-me\x1b");
+    sleep(Duration::from_millis(120)).await;
+    term.type_keys("/rename KeptHere\r");
+    term.until("Renamed").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    term.type_keys("/worktree\r\r\r");
+    term.until("Enter a branch name").await;
+    term.type_keys("trunk\r");
+    term.until("already exists").await;
+    term.type_keys("\x01../invalid\r");
+    term.until("Invalid branch").await;
+    term.type_keys("\x01feat/named\tmissing-ref\r");
+    term.until("Invalid base").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    fs::write(repo.join("local.txt"), "leave here")?;
+    term.type_keys("\x01trunk\t\x1b[C\x1b[C\r");
+    term.until("Moved").await;
+    let wt = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/named")
+        .expect("named branch")
+        .0;
+    assert!(wt.ends_with("feat-named"));
+    assert!(!wt.join("local.txt").exists());
+    assert_eq!(fs::read(repo.join("local.txt"))?, b"leave here");
+    fs::remove_file(repo.join("local.txt"))?;
+    term.type_keys("/worktree\r\x1b[A\r");
+    term.until("checkout · keep branch").await;
+    term.type_keys("\r"); // Default is Cancel, never destructive.
+    assert!(wt.is_dir());
+    term.type_keys("/worktree\r\x1b[A\r\x1b[B\r");
+    term.until("Merged").await;
+    assert!(!wt.exists());
+    git(repo, &["rev-parse", "--verify", "refs/heads/feat/named"])?;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_picker_new_session_preserves_original() -> anyhow::Result<()> {
+    use freehand::{session, workspace::worktree::Layout};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let layout = Layout::discover(repo)?;
+    let (_server, mut term) = launch(repo, home.path()).await?;
+    term.type_keys("/rename Original\r");
+    term.until("Renamed").await;
+    let original = session::list(home.path(), &layout.main)?[0].id.clone();
+    fs::write(repo.join("pending"), "keep this")?;
+    term.type_keys("/worktree\r\x1b[B\r");
+    term.until("New isolated session").await;
+    term.type_keys("feat/isolated\r");
+    term.until("wt: feat/isolated").await;
+    let wt = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/isolated")
+        .expect("isolated branch")
+        .0;
+    assert!(!wt.join("pending").exists());
+    assert_eq!(fs::read(repo.join("pending"))?, b"keep this");
+    assert_eq!(session::resolve(home.path(), &original)?.cwd, layout.main);
+    let rows = session::list(home.path(), &wt)?;
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].id, original);
+    assert!(rows[0].title.is_empty());
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let repo = root.path();
+    init_worktree_repo(repo)?;
+    let wt = freehand::workspace::worktree::add(home.path(), repo, Some("feature"), None).await?;
+    fs::write(wt.join("proof"), "committed")?;
+    git(&wt, &["add", "proof"])?;
+    git(&wt, &["commit", "-qm", "add proof"])?;
+    let (_server, mut term) = launch(repo, home.path()).await?;
+    term.type_keys("/worktree\r\t\t\r\r");
+    term.until("Merge and keep").await;
+    assert!(!repo.join("proof").exists());
+    term.type_keys("\t\r");
+    term.until("Merged").await;
+    assert_eq!(fs::read(repo.join("proof"))?, b"committed");
+    assert!(wt.exists());
+    term.type_keys("/worktree\r\x1b[A\r\r");
+    term.until("keep branch").await;
+    term.type_keys("\r/worktree\r");
+    term.until("Create and move").await;
+    assert!(wt.exists(), "Default confirmation must cancel");
+    term.type_keys("\x1b[A\r\r\t\r");
+    term.until("Removed").await;
+    assert!(!wt.exists());
+    git(repo, &["rev-parse", "--verify", "refs/heads/feature"])?;
+    term.type_keys("/quit\r");
     Ok(())
 }

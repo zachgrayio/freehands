@@ -18,6 +18,8 @@ See [development checks](README.md#development-checks) for focused and full test
 
 ## Next local cases (no provider account needed)
 
+- [ ] Peer IPC privacy: verify owner-only access to shared memory, IPC directories and wake endpoints (Unix ownership and permissions; Windows ACLs). Disable private transcript excerpts when access cannot be verified, even with sharing enabled. Test both opt-in paths and a second OS user. Service names and targeted RPC do not authenticate the reader.
+
 - [ ] `retry`, `upstream_faults`, `transport`, `failures`, `steering`: test early EOF, malformed events, 429/5xx budgets, output-limit continuation, delayed/lost steer acknowledgements and HTTP fallback. Do not blindly replay a paid request or a side effect on ambiguous disconnect. The current empty-answer retry applies to completed responses only.
 - [ ] `runtime`, `context_window`, `image_recovery`, `inputs`: per-submission step limits, image-aware size estimates, image file detection and validation, rejected image removal. A transcript image item is not an attachment pipeline.
 - [ ] `trust`, `hardening`, `worktree_files`: exercise real Git worktrees, ignored-but-tracked files, fsmonitor isolation, shell selection, child environment and descendant cleanup across platforms. The Rust index uses ignore rules, not the Git index.

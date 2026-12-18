@@ -1,0 +1,59 @@
+//! Crash evidence for a single admission. The existing, opaque command ID
+//! tags tracked commands. Legacy sequential IDs never certify quiescence.
+//! This is not a lock: only the roster admits a command.
+use process_wrap::tokio::CommandWrap;
+use std::{io, sync::Arc};
+#[cfg(unix)]
+#[path = "writers/unix.rs"]
+mod os;
+#[cfg(windows)]
+#[path = "writers/windows.rs"]
+mod os;
+
+const TAG: u64 = 0xf100_0000_0000_0000;
+const MASK: u64 = 0x00ff_ffff_ffff_ffff;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Writers {
+    pub(crate) id: u64,
+    group: Arc<os::Group>,
+}
+
+tokio::task_local! { static ACTIVE: Vec<Writers>; }
+
+impl Writers {
+    pub(crate) fn new(sid: uuid::Uuid) -> io::Result<Self> {
+        let id = TAG | (uuid::Uuid::new_v4().as_u128() as u64 & MASK);
+        let group = Arc::new(os::Group::create(id, sid)?);
+        Ok(Self { id, group })
+    }
+}
+
+pub(crate) async fn track<T>(groups: Vec<Writers>, work: impl Future<Output = T>) -> T {
+    // Nested rollback can affect both the source and newly created checkout.
+    let mut all = ACTIVE.try_with(Clone::clone).unwrap_or_default();
+    all.extend(groups);
+    ACTIVE.scope(all, work).await
+}
+
+pub(super) fn attach(cmd: &mut CommandWrap) {
+    let _ = ACTIVE.try_with(|groups| os::attach(cmd, groups));
+}
+
+pub(crate) fn quiet(id: u64, sid: uuid::Uuid) -> io::Result<bool> {
+    if id & !MASK != TAG {
+        return Ok(false);
+    }
+    os::quiet(id, sid)
+}
+
+pub(crate) fn retire(id: u64) {
+    if id & !MASK == TAG {
+        os::retire(id);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn session_quiet(sid: uuid::Uuid) -> io::Result<bool> {
+    os::quiet(0, sid)
+}

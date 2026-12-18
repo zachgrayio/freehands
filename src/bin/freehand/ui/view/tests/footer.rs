@@ -106,7 +106,7 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
             .nth_back(2)
             .expect("upper footer row")
             .trim_start()
-            .starts_with("F3 search  gpt-6.3-astra")
+            .starts_with("F4 search  gpt-6.3-astra")
     );
     assert!(
         idle.lines()
@@ -199,7 +199,7 @@ fn footer_fits_command_and_usage_on_smaller_terminals() {
         let top = frame.lines().nth_back(2).expect("upper footer row");
         let bottom = frame.lines().nth_back(1).expect("lower footer row");
         assert!(
-            top.contains("F3 search") && bottom.contains("? keys") && top.contains("42%  $0.023")
+            top.contains("F4 search") && bottom.contains("? keys") && top.contains("42%  $0.023")
         );
         if width < 90 {
             assert!(!top.contains("CPU") && !top.contains("RAM") && !bottom.contains("• cargo"));

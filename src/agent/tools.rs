@@ -1,12 +1,37 @@
-//! Execute a batch in order, then merge transcript edits and queued input.
+//! Execute contiguous read waves between serial barriers. Only progress events
+//! follow completion order. The journal and model always see original order.
 use super::{Agent, Control, Event, live::Live, reply::Call};
 use crate::{
     session::{LogEvent, Session, journal, message, tool_output},
     shell,
 };
 use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
-use std::time::Instant;
+use std::{path::PathBuf, time::Instant};
+
+struct Job {
+    id: String,
+    args: shell::Args,
+    path: PathBuf,
+    read: bool,
+}
+
+struct Completed {
+    job: Job,
+    out: String,
+    code: i32,
+    duration_s: f32,
+    summary: String,
+}
+
+fn arguments(v: &Value) -> Result<shell::Args, String> {
+    if v["name"] != "bash" {
+        return Err("Unknown tool".into());
+    }
+    serde_json::from_str(v["arguments"].as_str().unwrap_or_default())
+        .map_err(|e| format!("Invalid bash arguments: {e}"))
+}
 
 impl<R: shell::Runner> Agent<R> {
     pub(super) async fn execute_tools(
@@ -16,26 +41,108 @@ impl<R: shell::Runner> Agent<R> {
         mut live: Option<&mut Live>,
     ) -> Result<()> {
         let mut tool_chars = 0;
+        let limit = self.runner.max_concurrency().max(1);
+        let mut pending = Vec::with_capacity(calls.len());
         for (i, call) in calls.into_iter().enumerate() {
             let v = match &call {
                 Call::Local(index) => &self.session.items()[*index],
                 Call::Stored(v) => v,
             };
+            let id = v["call_id"].as_str().context("Missing call_id")?.to_owned();
+            pending.push(match arguments(v) {
+                Err(text) => Err((id, text)),
+                Ok(args) => Ok(Job {
+                    read: limit > 1
+                        && args.editing.is_empty()
+                        && shell::is_parallel_read_safe(&args.command),
+                    path: self
+                        .session
+                        .dir
+                        .join(format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)),
+                    id,
+                    args,
+                }),
+            });
+        }
+        let mut pending = pending.into_iter().peekable();
+        while let Some(next) = pending.next() {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
-            let id = v["call_id"].as_str().context("Missing call_id")?;
-            let result = Self::tool(
-                &mut self.runner,
-                &self.session,
-                v,
-                i,
-                c,
-                live.as_deref_mut(),
-            )
-            .await?;
-            if self.session.meta.mode == crate::session::Mode::Local {
-                tool_chars += result.chars().count();
+            let first = match next {
+                Ok(job) => job,
+                Err((id, text)) => {
+                    tool_chars += text.chars().count();
+                    self.session.push(tool_output(&id, text));
+                    continue;
+                }
+            };
+            let mut wave = vec![first];
+            if wave[0].read {
+                while let Some(Ok(job)) = pending.next_if(|j| j.as_ref().is_ok_and(|j| j.read)) {
+                    wave.push(job);
+                }
             }
-            self.session.push(tool_output(id, result));
+            let commands = wave.len();
+            let args = &wave[0].args;
+            // The AST controls only intra-session concurrency. Across peers,
+            // a serial command (including a shared.md update) with no declared
+            // workspace edits needs no reservation. Still verify every wave.
+            let serial = !wave[0].read;
+            let no_edits = args.editing.is_empty();
+            let mut declared = None;
+            let guard = if let Some(p) = &mut self.peer {
+                p.tool_phase(&self.session, &args.description, no_edits)
+                    .await?;
+                if !p.solo() {
+                    declared = Some(args.editing.clone());
+                }
+                match p.claim(&args.editing, c).await {
+                    Ok(guard) => Some(guard),
+                    Err(e) => {
+                        ensure!(!c.cancel.is_cancelled(), "Interrupted");
+                        let mut text = e.to_string();
+                        if !text.starts_with("[conflict]") {
+                            text = format!("[conflict] Cannot reserve workspace: {text}");
+                        }
+                        c.emit(Event::Line(text.clone())).await;
+                        tool_chars += text.chars().count() * wave.len();
+                        for job in wave {
+                            self.session.push(tool_output(&job.id, &text));
+                        }
+                        p.phase(&self.session, "running", None).await?;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let run = run_wave(&self.runner, &self.session, wave, limit, c);
+            let run = async {
+                match &guard {
+                    Some(g) => g.track(run).await,
+                    None => run.await,
+                }
+            };
+            let done = match live.as_deref_mut() {
+                Some(w) => w.during(run, c, commands, declared.as_deref()).await,
+                None => run.await,
+            };
+            // Close the checkpoint even if journal I/O fails or the wave was cancelled.
+            let recorded = record(&mut self.session, done).await;
+            let observation = match live.as_deref_mut() {
+                Some(w) => {
+                    w.settle(&self.session, c, self.peer.is_some(), declared.as_deref())
+                        .await
+                }
+                None => None,
+            };
+            if let (Some(p), Some(guard)) = (&mut self.peer, guard) {
+                p.complete(guard, observation).await?;
+                if serial {
+                    p.reload(&self.session, c).await?;
+                }
+                p.tool_phase(&self.session, "running", no_edits).await?;
+            }
+            tool_chars += recorded?;
         }
         self.append_meter(tool_chars);
         self.edits(c).await?;
@@ -53,69 +160,95 @@ impl<R: shell::Runner> Agent<R> {
         }
         self.session.save().await
     }
+}
 
-    async fn tool(
-        runner: &mut R,
-        s: &Session,
-        v: &Value,
-        i: usize,
-        c: &Control,
-        mut live: Option<&mut Live>,
-    ) -> Result<String> {
-        if v["name"] != "bash" {
-            return Ok("Unknown tool".into());
-        }
-        let args: shell::Args =
-            match serde_json::from_str(v["arguments"].as_str().unwrap_or_default()) {
-                Ok(a) => a,
-                Err(e) => return Ok(format!("Invalid bash arguments: {e}")),
+async fn run_wave(
+    runner: &impl shell::Runner,
+    s: &Session,
+    wave: Vec<Job>,
+    limit: usize,
+    c: &Control,
+) -> Vec<Completed> {
+    let mut results: Vec<_> = (0..wave.len()).map(|_| None).collect();
+    let mut running = stream::iter(wave.into_iter().enumerate())
+        .map(|(i, job)| async move {
+            if c.cancel.is_cancelled() {
+                return (i, None);
+            }
+            let args = &job.args;
+            let title = if args.description.trim().is_empty() {
+                &args.command
+            } else {
+                &args.description
             };
-        let path = s.dir.join(format!("outputs/t{:03}_c{i}.txt", s.meta.calls));
-        let title = if args.description.trim().is_empty() {
-            &args.command
-        } else {
-            &args.description
-        };
-        let title: String = journal::tool_title(title).collect();
-        if c.has_display() {
-            c.emit(Event::Tool {
-                title: title.clone(),
-                command: args.command.clone(),
-            })
-            .await;
-        }
-        let start = Instant::now();
-        let run = runner.execute(&args, &s.meta.cwd, &s.dir, &path, &c.cancel);
-        let (out, code) = if let Some(w) = &mut live {
-            w.during(run, c).await
-        } else {
-            run.await
-        }
-        .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
-        let summary = format!(
-            "{} · exit {code} · {:.1}s",
-            title,
-            start.elapsed().as_secs_f32()
-        );
+            let title: String = journal::tool_title(title).collect();
+            if c.has_display() {
+                c.emit(Event::Tool {
+                    id: job.id.clone(),
+                    title: title.clone(),
+                    command: args.command.clone(),
+                })
+                .await;
+            }
+            let start = Instant::now();
+            let (out, code) = runner
+                .execute(args, &s.meta.cwd, &s.dir, &job.path, &c.cancel)
+                .await
+                .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
+            let duration_s = start.elapsed().as_secs_f32();
+            let summary = format!("{title} · exit {code} · {duration_s:.1}s");
+            if c.has_display() {
+                c.emit(Event::ToolResult {
+                    id: job.id.clone(),
+                    summary: summary.clone(),
+                    output: out.clone(),
+                })
+                .await;
+            }
+            (
+                i,
+                Some(Completed {
+                    job,
+                    out,
+                    code,
+                    duration_s,
+                    summary,
+                }),
+            )
+        })
+        .buffer_unordered(limit);
+    // Drain all started futures on cancellation so children terminate before verification.
+    while let Some((i, result)) = running.next().await {
+        results[i] = result;
+    }
+    results.into_iter().flatten().collect()
+}
+
+async fn record(s: &mut Session, done: Vec<Completed>) -> Result<usize> {
+    let mut tool_chars = 0;
+    for Completed {
+        job,
+        out,
+        code,
+        duration_s,
+        summary,
+    } in done
+    {
         s.log_event(LogEvent::ToolCall {
-            command: args.command.clone(),
+            command: job.args.command.clone(),
             exit_code: code,
-            output_file: path,
-            duration_s: start.elapsed().as_secs_f32(),
+            output_file: job.path,
+            duration_s,
         })
         .await?;
-        let (summary, out) = s.record_tool(summary, args.command, code, out).await?;
-        if c.has_display() {
-            // The transcript owns the result independently of the display channel.
-            c.emit(Event::ToolResult {
-                summary,
-                output: out.clone(),
-            })
-            .await;
+        let (_, out) = s.record_tool(summary, job.args.command, code, out).await?;
+        if s.meta.mode == crate::session::Mode::Local {
+            tool_chars += out.chars().count();
         }
-        if let Some(w) = live {
-            w.finish(s, c).await;
-        }
-        Ok(out)
+        s.push(tool_output(&job.id, out));
     }
+    Ok(tool_chars)
 }
+
+#[cfg(test)]
+mod tests;

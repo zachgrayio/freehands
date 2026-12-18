@@ -88,7 +88,8 @@ impl Transport {
         let mut active = None;
         let mut first_event = true;
         let mut deadline = Instant::now() + FIRST;
-        'stream: while let Some(chunk) = timeout_at(deadline, stream.next())
+        let mut count = 0usize;
+        while let Some(chunk) = timeout_at(deadline, stream.next())
             .await
             .context("No model progress")?
         {
@@ -102,8 +103,11 @@ impl Transport {
                 while let Some(data) = events.next(&mut rest)? {
                     ensure!(Instant::now() < deadline, "No model progress");
                     if data == b"[DONE]" {
-                        break 'stream;
+                        bail!(
+                            "HTTP stream ended without response.completed ([DONE]; events received: {count})"
+                        );
                     }
+                    count += 1;
                     let mut e = decode(data).await?;
                     correlate(&e, &mut active)?;
                     let initial = std::mem::take(&mut first_event);
@@ -132,6 +136,11 @@ impl Transport {
                 ensure!(Instant::now() < deadline, "No model progress");
             }
         }
-        bail!("HTTP stream ended without response.completed")
+        let end = if events.unfinished() {
+            "EOF during an SSE frame"
+        } else {
+            "EOF"
+        };
+        bail!("HTTP stream ended without response.completed ({end}; events received: {count})")
     }
 }

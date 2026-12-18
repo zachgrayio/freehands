@@ -22,6 +22,7 @@ struct File {
     name: Range<usize>,
     body: Range<usize>,
     counts: Option<Counts>,
+    notice: Option<Notice>,
     row: usize,
     open: bool,
     more: bool,
@@ -56,12 +57,49 @@ fn header(line: &str) -> Option<(&str, Counts)> {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    Peer,
+    Caution,
+}
+
+impl Notice {
+    fn parse(line: &str) -> Option<Self> {
+        if let Some((id, _)) = line
+            .strip_prefix("Peer ")
+            .and_then(|s| s.split_once(" edited "))
+            && id.len() == 8
+            && id.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            Some(Self::Peer)
+        } else if ["Shared: ", "Unknown: ", "External: "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        {
+            Some(Self::Caution)
+        } else {
+            None
+        }
+    }
+}
+
 impl Diff {
     pub(super) fn new(patch: Arc<String>, inline: bool, open: bool) -> Self {
         let mut files = Vec::<File>::new();
         let mut pos = 0;
         for line in patch.split_inclusive('\n') {
-            if let Some((name, counts)) = header(line.trim_end()) {
+            let trimmed = line.trim_end();
+            let notice = Notice::parse(trimmed);
+            // Saved patches from earlier builds included this redundant suffix.
+            let title = if notice == Some(Notice::Caution) {
+                trimmed.strip_suffix(" · not undoable").unwrap_or(trimmed)
+            } else {
+                trimmed
+            };
+            let parsed = header(trimmed)
+                .map(|(name, counts)| (name, Some(counts)))
+                .or_else(|| notice.map(|_| (title, None)));
+            if let Some((name, counts)) = parsed {
                 if let Some(prev) = files.last_mut() {
                     prev.body.end = pos;
                 }
@@ -69,8 +107,9 @@ impl Diff {
                     patch: patch.clone(),
                     name: pos..pos + name.len(),
                     body: pos + line.len()..patch.len(),
-                    counts: Some(counts),
-                    open,
+                    counts,
+                    notice,
+                    open: open && notice.is_none(),
                     ..Default::default()
                 });
             } else if files.is_empty() {
@@ -96,6 +135,9 @@ impl Diff {
     pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
         self.turn = saved.values().next().map(|r| r.turn().to_owned());
         for file in &mut self.files {
+            if file.notice.is_some() {
+                continue;
+            }
             let name = file.name();
             file.action = saved
                 .remove(name)
@@ -165,16 +207,23 @@ impl Diff {
             .map(File::name)
             .collect();
         for file in &mut next.files {
-            file.open = open.contains(file.name());
+            file.open = file.notice.is_none() && open.contains(file.name());
         }
         *self = next;
     }
+    fn file_count(&self) -> usize {
+        self.files.iter().filter(|f| f.notice.is_none()).count()
+    }
     pub(super) fn layout(&mut self, width: u16) -> usize {
-        let preview = self.inline && self.files.len() == 1;
+        let preview = self.inline && self.file_count() == 1;
         let mut row = 2; // gap + inline totals, or top border + padding
         for file in &mut self.files {
             file.row = row;
             file.starts.clear();
+            if file.notice.is_some() {
+                row += 1;
+                continue;
+            }
             let text = file.patch[file.body.clone()].trim_end_matches('\n');
             file.more = false;
             if file.open {
@@ -208,7 +257,7 @@ impl Diff {
     }
     fn collapse_button(&self, inner: Rect) -> Option<Rect> {
         let width = Span::raw(COLLAPSE_ALL).width() as u16;
-        (inner.width > width && self.files.len() > 1 && self.files.iter().any(|f| f.open))
+        (inner.width > width && self.file_count() > 1 && self.files.iter().any(|f| f.open))
             .then(|| Rect::new(inner.x + 1, inner.y, width, 1))
     }
     pub(super) fn toggle(&mut self, row: usize, x: u16, width: u16) -> Option<usize> {
@@ -225,6 +274,9 @@ impl Diff {
         }
         let i = self.file_at(row)?;
         let file = &mut self.files[i];
+        if file.notice.is_some() {
+            return None;
+        }
         if row != file.row && !((file.open || file.more) && row == file.row + file.height() - 1) {
             return None;
         }

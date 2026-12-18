@@ -40,6 +40,21 @@ fn matching<'a>(
         })
         .filter_map(move |e| metadata(&e.path(), cwd)))
 }
+// A shell started in a nested folder can keep the entire checkout in use.
+// This check supplements the exact-root roster fence during removal.
+pub(crate) fn active_under(home: &Path, root: &Path) -> Result<Vec<String>> {
+    let mut ids = vec![];
+    for m in matching(home, None, "")? {
+        if (m.cwd.starts_with(root)
+            || super::undo::resolved(&m.cwd).is_ok_and(|p| p.starts_with(root)))
+            && crate::lock(&home.join("sessions").join(&m.id).join("session.lock")).is_err()
+        {
+            ids.push(m.id);
+        }
+    }
+    Ok(ids)
+}
+
 /// List sessions belonging to `cwd`, ordered newest first.
 pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
     let mut rows: Vec<_> = matching(home, Some(cwd), "")?.collect();
@@ -208,4 +223,19 @@ pub fn remove(home: &Path, id: &str) -> Result<()> {
     // Detach under lock before recursively deleting. Never remove shared snapshots.
     let dir = relocate(home, id)?;
     fs::remove_dir_all(&dir).with_context(|| format!("Could not remove {}", dir.display()))
+}
+
+/// Browse an explicit repository scope without widening --continue or ACP loading.
+pub fn browse_paths<'a>(
+    home: &Path,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Result<Vec<Meta>> {
+    let paths = paths.into_iter().collect::<std::collections::HashSet<_>>();
+    let mut rows: Vec<_> = matching(home, None, "")?
+        .filter(|m| paths.contains(m.cwd.as_path()))
+        .map(|m| m.with_title(home))
+        .filter(|m| m.calls > 0 || !m.title.is_empty())
+        .collect();
+    rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
+    Ok(rows)
 }

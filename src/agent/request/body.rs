@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 // The advertised schema requires a description even though execution tolerates
 // its omission. Generate it once for both transports.
-static TOOLS: LazyLock<[Tool; 1]> = LazyLock::new(|| {
+static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {
         name: "bash".into(),
@@ -24,8 +24,23 @@ static TOOLS: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
+// Derive the original schema from the
+// same type so that the runner and both schemas stay in sync.
+static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
+    let mut tools = TOOLS_ADVISORY.clone();
+    let Tool::Function(tool) = &mut tools[0] else {
+        unreachable!()
+    };
+    let params = tool.parameters.as_mut().expect("Bash parameters");
+    params["properties"]
+        .as_object_mut()
+        .expect("Bash properties")
+        .remove("editing");
+    tools
+});
+
 pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
-    LazyLock::new(|| serde_json::to_value(&*TOOLS).expect("Bash schema"));
+    LazyLock::new(|| serde_json::to_value(&*TOOLS_BASE).expect("Bash schema"));
 
 #[derive(Serialize)]
 struct Reasoning {
@@ -65,7 +80,12 @@ impl Request {
             h.update(part.len().to_le_bytes());
             h.update(part.as_bytes());
         }
+        h.update([u8::from(std::ptr::eq(self.tools, &TOOLS_ADVISORY[..]))]);
         h.finalize().into()
+    }
+    pub(super) fn peers(&mut self, tail: &str) {
+        self.tools = &*TOOLS_ADVISORY;
+        self.history.peer_tail(tail);
     }
     pub(super) fn turn(
         session: &Session,
@@ -86,7 +106,7 @@ impl Request {
                 effort: m.effort.clone(),
                 summary: Some(ReasoningSummary::Auto),
             },
-            tools: &*TOOLS,
+            tools: &*TOOLS_BASE,
             max_output_tokens: None,
             parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
@@ -117,5 +137,86 @@ impl Request {
             parallel_tool_calls: true,
             context_management: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+    #[test]
+    fn solo_schema_never_advertises_editing() {
+        let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
+        let parameters = &mut advisory[0]["parameters"];
+        let editing = parameters["properties"]
+            .as_object_mut()
+            .expect("Bash properties")
+            .remove("editing")
+            .expect("advisory editing field");
+        assert_eq!(editing["items"]["type"], "string");
+        assert_eq!(
+            parameters["required"],
+            serde_json::json!(["command", "description"])
+        );
+        assert_eq!(advisory, *TOOL_SCHEMA);
+        let properties = TOOL_SCHEMA[0]["parameters"]["properties"]
+            .as_object()
+            .expect("Bash properties");
+        assert_eq!(properties.len(), 3);
+        assert!(properties.contains_key("timeout_s"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use serde_json::{Value, to_value};
+
+    #[tokio::test]
+    async fn peer_tail_preserves_wire_prefix_and_never_enters_transcript() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for mode in [Mode::Local, Mode::Api] {
+            let mut s = Session::open(
+                dir.path(),
+                dir.path(),
+                mode,
+                "model".into(),
+                "low".into(),
+                None,
+            )?;
+            s.push(crate::session::message("user", "stable input"));
+            let request = || Request::turn(&s, "unchanged".into(), "", 100000);
+            let base = to_value(request())?;
+            let mut solo = request();
+            solo.history.peer_tail("");
+            assert_eq!(serde_json::to_vec(&solo)?, serde_json::to_vec(&request())?);
+            assert!(base["tools"][0]["parameters"]["properties"]["editing"].is_null());
+            let mut live = request();
+            live.peers("peer-only-markdown");
+            assert!(!live.history.can_resume());
+            let mut wire = to_value(&live)?;
+            assert!(wire["tools"][0]["parameters"]["properties"]["editing"].is_object());
+            let tail = wire["input"]
+                .as_array_mut()
+                .and_then(Vec::pop)
+                .unwrap_or(Value::Null);
+            assert_eq!(tail["role"], "developer");
+            assert!(tail.to_string().contains("peer-only-markdown"));
+            assert_eq!(wire["input"], base["input"]);
+            assert_eq!(wire["instructions"], base["instructions"]);
+            assert_eq!(wire["prompt_cache_key"], base["prompt_cache_key"]);
+            let mut latched = request();
+            latched.peers("");
+            assert_eq!(latched.history.can_resume(), mode == Mode::Local);
+            assert_eq!(wire, to_value(latched)?);
+            s.save().await?;
+            if mode == Mode::Local {
+                assert!(
+                    !std::fs::read_to_string(s.dir.join("transcript.json"))?
+                        .contains("peer-only-markdown")
+                );
+            }
+        }
+        Ok(())
     }
 }

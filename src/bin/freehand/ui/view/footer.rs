@@ -77,11 +77,18 @@ impl Ui {
                 ..row
             })
         };
-        let keys = "F3 search";
+        let keys = "F4 search";
         let start = if room >= keys.len() + 2 + left.width() {
             let [top, bottom] = column(0, keys.len());
             f.render_widget(keys.fg(p.muted), top);
-            f.render_widget("? keys".fg(p.muted), bottom);
+            if self.drawer.count() > 0 {
+                f.render_widget(
+                    format!("F2 · {} 👥", self.drawer.count()).fg(p.accent),
+                    bottom,
+                );
+            } else {
+                f.render_widget("? keys".fg(p.muted), bottom);
+            }
             keys.len() + 2
         } else {
             0

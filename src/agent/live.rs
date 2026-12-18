@@ -3,7 +3,10 @@
 //! the TUI's independent comparison at the end of a turn.
 use super::{Control, Event};
 use crate::{
-    session::{Session, journal, undo::Turn},
+    session::{
+        Session, journal,
+        undo::{Observation, Turn},
+    },
     workspace,
 };
 use notify::{Config, EventKind, RecommendedWatcher, Watcher};
@@ -12,7 +15,7 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 
 pub(super) struct Live {
     turn: Arc<Turn>,
-    before: Option<String>,
+    before: Option<(String, usize)>,
     latest: Option<Arc<String>>,
     signals: mpsc::Receiver<()>,
     _watcher: Option<RecommendedWatcher>,
@@ -62,9 +65,21 @@ impl Live {
         }
         self.latest = Some(text);
     }
-    pub async fn during<F: Future>(&mut self, run: F, c: &Control) -> F::Output {
-        self.before = self.turn.boundary().await.ok();
+    pub async fn during<F: Future>(
+        &mut self,
+        run: F,
+        c: &Control,
+        commands: usize,
+        declared: Option<&[String]>,
+    ) -> F::Output {
+        self.before = self.turn.boundary().await.ok().map(|id| (id, commands));
         let _ = self.signals.try_recv();
+        // Later calls in a bounded wave can start after an earlier call exits.
+        // Never attach an inline preview to one of those calls. Verify the
+        // complete interval once in finish(), including on cancellation.
+        if commands > 1 || declared.is_some_and(<[String]>::is_empty) {
+            return run.await;
+        }
         tokio::pin!(run);
         loop {
             tokio::select! {
@@ -76,35 +91,56 @@ impl Live {
                 _=tokio::time::sleep(Duration::from_millis(90))=>(),
             }
             let _ = self.signals.try_recv();
-            if let Some(from) = &self.before {
+            if let Some((from, _)) = &self.before {
                 let diff = {
-                    let preview = self.turn.command(from, true);
+                    let preview = self.turn.live_patch(from, declared);
                     tokio::pin!(preview);
                     tokio::select! {
                         result=&mut run=>{let _=preview.await;return result},
                         diff=&mut preview=>diff,
                     }
                 };
-                if let Ok(diff) = diff {
-                    self.publish(c, diff.text).await;
+                if let Ok(text) = diff {
+                    self.publish(c, text).await;
                 }
             }
         }
     }
+    #[cfg(test)]
     pub async fn finish(&mut self, s: &Session, c: &Control) {
-        let Some(from) = self.before.take() else {
-            return;
-        };
+        self.settle(s, c, false, None).await;
+    }
+    pub async fn settle(
+        &mut self,
+        s: &Session,
+        c: &Control,
+        coordinated: bool,
+        declared: Option<&[String]>,
+    ) -> Option<Observation> {
+        let (from, commands) = self.before.take()?;
+        let mut observed = None;
         // Always close the command with a real checkpoint, even when a write
         // races process exit and no notification has arrived yet.
-        match self.turn.command(&from, false).await {
-            Ok(diff) => {
+        match self.turn.verified(&from, coordinated, declared).await {
+            Ok((diff, change)) => {
+                if commands > 1 && !change.observed.is_empty() {
+                    c.emit(Event::Line(
+                        "Workspace changed during a parallel read batch".into(),
+                    ))
+                    .await;
+                }
+                observed = Some(change);
                 self.publish(c, diff.text.clone()).await;
                 if !diff.text.is_empty() {
                     match journal::record_diff(
                         "inline_diff",
                         s,
-                        "Workspace".into(),
+                        if commands > 1 {
+                            "Workspace during parallel reads"
+                        } else {
+                            "Workspace"
+                        }
+                        .into(),
                         diff.text,
                         diff.actions,
                     )
@@ -124,6 +160,7 @@ impl Live {
             }
         }
         self.latest = None;
+        observed
     }
 }
 
@@ -169,6 +206,8 @@ mod tests {
                 Ok::<_, anyhow::Error>(())
             },
             &c,
+            1,
+            None,
         )
         .await?;
         live.finish(&session, &c).await;

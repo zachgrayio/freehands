@@ -3,6 +3,7 @@ pub mod acp;
 pub mod agent;
 pub mod auth;
 pub mod mcp;
+pub mod peer;
 mod runtime;
 pub mod session;
 pub mod shell;

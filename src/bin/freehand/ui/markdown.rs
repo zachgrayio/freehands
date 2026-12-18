@@ -1,0 +1,42 @@
+//! Late palette binding shared by conversation rows and collaboration notes.
+use super::theme::Palette;
+use ratatui::prelude::*;
+#[derive(Clone)]
+pub(super) struct FlatMarkdown;
+impl tui_markdown::StyleSheet for FlatMarkdown {
+    fn heading(&self, _: u8) -> Style {
+        Style::new().bold().blue()
+    }
+    fn heading_marker(&self, _: u8) -> &str {
+        ""
+    }
+    fn code(&self) -> Style {
+        Style::new().cyan()
+    }
+    fn code_block_fence(&self) -> &str {
+        ""
+    }
+    fn link(&self) -> Style {
+        Style::new().blue().underlined()
+    }
+}
+
+pub(super) fn color(c: Color, p: Palette) -> Color {
+    match c {
+        Color::Cyan => p.code,
+        Color::Blue => p.accent,
+        Color::DarkGray => p.muted,
+        Color::Green => p.good,
+        Color::Red => p.error,
+        // Base16 Ocean token colors from tui-markdown. Keep the
+        // cached syntax roles legible on light and dark palettes.
+        Color::Rgb(180, 142, 173) => p.accent,
+        Color::Rgb(163, 190, 140) => p.good,
+        Color::Rgb(208, 135, 112) | Color::Rgb(235, 203, 139) => p.warn,
+        Color::Rgb(191, 97, 106) => p.error,
+        Color::Rgb(101, 115, 126) => p.muted,
+        Color::Rgb(143, 161, 179) | Color::Rgb(150, 181, 180) => p.text,
+        Color::Rgb(..) => p.code,
+        _ => p.text,
+    }
+}

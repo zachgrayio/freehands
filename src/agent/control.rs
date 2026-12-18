@@ -42,6 +42,8 @@ pub enum Event {
     },
     /// Tool execution started.
     Tool {
+        /// Model call ID used to match out-of-order completions.
+        id: String,
         /// Short human-readable title for the tool call.
         title: String,
         /// Raw shell command being executed.
@@ -49,6 +51,8 @@ pub enum Event {
     },
     /// Tool execution completed.
     ToolResult {
+        /// Model call ID used to match out-of-order completions.
+        id: String,
         /// One-line summary including exit code and duration.
         summary: String,
         /// Bounded preview of combined command output.
@@ -202,7 +206,7 @@ impl Control {
     pub(super) fn has_display(&self) -> bool {
         matches!(&self.delivery, Delivery::Channel(tx) if !tx.is_closed())
     }
-    pub(super) async fn emit(&self, e: Event) {
+    pub(crate) async fn emit(&self, e: Event) {
         tokio::select! {
             biased;
             _ = async {
