@@ -15,6 +15,7 @@ pub(crate) struct Terminal {
     pub(crate) child: Box<dyn portable_pty::Child + Send + Sync>,
     input: Box<dyn Write + Send>,
     output: mpsc::UnboundedReceiver<Vec<u8>>,
+    display: vt100::Parser,
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
@@ -26,14 +27,22 @@ impl Drop for Terminal {
 }
 impl Terminal {
     pub(crate) async fn until(&mut self, marker: &str) {
+        // Ratatui diffs may leave unchanged cells between cursor jumps. Match
+        // newly visible text as well as exact bytes (including ConPTY probes).
+        let mut visible = self.display.screen().contents().contains(marker);
         let mut screen = Vec::new();
         let found = timeout(Duration::from_secs(10), async {
             while let Some(bytes) = self.output.recv().await {
                 let start = screen.len().saturating_sub(marker.len());
+                self.display.process(&bytes);
                 screen.extend(bytes);
-                if memchr::memmem::find(&screen[start..], marker.as_bytes()).is_some() {
+                let now = self.display.screen().contents().contains(marker);
+                if (now && !visible)
+                    || memchr::memmem::find(&screen[start..], marker.as_bytes()).is_some()
+                {
                     return true;
                 }
+                visible = now;
             }
             false
         })
@@ -58,11 +67,12 @@ pub(crate) async fn start_terminal(
     browse: bool,
 ) -> anyhow::Result<(TcpListener, Terminal)> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let pair = native_pty_system().openpty(PtySize {
+    let size = PtySize {
         rows: 30,
         cols: 100,
         ..Default::default()
-    })?;
+    };
+    let pair = native_pty_system().openpty(size)?;
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
     cmd.args(["--auth", "api", "--memory", "self", "tui"]);
     if browse {
@@ -95,6 +105,7 @@ pub(crate) async fn start_terminal(
         input: pair.master.take_writer()?,
         child: pair.slave.spawn_command(cmd)?,
         output,
+        display: vt100::Parser::new(size.rows, size.cols, 0),
         _pair: pair,
     };
     #[cfg(windows)]

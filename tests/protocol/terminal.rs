@@ -505,10 +505,14 @@ async fn worktree_picker_new_session_preserves_original() -> anyhow::Result<()> 
     let repo = root.path();
     init_worktree_repo(repo)?;
     let layout = Layout::discover(repo)?;
-    let (_server, mut term) = launch(repo, home.path()).await?;
+    // Seed the child with Git's spelling of the main checkout too (Windows
+    // can otherwise retain a short TMP path in current_dir()).
+    let (_server, mut term) = launch(&layout.main, home.path()).await?;
     term.type_keys("/rename Original\r");
     term.until("Renamed").await;
-    let original = session::list(home.path(), &layout.main)?[0].id.clone();
+    let originals = session::list(home.path(), &layout.main)?;
+    assert_eq!(originals.len(), 1, "expected the renamed main session");
+    let original = originals[0].id.clone();
     fs::write(repo.join("pending"), "keep this")?;
     term.type_keys("/worktree\r\x1b[B\r");
     term.until("New isolated session").await;
@@ -542,7 +546,9 @@ async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Resu
     git(&wt, &["add", "proof"])?;
     git(&wt, &["commit", "-qm", "add proof"])?;
     let (_server, mut term) = launch(repo, home.path()).await?;
-    term.type_keys("/worktree\r\t\t\r\r");
+    term.type_keys("/worktree\r");
+    term.until("Create and move").await;
+    term.type_keys("\t\t\r\r");
     term.until("Merge and keep").await;
     assert!(!repo.join("proof").exists());
     term.type_keys("\t\r");
