@@ -289,7 +289,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     acp.ask(3, &session).await;
     let mut editor = accept(&server).await;
     let solo = request(&mut editor).await;
-    assert!(solo["tools"][0]["parameters"]["properties"]["editing"].is_null());
+    assert!(solo["tools"][0]["parameters"]["properties"]["editing"].is_object());
     bash(
         &mut editor,
         r#"printf 'retire legacy_codec' > "$FREEHANDS_SESSION/shared.md""#,

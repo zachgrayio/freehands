@@ -11,7 +11,7 @@ worker uses `iceoryx2` shared memory. There is no broker.
 ## Write intent starts with the model
 
 Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). The model supplies `command` and `description`, with optional `timeout_s`.
-Peering adds `editing` for the workspace paths a command will change. A read needs no `editing` field:
+Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field:
 
 ```json
 {
@@ -96,6 +96,10 @@ libgit2](../src/session/undo/embedded.rs) checkpoints each command or parallel
 read batch in-process, with CLI fallback for unsupported staging. Your project's
 index and commits stay untouched. **Blobs** store content; **trees** map names
 and modes to blobs or subtrees. Unchanged objects are reused.
+
+When a new ignore rule covers previously captured files, the next turn drops them from the private index unless the project itself tracks them. This does not delete working files, change project staging or rewrite old snapshots.
+
+For an intentional write to an ignored file, name the **file** in `editing`, for example `target/report.txt`. Freehands checks existence, size and modification time before and after the command. A change produces a path-only `Ignored:` notice, not a patch or an Undo action. Directories are not scanned for ignored children. Ordinary builds and IDE autosaves stay quiet. Metadata checks can miss a same-size rewrite that preserves the timestamp.
 
 Here’s how A goes from **generation 7 to 8** in the example above. The number
 belongs to A, not to the Git tree. One batch is one Bash command or one group

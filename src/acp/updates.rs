@@ -144,7 +144,11 @@ impl Report {
                     .content
                     .push(format!("Deleted {}", file.path.display()).into());
             }
-            if let Some((old, new)) = file.text {
+            if file.ignored {
+                result.content.push(
+                    format!("Ignored file (not snapshotted): {}", file.path.display()).into(),
+                );
+            } else if let Some((old, new)) = file.text {
                 result.size += old.as_ref().map_or(0, String::len) + new.len();
                 result.content.push(ToolCallContent::Diff(
                     Diff::new(file.path, new).old_text(old),

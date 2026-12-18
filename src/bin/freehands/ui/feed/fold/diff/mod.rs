@@ -77,7 +77,7 @@ impl Notice {
             && id.bytes().all(|c| c.is_ascii_hexdigit())
         {
             Some(Self::Peer)
-        } else if ["Shared: ", "Unknown: ", "External: "]
+        } else if ["Shared: ", "Unknown: ", "External: ", "Ignored: "]
             .iter()
             .any(|prefix| line.starts_with(prefix))
         {

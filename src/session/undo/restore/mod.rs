@@ -260,6 +260,7 @@ impl Recovery {
             evidence: None,
             commit: self.before.clone(),
             label: String::new(),
+            ignored: Default::default(),
             time: now(),
             end: Some(self.after.clone()),
             owner: String::new(),

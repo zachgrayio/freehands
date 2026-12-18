@@ -74,7 +74,7 @@ impl PeerTurns {
 
     async fn visible(&mut self) -> (String, Diff, Vec<usize>) {
         while let Some(updates) = &mut self.updates {
-            let Some((entry, diff)) = updates.next().await else {
+            let Some((entry, mut diff)) = updates.next().await else {
                 self.updates = None;
                 break;
             };
@@ -87,6 +87,13 @@ impl PeerTurns {
                 if self.displayed.get(path).is_some_and(|seen| seen == after) {
                     self.displayed.remove(path);
                 } else {
+                    indices.push(i);
+                }
+            }
+            for name in &entry.ignored {
+                let i = diff.paths.len();
+                diff.ignored_notice(name);
+                if diff.paths.len() > i {
                     indices.push(i);
                 }
             }
@@ -156,7 +163,9 @@ impl Reader {
                         Some(e.owner.as_ref()) == dir.file_name()
                             && e.end_time.is_some_and(|t| t > since)
                             && e.end.is_some()
-                            && e.evidence.as_ref().is_some_and(|ev| ev.has_edits())
+                            && e.evidence
+                                .as_ref()
+                                .is_some_and(|ev| ev.has_edits() || !e.ignored.is_empty())
                     }));
                 }
                 (completed, unfinished)

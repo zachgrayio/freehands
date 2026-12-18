@@ -5,7 +5,7 @@ use super::{Control, Event};
 use crate::{
     session::{
         Session, journal,
-        undo::{Diff, Observation, Turn},
+        undo::{Diff, IgnoredTargets, Observation, Turn},
     },
     workspace,
 };
@@ -15,7 +15,7 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 
 pub(super) struct Live {
     turn: Arc<Turn>,
-    before: Option<(String, usize)>,
+    before: Option<(String, usize, IgnoredTargets)>,
     latest: Option<Arc<String>>,
     signals: mpsc::Receiver<()>,
     _watcher: Option<RecommendedWatcher>,
@@ -78,7 +78,10 @@ impl Live {
         commands: usize,
         declared: Option<&[String]>,
     ) -> F::Output {
-        self.before = self.turn.boundary().await.ok().map(|id| (id, commands));
+        self.before = self.turn.boundary().await.ok().map(|id| {
+            let ignored = self.turn.ignored_targets(declared.unwrap_or_default());
+            (id, commands, ignored)
+        });
         let _ = self.signals.try_recv();
         // Later calls in a bounded wave can start after an earlier call exits.
         // Never attach an inline preview to one of those calls. Verify the
@@ -97,7 +100,7 @@ impl Live {
                 _=tokio::time::sleep(Duration::from_millis(90))=>(),
             }
             let _ = self.signals.try_recv();
-            if let Some((from, _)) = &self.before {
+            if let Some((from, _, _)) = &self.before {
                 let diff = {
                     let preview = self.turn.live_patch(from, declared);
                     tokio::pin!(preview);
@@ -124,8 +127,12 @@ impl Live {
         coordinated: bool,
         declared: Option<&[String]>,
     ) -> Option<(Diff, Observation)> {
-        let (from, commands) = self.before.take()?;
-        match self.turn.verified(&from, coordinated, declared).await {
+        let (from, commands, ignored) = self.before.take()?;
+        match self
+            .turn
+            .verify_targets(&from, coordinated, declared, ignored)
+            .await
+        {
             Ok((mut diff, change)) => {
                 if commands > 1 {
                     // A read wave has only one boundary. Never guess which tool wrote.

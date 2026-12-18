@@ -3,7 +3,10 @@
 use super::{Result, Snapshots, ensure, restore, valid_id};
 use git2::{ErrorCode, ObjectType, Oid, Repository, Tree, TreeEntry};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 const MAX_FILES: usize = 128;
 const MAX_FILE: usize = 512 << 10;
@@ -14,12 +17,16 @@ pub(crate) struct CommandEdits {
     before: String,
     after: String,
     paths: Vec<String>,
+    // Path -> deleted. These entries never refer to blobs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ignored: BTreeMap<String, bool>,
     omitted: usize,
 }
 
 pub(crate) struct FileEdit {
     pub path: PathBuf,
     pub deleted: bool,
+    pub ignored: bool,
     // None means location only (binary, unsupported mode or over budget).
     pub text: Option<(Option<String>, String)>,
 }
@@ -29,6 +36,7 @@ impl CommandEdits {
         before: &str,
         after: &str,
         names: impl Iterator<Item = &'a String>,
+        targets: &BTreeMap<String, bool>,
     ) -> Option<Self> {
         let mut paths = Vec::new();
         let mut omitted = 0;
@@ -39,20 +47,32 @@ impl CommandEdits {
                 omitted += 1;
             }
         }
-        (!paths.is_empty() || omitted > 0).then(|| Self {
+        let ignored: BTreeMap<_, _> = targets
+            .iter()
+            .take(MAX_FILES - paths.len())
+            .map(|(name, deleted)| (name.clone(), *deleted))
+            .collect();
+        omitted += targets.len() - ignored.len();
+        (!paths.is_empty() || !ignored.is_empty() || omitted > 0).then(|| Self {
             before: before.into(),
             after: after.into(),
             paths,
+            ignored,
             omitted,
         })
     }
     pub(crate) fn size(&self) -> usize {
-        256 + self.paths.iter().map(|p| p.len() + 4).sum::<usize>()
+        256 + self
+            .paths
+            .iter()
+            .chain(self.ignored.keys())
+            .map(|p| p.len() + 10)
+            .sum::<usize>()
     }
     pub(crate) fn read(self, snapshots: &Snapshots) -> Result<(Vec<FileEdit>, usize)> {
         valid_id(&self.before)?;
         valid_id(&self.after)?;
-        ensure!(self.paths.len() <= MAX_FILES);
+        ensure!(self.paths.len() + self.ignored.len() <= MAX_FILES);
         let db = Repository::open_bare(&snapshots.git)?;
         let tree = |id: &str| db.find_commit(Oid::from_str(id)?)?.tree();
         let (before, after) = (tree(&self.before)?, tree(&self.after)?);
@@ -78,7 +98,17 @@ impl CommandEdits {
             files.push(FileEdit {
                 path: snapshots.root.join(name),
                 deleted: new.is_none(),
+                ignored: false,
                 text,
+            });
+        }
+        for (name, deleted) in self.ignored {
+            ensure!(restore::valid(&name) && name.len() <= 4096);
+            files.push(FileEdit {
+                path: snapshots.root.join(name),
+                deleted,
+                ignored: true,
+                text: None,
             });
         }
         Ok((files, self.omitted))

@@ -352,47 +352,76 @@ impl Turn {
         Ok(text.into())
     }
 
+    #[cfg(test)]
     pub(crate) async fn verified(
         &self,
         from: &str,
         coordinated: bool,
         declared: Option<&[String]>,
     ) -> Result<(Diff, Observation)> {
+        self.verify_targets(from, coordinated, declared, Default::default())
+            .await
+    }
+
+    pub(crate) async fn verify_targets(
+        &self,
+        from: &str,
+        coordinated: bool,
+        declared: Option<&[String]>,
+        targets: super::IgnoredTargets,
+    ) -> Result<(Diff, Observation)> {
         let (_lock, end) = self.repo.command_tree(Boundary::After(from.into())).await?;
-        if end == from {
-            return Ok((Diff::default(), Observation::default()));
+        let mut ignored = targets.changed(&self.repo);
+        let mut diff = if end == from {
+            Diff::default()
+        } else {
+            self.repo.diff(from, &end, Some(&self.start), "").await?
+        };
+        // An ignore rule may have changed in the command itself. Never
+        // duplicate a real snapshot change with a metadata-only notice.
+        for path in &diff.paths {
+            ignored.remove(path);
         }
-        let mut diff = self.repo.diff(from, &end, Some(&self.start), "").await?;
         let mut edited = Vec::new();
-        if coordinated && !diff.paths.is_empty() {
+        if (coordinated && !diff.paths.is_empty()) || !ignored.is_empty() {
             let mut list = entries(&self.repo.session)?;
             let turn = list
                 .iter_mut()
                 .find(|e| e.commit == self.start)
                 .context("Missing command turn")?;
-            let record = turn.evidence.get_or_insert_with(Evidence::new);
-            ensure!(record.version == 1, "Unsupported attribution format");
-            let paths = self.declared_paths(&diff, declared);
-            edited = diff.paths.iter().filter(|p| paths[*p]).cloned().collect();
-            let mut command = Evidence::new();
-            command.intervals.push(Interval {
-                before: from.into(),
-                after: end.clone(),
-                paths,
-            });
+            turn.ignored.extend(ignored.keys().cloned());
             let since = turn.time;
-            record.intervals.extend_from_slice(&command.intervals);
+            let mut command = Evidence::new();
+            if coordinated && !diff.paths.is_empty() {
+                let record = turn.evidence.get_or_insert_with(Evidence::new);
+                ensure!(record.version == 1, "Unsupported attribution format");
+                let paths = self.declared_paths(&diff, declared);
+                edited = diff.paths.iter().filter(|p| paths[*p]).cloned().collect();
+                command.intervals.push(Interval {
+                    before: from.into(),
+                    after: end.clone(),
+                    paths,
+                });
+                record.intervals.extend_from_slice(&command.intervals);
+            }
             self.repo.save(&list)?;
-            command
-                .finish(&self.repo, from, &end, since, &mut diff, true)
-                .await?;
+            if !command.intervals.is_empty() {
+                command
+                    .finish(&self.repo, from, &end, since, &mut diff, true)
+                    .await?;
+            }
+            for name in ignored.keys() {
+                diff.ignored_notice(name);
+            }
             diff.edits = super::CommandEdits::new(
                 from,
                 &end,
                 edited
                     .iter()
                     .filter(|path| command.visible_edit(path).is_some()),
+                &ignored,
             );
+            edited.extend(ignored.into_keys());
         }
         let observed = std::mem::take(&mut diff.paths);
         Ok((

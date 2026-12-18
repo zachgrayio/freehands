@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-// Only sessions sharing a workspace need to advertise write intent.
+// Snapshots use write intent for ignored targets; peers also use it for reservations.
 static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {
@@ -23,7 +23,7 @@ static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
-// Derive the solo schema from the same type, preserving legacy call decoding.
+// Derive the non-workspace schema from the same type, preserving legacy call decoding.
 static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let mut tools = TOOLS_ADVISORY.clone();
     let Tool::Function(tool) = &mut tools[0] else {
@@ -151,7 +151,7 @@ impl Request {
 mod schema_tests {
     use super::*;
     #[test]
-    fn only_peers_see_editing_and_both_schemas_require_descriptions() {
+    fn workspace_schema_adds_editing_and_both_schemas_require_descriptions() {
         let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]

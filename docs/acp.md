@@ -42,6 +42,8 @@ A Bash tool starts as `execute`. After the command finishes, Freehands sends a `
 
 `session/load` reads the original before/after snapshots, not the current working files. Older journal entries without snapshot references remain output-only. Snapshot exclusions and `FREEHANDS_NO_SNAPSHOTS` apply. For each command, Freehands reports up to 128 paths and includes UTF-8 text up to 512 KiB per version and 2 MiB total. Binary and oversized versions get a location and explanation instead of partial text.
 
+Deliberate changes to individually declared, Git-ignored files appear as tool locations with an explanation, including on `session/load`. The tracker checks file metadata only. It does not read ignored contents into a diff or save them for Undo. As with any tool, Bash commands and output can still expose data they contain.
+
 Clients advertising `clientCapabilities.session.notices: {}` during `initialize` can also receive live informational `notice` updates:
 
 - Changes to a peer’s public `shared.md` and a list of verified file names per completed peer prompt, even while the editor session is idle.

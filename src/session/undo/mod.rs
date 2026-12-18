@@ -4,6 +4,8 @@ mod command;
 pub(crate) use command::CommandEdits;
 mod embedded;
 mod evidence;
+mod ignored;
+pub(crate) use ignored::IgnoredTargets;
 mod migration;
 mod peers;
 pub(crate) use evidence::{Observation, command_paths};
@@ -47,6 +49,8 @@ pub struct Snapshots {
 struct Entry {
     commit: String,
     label: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    ignored: std::collections::BTreeSet<String>,
     time: f64,
     #[serde(default)]
     owner: String,
@@ -252,6 +256,7 @@ impl Snapshots {
         list.push(Entry {
             commit: start.clone(),
             label,
+            ignored: Default::default(),
             time: now(),
             owner: self
                 .session
@@ -443,6 +448,9 @@ impl Turn {
             evidence
                 .finish(&self.repo, &self.start, &end, e.time, &mut diff, false)
                 .await?;
+        }
+        for name in &e.ignored {
+            diff.ignored_notice(name);
         }
         self.repo.save(&list)?;
         Ok(diff)

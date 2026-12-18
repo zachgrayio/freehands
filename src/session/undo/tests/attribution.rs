@@ -366,3 +366,50 @@ async fn peer_turns_wait_for_publication_and_skip_already_displayed_command() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn ignored_targets_are_path_only_for_local_and_peer_views() -> Result<()> {
+    let p = Project::new()?;
+    p.write(".gitignore", "/target/\n.idea/\n");
+    fs::create_dir(p.path(".idea"))?;
+    let peer = p.peer().await?;
+    let (tx, view) = tokio::sync::watch::channel(Default::default());
+    let mut feed = PeerTurns::subscribe(p.repo.clone(), view);
+    let repo = Snapshots::new(&peer)?;
+    let turn = repo.clone().checkpoint_for("generate report", true).await?;
+    let file = "target/report.txt";
+    let declared = [file.into(), "target/unchanged".into(), "target".into()];
+    let before = turn.boundary().await?;
+    let watch = turn.ignored_targets(&declared);
+    fs::create_dir(p.path("target"))?;
+    p.write(file, "private content");
+    p.write("target/compiler-artifact", "incidental");
+    p.write(".idea/workspace.xml", "window state");
+    let (inline, observed) = turn
+        .verify_targets(&before, true, Some(&declared), watch)
+        .await?;
+    assert_eq!(inline.text.as_str(), "Ignored: target/report.txt\n");
+    assert!(inline.actions.is_empty());
+    assert_eq!(observed.edited, [file]);
+    assert_eq!(observed.observed, [file]);
+    let (files, omitted) = inline.edits.context("missing ignored edit")?.read(&repo)?;
+    assert_eq!(omitted, 0);
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ignored && files[0].text.is_none() && !files[0].deleted);
+    let before = turn.boundary().await?;
+    let watch = turn.ignored_targets(&declared);
+    p.write("target/compiler-artifact", "another build");
+    let (unchanged, _) = turn
+        .verify_targets(&before, true, Some(&declared), watch)
+        .await?;
+    assert!(unchanged.edits.is_none() && unchanged.text.is_empty());
+    let done = turn.finish().await?;
+    assert_eq!(done.text, inline.text);
+    assert!(done.actions.is_empty());
+    assert_eq!(repo.git(&["ls-files"]).await?, ".gitignore\n");
+    assert!(repo.preview(None).await?.steps.is_empty());
+    tx.send_replace(idle_peer(&peer));
+    let (_, patch) = tokio::time::timeout(std::time::Duration::from_secs(5), feed.next()).await?;
+    assert_eq!(patch, inline.text);
+    Ok(())
+}

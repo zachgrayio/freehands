@@ -235,3 +235,60 @@ async fn peer_notices_are_negotiated_live_only_and_separate_from_local_edits() -
     client.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn ignored_writes_report_locations_without_content_on_completion_and_load()
+-> anyhow::Result<()> {
+    let (root, server, mut client) = setup().await;
+    let cwd = root.path().join("project");
+    std::fs::create_dir_all(cwd.join("target"))?;
+    std::fs::create_dir(cwd.join(".idea"))?;
+    std::fs::write(cwd.join(".gitignore"), "/target/\n.idea/\n")?;
+    std::fs::write(cwd.join("target/report.txt"), "private preimage")?;
+    client.init().await;
+    let sid = client.new_session(&cwd, json!([])).await;
+    client.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let req = request(&mut ws).await;
+    assert!(req["tools"][0]["parameters"]["properties"]["editing"].is_object());
+    edit(&mut ws, "echo updated >> target/report.txt; echo other > target/build.bin; echo layout > .idea/workspace.xml", &["target/report.txt"]).await;
+    edit(&mut ws, "rm target/report.txt", &["target/report.txt"]).await;
+    finish(&mut ws, "done").await;
+    assert_eq!(client.reply(3).await["result"]["stopReason"], "end_turn");
+    let live = std::mem::take(&mut client.updates);
+    client
+        .send(
+            4,
+            "session/load",
+            json!({"cwd":cwd,"sessionId":sid,"mcpServers":[]}),
+        )
+        .await;
+    assert!(client.reply(4).await.get("error").is_none());
+    for updates in [&live, &client.updates] {
+        let tools: Vec<_> = updates
+            .iter()
+            .filter(|u| u["status"] == "completed")
+            .collect();
+        assert_eq!(tools.len(), 2);
+        for (tool, kind) in tools.iter().zip(["edit", "delete"]) {
+            assert_eq!(tool["kind"], kind, "{tool}");
+            let locations = tool["locations"].as_array().expect("file locations");
+            assert_eq!(locations.len(), 1);
+            assert!(
+                locations[0]["path"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p).ends_with("target/report.txt"))
+            );
+            let content = tool["content"].as_array().expect("tool content");
+            assert!(content.iter().all(|item| item["type"] != "diff"));
+            assert!(content.iter().any(|item| {
+                item["content"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Ignored file"))
+            }));
+            assert!(!tool.to_string().contains("private preimage"));
+        }
+    }
+    client.close().await;
+    Ok(())
+}

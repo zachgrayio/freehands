@@ -92,7 +92,7 @@ impl<R: shell::Runner> Agent<R> {
             // paths when present and never label concurrent saves as edits
             // by a known read-only tool.
             let mut declared =
-                (c.observer().is_some() && (!serial || !no_edits)).then(|| args.editing.clone());
+                (!no_edits || (c.observer().is_some() && !serial)).then(|| args.editing.clone());
             let guard = if let Some(p) = &mut self.peer {
                 p.tool_phase(&self.session, &args.description, no_edits)
                     .await?;

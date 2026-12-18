@@ -104,7 +104,7 @@ impl<R: shell::Runner> Agent<R> {
             }
             c.emit(Event::Waiting).await;
             let mut body = self.body();
-            if self.peer.as_ref().is_some_and(|p| p.advisory) {
+            if c.workspace.is_some() || self.peer.as_ref().is_some_and(|p| p.advisory) {
                 body.peers(&tail);
             }
             let result = self
