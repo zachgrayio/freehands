@@ -101,7 +101,7 @@ impl<R: shell::Runner> Agent<R> {
                         ensure!(!c.cancel.is_cancelled(), "Interrupted");
                         let mut text = e.to_string();
                         if !text.starts_with("[conflict]") {
-                            text = format!("[conflict] Cannot reserve workspace: {text}");
+                            text = format!("Cannot reserve workspace: {text}");
                         }
                         c.emit(Event::Line(text.clone())).await;
                         tool_chars += text.chars().count() * wave.len();
