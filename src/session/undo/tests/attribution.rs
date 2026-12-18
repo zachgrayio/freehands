@@ -242,3 +242,174 @@ async fn unfinished_reader_does_not_relabel_a_verified_writer() -> Result<()> {
     }
     Ok(())
 }
+
+fn idle_peer(peer: &Session) -> crate::peer::PeerView {
+    crate::peer::PeerView {
+        peers: vec![crate::peer::Peer {
+            id: peer.meta.id.clone(),
+            phase: "idle".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn peer_turns_group_commands_and_recover_coalesced_prompts() -> Result<()> {
+    let p = Project::new()?;
+    let peer = p.peer().await?;
+    let repo = Snapshots::new(&peer)?;
+    let old = repo.clone().checkpoint_for("old", true).await?;
+    let before = old.boundary().await?;
+    p.write("old", "history");
+    old.verified(&before, true, Some(&["old".into()])).await?;
+    old.finish().await?;
+    let (tx, view) = tokio::sync::watch::channel(Default::default());
+    let mut turns = PeerTurns::subscribe(p.repo.clone(), view);
+    let first = repo.clone().checkpoint_for("private text", true).await?;
+    for (name, text) in [
+        ("foo.md", "one\n"),
+        ("other", "two\n"),
+        ("foo.md", "three\n"),
+    ] {
+        let before = first.boundary().await?;
+        p.write(name, text);
+        first.verified(&before, true, Some(&[name.into()])).await?;
+    }
+    p.write("unrelated", "external");
+    first.finish().await?;
+    let second = repo.checkpoint_for("next", true).await?;
+    let before = second.boundary().await?;
+    p.write("foo.md", "four\n");
+    second
+        .verified(&before, true, Some(&["foo.md".into()]))
+        .await?;
+    second.finish().await?;
+    p.write("foo.md", "uncommitted today");
+    tx.send_replace(idle_peer(&peer));
+    let deadline = std::time::Duration::from_secs(10);
+    let (title, patch) = tokio::time::timeout(deadline, turns.next()).await?;
+    assert_eq!(title, format!("Peer {} · Turn changes", &peer.meta.id[..8]));
+    assert!(
+        patch.contains("+three") && patch.contains("+two"),
+        "{patch}"
+    );
+    assert_eq!(patch.matches("A foo.md").count(), 1);
+    for unexpected in [
+        "+one",
+        "unrelated",
+        "external",
+        "private text",
+        "history",
+        "four",
+    ] {
+        assert!(!patch.contains(unexpected), "{patch}");
+    }
+    let (_, patch) = tokio::time::timeout(deadline, turns.next()).await?;
+    assert!(
+        patch.contains("-three") && patch.contains("+four"),
+        "{patch}"
+    );
+    assert!(!patch.contains("uncommitted"));
+    tx.send_replace(idle_peer(&peer));
+    drop(tx);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), turns.next())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn peer_turns_wait_for_publication_and_skip_already_displayed_command() -> Result<()> {
+    let p = Project::new()?;
+    let peer = p.peer().await?;
+    let (tx, view) = tokio::sync::watch::channel(Default::default());
+    let mut turns = PeerTurns::subscribe(p.repo.clone(), view);
+    let local = p.coordinated().await?;
+    let third = p.peer().await?;
+    let _thinking = Snapshots::new(&third)?
+        .checkpoint_for("thinking", true)
+        .await?;
+    let remote = Snapshots::new(&peer)?
+        .checkpoint_for("private", true)
+        .await?;
+    let before = remote.boundary().await?;
+    p.write("seen", "posted while busy");
+    remote
+        .verified(&before, true, Some(&["seen".into()]))
+        .await?;
+    let diff = local.finish().await?;
+    assert!(diff.text.contains(" edited seen"), "{}", diff.text);
+    turns.displayed(&diff);
+    let before = remote.boundary().await?;
+    p.write("late", "posted while idle");
+    remote
+        .verified(&before, true, Some(&["late".into()]))
+        .await?;
+    // ACP publishes idle before finish. No second watch event follows it.
+    tx.send_replace(idle_peer(&peer));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), turns.next())
+            .await
+            .is_err()
+    );
+    assert!(
+        remote.finish().await?.actions.is_empty(),
+        "An overlapping third session must still block Undo"
+    );
+    let (_, patch) = tokio::time::timeout(std::time::Duration::from_secs(10), turns.next()).await?;
+    assert!(
+        patch.contains("A late") && !patch.contains("seen"),
+        "{patch}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignored_targets_are_path_only_for_local_and_peer_views() -> Result<()> {
+    let p = Project::new()?;
+    p.write(".gitignore", "/target/\n.idea/\n");
+    fs::create_dir(p.path(".idea"))?;
+    let peer = p.peer().await?;
+    let (tx, view) = tokio::sync::watch::channel(Default::default());
+    let mut feed = PeerTurns::subscribe(p.repo.clone(), view);
+    let repo = Snapshots::new(&peer)?;
+    let turn = repo.clone().checkpoint_for("generate report", true).await?;
+    let file = "target/report.txt";
+    let declared = [file.into(), "target/unchanged".into(), "target".into()];
+    let before = turn.boundary().await?;
+    let watch = turn.ignored_targets(&declared);
+    fs::create_dir(p.path("target"))?;
+    p.write(file, "private content");
+    p.write("target/compiler-artifact", "incidental");
+    p.write(".idea/workspace.xml", "window state");
+    let (inline, observed) = turn
+        .verify_targets(&before, true, Some(&declared), watch)
+        .await?;
+    assert_eq!(inline.text.as_str(), "Ignored: target/report.txt\n");
+    assert!(inline.actions.is_empty());
+    assert_eq!(observed.edited, [file]);
+    assert_eq!(observed.observed, [file]);
+    let (files, omitted) = inline.edits.context("missing ignored edit")?.read(&repo)?;
+    assert_eq!(omitted, 0);
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ignored && files[0].text.is_none() && !files[0].deleted);
+    let before = turn.boundary().await?;
+    let watch = turn.ignored_targets(&declared);
+    p.write("target/compiler-artifact", "another build");
+    let (unchanged, _) = turn
+        .verify_targets(&before, true, Some(&declared), watch)
+        .await?;
+    assert!(unchanged.edits.is_none() && unchanged.text.is_empty());
+    let done = turn.finish().await?;
+    assert_eq!(done.text, inline.text);
+    assert!(done.actions.is_empty());
+    assert_eq!(repo.git(&["ls-files"]).await?, ".gitignore\n");
+    assert!(repo.preview(None).await?.steps.is_empty());
+    tx.send_replace(idle_peer(&peer));
+    let (_, patch) = tokio::time::timeout(std::time::Duration::from_secs(5), feed.next()).await?;
+    assert_eq!(patch, inline.text);
+    Ok(())
+}

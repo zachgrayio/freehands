@@ -1,12 +1,16 @@
 use super::{servers::Bindings, wire::Output};
 use crate::{
     agent::Event,
-    session::journal::{self, Entry},
+    session::{
+        journal::{self, Entry},
+        undo::{CommandEdits, Snapshots},
+    },
     shell,
 };
 use agent_client_protocol_schema::v1::{
-    ContentBlock, ContentChunk, Error, ImageContent, SessionId, SessionNotification, SessionUpdate,
-    ToolCall, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ContentBlock, ContentChunk, Diff, Error, ImageContent, SessionId, SessionNotification,
+    SessionUpdate, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use serde_json::json;
 use std::{path::Path, time::Duration};
@@ -34,8 +38,38 @@ impl Notification {
 pub(super) struct Updates {
     out: Output,
     sid: SessionId,
+    pub(super) snapshots: Option<Snapshots>,
 }
 impl crate::agent::Observer for Updates {
+    fn completed<'a>(
+        &'a self,
+        output: &'a Path,
+        text: &'a str,
+        exit: i32,
+        edits: Option<&'a CommandEdits>,
+        cancel: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let report = Report::new(
+                self.snapshots.clone(),
+                text.to_owned(),
+                exit,
+                edits.cloned(),
+            )
+            .await;
+            let fields = ToolCallUpdateFields::new()
+                .kind(report.kind)
+                .status(report.status)
+                .content(report.content)
+                .locations(report.locations)
+                .raw_output(json!({"exitCode":exit}));
+            let done =
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(self.tool_id(output), fields));
+            if self.deliver(done, report.size).await.is_err() {
+                cancel.cancel();
+            }
+        })
+    }
     fn emit<'a>(
         &'a self,
         event: Event,
@@ -49,9 +83,118 @@ impl crate::agent::Observer for Updates {
     }
 }
 
+// ACP content updates replace, rather than append to, the previous preview.
+// Build the exact same native file content for live tools and session/load.
+struct Report {
+    kind: ToolKind,
+    status: ToolCallStatus,
+    content: Vec<ToolCallContent>,
+    locations: Vec<ToolCallLocation>,
+    size: usize,
+}
+impl Report {
+    async fn new(
+        snapshots: Option<Snapshots>,
+        output: String,
+        exit: i32,
+        edits: Option<CommandEdits>,
+    ) -> Self {
+        let mut result = Self {
+            kind: ToolKind::Execute,
+            status: if exit == 0 {
+                ToolCallStatus::Completed
+            } else {
+                ToolCallStatus::Failed
+            },
+            size: output.len(),
+            content: (!output.is_empty())
+                .then(|| output.into())
+                .into_iter()
+                .collect(),
+            locations: Vec::new(),
+        };
+        let Some(edits) = edits else { return result };
+        let files = if let Some(repo) = snapshots {
+            tokio::task::spawn_blocking(move || edits.read(&repo))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        } else {
+            None
+        };
+        let Some((files, omitted)) = files else {
+            result
+                .content
+                .push("Saved file changes unavailable".to_string().into());
+            return result;
+        };
+        let deleting = !files.is_empty() && files.iter().all(|f| f.deleted) && omitted == 0;
+        result.kind = if deleting {
+            ToolKind::Delete
+        } else {
+            ToolKind::Edit
+        };
+        for file in files {
+            result.size += file.path.as_os_str().len() * 2;
+            result
+                .locations
+                .push(ToolCallLocation::new(file.path.clone()));
+            if file.deleted && !deleting {
+                result
+                    .content
+                    .push(format!("Deleted {}", file.path.display()).into());
+            }
+            if file.ignored {
+                result.content.push(
+                    format!("Ignored file (not snapshotted): {}", file.path.display()).into(),
+                );
+            } else if let Some((old, new)) = file.text {
+                result.size += old.as_ref().map_or(0, String::len) + new.len();
+                result.content.push(ToolCallContent::Diff(
+                    Diff::new(file.path, new).old_text(old),
+                ));
+            } else {
+                result.content.push(
+                    format!(
+                        "Diff unavailable (binary, oversized or unsupported): {}",
+                        file.path.display()
+                    )
+                    .into(),
+                );
+            }
+        }
+        if omitted > 0 {
+            result
+                .content
+                .push(format!("{omitted} more paths omitted").into());
+        }
+        result
+    }
+}
+
 impl Updates {
-    pub fn new(out: Output, sid: SessionId) -> Self {
-        Self { out, sid }
+    pub fn new(out: Output, sid: SessionId, snapshots: Option<Snapshots>) -> Self {
+        Self {
+            out,
+            sid,
+            snapshots,
+        }
+    }
+    // Output names are unique per model request and command index, even
+    // for parallel tools finishing out of order. Never send the home path.
+    fn tool_id(&self, output: &Path) -> ToolCallId {
+        ToolCallId::new(format!(
+            "{}:{}",
+            self.sid.0,
+            output.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    }
+    // Live, best-effort notices must never stall a turn or its cancellation.
+    pub(super) fn notice(&self, title: String, description: String) {
+        use agent_client_protocol_schema::v1::{Notice, NoticeSeverity};
+        let notice = Notice::new(NoticeSeverity::Info, title).description(description);
+        self.out
+            .preview(Output::encode(self.message(SessionUpdate::Notice(notice))));
     }
     fn message(&self, update: SessionUpdate) -> Notification {
         Notification::new(self.sid.clone(), update)
@@ -127,7 +270,7 @@ impl Updates {
         }
         Ok(())
     }
-    async fn history(&self, row: Entry, size: usize) -> Result<(), Error> {
+    async fn history(&self, row: Entry, mut size: usize) -> Result<(), Error> {
         let update = match row {
             Entry::User { text, images } => {
                 for mut url in images.into_iter().flatten() {
@@ -161,21 +304,22 @@ impl Updates {
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
             }
             Entry::Tool {
-                text, exit, output, ..
+                text,
+                exit,
+                output,
+                edits,
+                ..
             } => {
-                let status = if exit == 0 {
-                    ToolCallStatus::Completed
-                } else {
-                    ToolCallStatus::Failed
-                };
-                let call = ToolCall::new(uuid::Uuid::new_v4().to_string(), text)
-                    .kind(ToolKind::Execute)
-                    .status(status);
-                SessionUpdate::ToolCall(if !output.is_empty() {
-                    call.content(vec![output.into()])
-                } else {
-                    call
-                })
+                let report = Report::new(self.snapshots.clone(), output, exit, edits).await;
+                size += report.size;
+                SessionUpdate::ToolCall(
+                    ToolCall::new(uuid::Uuid::new_v4().to_string(), text)
+                        .kind(report.kind)
+                        .status(report.status)
+                        .content(report.content)
+                        .locations(report.locations)
+                        .raw_output(json!({"exitCode":exit})),
+                )
             }
         };
         self.deliver(update, size).await
@@ -202,7 +346,7 @@ impl shell::Runner for Editor {
         output: &Path,
         cancel: &CancellationToken,
     ) -> anyhow::Result<(String, i32)> {
-        let id = ToolCallId::new(uuid::Uuid::new_v4().to_string());
+        let id = self.updates.tool_id(output);
         let title = if args.description.trim().is_empty() {
             "Bash"
         } else {
@@ -243,22 +387,7 @@ impl shell::Runner for Editor {
                 }
             }
         };
-        let (text, code) = match &result {
-            Ok((text, code)) => (text.as_str(), *code),
-            Err(_) => ("Command failed to start", -1),
-        };
-        let status = if code == 0 {
-            ToolCallStatus::Completed
-        } else {
-            ToolCallStatus::Failed
-        };
-        let done = update(
-            ToolCallUpdateFields::new()
-                .status(status)
-                .content(vec![text.into()])
-                .raw_output(json!({"exitCode":code})),
-        );
-        let _ = self.updates.tool(done, cancel).await;
+        // Control::observer completes this same call after workspace verification.
         result
     }
 }

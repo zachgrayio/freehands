@@ -41,6 +41,7 @@ pub(crate) struct Peering {
     status: bus::Snapshot,
     note: notes::Note,
     pub(crate) advisory: bool,
+    advertise_editing: bool,
 }
 
 fn excerpts(s: &Session) -> Vec<String> {
@@ -86,6 +87,7 @@ impl Peering {
             wait: settings.peer_wait,
             seen: None,
             advisory: false,
+            advertise_editing: settings.advertise_editing,
             note: notes::Note::new(s.dir.join("shared.md")),
             status: bus::Snapshot {
                 phase: "idle".into(),
@@ -164,6 +166,7 @@ impl Peering {
             &self.previous,
             &self.pending,
             mode == Mode::Api,
+            self.advertise_editing,
         ))
     }
     pub fn accepted(&mut self) {
@@ -191,10 +194,12 @@ impl Peering {
     }
     pub async fn claim(&mut self, editing: &[String], c: &Control) -> Result<ReservationGuard> {
         let seen = self.seen.as_ref().context("No peer observation")?;
-        if editing.is_empty() && !seen.alone() {
+        // Without a write-intent field a command can write anywhere. Serialize
+        // with other workspace writers, but never pass this lock as intent.
+        if self.advertise_editing && editing.is_empty() && !seen.alone() {
             return Ok(self.handle.read());
         }
-        let paths = if editing.is_empty() {
+        let paths = if !self.advertise_editing || editing.is_empty() {
             Paths::workspace()
         } else {
             self.paths(editing)?

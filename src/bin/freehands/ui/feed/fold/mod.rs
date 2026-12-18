@@ -107,6 +107,10 @@ impl Feed {
         self.push(Kind::Rail, "");
         self.fold(summary, Content::Diff(Diff::new(patch, false, open)), open);
     }
+    pub fn peer_diff(&mut self, title: &str, patch: Arc<String>) {
+        self.push(Kind::Rail, "");
+        self.fold(title, Content::Diff(Diff::peer(patch)), false);
+    }
     pub fn checkpoints(&mut self, saved: freehands::session::undo::Checkpoints) {
         if !saved.is_empty()
             && let Some(Fold {

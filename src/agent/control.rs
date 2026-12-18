@@ -71,6 +71,17 @@ struct Inbox {
     ready: Notify,
 }
 pub(crate) trait Observer: Send + Sync {
+    // Terminal tool status is delivered only after the command checkpoint,
+    // so an editor never has to reopen an already completed tool call.
+    fn completed<'a>(
+        &'a self,
+        output: &'a std::path::Path,
+        text: &'a str,
+        exit: i32,
+        edits: Option<&'a crate::session::undo::CommandEdits>,
+        cancel: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, ()>;
+
     fn emit<'a>(
         &'a self,
         event: Event,
@@ -201,6 +212,12 @@ impl Control {
                 return s;
             }
             self.inbox.ready.notified().await
+        }
+    }
+    pub(super) fn observer(&self) -> Option<&dyn Observer> {
+        match &self.delivery {
+            Delivery::Observer(observer) => Some(observer.as_ref()),
+            Delivery::Channel(_) => None,
         }
     }
     pub(super) fn has_display(&self) -> bool {

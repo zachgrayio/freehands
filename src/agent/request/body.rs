@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-// Only sessions sharing a workspace need to advertise write intent.
+// Snapshots use write intent for ignored targets; peers also use it for reservations.
 static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {
@@ -23,7 +23,7 @@ static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
-// Derive the solo schema from the same type, preserving legacy call decoding.
+// Derive the non-workspace schema from the same type, preserving legacy call decoding.
 static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let mut tools = TOOLS_ADVISORY.clone();
     let Tool::Function(tool) = &mut tools[0] else {
@@ -88,8 +88,10 @@ impl Request {
         h.update([u8::from(std::ptr::eq(self.tools, &TOOLS_ADVISORY[..]))]);
         h.finalize().into()
     }
-    pub(super) fn peers(&mut self, tail: &str) {
-        self.tools = &*TOOLS_ADVISORY;
+    pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
+        if advertise_editing {
+            self.tools = &*TOOLS_ADVISORY;
+        }
         self.history.peer_tail(tail);
     }
     pub(super) fn turn(
@@ -151,7 +153,7 @@ impl Request {
 mod schema_tests {
     use super::*;
     #[test]
-    fn only_peers_see_editing_and_both_schemas_require_descriptions() {
+    fn workspace_schema_adds_editing_and_both_schemas_require_descriptions() {
         let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
@@ -258,8 +260,13 @@ mod tests {
             solo.history.peer_tail("");
             assert_eq!(serde_json::to_vec(&solo)?, serde_json::to_vec(&request())?);
             assert!(base["tools"][0]["parameters"]["properties"]["editing"].is_null());
+            let mut vanilla = request();
+            vanilla.workspace("peer-only-markdown", false);
+            let plain = to_value(vanilla)?;
+            assert_eq!(plain["tools"], base["tools"]);
+            assert!(plain["input"].to_string().contains("peer-only-markdown"));
             let mut live = request();
-            live.peers("peer-only-markdown");
+            live.workspace("peer-only-markdown", true);
             assert!(!live.history.can_resume());
             let mut wire = to_value(&live)?;
             assert!(wire["tools"][0]["parameters"]["properties"]["editing"].is_object());
@@ -273,7 +280,7 @@ mod tests {
             assert_eq!(wire["instructions"], base["instructions"]);
             assert_eq!(wire["prompt_cache_key"], base["prompt_cache_key"]);
             let mut latched = request();
-            latched.peers("");
+            latched.workspace("", true);
             assert_eq!(latched.history.can_resume(), mode == Mode::Local);
             assert_eq!(wire, to_value(latched)?);
             s.save().await?;

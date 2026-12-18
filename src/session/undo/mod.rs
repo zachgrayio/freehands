@@ -1,9 +1,15 @@
 //! Python Freehand's private per-worktree Git store and per-session turn index.
 //! Patches are display data only; restore always uses Git objects.
+mod command;
+pub(crate) use command::CommandEdits;
 mod embedded;
 mod evidence;
+mod ignored;
+pub(crate) use ignored::IgnoredTargets;
 mod migration;
+mod peers;
 pub(crate) use evidence::{Observation, command_paths};
+pub use peers::PeerTurns;
 
 mod git;
 mod restore;
@@ -43,6 +49,8 @@ pub struct Snapshots {
 struct Entry {
     commit: String,
     label: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    ignored: std::collections::BTreeSet<String>,
     time: f64,
     #[serde(default)]
     owner: String,
@@ -110,8 +118,12 @@ pub struct Diff {
     pub text: Arc<String>,
     /// Undoable per-file actions keyed by diff header line.
     pub actions: Checkpoints,
+    pub(crate) edits: Option<CommandEdits>,
+    pub(crate) external: Vec<String>,
     paths: Vec<String>,
     offsets: Vec<usize>,
+    // Exact peer command boundaries already shown as notices in this turn.
+    peer_notices: Vec<(String, String)>,
 }
 impl Diff {
     /// Create a diff payload from rendered patch text and undo actions.
@@ -119,8 +131,7 @@ impl Diff {
         Self {
             text,
             actions,
-            paths: Vec::new(),
-            offsets: vec![],
+            ..Self::default()
         }
     }
 }
@@ -227,7 +238,11 @@ impl Snapshots {
         );
         let _lock = self.lock().await?;
         let label: String = label.chars().take(200).collect();
-        let result = self.commit(&format!("before: {label}")).await;
+        let result = async {
+            self.refresh_ignores().await?;
+            self.commit(&format!("before: {label}")).await
+        }
+        .await;
         if result
             .as_ref()
             .is_err_and(|e| e.is::<tokio::time::error::Elapsed>())
@@ -241,6 +256,7 @@ impl Snapshots {
         list.push(Entry {
             commit: start.clone(),
             label,
+            ignored: Default::default(),
             time: now(),
             owner: self
                 .session
@@ -324,13 +340,13 @@ impl Snapshots {
             let path = records.next().context("Missing diff path")?;
             files.push((status, path));
         }
-        let paths = files.iter().map(|(_, p)| p.to_string()).collect();
+        let mut paths = Vec::with_capacity(files.len());
+        let db = std::cell::OnceCell::new();
         let mut bodies = patch.split("\ndiff --git ");
         let mut text = String::with_capacity(patch.len());
         let mut actions = Checkpoints::new();
         let mut offsets = Vec::with_capacity(files.len());
         for (status, path) in files {
-            offsets.push(text.len());
             use std::fmt::Write;
             let mut counts = records
                 .next()
@@ -345,6 +361,17 @@ impl Snapshots {
             let (plus, minus) = (count(), count());
             ensure!(counts.next() == Some(path), "Inconsistent Git diff paths");
             let body = bodies.next().context("Missing file patch")?;
+            // Comparing across the ignore transition (e.g. /diff all) must
+            // not present an index-only removal as a real file deletion.
+            if status == 'D'
+                && self.root.join(path).exists()
+                && let Some(repo) = db.get_or_init(|| self.workspace_db().ok())
+                && repo.status_should_ignore(Path::new(path)).unwrap_or(false)
+            {
+                continue;
+            }
+            paths.push(path.to_owned());
+            offsets.push(text.len());
             let key = if path.chars().any(char::is_control) {
                 format!("{status} {}", path.escape_default())
             } else {
@@ -376,6 +403,7 @@ impl Snapshots {
             paths,
             text: Arc::new(text),
             actions,
+            ..Diff::default()
         })
     }
 }
@@ -420,6 +448,9 @@ impl Turn {
             evidence
                 .finish(&self.repo, &self.start, &end, e.time, &mut diff, false)
                 .await?;
+        }
+        for name in &e.ignored {
+            diff.ignored_notice(name);
         }
         self.repo.save(&list)?;
         Ok(diff)

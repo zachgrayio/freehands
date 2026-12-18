@@ -44,16 +44,20 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
             feed.tool(text, command);
             feed.tool_result(text, output);
         }
-        Role::Other(name) if name == "diff" || name == "inline_diff" => {
+        Role::Other(name) if matches!(name.as_str(), "diff" | "inline_diff" | "peer_diff") => {
             match journal::read_diff(dir, text) {
                 Ok((summary, patch, saved)) => {
                     let patch = plain_patch(patch.into());
-                    if name == "inline_diff" {
-                        feed.inline_diff(patch);
+                    if name == "peer_diff" {
+                        feed.peer_diff(summary.trim_end(), patch);
                     } else {
-                        feed.diff(summary.trim_end(), patch, false);
+                        if name == "inline_diff" {
+                            feed.inline_diff(patch);
+                        } else {
+                            feed.diff(summary.trim_end(), patch, false);
+                        }
+                        feed.checkpoints(saved);
                     }
-                    feed.checkpoints(saved);
                 }
                 Err(_) => feed.line("Saved diff unavailable"),
             }

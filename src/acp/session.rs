@@ -80,7 +80,7 @@ pub(super) async fn open(
     }
     let session = acquire(&d, &cwd, resume.as_deref(), &out).await?;
     let home = d.settings.home.clone();
-    let (mut session, context, bindings) = tokio::task::spawn_blocking(move || {
+    let (mut session, context, bindings, updates) = tokio::task::spawn_blocking(move || {
         let cfg = crate::config(&home).map_err(|_| Error::internal_error())?;
         let project = workspace::Project::new(&cwd, &cfg);
         let context = project
@@ -89,11 +89,17 @@ pub(super) async fn open(
             .block;
         let bindings = servers::Bindings::new(&home, &session, servers, &project.servers)
             .map_err(|_| Error::new(-32602, "Invalid or conflicting MCP server configuration"))?;
-        Ok::<_, Error>((session, context, bindings))
+        // The ACP lane is bound to one exact workspace for its lifetime.
+        // Resolve its snapshot store once, off the dispatcher thread.
+        let updates = Updates::new(
+            out,
+            SessionId::new(session.meta.id.as_str()),
+            crate::session::undo::Snapshots::new(&session).ok(),
+        );
+        Ok::<_, Error>((session, context, bindings, updates))
     })
     .await
     .map_err(|_| Error::internal_error())??;
-    let updates = Updates::new(out, SessionId::new(session.meta.id.as_str()));
     if replay {
         updates.replay(&session.dir).await?;
     } else if !load {
@@ -111,7 +117,12 @@ pub(super) async fn open(
         .map_err(|_| Error::new(-32603, "Cannot join workspace"))?;
     Ok(agent)
 }
-pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) -> Frame {
+pub(super) async fn turn(
+    agent: &mut Lane,
+    request: PromptRequest,
+    c: &Control,
+    notices: bool,
+) -> Frame {
     let input = crate::runtime::cpu(move || prompt::Prompt::parse(request.prompt))
         .await
         .map_err(|_| Error::internal_error())??;
@@ -121,22 +132,24 @@ pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) 
     let (tx, rx) = tokio::sync::watch::channel(None);
     let mut control = c.clone();
     let mut turn = None;
-    if agent.settings.peering {
+    // Editors need verified edits even when IPC peering is disabled.
+    if let Some(repo) = agent.runner().updates.snapshots.clone()
+        && let Ok(checkpoint) = repo.checkpoint_for(&input.text, true).await
+    {
+        let t = std::sync::Arc::new(checkpoint);
         control.workspace = Some(rx);
-        if let Ok(repo) = crate::session::undo::Snapshots::new(&agent.session)
-            && let Ok(checkpoint) = repo.checkpoint_for(&input.text, true).await
-        {
-            let t = std::sync::Arc::new(checkpoint);
-            tx.send_replace(Some(t.clone()));
-            turn = Some(t);
-        }
+        tx.send_replace(Some(t.clone()));
+        turn = Some(t);
     }
     drop(tx);
     let result = agent
         .turn_with_images(input.text, input.images, &control)
         .await;
     if let Some(turn) = turn {
-        turn.finish().await.map_err(|_| Error::internal_error())?;
+        let diff = turn.finish().await.map_err(|_| Error::internal_error())?;
+        if notices && !diff.external.is_empty() {
+            super::notices::external(&agent.runner().updates, &diff.external);
+        }
     }
     let reason = if c.cancel.is_cancelled() {
         StopReason::Cancelled

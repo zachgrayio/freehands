@@ -211,3 +211,42 @@ async fn diff_reports_current_workspace_and_literal_paths_without_rewriting_hist
     assert_eq!(entries(&p.session.dir)?.len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn later_ignore_rules_retire_private_entries_without_deleting_files() -> Result<()> {
+    let p = Project::new()?;
+    init(&p.repo.root).await?;
+    fs::create_dir(p.path(".idea"))?;
+    let local = ".idea/workspace.xml";
+    let shared = ".idea/project.xml";
+    p.write(local, "initial view");
+    p.write(shared, "staged configuration");
+    project_git(&p.repo.root, &["add", "-f", shared]).await?;
+    let index = fs::read(p.path(".git/index"))?;
+    // Both files were captured before the project adopted its ignore rule.
+    let old = p.start().await?;
+    old.finish().await?;
+    assert!(p.repo.git(&["ls-files"]).await?.contains(local));
+    p.write(".gitignore", ".idea/\n");
+    let t = p.start().await?;
+    assert!(!p.repo.git(&["ls-files"]).await?.contains(local));
+    assert_eq!(p.read(local), "initial view");
+    let before = t.boundary().await?;
+    p.write(local, "new window layout");
+    p.write(shared, "new configuration");
+    let command = t.command(&before, false).await?;
+    let turn = t.finish().await?;
+    for diff in [command, turn] {
+        assert_eq!(diff.paths, [shared], "{}", diff.text);
+        assert_eq!(diff.actions.len(), 1);
+        assert!(!diff.text.contains(local));
+    }
+    let all = p.repo.changes(true, "").await?;
+    assert!(!all.contains(local), "{all}");
+    assert!(all.contains(shared));
+    p.undo().await?;
+    assert_eq!(p.read(local), "new window layout");
+    assert_eq!(p.read(shared), "staged configuration");
+    assert_eq!(fs::read(p.path(".git/index"))?, index);
+    Ok(())
+}

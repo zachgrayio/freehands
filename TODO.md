@@ -2,8 +2,9 @@
 
 ## Current issues
 
-- [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
-- [ ] **JetBrains verification:** Reopen a conversation in AI Chat after restarting the IDE. Stdio tests pass, but the live IDE flow has not been verified.
+- [ ] **Git changes and Undo:** Treat verified incoming Git changes as a new baseline, not session edits. Compare repository and workspace state, not command strings. Cover pulls first, then switches, merges and stash operations.
+  - A clean pull by the user (idle or mid-turn) or by Freehands must not produce a file list, changes card, file/line totals, peer edit notification, ACP edit diff or Undo action for upstream changes. Collapsing the list is not enough. Keep normal command output and surface conflicts.
+  - Test a 5,000-file fast-forward from both sources, including during a running command. A subsequent one-file edit should show only that edit, even on a pulled path. Undo must preserve upstream content and pre-existing local work; withhold Undo when attribution is uncertain.
 
 ## CI and Nextest
 
@@ -27,6 +28,11 @@
 - [x] **Windows peer shutdown:** iceoryx2 `1bac110ec` removes registered wake sockets without attempting `SetFileSecurityA`. ConPTY regression covers resumed Ctrl+C, surviving roster and final `/quit` through EOF.
 
 ## ACP v1 editor methods
+- [x] Send verified first-party command diffs and file locations with ACP tool results, including historical `session/load` replay.
+- [x] Send live peer `shared.md` and completed edit summaries plus turn-level external change notices only to clients advertising `session.notices`.
+- [ ] Verify native file diff rendering in RustRover Air and check whether it advertises `session.notices`. Both wire paths are covered by offline ACP tests.
+- [x] JetBrains IDEA MCP working in RustRover (user reported).
+- [x] Conversation reconnects after IDE restart (user verified).
 
 - [x] **Reconnect:** Reuse idle sessions with matching folder and MCP bindings, retry a contended lock for up to three seconds, and keep exclusive ownership. Repeated close/delete succeeds. Missing sessions, busy sessions and held locks no longer look like authentication failures. Covered by real stdio process handoffs and forced restarts.
 - [x] Advertise and implement `session/list` (absolute cwd filter, pagination), `session/resume` (no history replay), and `session/close` (cancel active work, close MCP clients, release the lock before replying).

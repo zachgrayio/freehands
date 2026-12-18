@@ -278,6 +278,50 @@ impl Snapshots {
             .open(self.git.join("info/exclude"))?
             .write_all(patterns.as_bytes())?)
     }
+    // `git add -A` keeps updating previously indexed files even after new
+    // ignore rules cover them. Retire these at a turn boundary, never in
+    // the middle of taking a command's before/after snapshots.
+    pub(super) async fn refresh_ignores(&self) -> Result<()> {
+        if !self.git.join("index").exists() {
+            return Ok(());
+        }
+        let ignored = self
+            .git(&["ls-files", "-ci", "--exclude-standard", "-z"])
+            .await?;
+        if ignored.is_empty() {
+            return Ok(());
+        }
+        // The real index wins (including files staged with `git add -f`).
+        // Ask Git from our workspace so subdirectories and worktrees use
+        // the right index and path prefix. Never write the project's index.
+        let tracked = match git2::Repository::discover(&self.root) {
+            Ok(_) => run(&self.root, None, &["ls-files", "--cached", "-z"]).await?,
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let tracked = tracked
+            .split(|b| *b == 0)
+            .collect::<std::collections::HashSet<_>>();
+        let mut remove = vec!["update-index", "--force-remove", "--"];
+        let mut bytes = 0;
+        for path in ignored.split_terminator('\0') {
+            if tracked.contains(path.as_bytes()) {
+                continue;
+            }
+            remove.push(path);
+            bytes += path.len() + 3;
+            if bytes > 8192 {
+                self.bytes(&remove).await?;
+                remove.truncate(3);
+                bytes = 0;
+            }
+        }
+        if remove.len() > 3 {
+            self.bytes(&remove).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn stage(&self) -> Result<()> {
         self.init().await?;
         // A disjoint writer may rename a temporary file after Git enumerates

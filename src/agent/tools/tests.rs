@@ -224,10 +224,11 @@ async fn bounded_waves_keep_barriers_and_checkpoint_unexpected_changes() -> Resu
         assert_eq!(item["output"], *command);
     }
     assert!(observed_wave);
-    assert_eq!(checkpoints.len(), 1);
-    turn.finish().await?;
-    checkpoints[0]["M a.txt"].apply(&agent.session).await?;
-    assert_eq!(std::fs::read_to_string(file)?, "original");
+    assert!(checkpoints.is_empty());
+    let diff = turn.finish().await?;
+    assert_eq!(diff.text.trim(), "Unknown: a.txt");
+    assert!(diff.actions.is_empty());
+    assert_eq!(std::fs::read_to_string(file)?, "unexpected");
     Ok(())
 }
 
@@ -571,5 +572,54 @@ async fn invalid_edit_path_is_not_a_peer_conflict() -> Result<()> {
         message.contains("../sibling/file") && !message.contains("[conflict]"),
         "{message}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn solo_command_never_claims_a_concurrent_external_deletion() -> Result<()> {
+    struct Build(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    impl Runner for Build {
+        async fn execute(
+            &self,
+            _: &shell::Args,
+            _: &Path,
+            _: &Path,
+            _: &Path,
+            _: &CancellationToken,
+        ) -> Result<(String, i32)> {
+            self.0.notify_one();
+            self.1.notified().await;
+            Ok(("built".into(), 0))
+        }
+    }
+    for advertise in [true, false] {
+        let (_dir, mut agent) = setup(Build(Default::default(), Default::default()))?;
+        agent.settings.advertise_editing = advertise;
+        let file = agent.session.meta.cwd.join("foo.md");
+        std::fs::write(&file, "not ours")?;
+        let repo = undo::Snapshots::new(&agent.session)?;
+        let turn = Arc::new(repo.clone().checkpoint_for("build", true).await?);
+        let mut live = Live::new(&agent.session, turn.clone()).await;
+        let calls = batch(&mut agent.session, &["cargo build --release"]);
+        let (c, mut events) = Control::new();
+        let (started, resume) = (agent.runner.0.clone(), agent.runner.1.clone());
+        let external = async {
+            started.notified().await;
+            std::fs::remove_file(&file)?;
+            resume.notify_one();
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(agent.execute_tools(calls, &c, Some(&mut live)), external)
+        })
+        .await??;
+        let diff = turn.finish().await?;
+        assert_eq!(diff.text.trim(), "Unknown: foo.md");
+        assert!(diff.actions.is_empty());
+        while let Ok(e) = events.try_recv() {
+            assert!(!matches!(e, Event::Checkpoints(_) | Event::Workspace(_)));
+        }
+        assert!(!file.exists());
+    }
     Ok(())
 }

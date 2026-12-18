@@ -5,7 +5,7 @@ use super::{Control, Event};
 use crate::{
     session::{
         Session, journal,
-        undo::{Observation, Turn},
+        undo::{Diff, IgnoredTargets, Observation, Turn},
     },
     workspace,
 };
@@ -15,7 +15,7 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 
 pub(super) struct Live {
     turn: Arc<Turn>,
-    before: Option<(String, usize)>,
+    before: Option<(String, usize, IgnoredTargets)>,
     latest: Option<Arc<String>>,
     signals: mpsc::Receiver<()>,
     _watcher: Option<RecommendedWatcher>,
@@ -78,7 +78,10 @@ impl Live {
         commands: usize,
         declared: Option<&[String]>,
     ) -> F::Output {
-        self.before = self.turn.boundary().await.ok().map(|id| (id, commands));
+        self.before = self.turn.boundary().await.ok().map(|id| {
+            let ignored = self.turn.ignored_targets(declared.unwrap_or_default());
+            (id, commands, ignored)
+        });
         let _ = self.signals.try_recv();
         // Later calls in a bounded wave can start after an earlier call exits.
         // Never attach an inline preview to one of those calls. Verify the
@@ -97,7 +100,7 @@ impl Live {
                 _=tokio::time::sleep(Duration::from_millis(90))=>(),
             }
             let _ = self.signals.try_recv();
-            if let Some((from, _)) = &self.before {
+            if let Some((from, _, _)) = &self.before {
                 let diff = {
                     let preview = self.turn.live_patch(from, declared);
                     tokio::pin!(preview);
@@ -114,59 +117,61 @@ impl Live {
     }
     #[cfg(test)]
     pub async fn finish(&mut self, s: &Session, c: &Control) {
-        self.settle(s, c, false, None).await;
+        if let Some((diff, _)) = self.verify(c, false, None).await {
+            self.save(s, c, diff, 1).await;
+        }
     }
-    pub async fn settle(
+    pub async fn verify(
         &mut self,
-        s: &Session,
         c: &Control,
         coordinated: bool,
         declared: Option<&[String]>,
-    ) -> Option<Observation> {
-        let (from, commands) = self.before.take()?;
-        let mut observed = None;
-        // Always close the command with a real checkpoint, even when a write
-        // races process exit and no notification has arrived yet.
-        match self.turn.verified(&from, coordinated, declared).await {
-            Ok((diff, change)) => {
-                if commands > 1 && !change.observed.is_empty() {
-                    c.emit(Event::Line(
-                        "Workspace changed during a parallel read batch".into(),
-                    ))
-                    .await;
-                }
-                observed = Some(change);
-                self.publish(c, diff.text.clone()).await;
-                if !diff.text.is_empty() {
-                    match journal::record_diff(
-                        "inline_diff",
-                        s,
-                        if commands > 1 {
-                            "Workspace during parallel reads"
-                        } else {
-                            "Workspace"
-                        }
-                        .into(),
-                        diff.text,
-                        diff.actions,
-                    )
-                    .await
-                    {
-                        Ok(actions) => c.emit(Event::Checkpoints(actions)).await,
-                        Err(e) => {
-                            c.emit(Event::Line(format!("Cannot save inline changes: {e}")))
-                                .await
-                        }
+    ) -> Option<(Diff, Observation)> {
+        let (from, commands, ignored) = self.before.take()?;
+        match self
+            .turn
+            .verify_targets(&from, coordinated, declared, ignored)
+            .await
+        {
+            Ok((mut diff, change)) => {
+                if commands > 1 {
+                    // A read wave has only one boundary. Never guess which tool wrote.
+                    diff.edits = None;
+                    if !change.observed.is_empty() {
+                        c.emit(Event::Line(
+                            "Workspace changed during a parallel read batch".into(),
+                        ))
+                        .await;
                     }
                 }
+                Some((diff, change))
             }
             Err(e) => {
+                self.latest = None;
                 c.emit(Event::Line(format!("Cannot checkpoint command: {e}")))
+                    .await;
+                None
+            }
+        }
+    }
+    pub async fn save(&mut self, s: &Session, c: &Control, diff: Diff, commands: usize) {
+        self.publish(c, diff.text.clone()).await;
+        self.latest = None;
+        if diff.text.is_empty() {
+            return;
+        }
+        let title = if commands > 1 {
+            "Workspace during parallel reads"
+        } else {
+            "Workspace"
+        };
+        match journal::record_diff("inline_diff", s, title.into(), diff.text, diff.actions).await {
+            Ok(actions) => c.emit(Event::Checkpoints(actions)).await,
+            Err(e) => {
+                c.emit(Event::Line(format!("Cannot save inline changes: {e}")))
                     .await
             }
         }
-        self.latest = None;
-        observed
     }
 }
 

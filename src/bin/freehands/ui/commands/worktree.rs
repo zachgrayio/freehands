@@ -158,7 +158,7 @@ impl Ui {
         };
         if cwd != a.session.meta.cwd {
             let dest = &a.session.meta.cwd;
-            self.drawer.attach(a.peer_view());
+            self.attach_peers(a);
             self.recovery = None;
             self.prompt.set("");
             self.prompt.commands.clear();

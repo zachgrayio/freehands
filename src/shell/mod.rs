@@ -31,7 +31,8 @@ pub struct Args {
     #[schemars(!default, description = include_str!("description.txt").trim_end())]
     pub description: String,
     /// Relative workspace paths this command intends to create, modify, rename, or delete.
-    /// Omit or leave empty for read-only commands, searches, builds, or tests.
+    /// Name individual files for deliberate writes even if Git ignores them.
+    /// Omit incidental build/test artifacts and leave empty for read-only commands.
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "Vec::is_empty")]
     pub editing: Vec<String>,

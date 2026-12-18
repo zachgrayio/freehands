@@ -8,10 +8,16 @@ TUI and ACP sessions with the same Freehands home and resolved working directory
 join automatically (up to 16). Each worktree has its own group. An in-process
 worker uses `iceoryx2` shared memory. There is no broker.
 
+## Vanilla Bash schema
+
+TUI and ACP advertise `editing` by default. For a benchmark with the vanilla Bash schema, set `"advertise_editing": false` in `~/.freehands/config.json`, set `FREEHANDS_ADVERTISE_EDITING=false`, or launch `freehands --advertise-editing=false`. CLI overrides environment, then configuration. The Harbor runner already uses the vanilla schema.
+
+With the field disabled, peering still coordinates commands using a workspace-wide reservation. This is not authorship evidence. In either mode, undeclared changes observed during commands are **Unknown**, not local edits; changes outside commands are **External** when no peer evidence overrides them. Neither grants Undo or an ACP tool diff. Snapshots remain enabled. Without write declarations, even real writes may be unattributed.
+
 ## Write intent starts with the model
 
 Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). The model supplies `command` and `description`, with optional `timeout_s`.
-Peering adds `editing` for the workspace paths a command will change. A read needs no `editing` field:
+Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field:
 
 ```json
 {
@@ -87,7 +93,7 @@ with roster writer:
 
 - **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
 - [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
-- While peered, omitted or empty `editing` takes no claim. The Bash parser only groups safe parallel reads. External editors and undeclared writes bypass reservations. Solo commands reserve `.` in case a peer joins mid-command.
+- While peered with the default schema, omitted or empty `editing` takes no claim. The Bash parser only groups safe parallel reads. External editors and undeclared writes bypass reservations. Solo commands without declared paths reserve `.` in case a peer joins mid-command.
 
 ## From Git objects to generations
 
@@ -96,6 +102,10 @@ libgit2](../src/session/undo/embedded.rs) checkpoints each command or parallel
 read batch in-process, with CLI fallback for unsupported staging. Your project's
 index and commits stay untouched. **Blobs** store content; **trees** map names
 and modes to blobs or subtrees. Unchanged objects are reused.
+
+When a new ignore rule covers previously captured files, the next turn drops them from the private index unless the project itself tracks them. This does not delete working files, change project staging or rewrite old snapshots.
+
+For an intentional write to an ignored file, name the **file** in `editing`, for example `target/report.txt`. Freehands checks existence, size and modification time before and after the command. A change produces a path-only `Ignored:` notice, not a patch or an Undo action. Directories are not scanned for ignored children. Ordinary builds and IDE autosaves stay quiet. Metadata checks can miss a same-size rewrite that preserves the timestamp.
 
 Here’s how A goes from **generation 7 to 8** in the example above. The number
 belongs to A, not to the Git tree. One batch is one Bash command or one group
@@ -141,6 +151,11 @@ Freehands compares each session’s declared edit paths with its before-and-afte
 checkpoints. If they confirm A made the edit, B sees a green **Peer A edited
 `src/parser.rs`** notice. B’s `/undo` won’t revert it. Shared or uncertain edits
 are also excluded from automatic Undo.
+
+Between turns, the terminal shows a green, read-only **Peer · Turn changes**
+card for each completed peer prompt with verified edits. Expand a file to
+review its patch. The card uses the peer’s recorded checkpoints, not today’s
+working tree, and omits the prompt text and edits already shown as peer notices.
 
 ## IPC: state versus messages
 

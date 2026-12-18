@@ -3,6 +3,7 @@
 mod dispatch;
 mod errors;
 mod management;
+mod notices;
 mod prompt;
 mod servers;
 mod session;
@@ -40,6 +41,7 @@ struct Dispatcher {
     defaults: Defaults,
     out: Output,
     initialized: bool,
+    notices: Option<notices::Subscriptions>,
     ready: HashMap<String, Lane>,
     busy: HashMap<String, CancellationToken>,
     closing: HashMap<String, Vec<RequestId>>,
@@ -76,6 +78,7 @@ pub async fn serve_at(
         },
         out,
         initialized: false,
+        notices: None,
         ready: HashMap::new(),
         busy: HashMap::new(),
         closing: HashMap::new(),
@@ -95,6 +98,9 @@ pub async fn serve_at(
                     if d.closing.contains_key(&sid) {
                         d.release(sid,agent);
                     } else {
+                        if let Some(subscriptions) = &mut d.notices {
+                            subscriptions.attach(&agent);
+                        }
                         d.ready.insert(sid,agent);
                     }
                 } else if let Some(sid) = done.opening {
@@ -113,6 +119,7 @@ pub async fn serve_at(
         }
     }
     d.out.closed.cancel();
+    d.notices = None;
     // Let the normal interruption path reap subprocesses and repair/save history.
     let drain = async {
         while let Some(done) = d.jobs.join_next().await {

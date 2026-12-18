@@ -4,13 +4,19 @@ use super::{Boundary, Context, Diff, Result, Snapshots, Turn, ensure, entries};
 use crate::peer::paths::Paths;
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Evidence {
     version: u8,
     intervals: Vec<Interval>,
     ownership: BTreeMap<String, Owner>,
+    // An unrelated active turn blocks exclusive Undo but not verified display.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    display_only: BTreeSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Interval {
@@ -47,6 +53,7 @@ fn links_commands(db: &Repository, peer: &Interval, local: &Interval, path: &str
 struct Attribution {
     display: BTreeMap<String, Owner>,
     contributors: BTreeMap<String, String>,
+    notices: Vec<(String, String)>,
 }
 
 impl Evidence {
@@ -55,6 +62,7 @@ impl Evidence {
             version: 1,
             intervals: vec![],
             ownership: BTreeMap::new(),
+            display_only: BTreeSet::new(),
         }
     }
     pub fn eligible(&self, name: &str) -> bool {
@@ -66,6 +74,25 @@ impl Evidence {
                 .intervals
                 .iter()
                 .any(|i| i.paths.get(name) == Some(&true))
+    }
+    pub(super) fn has_edits(&self) -> bool {
+        self.version == 1
+            && (!self.display_only.is_empty()
+                || self.ownership.values().any(|v| *v == Owner::Local))
+    }
+    pub(super) fn visible_edit(&self, path: &str) -> Option<&str> {
+        if self.eligible(path) || self.display_only.contains(path) {
+            self.last_edit(path)
+        } else {
+            None
+        }
+    }
+    fn last_edit(&self, path: &str) -> Option<&str> {
+        self.intervals
+            .iter()
+            .rev()
+            .find(|i| i.paths.get(path) == Some(&true))
+            .map(|i| i.after.as_str())
     }
     pub fn extend(&mut self, e: &super::Entry) {
         if let Some(next) = e.evidence.as_ref().filter(|ev| ev.version == 1) {
@@ -106,6 +133,7 @@ impl Evidence {
         diff: &Diff,
     ) -> Result<Attribution> {
         let mut attribution = Attribution::default();
+        self.display_only.clear();
         let db = Repository::open_bare(&repo.git)?;
         let others = repo.competing(since)?;
         // An unfinished turn can have an empty interval list even if a child
@@ -141,6 +169,7 @@ impl Evidence {
                             .find(|i| i.paths.get(p) == Some(&true))
                         && links_commands(&db, last, first, p).unwrap_or(false)
                     {
+                        attribution.notices.push((last.after.clone(), p.clone()));
                         attribution
                             .contributors
                             .insert(p.clone(), id.chars().take(8).collect());
@@ -149,6 +178,9 @@ impl Evidence {
                 owner = if self.claimed(p) || !only_peer {
                     Owner::Shared
                 } else if matches!(other.classify(&db, start, end, p), Ok(Owner::Local)) {
+                    if let Some(after) = other.last_edit(p) {
+                        attribution.notices.push((after.to_owned(), p.clone()));
+                    }
                     Owner::Peer(id.chars().take(8).collect())
                 } else {
                     Owner::Unknown
@@ -161,6 +193,8 @@ impl Evidence {
                 self.ownership.insert(p.clone(), Owner::Unknown);
                 if self.version != 1 || !matches!(owner, Owner::Local | Owner::Peer(_)) {
                     owner = Owner::Unknown;
+                } else if owner == Owner::Local {
+                    self.display_only.insert(p.clone());
                 }
             } else {
                 self.ownership.insert(p.clone(), owner.clone());
@@ -182,7 +216,16 @@ impl Evidence {
         let Attribution {
             display,
             contributors,
+            notices,
         } = self.classify_diff(repo, start, end, since, diff)?;
+        diff.peer_notices = notices;
+        if !inline {
+            diff.external = display
+                .iter()
+                .filter(|(_, owner)| **owner == Owner::External)
+                .map(|(name, _)| name.clone())
+                .collect();
+        }
         // Read a mixed command at most once, not once per changed file.
         let mut patches = BTreeMap::<&str, String>::new();
         if !inline && self.version == 1 {
@@ -242,7 +285,7 @@ impl Evidence {
     }
 }
 impl Diff {
-    fn patch(&self, idx: usize) -> &str {
+    pub(super) fn patch(&self, idx: usize) -> &str {
         let end = self
             .offsets
             .get(idx + 1)
@@ -309,40 +352,76 @@ impl Turn {
         Ok(text.into())
     }
 
+    #[cfg(test)]
     pub(crate) async fn verified(
         &self,
         from: &str,
         coordinated: bool,
         declared: Option<&[String]>,
     ) -> Result<(Diff, Observation)> {
+        self.verify_targets(from, coordinated, declared, Default::default())
+            .await
+    }
+
+    pub(crate) async fn verify_targets(
+        &self,
+        from: &str,
+        coordinated: bool,
+        declared: Option<&[String]>,
+        targets: super::IgnoredTargets,
+    ) -> Result<(Diff, Observation)> {
         let (_lock, end) = self.repo.command_tree(Boundary::After(from.into())).await?;
-        if end == from {
-            return Ok((Diff::default(), Observation::default()));
+        let mut ignored = targets.changed(&self.repo);
+        let mut diff = if end == from {
+            Diff::default()
+        } else {
+            self.repo.diff(from, &end, Some(&self.start), "").await?
+        };
+        // An ignore rule may have changed in the command itself. Never
+        // duplicate a real snapshot change with a metadata-only notice.
+        for path in &diff.paths {
+            ignored.remove(path);
         }
-        let mut diff = self.repo.diff(from, &end, Some(&self.start), "").await?;
         let mut edited = Vec::new();
-        if coordinated && !diff.paths.is_empty() {
+        if (coordinated && !diff.paths.is_empty()) || !ignored.is_empty() {
             let mut list = entries(&self.repo.session)?;
             let turn = list
                 .iter_mut()
                 .find(|e| e.commit == self.start)
                 .context("Missing command turn")?;
-            let record = turn.evidence.get_or_insert_with(Evidence::new);
-            ensure!(record.version == 1, "Unsupported attribution format");
-            let paths = self.declared_paths(&diff, declared);
-            edited = diff.paths.iter().filter(|p| paths[*p]).cloned().collect();
-            let mut command = Evidence::new();
-            command.intervals.push(Interval {
-                before: from.into(),
-                after: end.clone(),
-                paths,
-            });
+            turn.ignored.extend(ignored.keys().cloned());
             let since = turn.time;
-            record.intervals.extend_from_slice(&command.intervals);
+            let mut command = Evidence::new();
+            if coordinated && !diff.paths.is_empty() {
+                let record = turn.evidence.get_or_insert_with(Evidence::new);
+                ensure!(record.version == 1, "Unsupported attribution format");
+                let paths = self.declared_paths(&diff, declared);
+                edited = diff.paths.iter().filter(|p| paths[*p]).cloned().collect();
+                command.intervals.push(Interval {
+                    before: from.into(),
+                    after: end.clone(),
+                    paths,
+                });
+                record.intervals.extend_from_slice(&command.intervals);
+            }
             self.repo.save(&list)?;
-            command
-                .finish(&self.repo, from, &end, since, &mut diff, true)
-                .await?;
+            if !command.intervals.is_empty() {
+                command
+                    .finish(&self.repo, from, &end, since, &mut diff, true)
+                    .await?;
+            }
+            for name in ignored.keys() {
+                diff.ignored_notice(name);
+            }
+            diff.edits = super::CommandEdits::new(
+                from,
+                &end,
+                edited
+                    .iter()
+                    .filter(|path| command.visible_edit(path).is_some()),
+                &ignored,
+            );
+            edited.extend(ignored.into_keys());
         }
         let observed = std::mem::take(&mut diff.paths);
         Ok((

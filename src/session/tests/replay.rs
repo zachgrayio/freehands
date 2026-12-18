@@ -20,6 +20,7 @@ async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_tex
         "cargo build".into(),
         1,
         "long output".into(),
+        None,
     )
     .await
     .expect("record tool entry");

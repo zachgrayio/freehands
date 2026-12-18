@@ -4,7 +4,6 @@ use super::{
     errors::{self, busy},
     management,
     session::{open, turn},
-    updates::Updates,
     wire::Frame,
 };
 use crate::{
@@ -69,6 +68,14 @@ impl Dispatcher {
                 return Err(Error::invalid_request());
             }
             self.initialized = true;
+            if init
+                .client_capabilities
+                .session
+                .and_then(|s| s.notices)
+                .is_some()
+            {
+                self.notices = Some(Default::default());
+            }
             return Ok(Some(
                 json!({"protocolVersion":1,"agentInfo":{"name":"freehands","version":env!("CARGO_PKG_VERSION")},"authMethods":[],"agentCapabilities":{
                     "loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},
@@ -172,10 +179,11 @@ impl Dispatcher {
                     .ok_or_else(|| Error::session_not_found(request.session_id.clone()))?;
                 let cancel = self.out.closed.child_token();
                 self.busy.insert(sid.to_owned(), cancel.clone());
-                let updates = Updates::new(self.out.clone(), request.session_id.clone());
+                let updates = lane.runner().updates.clone();
+                let notices = self.notices.is_some();
                 self.jobs.spawn(async move {
                     let control = Control::observed(cancel, updates);
-                    let result = turn(&mut lane, request, &control).await;
+                    let result = turn(&mut lane, request, &control, notices).await;
                     Finished {
                         id,
                         opening: None,
@@ -226,6 +234,9 @@ impl Dispatcher {
     }
 
     pub(super) fn release(&mut self, sid: String, agent: Lane) {
+        if let Some(subscriptions) = &mut self.notices {
+            subscriptions.detach(&sid);
+        }
         self.releases.spawn(async move {
             super::release(std::iter::once(agent)).await;
             sid

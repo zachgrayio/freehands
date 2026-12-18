@@ -36,6 +36,21 @@ The usual CLI defaults apply. For example, `"args": ["--model", "your-model", "a
 
 The connection supports 64 open sessions, up to 64 editor MCP servers per session and newline-delimited JSON-RPC frames up to 16 MiB on input. Keep reading notifications during requests. The writer reserves capacity for replies. Under pressure it skips intermediate tool previews and slows the producing turn. A stalled update can cancel that turn. A blocked write lasting 10 seconds or an exhausted reply queue can disconnect the editor.
 
+## Reviewing file changes
+
+A Bash tool starts as `execute`. After the command finishes, Freehands sends a `tool_call_update` with the same ID, output and exit status. For verified workspace edits, the update also carries absolute `locations`, `kind: edit` (or `delete` for a deletion-only command) and native `diff` content. New files omit `oldText`; deletions have empty `newText`. The editor chooses how to display the changes.
+
+`session/load` reads the original before/after snapshots, not the current working files. Older journal entries without snapshot references remain output-only. Snapshot exclusions and `FREEHANDS_NO_SNAPSHOTS` apply. For each command, Freehands reports up to 128 paths and includes UTF-8 text up to 512 KiB per version and 2 MiB total. Binary and oversized versions get a location and explanation instead of partial text.
+
+Deliberate changes to individually declared, Git-ignored files appear as tool locations with an explanation, including on `session/load`. The tracker checks file metadata only. It does not read ignored contents into a diff or save them for Undo. As with any tool, Bash commands and output can still expose data they contain.
+
+Clients advertising `clientCapabilities.session.notices: {}` during `initialize` can also receive live informational `notice` updates:
+
+- Changes to a peer’s public `shared.md` and a list of verified file names per completed peer prompt, even while the editor session is idle.
+- External changes identified by the local prompt’s final workspace comparison. This is not a continuous filesystem watcher.
+
+These notices are not tool calls, assistant messages or conversation history. They never include a peer’s prompt or patch, and are not replayed on load. A client without notice support still receives its own native tool diffs.
+
 ## Reconnecting an editor
 
 An idle session can be resumed or loaded again on the same connection. Reuse the original `cwd`, full UUID and equivalent MCP bindings. `session/resume` keeps the editor's existing history; `session/load` replays the journal. To change MCP servers or credentials, first close the session and wait for the reply. Repeated closes and deletes of missing sessions succeed. Close an active session before deleting it.

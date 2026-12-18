@@ -17,7 +17,11 @@ impl Diff {
                 stats.push_span(" ·");
             }
             let noun = if notices == 1 { "notice" } else { "notices" };
-            stats.push_span(format!(" {notices} {noun}").fg(p.warn));
+            stats.push_span(format!(" {notices} {noun}").fg(if self.peer {
+                p.good
+            } else {
+                p.warn
+            }));
         }
         if self.rejected > 0 {
             stats.push_span(format!(" · {} rejected", self.rejected).fg(p.muted));
@@ -65,7 +69,9 @@ impl Diff {
                 .filter(|_| i < bottom)
                 .map(|idx| &self.files[idx]);
             let peer = file.is_some_and(|f| f.notice == Some(Notice::Peer));
-            let border = if self.rejected == self.files.len()
+            let border = if self.peer || peer {
+                p.good
+            } else if self.rejected == self.files.len()
                 || file.is_some_and(|f| matches!(f.action, Some(Action::Rejected)))
             {
                 p.muted
@@ -73,7 +79,7 @@ impl Diff {
                 p.warn
             };
             if self.inline || peer || self.collapsed() {
-                frame.render_widget("┃".fg(if peer { p.good } else { border }), edge);
+                frame.render_widget("┃".fg(border), edge);
                 if !self.inline && !self.collapsed() {
                     frame.render_widget("│".fg(border), at(w - 1, 1));
                 }
@@ -104,7 +110,7 @@ impl Diff {
                     stats.push_span(format!(" {n} {noun} · ").fg(p.muted));
                     self.total.append(&mut stats, p);
                 }
-                let label = if !counted || matches!(title, "Changes" | "Last turn") {
+                let label = if self.peer || !counted || matches!(title, "Changes" | "Last turn") {
                     title
                 } else {
                     "Turn changes"
@@ -135,7 +141,7 @@ impl Diff {
                     frame.render_widget(label.fg(p.accent).underlined(), button);
                     available = available.saturating_sub(button.width + 2);
                 }
-                if self.inline {
+                if self.inline || self.peer {
                     continue;
                 }
                 for note in [

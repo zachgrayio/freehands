@@ -11,6 +11,7 @@ const GROUP_ROWS: usize = 8;
 
 pub(super) struct Diff {
     pub(super) inline: bool,
+    peer: bool,
     turn: Option<String>,
     files: Vec<File>,
     total: Counts,
@@ -76,7 +77,7 @@ impl Notice {
             && id.bytes().all(|c| c.is_ascii_hexdigit())
         {
             Some(Self::Peer)
-        } else if ["Shared: ", "Unknown: ", "External: "]
+        } else if ["Shared: ", "Unknown: ", "External: ", "Ignored: "]
             .iter()
             .any(|prefix| line.starts_with(prefix))
         {
@@ -134,6 +135,7 @@ impl Diff {
         }
         Self {
             list_open: false,
+            peer: !files.is_empty() && files.iter().all(|f| f.notice == Some(Notice::Peer)),
             notices: files.iter().filter(|f| f.notice.is_some()).count(),
             total: Counts::sum(&files),
             files,
@@ -142,7 +144,16 @@ impl Diff {
             rejected: 0,
         }
     }
+    pub(super) fn peer(patch: Arc<String>) -> Self {
+        Self {
+            peer: true,
+            ..Self::new(patch, false, false)
+        }
+    }
     pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
+        if self.peer {
+            return;
+        }
         self.turn = saved.values().next().map(|r| r.turn().to_owned());
         for file in &mut self.files {
             if file.notice.is_some() {

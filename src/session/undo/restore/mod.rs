@@ -7,6 +7,7 @@ use super::{
 use std::collections::BTreeMap;
 
 mod plan;
+pub(super) use plan::same_folder;
 mod selective;
 
 /// Selective undo handle targeting one file at a command or turn checkpoint.
@@ -259,6 +260,7 @@ impl Recovery {
             evidence: None,
             commit: self.before.clone(),
             label: String::new(),
+            ignored: Default::default(),
             time: now(),
             end: Some(self.after.clone()),
             owner: String::new(),
