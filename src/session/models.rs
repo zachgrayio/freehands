@@ -17,6 +17,7 @@ static CATALOG: LazyLock<HashMap<String, Model>> = LazyLock::new(|| {
 struct Model {
     context_window: Option<NonZeroU64>,
     max_input_tokens: Option<NonZeroU64>,
+    working_context_window: Option<NonZeroU64>,
     verbosity: Option<Verbosity>,
     reasoning_context: Option<ReasoningContext>,
     pricing_per_million: Option<Rates>,
@@ -43,6 +44,8 @@ pub(super) struct Models {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Override {
+    working_context_window: Option<u64>,
+    auto_compact_tokens: Option<NonZeroU64>,
     context_window: Option<NonZeroU64>,
     pricing_per_token: Option<Rates>,
     verbosity: Option<VerbosityPreference>,
@@ -93,15 +96,112 @@ impl Meta {
             .cloned()
     }
 
-    // Total context includes generated tokens. Never wait for an input larger
-    // than the endpoint accepts before asking for compaction.
-    pub(crate) fn compaction_budgets(&self, window: u64) -> (Option<u64>, u64) {
+    fn limits(&self) -> Option<&Override> {
+        self.models.model_overrides.get(&self.model)
+    }
+
+    pub(crate) fn proactive(&self) -> bool {
+        self.compaction.enabled
+            || self
+                .limits()
+                .is_some_and(|o| o.auto_compact_tokens.is_some())
+    }
+
+    fn default_budget(&self, window: u64) -> (Option<u64>, u64) {
         let (threshold, keep) = self.compaction.budgets(&self.model, window);
         let max_input = CATALOG.get(&self.model).and_then(|m| m.max_input_tokens);
         (
             threshold.map(|n| max_input.map_or(n, |cap| n.min(cap.get()))),
             keep,
         )
+    }
+
+    /// Exact-ID context preferences. The working budget does not change the physical window.
+    pub fn context_limits(&self, window: u64) -> ContextLimits {
+        let spec = CATALOG.get(&self.model);
+        let (limit, keep) = self.default_budget(window);
+        ContextLimits {
+            working: self.limits().and_then(|o| o.working_context_window),
+            auto: self
+                .limits()
+                .and_then(|o| o.auto_compact_tokens)
+                .map(NonZeroU64::get),
+            max_input: spec.and_then(|m| m.max_input_tokens).map(NonZeroU64::get),
+            default_budget: spec
+                .and_then(|m| m.working_context_window)
+                .map(NonZeroU64::get),
+            price_break: spec
+                .and_then(|m| m.long_context.as_ref())
+                .map(|t| t.above_input_tokens.get()),
+            limit: limit.unwrap_or(window),
+            keep,
+        }
+    }
+
+    /// Commit just these two fields, preserving concurrent edits to other settings.
+    pub fn save_context_limits(
+        &mut self,
+        home: &std::path::Path,
+        window: u64,
+        working: Option<u64>,
+        auto: Option<u64>,
+    ) -> Result<()> {
+        let limits = self.context_limits(window);
+        if let Some(n) = auto {
+            ensure!(
+                n > limits.keep && n <= limits.limit,
+                "Auto must exceed {} and be at most {}",
+                limits.keep,
+                limits.limit
+            );
+        }
+        if let Some(n) = working {
+            ensure!(
+                n == 0 || n < auto.unwrap_or(limits.limit),
+                "Budget must be below auto compaction"
+            );
+        }
+        let _guard = super::SessionLock(crate::lock(&home.join("config.lock"))?);
+        let mut data = crate::config(home)?;
+        let models = data
+            .as_object_mut()
+            .context("Expected config object")?
+            .entry("model_overrides")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .context("Invalid model overrides")?;
+        let fields = models
+            .entry(&self.model)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .context("Invalid model settings")?;
+        for (key, val) in [
+            ("working_context_window", working),
+            ("auto_compact_tokens", auto),
+        ] {
+            if let Some(n) = val {
+                fields.insert(key.into(), n.into());
+            } else {
+                fields.remove(key);
+            }
+        }
+        if fields.is_empty() {
+            models.remove(&self.model);
+        }
+        let updated = Models::load(&data)?;
+        crate::atomic(&home.join("config.json"), &data)?;
+        self.models = updated;
+        Ok(())
+    }
+
+    // Total context includes generated tokens. Never wait for an input larger
+    // than the endpoint accepts before asking for compaction.
+    pub(crate) fn compaction_budgets(&self, window: u64) -> (Option<u64>, u64) {
+        let (threshold, keep) = self.default_budget(window);
+        let Some(n) = self.limits().and_then(|o| o.auto_compact_tokens) else {
+            return (threshold, keep);
+        };
+        (Some(n.get().min(threshold.unwrap_or(u64::MAX))), keep)
     }
 }
 
@@ -214,5 +314,33 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+/// Per-model editor values and effective session limits, in tokens.
+#[derive(Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct ContextLimits {
+    /// User working budget; zero explicitly selects the full window.
+    pub working: Option<u64>,
+    /// User's optional earlier automatic compaction threshold.
+    pub auto: Option<u64>,
+    /// Catalog working budget if no override exists.
+    pub default_budget: Option<u64>,
+    /// Published input ceiling, separate from the total context window.
+    pub max_input: Option<u64>,
+    /// Standard pricing includes this many input tokens.
+    pub price_break: Option<u64>,
+    /// Upper bound on automatic compaction for this session.
+    pub limit: u64,
+    /// Recent-history budget for SELF summarization.
+    pub keep: u64,
+}
+impl ContextLimits {
+    /// Only report an advisory target below the effective compaction threshold.
+    pub fn working_budget(self) -> Option<u64> {
+        self.working
+            .or(self.default_budget)
+            .filter(|&n| n > 0 && n < self.auto.unwrap_or(self.limit).min(self.limit))
     }
 }

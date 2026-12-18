@@ -18,6 +18,7 @@ pub use discovery::{browse, browse_paths, list, remove, rename, resolve, trash};
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
+pub use models::ContextLimits;
 
 use anyhow::Result;
 use compaction::{LocalContext, Plan};

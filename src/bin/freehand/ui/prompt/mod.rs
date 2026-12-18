@@ -65,6 +65,8 @@ impl Slash {
 }
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 pub enum Input {
+    SaveContext(Option<u64>, Option<u64>),
+    CloseContext,
     Undo(Box<freehand::session::undo::Restore>),
     Quit,
     Cancel,

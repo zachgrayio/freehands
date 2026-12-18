@@ -77,7 +77,7 @@ impl<R: shell::Runner> Agent<R> {
         }
         let reason = if forced {
             "overflow"
-        } else if m.compaction.enabled {
+        } else if m.proactive() {
             "threshold"
         } else {
             "fallback"

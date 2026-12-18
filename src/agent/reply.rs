@@ -75,7 +75,7 @@ impl<R: shell::Runner> Agent<R> {
         // Only the first full SELF submission measures this exact input. A
         // steered successor or a results-only request cannot validate a prefix.
         if self.session.meta.mode == Mode::Local
-            && self.session.meta.compaction.enabled
+            && self.session.meta.proactive()
             && !self.transport.results_only
             && let Some(first) = segments.first()
             && first.before.is_none()

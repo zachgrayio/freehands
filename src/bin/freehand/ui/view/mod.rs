@@ -149,6 +149,7 @@ impl Ui {
         let inset = Margin::new(1, 0);
         self.footer(f, footer.inner(inset), project.inner(inset), p);
         self.overlay(f, p);
+        self.draw_context(f, p);
     }
 
     fn activity(&self, f: &mut Frame, area: Rect, start: Instant, p: Palette) {

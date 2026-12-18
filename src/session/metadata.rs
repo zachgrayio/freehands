@@ -113,9 +113,16 @@ impl Meta {
         } else {
             format!("est. ${:.4}", self.cost)
         };
+        // This is the model's status line, not the physical window used by the UI
+        // or the independent threshold used by automatic summarization.
+        let budget = match self.mode {
+            Mode::Local => self.context_limits(window).working_budget(),
+            Mode::Api => None,
+        };
+        let (denominator, unit) = budget.map_or((window, "tokens"), |n| (n, "working tokens"));
         let elapsed = crate::now().saturating_sub(self.started) as f64 / 60.;
         format!(
-            "[harness] turn {} | context {} / {window} tokens | total in {} (cached {}) out {} | {cost} | {elapsed:.1} min elapsed",
+            "[harness] turn {} | context {} / {denominator} {unit} | total in {} (cached {}) out {} | {cost} | {elapsed:.1} min elapsed",
             self.calls, self.context, self.input, self.cached, self.output
         )
     }

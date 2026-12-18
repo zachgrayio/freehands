@@ -51,6 +51,7 @@
     "long_context": {"above_input_tokens": 272000, "pricing_per_million": {"input": 4.0, "cached_input": 0.4, "cache_write": 5.0, "output": 18.0}}
   },
   "gpt-6-astra": {
+    "working_context_window": 250000,
     "context_window": 272000,
     "verbosity": "low",
     "reasoning_context": "auto",
@@ -86,6 +87,7 @@
     "long_context": {"above_input_tokens": 272000, "pricing_per_million": {"input": 2.0, "cached_input": 0.1, "cache_write": 2.5, "output": 7.5}}
   },
   "gpt-6.2-astra": {
+    "working_context_window": 250000,
     "context_window": 1050000,
     "verbosity": "low",
     "reasoning_context": "auto",
@@ -100,6 +102,7 @@
     "long_context": {"above_input_tokens": 272000, "pricing_per_million": {"input": 4.0, "cached_input": 0.2, "cache_write": 5.0, "output": 15.0}}
   },
   "gpt-6.3-astra": {
+    "working_context_window": 250000,
     "context_window": 1050000,
     "max_input_tokens": 922000,
     "verbosity": "low",

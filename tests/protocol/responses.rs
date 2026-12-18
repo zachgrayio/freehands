@@ -585,15 +585,17 @@ async fn astra_uses_low_verbosity_and_provider_context_without_changing_effort()
                     .expect("input")
                     .last()
                     .expect("meter");
-                assert!(
-                    meter["content"][0]["text"]
-                        .as_str()
-                        .expect("meter text")
-                        .contains("est. $")
-                );
+                let text = meter["content"][0]["text"].as_str().expect("meter text");
+                assert!(text.contains("250000 / 250000 working tokens"));
+                assert!(text.contains("est. $"));
+                assert!(!text.contains("trim stale") && !text.contains("higher rates"));
             }
             assert_eq!(body["tools"][0]["name"], "bash");
-            send(&mut ws, done(id, output)).await;
+            let mut response = done(id, output);
+            if id == "tool" {
+                response["response"]["usage"]["input_tokens"] = json!(250_000);
+            }
+            send(&mut ws, response).await;
         }
     });
     agent.turn("run", &Control::new().0).await.expect("turn");

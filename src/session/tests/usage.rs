@@ -234,3 +234,64 @@ fn model_defaults_allow_provider_opt_out_and_reject_invalid_options() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn model_context_limits_preserve_siblings_reset_and_apply_on_resume() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let file = home.path().join("config.json");
+    let old = json!({"theme":"grove", "model_overrides":{
+        "gpt-6.3-astra":{"verbosity":"medium"}, "other":{"context_window": 65536}
+    }});
+    atomic(&file, &old)?;
+    let mut s = local(home.path());
+    s.meta.model = "gpt-6.3-astra".into();
+    let w = s.meta.window();
+    let limits = s.meta.context_limits(w);
+    assert_eq!(limits.working_budget(), Some(250_000));
+    assert_eq!(limits.price_break, Some(272_000));
+    assert_eq!(limits.max_input, Some(922_000));
+    for context in [245_000, 250_000, 260_000] {
+        s.meta.context = context;
+        assert!(
+            s.meta
+                .meter(w)
+                .contains(&format!("context {context} / 250000 working tokens"))
+        );
+    }
+    s.meta.mode = Mode::Api;
+    assert!(s.meta.meter(w).contains("context 260000 / 1050000 tokens"));
+    s.meta.mode = Mode::Local;
+    assert_eq!(limits.limit, 922_000);
+    assert!(!s.meta.proactive());
+    for (soft, hard) in [
+        (Some(200_000), Some(190_000)),
+        (None, Some(1)),
+        (None, Some(922_001)),
+    ] {
+        assert!(
+            s.meta
+                .save_context_limits(home.path(), w, soft, hard)
+                .is_err()
+        );
+    }
+    assert_eq!(crate::config(home.path())?, old);
+    s.meta
+        .save_context_limits(home.path(), w, Some(210_000), Some(260_000))?;
+    assert!(s.meta.proactive());
+    assert_eq!(s.meta.compaction_budgets(w).0, Some(260_000));
+    assert_eq!(s.meta.window(), w);
+    let mut next = local(home.path());
+    next.meta.model = s.meta.model.clone();
+    assert_eq!(next.meta.context_limits(w).working_budget(), Some(210_000));
+    assert!(next.meta.meter(w).contains("/ 210000 working tokens"));
+    assert_eq!(next.meta.compaction_budgets(w).0, Some(260_000));
+    next.meta
+        .save_context_limits(home.path(), w, Some(0), None)?;
+    assert!(!next.meta.proactive());
+    assert_eq!(next.meta.context_limits(w).working_budget(), None);
+    assert!(next.meta.meter(w).contains("/ 1050000 tokens"));
+    next.meta.save_context_limits(home.path(), w, None, None)?;
+    assert_eq!(crate::config(home.path())?, old);
+    assert_eq!(next.meta.context_limits(w).working_budget(), Some(250_000));
+    Ok(())
+}

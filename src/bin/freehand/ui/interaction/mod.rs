@@ -98,6 +98,14 @@ impl Ui {
     }
     pub(super) fn handle(&mut self, event: Event, idle: bool) -> Input {
         let ui = &mut self.interaction;
+        if let Some(dialog) = &mut self.context.dialog {
+            let input = dialog.input(event, idle);
+            if matches!(input, Input::CloseContext) {
+                self.context.dialog = None;
+                return Input::None;
+            }
+            return input;
+        }
         if let Some((dialog, _)) = &mut ui.undo {
             return match dialog.input(event) {
                 Some(yes) => {
@@ -140,6 +148,9 @@ impl Ui {
                                 drag.end = pos;
                                 drag.released = true;
                                 ui.drag = Some(drag);
+                            } else if self.context.area.contains(pos) {
+                                ui.toast = None;
+                                self.context.open(self.api_context);
                             } else if ui.badge.contains(pos) {
                                 ui.toast =
                                     Some((Notice::Stats, Instant::now() + Duration::from_secs(6)));
@@ -166,6 +177,11 @@ impl Ui {
                 ui.drag = None;
                 if k.code == KeyCode::Esc && ui.toast.take().is_some() && self.feed.search.is_none()
                 {
+                    return Input::None;
+                }
+                if k.code == KeyCode::F(6) && k.kind == KeyEventKind::Press {
+                    ui.toast = None;
+                    self.context.open(self.api_context);
                     return Input::None;
                 }
                 if let KeyCode::F(n @ 1..=3) = k.code {
