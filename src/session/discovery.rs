@@ -7,6 +7,40 @@ use std::{
 };
 use uuid::Uuid;
 
+// Keep lock contention distinct from I/O failures for clients that can retry.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AccessError {
+    Missing,
+    WrongFolder,
+    Locked,
+}
+
+impl std::fmt::Display for AccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "No matching session",
+            Self::WrongFolder => "No matching session in this folder",
+            Self::Locked => "Session already in use",
+        })
+    }
+}
+
+fn check_dir(dir: &Path) -> Result<()> {
+    match dir.symlink_metadata() {
+        Ok(m) => ensure!(m.is_dir(), "Not a session directory"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(e).context(AccessError::Missing);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+pub(super) fn lock_session(dir: &Path) -> Result<fs::File> {
+    check_dir(dir)?;
+    crate::storage::try_lock(&dir.join("session.lock"))?.context(AccessError::Locked)
+}
+
 pub(super) fn metadata(dir: &Path, cwd: Option<&Path>) -> Option<Meta> {
     let file = dir.join("session.json");
     if !dir.symlink_metadata().ok()?.is_dir() || !file.symlink_metadata().ok()?.is_file() {
@@ -57,8 +91,13 @@ pub(crate) fn active_under(home: &Path, root: &Path) -> Result<Vec<String>> {
 
 /// List sessions belonging to `cwd`, ordered newest first.
 pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
-    let mut rows: Vec<_> = matching(home, Some(cwd), "")?.collect();
-    rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
+    inventory(home, Some(cwd))
+}
+
+// ACP includes empty sessions. Use IDs to break ties for stable pagination.
+pub(crate) fn inventory(home: &Path, cwd: Option<&Path>) -> Result<Vec<Meta>> {
+    let mut rows: Vec<_> = matching(home, cwd, "")?.collect();
+    rows.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     Ok(rows)
 }
 pub(super) fn find(home: &Path, cwd: &Path, prefix: &str) -> Result<Meta> {
@@ -79,7 +118,13 @@ fn lookup(home: &Path, cwd: Option<&Path>, prefix: &str) -> Result<Meta> {
     };
     // Only canonical IDs may become path components. Never join arbitrary input.
     if Uuid::parse_str(prefix).is_ok_and(|id| id.to_string() == prefix) {
-        return metadata(&home.join("sessions").join(prefix), cwd).context(missing);
+        let dir = home.join("sessions").join(prefix);
+        check_dir(&dir)?;
+        let row = metadata(&dir, None).context("Invalid session metadata")?;
+        if cwd.is_some_and(|cwd| row.cwd != cwd) {
+            return Err(anyhow::Error::msg(AccessError::WrongFolder));
+        }
+        return Ok(row);
     }
     let mut rows = matching(home, cwd, prefix)?;
     if prefix.is_empty() {
@@ -157,8 +202,7 @@ fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File)> {
         "Expected a full session ID"
     );
     let dir = home.join("sessions").join(id);
-    ensure!(dir.symlink_metadata()?.is_dir(), "Not a session directory");
-    let guard = crate::lock(&dir.join("session.lock")).context("Session already in use")?;
+    let guard = lock_session(&dir)?;
     metadata(&dir, None).context("Session changed")?;
     Ok((dir, guard))
 }

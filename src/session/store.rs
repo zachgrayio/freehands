@@ -4,7 +4,7 @@ use super::{
     compaction::{Plan, Policy},
     document,
 };
-use crate::{lock, now, storage::replace};
+use crate::{now, storage::replace};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
@@ -126,7 +126,7 @@ impl Session {
         }
         #[cfg(windows)]
         let gate = super::discovery::move_gate(home, false)?;
-        let guard = lock(&dir.join("session.lock")).context("Session already in use")?;
+        let guard = super::discovery::lock_session(&dir)?;
         #[cfg(windows)]
         drop(gate);
         // A browser may have renamed or removed this session since discovery.

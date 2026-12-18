@@ -28,9 +28,29 @@ The usual CLI defaults apply. For example, `"args": ["--model", "your-model", "a
 - For `session/prompt`, send text directly or embed a UTF-8 document. Freehands forwards resource links without opening them. If the model supports images, you can include up to eight per prompt. Encode each PNG, JPEG, WebP or GIF as base64. The journal and local transcript can contain image data and tool output.
 - `session/update` streams assistant text, reasoning summaries when available, and tool progress. Command previews are bounded. Finish or cancel a prompt before starting another on that session. Separate sessions can run concurrently.
 - `session/cancel` is a notification. Wait for the original prompt's `cancelled` response before continuing. Closing stdin also stops active turns and releases session locks.
-- After disconnecting, use `session/load` with the full ID, original working directory and current `mcpServers`. Freehands replays the journal without executing commands. A session stays locked while open. There is no listing, forking, mode picker or slash command API on this frontend.
+- `session/list` returns up to 50 records, newest first. Optionally filter by absolute `cwd`. Pass `nextCursor` as `cursor` with the same filter for the next page. Without a filter this lists metadata across the Freehands home, including terminal sessions.
+- `session/load` replays the journal without executing commands. `session/resume` restores the same state without replaying messages. Both require the full session ID, original working directory and fresh MCP bindings.
+- `session/close` cancels a running prompt and releases its lock before replying. `session/set_title` accepts a nonempty single-line title (up to 256 characters) for an idle or closed session. `session/delete` moves a closed session to the Freehands home’s `trash/` directory.
+- New, loaded and resumed sessions return `configOptions`. Use `session/set_config_option` with `sessionId`, `configId` (`model` or `effort`) and an advertised `value` between turns. Model choices come from the bundled catalog, configured overrides and current selection, not account discovery. Changing memory storage requires a fresh session; it is not an ACP agent mode.
+- `auth/status` reports local credential configuration, not remote validity. It does not refresh tokens or send credentials to the editor. Login and logout remain CLI operations. The frontend does not advertise agent modes, experimental forking or slash commands.
 
 The connection supports 64 open sessions, up to 64 editor MCP servers per session and newline-delimited JSON-RPC frames up to 16 MiB on input. Keep reading notifications during requests. The writer reserves capacity for replies. Under pressure it skips intermediate tool previews and slows the producing turn. A stalled update can cancel that turn. A blocked write lasting 10 seconds or an exhausted reply queue can disconnect the editor.
+
+## Reconnecting an editor
+
+An idle session can be resumed or loaded again on the same connection. Reuse the original `cwd`, full UUID and equivalent MCP bindings. `session/resume` keeps the editor's existing history; `session/load` replays the journal. To change MCP servers or credentials, first close the session and wait for the reply. Repeated closes and deletes of missing sessions succeed. Close an active session before deleting it.
+
+When an IDE starts a replacement process, Freehands retries **only lock contention** for up to three seconds. It never takes over a live writer. There is no need to delete `session.lock` or sign in again. For JetBrains, use **Get ACP Logs** as described in the [AI Assistant documentation](https://www.jetbrains.com/help/ai-assistant/acp.html) and check the method and error code. Redact tokens, headers, environment variables and private chat content before sharing logs.
+
+| Error | Meaning and next step |
+| --- | --- |
+| `1001` | Session busy on this connection. Finish or cancel the current operation before reopening. |
+| `1002` | Too many sessions or requests. Close unused sessions or wait for pending requests. |
+| `1003` | Another process owns the session. Close that instance and retry. |
+| `-32002` | Session missing or not active for this operation. Check `data.sessionId` against `session/list` and load or resume it before prompting. |
+| `-32602` | Invalid parameters. Check the full ID, original project folder and MCP configuration. |
+
+The positive codes are Freehands-specific. [ACP v1](https://agentclientprotocol.com/protocol/v1/error) reserves `-32000` for authentication, not session ownership.
 
 ## Editor MCP servers
 
@@ -47,4 +67,4 @@ Client settings stay in memory and are literal, without `${NAME}` expansion. Pre
 
 ## Run the ACP integration tests
 
-`cargo test --locked --test acp` starts the real CLI with temporary homes, loopback model and MCP fixtures, and Bash. These offline tests do not exercise a live IDE or account.
+`cargo nt --test acp` starts the real CLI with temporary homes, loopback model and MCP fixtures, and Bash. These offline tests do not exercise a live IDE or account.

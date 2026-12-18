@@ -21,7 +21,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 ignore = "0.4"
 indexmap = "2"
-iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "9b6f480e4d8baa9cb4b437cc11633eaba6a3e692", default-features = false, features = ["std"] }
+iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7", default-features = false, features = ["std"] }
 rkyv = "0.8"
 itertools = "0.14"
 memchr = "2"

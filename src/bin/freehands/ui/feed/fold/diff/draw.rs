@@ -1,9 +1,39 @@
 //! Paint the visible portion of a laid-out diff without changing disclosure state.
 use super::super::{Palette, preview_line, push_text, segment};
-use super::{Action, COLLAPSE_ALL, Counts, Diff, File, Notice};
+use super::{Action, Counts, Diff, File, Notice};
 use ratatui::prelude::*;
 
 impl Diff {
+    fn group_header(
+        &self,
+        title: &str,
+        mut stats: Line<'static>,
+        width: u16,
+        p: Palette,
+    ) -> Line<'static> {
+        let notices = self.notices;
+        if notices > 0 {
+            if !stats.spans.is_empty() {
+                stats.push_span(" ·");
+            }
+            let noun = if notices == 1 { "notice" } else { "notices" };
+            stats.push_span(format!(" {notices} {noun}").fg(p.warn));
+        }
+        if self.rejected > 0 {
+            stats.push_span(format!(" · {} rejected", self.rejected).fg(p.muted));
+        }
+        let arrow = if self.collapsed() { " ▸" } else { " ▾" };
+        let mut line = Line::from(arrow.fg(p.accent));
+        if !self.inline {
+            let label = format!(" {title} ·").fg(p.text).bold();
+            if line.width() + label.width() + stats.width() <= usize::from(width) {
+                line.push_span(label);
+            }
+        }
+        line.spans.extend(stats.spans);
+        line
+    }
+
     pub(in crate::ui::feed::fold) fn draw(
         &self,
         frame: &mut Frame,
@@ -17,10 +47,14 @@ impl Diff {
         };
         let bottom = last.row + last.height();
         let files = self.file_count();
-        let counted = self.files.iter().any(|f| f.counts.is_some());
+        let counted =
+            files > 0 && (self.grouped() || self.files.iter().any(|f| f.counts.is_some()));
         for (i, row) in (cut..).zip(rect.rows()) {
             frame.render_widget(" │".fg(p.edge), row);
-            if row.width < 10 || self.inline && (i == 0 || i == bottom) {
+            if row.width < 10 {
+                continue;
+            }
+            if self.inline && !self.collapsed() && (i == 0 || i == bottom && !self.grouped()) {
                 continue;
             }
             let edge = Rect::new(row.x + 4, row.y, row.width - 4, 1);
@@ -38,9 +72,9 @@ impl Diff {
             } else {
                 p.warn
             };
-            if self.inline || peer {
+            if self.inline || peer || self.collapsed() {
                 frame.render_widget("┃".fg(if peer { p.good } else { border }), edge);
-                if !self.inline {
+                if !self.inline && !self.collapsed() {
                     frame.render_widget("│".fg(border), at(w - 1, 1));
                 }
             } else if i == 0 || i == bottom + 1 {
@@ -58,26 +92,31 @@ impl Diff {
                 frame.render_widget("│".fg(border), at(w - 1, 1));
             }
             let inner = at(2, w - 4);
-            if i == usize::from(self.inline) {
+            if i == self.header_row() {
                 let n = if self.inline {
                     files
                 } else {
                     files - self.rejected
                 };
                 let noun = if n == 1 { "file" } else { "files" };
-                let mut stats = Line::from(format!(" {n} {noun} · ").fg(p.muted));
-                self.total.append(&mut stats, p);
-                if self.inline {
-                    if files > 0 {
-                        frame.render_widget(stats, inner);
-                    }
-                    continue;
+                let mut stats = Line::default();
+                if files > 0 {
+                    stats.push_span(format!(" {n} {noun} · ").fg(p.muted));
+                    self.total.append(&mut stats, p);
                 }
                 let label = if !counted || matches!(title, "Changes" | "Last turn") {
                     title
                 } else {
                     "Turn changes"
                 };
+                if self.grouped() {
+                    frame.render_widget(self.group_header(label, stats, inner.width, p), inner);
+                    continue;
+                }
+                if self.inline {
+                    frame.render_widget(stats, inner);
+                    continue;
+                }
                 let line = Line::from(format!(" {label} ").fg(p.text).bold());
                 if counted {
                     stats.push_span(" ");
@@ -90,11 +129,14 @@ impl Diff {
                     }
                 }
                 frame.render_widget(line, inner);
-            } else if !self.inline && i == bottom && counted {
+            } else if i == bottom && (self.grouped() || counted) {
                 let mut available = inner.width;
-                if let Some(button) = self.collapse_button(inner) {
-                    frame.render_widget(COLLAPSE_ALL.fg(p.accent).underlined(), button);
+                if let Some((button, label)) = self.collapse_button(inner) {
+                    frame.render_widget(label.fg(p.accent).underlined(), button);
                     available = available.saturating_sub(button.width + 2);
+                }
+                if self.inline {
+                    continue;
                 }
                 for note in [
                     "May include edits from other processes ",

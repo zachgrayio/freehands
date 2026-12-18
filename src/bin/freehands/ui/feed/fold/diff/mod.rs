@@ -6,14 +6,18 @@ use freehands::session::undo::{Checkpoints, Rejection, Restore};
 use ratatui::prelude::*;
 use std::{ops::Range, sync::Arc};
 
-const COLLAPSE_ALL: &str = "▴ Collapse all";
+// Notices occupy a row too, but must not inflate the local file count.
+const GROUP_ROWS: usize = 8;
 
 pub(super) struct Diff {
     pub(super) inline: bool,
     turn: Option<String>,
     files: Vec<File>,
     total: Counts,
+    notices: usize,
     rejected: usize,
+    // Independent of each file disclosure so hiding the list preserves review state.
+    list_open: bool,
 }
 
 #[derive(Default)]
@@ -109,7 +113,6 @@ impl Diff {
                     body: pos + line.len()..patch.len(),
                     counts,
                     notice,
-                    open: open && notice.is_none(),
                     ..Default::default()
                 });
             } else if files.is_empty() {
@@ -117,14 +120,21 @@ impl Diff {
                 files.push(File {
                     patch: patch.clone(),
                     body: 0..patch.len(),
-                    open,
                     ..Default::default()
                 });
                 break;
             }
             pos += line.len();
         }
+        // Even /diff should first reveal a list, not every body in a large patch.
+        if open && files.len() < GROUP_ROWS {
+            for file in &mut files {
+                file.open = file.notice.is_none();
+            }
+        }
         Self {
+            list_open: false,
+            notices: files.iter().filter(|f| f.notice.is_some()).count(),
             total: Counts::sum(&files),
             files,
             inline,
@@ -209,12 +219,27 @@ impl Diff {
         for file in &mut next.files {
             file.open = file.notice.is_none() && open.contains(file.name());
         }
+        // Keep the user's choice on a live save, including a small patch
+        // that grows past the threshold while a file is being reviewed.
+        next.list_open = self.list_open || (!self.grouped() && next.files.iter().any(|f| f.open));
         *self = next;
     }
+    fn grouped(&self) -> bool {
+        self.files.len() >= GROUP_ROWS
+    }
+    fn collapsed(&self) -> bool {
+        self.grouped() && !self.list_open
+    }
+    fn header_row(&self) -> usize {
+        usize::from(self.inline && !self.collapsed())
+    }
     fn file_count(&self) -> usize {
-        self.files.iter().filter(|f| f.notice.is_none()).count()
+        self.files.len() - self.notices
     }
     pub(super) fn layout(&mut self, width: u16) -> usize {
+        if self.collapsed() {
+            return 1;
+        }
         let preview = self.inline && self.file_count() == 1;
         let mut row = 2; // gap + inline totals, or top border + padding
         for file in &mut self.files {
@@ -253,20 +278,40 @@ impl Diff {
         row + if self.inline { 1 } else { 2 }
     }
     fn file_at(&self, row: usize) -> Option<usize> {
+        if self.collapsed() {
+            return None;
+        }
         self.files.partition_point(|f| f.row <= row).checked_sub(1)
     }
-    fn collapse_button(&self, inner: Rect) -> Option<Rect> {
-        let width = Span::raw(COLLAPSE_ALL).width() as u16;
-        (inner.width > width && self.file_count() > 1 && self.files.iter().any(|f| f.open))
-            .then(|| Rect::new(inner.x + 1, inner.y, width, 1))
+    fn collapse_button(&self, inner: Rect) -> Option<(Rect, &'static str)> {
+        let label = if self.grouped() {
+            "▴ Hide files"
+        } else if !self.inline && self.file_count() > 1 && self.files.iter().any(|f| f.open) {
+            "▴ Collapse all"
+        } else {
+            return None;
+        };
+        let width = Span::raw(label).width() as u16;
+        (inner.width > width).then(|| (Rect::new(inner.x + 1, inner.y, width, 1), label))
     }
     pub(super) fn toggle(&mut self, row: usize, x: u16, width: u16) -> Option<usize> {
+        if self.grouped() && row == self.header_row() {
+            self.list_open = !self.list_open;
+            return Some(0);
+        }
+        if self.collapsed() {
+            return None;
+        }
         let last = self.files.last()?;
-        if !self.inline && row == last.row + last.height() {
+        if row == last.row + last.height() {
             let inner = Rect::new(6, 0, width.saturating_sub(8), 1);
-            if self.collapse_button(inner)?.contains(Position::new(x, 0)) {
-                for file in &mut self.files {
-                    file.open = false;
+            if self.collapse_button(inner)?.0.contains(Position::new(x, 0)) {
+                if self.grouped() {
+                    self.list_open = false;
+                } else {
+                    for file in &mut self.files {
+                        file.open = false;
+                    }
                 }
                 return Some(0);
             }

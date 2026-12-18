@@ -543,3 +543,33 @@ async fn waiting_line_names_owner_overlapping_path_and_action() -> Result<()> {
     assert!(events.try_recv().is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn invalid_edit_path_is_not_a_peer_conflict() -> Result<()> {
+    let (_dir, mut agent) = setup(shell::Local::new(1))?;
+    agent.join_workspace().await?;
+    agent
+        .peer
+        .as_mut()
+        .context("missing peer")?
+        .prepare(Mode::Local)
+        .await?;
+    let args = json!({"command":"touch marker", "editing":["../sibling/file"]});
+    let index = agent.session.items().len();
+    agent.session.push(json!({"type":"function_call", "name":"bash", "call_id":"bad-path", "arguments":args.to_string()}));
+    agent
+        .execute_tools(vec![Call::Local(index)], &Control::new().0, None)
+        .await?;
+    assert!(
+        !agent.session.meta.cwd.join("marker").exists(),
+        "invalid edit ran"
+    );
+    let message = agent.session.items()[index + 1]["output"]
+        .as_str()
+        .context("tool output")?;
+    assert!(
+        message.contains("../sibling/file") && !message.contains("[conflict]"),
+        "{message}"
+    );
+    Ok(())
+}

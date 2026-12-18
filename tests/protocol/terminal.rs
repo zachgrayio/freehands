@@ -605,3 +605,52 @@ async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Resu
     term.type_keys("/quit\r");
     Ok(())
 }
+
+#[tokio::test]
+async fn multiline_paste_waits_for_explicit_submit() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("\x1b[200~first\r\nsecond\n\nthird\rlastline\r\n\x1b[201~");
+    term.until("lastline").await;
+    term.type_keys("suffix");
+    term.until("suffix").await;
+    term.type_keys("\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        recv(&mut ws).await["input"][1]["content"][0]["text"],
+        "first\nsecond\n\nthird\nlastline\nsuffix"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn resumed_peer_shutdown_does_not_chmod_wake_sockets() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let (home, dir) = (home.path(), dir.path());
+    let (_server_a, mut a) = launch(dir, home).await?;
+    let mut session = Session::open(home, dir, Mode::Local, "model".into(), "low".into(), None)?;
+    session.journal("user", "Resume for exit test").await?;
+    session.save().await?;
+    let id = session.meta.id.clone();
+    drop(session);
+    let (_server_b, mut b) = super::pty::launch_terminal(dir, home, &["--resume", &id]).await?;
+    b.until("Resumed").await;
+    let roster = || -> anyhow::Result<Vec<Value>> {
+        let list = freehands::peer::run(home, dir, freehands::peer::Command::List)?;
+        Ok(serde_json::from_str(&list)?)
+    };
+    assert_eq!(roster()?.len(), 2);
+    b.type_keys("\x03");
+    b.until("Press Ctrl+C again").await;
+    b.type_keys("\x03");
+    let tail = b.exit_output().await?;
+    assert!(!tail.contains("SetFileSecurityA"), "{tail}");
+    assert_eq!(roster()?.len(), 1);
+    a.type_keys("/quit\r");
+    let tail = a.exit_output().await?;
+    assert!(!tail.contains("SetFileSecurityA"), "{tail}");
+    Ok(())
+}

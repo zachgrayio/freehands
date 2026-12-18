@@ -1,11 +1,11 @@
 # Workspace peer stress test
 
-Run `cargo test --locked --test peer_stress concurrent_agents` (12 processes by default).
+Run `cargo nt --test peer_stress concurrent_agents` (12 processes by default).
 For repeated capacity and rollover trials in Bash:
 
 ```sh
 for n in 12 16 12 16; do
-  FREEHANDS_STRESS_COUNT=$n cargo test --locked --test peer_stress concurrent_agents || exit 1
+  FREEHANDS_STRESS_COUNT=$n cargo nt --test peer_stress concurrent_agents || exit 1
 done
 ```
 

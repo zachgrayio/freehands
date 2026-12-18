@@ -1,22 +1,25 @@
 //! Decode requests and move each session between idle and busy ownership.
 use super::{
-    Dispatcher, Finished,
+    Dispatcher, Finished, Lane,
+    errors::{self, busy},
+    management,
     session::{open, turn},
     updates::Updates,
     wire::Frame,
 };
-use crate::agent::Control;
+use crate::{
+    agent::Control,
+    session::{self, AccessError},
+};
 use agent_client_protocol_schema::v1::{
-    CancelNotification, Error, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-    PromptRequest, RequestId,
+    AuthStatusRequest, CancelNotification, CloseSessionRequest, DeleteSessionRequest, Error,
+    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+    RequestId, ResumeSessionRequest, SetSessionConfigOptionRequest, SetSessionTitleRequest,
 };
 use serde_json::{Value, json};
 
 fn params<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::invalid_params())
-}
-fn busy() -> Error {
-    Error::new(-32000, "Session already busy")
 }
 impl Dispatcher {
     pub(super) fn receive(&mut self, frame: Frame) {
@@ -33,9 +36,9 @@ impl Dispatcher {
         if msg.get("id").is_none() {
             if msg["method"] == "session/cancel"
                 && let Ok(cancel) = params::<CancelNotification>(args)
-                && let Some(token) = self.busy.get(cancel.session_id.0.as_ref())
+                && let Some(active) = self.busy.get(cancel.session_id.0.as_ref())
             {
-                token.cancel();
+                active.cancel();
             }
             return;
         }
@@ -69,7 +72,8 @@ impl Dispatcher {
             return Ok(Some(
                 json!({"protocolVersion":1,"agentInfo":{"name":"freehands","version":env!("CARGO_PKG_VERSION")},"authMethods":[],"agentCapabilities":{
                     "loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},
-                    "mcpCapabilities":{"http":true,"sse":false}
+                    "mcpCapabilities":{"http":true,"sse":false}, "auth":{"status":{}},
+                    "sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}
                 }}),
             ));
         }
@@ -77,53 +81,95 @@ impl Dispatcher {
             return Err(Error::invalid_request());
         }
         match method {
-            "session/new" | "session/load" => {
-                let (cwd, servers, resume) = if method == "session/new" {
-                    let arg: NewSessionRequest = params(args)?;
-                    (arg.cwd, arg.mcp_servers, None)
-                } else {
-                    let arg: LoadSessionRequest = params(args)?;
-                    let sid = arg.session_id.to_string();
-                    if self.busy.contains_key(&sid) || self.ready.contains_key(&sid) {
-                        return Err(busy());
-                    }
-                    (arg.cwd, arg.mcp_servers, Some(sid))
-                };
-                if self.ready.len() + self.jobs.len() >= 64 {
-                    return Err(Error::new(-32000, "Too many sessions"));
-                }
+            "auth/status" => {
+                let _: AuthStatusRequest = params(args)?;
                 let defaults = self.defaults.clone();
-                let out = self.out.clone();
-                self.jobs.spawn(async move {
-                    let load = resume.is_some();
-                    match open(defaults, cwd, servers, resume, out).await {
-                        Ok(agent) => {
-                            let result = if load {
-                                json!({})
-                            } else {
-                                json!({"sessionId":agent.session.meta.id})
-                            };
-                            Finished {
-                                id,
-                                lane: Some(agent),
-                                result: Ok(result),
-                            }
-                        }
-                        Err(e) => Finished {
-                            id,
-                            lane: None,
-                            result: Err(e),
-                        },
+                self.background(id, None, move |_| management::auth_status(&defaults))?;
+            }
+            "session/list" => {
+                let request: ListSessionsRequest = params(args)?;
+                let home = self.defaults.settings.home.clone();
+                self.background(id, None, move |_| management::list(&home, request))?;
+            }
+            "session/close" => {
+                let request: CloseSessionRequest = params(args)?;
+                let sid = request.session_id.to_string();
+                // All duplicate closes wait for the same turn and MCP cleanup.
+                if let Some(waiters) = self.closing.get_mut(&sid) {
+                    if waiters.len() >= 64 {
+                        return Err(errors::capacity());
                     }
-                });
+                    waiters.push(id);
+                } else if let Some(active) = self.busy.get(&sid) {
+                    active.cancel();
+                    self.closing.insert(sid, vec![id]);
+                } else if let Some(agent) = self.ready.remove(&sid) {
+                    self.closing.insert(sid.clone(), vec![id]);
+                    self.release(sid, agent);
+                } else {
+                    return Ok(Some(json!({})));
+                }
+            }
+            "session/delete" => {
+                let request: DeleteSessionRequest = params(args)?;
+                let sid = request.session_id.to_string();
+                errors::validate_id(&sid)?;
+                if self.ready.contains_key(&sid) || self.unavailable(&sid) {
+                    return Err(busy(&sid));
+                }
+                let home = self.defaults.settings.home.clone();
+                self.background(id, None, move |_| {
+                    if let Err(e) = session::trash(&home, &sid)
+                        && e.downcast_ref::<AccessError>() != Some(&AccessError::Missing)
+                    {
+                        return Err(errors::storage(&sid, &e));
+                    }
+                    Ok(json!({}))
+                })?;
+            }
+            "session/set_title" => {
+                let request: SetSessionTitleRequest = params(args)?;
+                let title = request.title.trim().to_owned();
+                if title.is_empty()
+                    || title.chars().count() > 256
+                    || title.chars().any(char::is_control)
+                {
+                    return Err(Error::invalid_params());
+                }
+                let sid = request.session_id.to_string();
+                let home = self.defaults.settings.home.clone();
+                errors::validate_id(&sid)?;
+                self.background(id, Some(&sid), move |agent| {
+                    match agent {
+                        Some(agent) => agent.session.rename(&title),
+                        None => session::rename(&home, &request.session_id.0, &title),
+                    }
+                    .map_err(|e| errors::storage(&request.session_id.0, &e))?;
+                    Ok(json!({"title":title}))
+                })?;
+            }
+            "session/set_config_option" => {
+                let request: SetSessionConfigOptionRequest = params(args)?;
+                let sid = request.session_id.to_string();
+                self.background(id, Some(&sid), move |agent| {
+                    let agent = agent
+                        .ok_or_else(|| Error::session_not_found(request.session_id.clone()))?;
+                    management::configure(&mut agent.session, request)
+                })?;
+            }
+            "session/new" | "session/load" | "session/resume" => {
+                self.start_session(id, method, args)?;
             }
             "session/prompt" => {
                 let request: PromptRequest = params(args)?;
                 let sid = request.session_id.0.as_ref();
-                if self.busy.contains_key(sid) {
-                    return Err(busy());
+                if self.unavailable(sid) {
+                    return Err(busy(sid));
                 }
-                let mut lane = self.ready.remove(sid).ok_or_else(Error::invalid_params)?;
+                let mut lane = self
+                    .ready
+                    .remove(sid)
+                    .ok_or_else(|| Error::session_not_found(request.session_id.clone()))?;
                 let cancel = self.out.closed.child_token();
                 self.busy.insert(sid.to_owned(), cancel.clone());
                 let updates = Updates::new(self.out.clone(), request.session_id.clone());
@@ -132,6 +178,7 @@ impl Dispatcher {
                     let result = turn(&mut lane, request, &control).await;
                     Finished {
                         id,
+                        opening: None,
                         lane: Some(lane),
                         result,
                     }
@@ -140,5 +187,144 @@ impl Dispatcher {
             _ => return Err(Error::method_not_found()),
         }
         Ok(None)
+    }
+
+    // Metadata I/O must not block receipt of cancellation for another session.
+    fn background(
+        &mut self,
+        id: RequestId,
+        sid: Option<&str>,
+        job: impl FnOnce(Option<&mut Lane>) -> Frame + Send + 'static,
+    ) -> Result<(), Error> {
+        if self.jobs.len() >= 128 {
+            return Err(errors::capacity());
+        }
+        if let Some(sid) = sid
+            && self.unavailable(sid)
+        {
+            return Err(busy(sid));
+        }
+        let mut lane = sid.and_then(|sid| self.ready.remove(sid));
+        if let Some(agent) = &lane {
+            self.busy
+                .insert(agent.session.meta.id.clone(), self.out.closed.child_token());
+        }
+        self.jobs.spawn_blocking(move || {
+            let result = job(lane.as_mut());
+            Finished {
+                id,
+                lane,
+                result,
+                opening: None,
+            }
+        });
+        Ok(())
+    }
+
+    fn unavailable(&self, sid: &str) -> bool {
+        self.busy.contains_key(sid) || self.closing.contains_key(sid)
+    }
+
+    pub(super) fn release(&mut self, sid: String, agent: Lane) {
+        self.releases.spawn(async move {
+            super::release(std::iter::once(agent)).await;
+            sid
+        });
+    }
+
+    pub(super) fn closed(&mut self, sid: &str) {
+        if let Some(waiters) = self.closing.remove(sid) {
+            for id in waiters {
+                self.out.reply(id, Ok(json!({})));
+            }
+        }
+    }
+    fn start_session(&mut self, id: RequestId, method: &str, args: Value) -> Result<(), Error> {
+        let replay = method == "session/load";
+        // Do not silently reuse a session with unsupported setup changes.
+        if !args["systemPrompt"].is_null()
+            || ["additionalDirectories", "configOptions"]
+                .iter()
+                .any(|key| {
+                    !args[*key].is_null() && !args[*key].as_array().is_some_and(Vec::is_empty)
+                })
+        {
+            return Err(Error::invalid_params());
+        }
+        let (cwd, servers, resume) = if method == "session/new" {
+            let arg: NewSessionRequest = params(args)?;
+            (arg.cwd, arg.mcp_servers, None)
+        } else if replay {
+            let arg: LoadSessionRequest = params(args)?;
+            (arg.cwd, arg.mcp_servers, Some(arg.session_id.to_string()))
+        } else {
+            let arg: ResumeSessionRequest = params(args)?;
+            (arg.cwd, arg.mcp_servers, Some(arg.session_id.to_string()))
+        };
+        let existing = if let Some(sid) = &resume {
+            errors::validate_id(sid)?;
+            if self.unavailable(sid) {
+                return Err(busy(sid));
+            }
+            self.ready.remove(sid)
+        } else {
+            None
+        };
+        if existing.is_none() && self.ready.len() + self.jobs.len() + self.releases.len() >= 64 {
+            return Err(errors::capacity());
+        }
+        if let Some(sid) = &resume {
+            self.busy.insert(sid.clone(), self.out.closed.child_token());
+        }
+        let defaults = self.defaults.clone();
+        let out = self.out.clone();
+        self.jobs.spawn(async move {
+            if let Some(agent) = existing {
+                let result = if agent.session.meta.cwd != cwd {
+                    Err(errors::wrong_folder())
+                } else if !agent.runner().bindings.matches(servers) {
+                    Err(Error::new(
+                        -32602,
+                        "MCP bindings changed; close the session before reopening it",
+                    ))
+                } else if replay {
+                    agent
+                        .runner()
+                        .updates
+                        .replay(&agent.session.dir)
+                        .await
+                        .map(|()| management::config(&agent.session.meta))
+                } else {
+                    Ok(management::config(&agent.session.meta))
+                };
+                return Finished {
+                    id,
+                    opening: None,
+                    lane: Some(agent),
+                    result,
+                };
+            }
+            match open(defaults, cwd, servers, resume.clone(), replay, out).await {
+                Ok(agent) => {
+                    let mut result = management::config(&agent.session.meta);
+                    if resume.is_none() {
+                        result["sessionId"] = json!(agent.session.meta.id);
+                    }
+                    Finished {
+                        id,
+                        opening: None,
+                        lane: Some(agent),
+                        result: Ok(result),
+                    }
+                }
+                Err(e) => Finished {
+                    id,
+                    opening: resume,
+                    lane: None,
+                    result: Err(e),
+                },
+            }
+        });
+        Ok(())
     }
 }

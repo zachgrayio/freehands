@@ -1,0 +1,19 @@
+nextest-version = "0.9.154"
+
+# Many tests spawn Git, Bash and peer processes. On high-core Windows hosts
+# launching them all at once can exhaust the terminal fixtures' deadlines.
+[test-groups]
+windows-processes = { max-threads = 4 }
+
+# This fixture already launches a full cohort of processes. Don't run
+# deadline-sensitive websocket and PTY fixtures alongside it.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'binary(peer_stress) & test(=concurrent_agents)'
+threads-required = 4
+test-group = 'windows-processes'
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'all()'
+test-group = 'windows-processes'

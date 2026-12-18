@@ -108,6 +108,7 @@ impl Owner {
             thread::sleep(backoff + Duration::from_millis(u64::from(sid.as_bytes()[0] % 13)));
             backoff = (backoff * 2).min(Duration::from_millis(80));
         }
+        session.refresh_local();
         let receiver = session.updates.subscribe();
         self.sessions.insert(sid, session);
         // The creation event can precede registration. Explicitly wake
@@ -146,6 +147,7 @@ impl Owner {
                     let _ = reply.send(self.session(sid).and_then(|s| {
                         let result = s.peer.admit(&seen, command, paths)?;
                         if result == Decision::Clear {
+                            s.refresh_local();
                             let _ = s.signal(CLAIMED);
                         } else if result == Decision::Wait {
                             // A claim notification can race this command. Refresh
@@ -161,6 +163,7 @@ impl Owner {
                     let settled = s.peer.complete(command, changes.as_ref())?;
                     if settled {
                         // A missed release hint does not undo a committed update.
+                        s.refresh_local();
                         let _ = s.signal(RELEASED);
                     }
                     Ok(settled)

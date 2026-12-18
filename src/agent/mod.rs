@@ -165,6 +165,9 @@ impl<R: shell::Runner> Agent<R> {
         }
         self.session.push(message("developer", line));
     }
+    pub(crate) fn runner(&self) -> &R {
+        &self.runner
+    }
     pub(crate) fn into_runner(self) -> R {
         self.runner
     }

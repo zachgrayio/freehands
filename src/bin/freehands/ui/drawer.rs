@@ -216,27 +216,24 @@ impl Drawer {
             Constraint::Fill(1),
         ])
         .areas(drawer);
-        let frame = || {
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(p.edge)
-                .bg(p.panel)
-                .fg(p.text)
-        };
         if self.own.shown {
             let area = if self.peer.shown { left } else { drawer };
             self.own.area = area;
-            let size = if self.view.own.is_empty() {
-                " empty ".into()
+            if self.view.peers.is_empty() {
+                let size = if self.view.own.is_empty() {
+                    " empty ".into()
+                } else {
+                    format!(" {} B / 1 KiB ", self.view.own.len())
+                };
+                let b = frame(p)
+                    .title(" Self · shared.md ")
+                    .title(Line::from(size.fg(p.muted)).right_aligned());
+                let inner = b.inner(area);
+                f.render_widget(b, area);
+                self.own.render(f, inner, p, &self.view.own);
             } else {
-                format!(" {} B / 1 KiB ", self.view.own.len())
-            };
-            let b = frame()
-                .title(" Self · shared.md ")
-                .title(Line::from(size.fg(p.muted)).right_aligned());
-            let inner = b.inner(area);
-            f.render_widget(b, area);
-            self.own.render(f, inner, p, &self.view.own);
+                self.own.participant(f, p, &self.view.local, None);
+            }
         }
         if self.peer.shown {
             let area = if self.own.shown { right } else { drawer };
@@ -244,41 +241,61 @@ impl Drawer {
             let index = self.index();
             let n = self.view.peers.len();
             let Some(peer) = self.view.peers.get(index) else {
-                f.render_widget(frame().title(" No live peers "), area);
+                f.render_widget(frame(p).title(" No live peers "), area);
                 return feed;
             };
-            let title = format!(
-                " Peer {} ({}/{n}) · {} ",
-                peer.id.chars().take(8).collect::<String>(),
-                index + 1,
-                clean(&peer.phase)
-            );
-            let mut b = frame().title(Line::from(vec![
-                " ●".fg(if peer.phase == "idle" {
-                    p.muted
-                } else {
-                    p.good
-                }),
-                title.into(),
-            ]));
-            if n > 1 {
-                b = b.title(Line::from(" F3 next ".fg(p.muted)).right_aligned());
-            }
-            let inner = b.inner(area);
-            f.render_widget(b, area);
-            let md = grid(f, inner, p, peer);
-            let fallback;
-            let source = if !peer.markdown.trim().is_empty() {
-                peer.markdown.as_str()
-            } else if !peer.task.trim().is_empty() {
-                fallback = format!("Task: {}", peer.task);
-                &fallback
-            } else {
-                "No shared.md"
-            };
-            self.peer.render(f, md, p, source);
+            self.peer.participant(f, p, peer, Some((index + 1, n)));
         }
         feed
+    }
+}
+
+fn frame(p: Palette) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(p.edge)
+        .bg(p.panel)
+        .fg(p.text)
+}
+
+impl Pane {
+    fn participant(
+        &mut self,
+        f: &mut Frame,
+        p: Palette,
+        peer: &Peer,
+        position: Option<(usize, usize)>,
+    ) {
+        let id = peer.id.chars().take(8).collect::<String>();
+        let phase = clean(&peer.phase);
+        let title = match position {
+            Some((index, n)) => format!(" Peer {id} ({index}/{n}) · {phase} "),
+            None => format!(" Self {id} · {phase} "),
+        };
+        let mut b = frame(p).title(Line::from(vec![
+            " ●".fg(if peer.phase == "idle" {
+                p.muted
+            } else {
+                p.good
+            }),
+            title.into(),
+        ]));
+        if position.is_some_and(|(_, n)| n > 1) {
+            b = b.title(Line::from(" F3 next ".fg(p.muted)).right_aligned());
+        }
+        let inner = b.inner(self.area);
+        f.render_widget(b, self.area);
+        let md = grid(f, inner, p, peer);
+        let fallback;
+        let source = if !peer.markdown.trim().is_empty() {
+            peer.markdown.as_str()
+        } else if !peer.task.trim().is_empty() {
+            fallback = format!("Task: {}", peer.task);
+            &fallback
+        } else {
+            "No shared.md"
+        };
+        self.render(f, md, p, source);
     }
 }
 
@@ -294,7 +311,7 @@ fn grid(f: &mut Frame, inner: Rect, p: Palette, peer: &Peer) -> Rect {
     let mut paths = peer.paths.iter().collect::<Vec<_>>();
     paths.sort();
     if paths.is_empty() {
-        f.render_widget("No locked files · idle".fg(p.muted), grid);
+        f.render_widget("No locked files".fg(p.muted), grid);
     }
     let cap = cols * usize::from(rows);
     let width = grid.width / cols as u16;

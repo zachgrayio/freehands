@@ -1,6 +1,8 @@
 //! ACP v1 stdio frontend. The dispatcher owns idle agents. A turn moves its
 //! agent into one task, leaving a cancellation token, never a locked agent.
 mod dispatch;
+mod errors;
+mod management;
 mod prompt;
 mod servers;
 mod session;
@@ -29,6 +31,8 @@ struct Defaults {
 type Lane = Box<Agent<Editor>>;
 struct Finished {
     id: RequestId,
+    // A failed open also has to clear its busy entry.
+    opening: Option<String>,
     lane: Option<Lane>,
     result: Frame,
 }
@@ -38,6 +42,8 @@ struct Dispatcher {
     initialized: bool,
     ready: HashMap<String, Lane>,
     busy: HashMap<String, CancellationToken>,
+    closing: HashMap<String, Vec<RequestId>>,
+    releases: JoinSet<String>,
     jobs: JoinSet<Finished>,
 }
 
@@ -72,6 +78,8 @@ pub async fn serve_at(
         initialized: false,
         ready: HashMap::new(),
         busy: HashMap::new(),
+        closing: HashMap::new(),
+        releases: JoinSet::new(),
         jobs: JoinSet::new(),
     };
     loop {
@@ -80,12 +88,23 @@ pub async fn serve_at(
             _=d.out.closed.cancelled()=>break,
             Some(done)=d.jobs.join_next(),if !d.jobs.is_empty()=>{
                 let Ok(done)=done else {break;};
+                d.out.reply(done.id,done.result);
                 if let Some(agent)=done.lane {
                     let sid=agent.session.meta.id.clone();
                     d.busy.remove(&sid);
-                    d.ready.insert(sid,agent);
+                    if d.closing.contains_key(&sid) {
+                        d.release(sid,agent);
+                    } else {
+                        d.ready.insert(sid,agent);
+                    }
+                } else if let Some(sid) = done.opening {
+                    d.busy.remove(&sid);
+                    d.closed(&sid);
                 }
-                d.out.reply(done.id,done.result);
+            }
+            Some(done)=d.releases.join_next(),if !d.releases.is_empty()=> {
+                let Ok(sid)=done else {break;};
+                d.closed(&sid);
             }
             frame=input.recv()=>match frame {
                 None=>break,
@@ -94,9 +113,6 @@ pub async fn serve_at(
         }
     }
     d.out.closed.cancel();
-    for cancel in d.busy.values() {
-        cancel.cancel();
-    }
     // Let the normal interruption path reap subprocesses and repair/save history.
     let drain = async {
         while let Some(done) = d.jobs.join_next().await {
@@ -114,17 +130,21 @@ pub async fn serve_at(
     {
         d.jobs.shutdown().await;
     }
-    // rmcp's Drop initiates asynchronous cancellation. Give idle servers a
-    // chance to finish before the runtime exits, with one shared deadline.
-    let clients = d
-        .ready
-        .drain()
-        .flat_map(|(_, agent)| agent.into_runner().bindings.clients());
+    tokio::join!(release(d.ready.drain().map(|(_, agent)| agent)), async {
+        while d.releases.join_next().await.is_some() {}
+    });
+    drop(d);
+    tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
+    Ok(())
+}
+
+async fn release(agents: impl Iterator<Item = Lane>) {
+    // Drop the agents and their locks before waiting on idle MCP servers.
+    let clients: Vec<_> = agents
+        .flat_map(|agent| agent.into_runner().bindings.clients())
+        .collect();
     let close = stream::iter(clients).for_each_concurrent(32, |client| async move {
         let _ = client.cancel().await;
     });
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), close).await;
-    drop(d);
-    tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
-    Ok(())
 }

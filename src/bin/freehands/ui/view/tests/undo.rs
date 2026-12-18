@@ -142,3 +142,62 @@ async fn undoing_a_delete_can_bring_a_canceled_addition_back_into_the_turn_summa
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyhow::Result<()> {
+    use freehands::session::{Mode, Session, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let session = Session::open(
+        home.path(),
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    let turn = Snapshots::new(&session)?.checkpoint("large change").await?;
+    for i in 0..8 {
+        std::fs::write(dir.path().join(format!("item-{i}.txt")), "test\n")?;
+    }
+    let changes = turn.finish().await?;
+    let mut ui = Ui::default();
+    ui.feed.diff("Turn changes", changes.text, false);
+    ui.feed.checkpoints(changes.actions);
+    let summary = snapshot(&mut ui, 88, 36);
+    assert!(summary.contains("8 files · +8 −0") && !summary.contains("Undo"));
+    click(&mut ui, &summary, "8 files");
+    let files = snapshot(&mut ui, 88, 36);
+    assert_eq!(files.matches("Undo").count(), 8);
+    let (y, row) = files
+        .lines()
+        .enumerate()
+        .find(|(_, s)| s.contains("item-3.txt"))
+        .expect("file row");
+    let x = row
+        .split_once("Undo")
+        .expect("undo button")
+        .0
+        .chars()
+        .count();
+    let (restore, inline) = ui
+        .feed
+        .click(ratatui::layout::Position::new(x as u16, y as u16))
+        .expect("active undo");
+    assert!(!inline);
+    let undo = restore.clone();
+    click(&mut ui, &files, "Turn changes");
+    ui.rejected(&session, undo.apply(&session).await?).await;
+    assert!(!dir.path().join("item-3.txt").exists());
+    let after = snapshot(&mut ui, 88, 36);
+    assert!(after.contains("7 files · +7 −0 · 1 rejected") && !after.contains("item-3.txt"));
+    click(&mut ui, &after, "7 files");
+    let files = snapshot(&mut ui, 88, 36);
+    assert_eq!(files.matches("Undo").count(), 7);
+    assert!(
+        files
+            .lines()
+            .any(|s| s.contains("item-3.txt") && s.contains("Rejected"))
+    );
+    Ok(())
+}

@@ -114,7 +114,10 @@ async fn tools_content_and_history_roundtrip_without_reexecution() {
         json!({"sessionId":id,"cwd":root.path(),"mcpServers":[]}),
     )
     .await;
-    assert_eq!(peer.reply(5).await["result"], json!({}));
+    assert_eq!(
+        peer.reply(5).await["result"]["configOptions"][0]["id"],
+        "model"
+    );
     assert!(peer.updates.iter().any(|u| u["content"]["data"] == png));
     assert!(
         peer.updates
@@ -142,7 +145,7 @@ async fn concurrent_sessions_reject_overlap_and_cancel_independently() {
     let mut waiting = accept(&server).await;
     request(&mut waiting).await;
     peer.ask(4, &first).await;
-    assert_eq!(peer.reply(4).await["error"]["code"], -32000);
+    assert_eq!(peer.reply(4).await["error"]["code"], 1001);
     peer.ask(5, &second).await;
     let mut ws = accept(&server).await;
     request(&mut ws).await;
@@ -442,5 +445,162 @@ async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Re
     assert_eq!(std::fs::read(repo.join("proof"))?, b"linked");
     cli(&["worktree", "finish", "feat/acp", "-d"], true)?;
     assert!(!wt.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_session_management_roundtrip() {
+    let (root, server, mut peer) = setup().await;
+    peer.send(1, "initialize", json!({"protocolVersion":1}))
+        .await;
+    let init = peer.reply(1).await;
+    let caps = &init["result"]["agentCapabilities"];
+    for key in ["list", "resume", "close", "title", "delete"] {
+        assert!(
+            caps["sessionCapabilities"][key].is_object(),
+            "{key}: {init}"
+        );
+    }
+    assert!(caps["auth"]["status"].is_object());
+    peer.send(2, "auth/status", json!({})).await;
+    assert_eq!(
+        peer.reply(2).await["result"],
+        json!({"state":"authenticated"})
+    );
+    let sid = peer.new_session(root.path(), json!([])).await;
+    let session = json!({"sessionId":sid});
+    peer.send(3, "session/delete", session.clone()).await;
+    assert!(peer.reply(3).await["error"].is_object());
+    peer.send(
+        4,
+        "session/set_title",
+        json!({"sessionId":sid,"title":"  Rename me  "}),
+    )
+    .await;
+    assert_eq!(peer.reply(4).await["result"]["title"], "Rename me");
+    for (option, value) in [("effort", "invalid"), ("model", ""), ("mode", "api")] {
+        peer.send(
+            5,
+            "session/set_config_option",
+            json!({"sessionId":sid,"configId":option,"value":value}),
+        )
+        .await;
+        assert_eq!(peer.reply(5).await["error"]["code"], -32602);
+    }
+    for (option, value) in [("model", "gpt-5"), ("effort", "high")] {
+        peer.send(
+            6,
+            "session/set_config_option",
+            json!({"sessionId":sid,"configId":option,"value":value}),
+        )
+        .await;
+        let response = peer.reply(6).await;
+        let options = response["result"]["configOptions"]
+            .as_array()
+            .expect("config options");
+        assert!(
+            options
+                .iter()
+                .any(|o| o["id"] == option && o["currentValue"] == value)
+        );
+    }
+    peer.ask(7, &sid).await;
+    let mut ws = accept(&server).await;
+    let req = request(&mut ws).await;
+    assert_eq!(req["model"], "gpt-5");
+    assert_eq!(req["reasoning"]["effort"], "high");
+    finish(&mut ws, "History").await;
+    assert_eq!(peer.reply(7).await["result"]["stopReason"], "end_turn");
+    peer.send(8, "session/close", session.clone()).await;
+    assert_eq!(peer.reply(8).await["result"], json!({}));
+    peer.send(
+        9,
+        "session/set_title",
+        json!({"sessionId":sid,"title":"Closed"}),
+    )
+    .await;
+    assert_eq!(peer.reply(9).await["result"]["title"], "Closed");
+    for params in [json!({"cwd":"relative"}), json!({"cursor":"invalid"})] {
+        peer.send(10, "session/list", params).await;
+        assert_eq!(peer.reply(10).await["error"]["code"], -32602);
+    }
+    peer.send(11, "session/list", json!({"cwd":root.path()}))
+        .await;
+    let page = peer.reply(11).await;
+    let row = &page["result"]["sessions"][0];
+    assert_eq!(row["sessionId"], sid);
+    assert_eq!(row["title"], "Closed");
+    assert!(row["updatedAt"].is_string());
+    peer.updates.clear();
+    peer.send(
+        12,
+        "session/resume",
+        json!({"sessionId":sid,"cwd":root.path(),"mcpServers":[]}),
+    )
+    .await;
+    let resume = peer.reply(12).await;
+    assert_eq!(resume["result"]["configOptions"][1]["currentValue"], "high");
+    assert!(peer.updates.is_empty(), "resume replayed journal");
+    peer.ask(13, &sid).await;
+    let mut ws = accept(&server).await;
+    assert!(request(&mut ws).await.to_string().contains("History"));
+    peer.send(14, "session/close", session.clone()).await;
+    assert_eq!(peer.reply(13).await["result"]["stopReason"], "cancelled");
+    assert_eq!(peer.reply(14).await["result"], json!({}));
+    peer.send(15, "session/delete", json!({"sessionId":&sid[..8]}))
+        .await;
+    assert_eq!(peer.reply(15).await["error"]["code"], -32602);
+    peer.send(16, "session/delete", session).await;
+    assert_eq!(peer.reply(16).await["result"], json!({}));
+    assert!(root.path().join("home/trash").join(&sid).is_dir());
+    peer.send(17, "session/list", json!({})).await;
+    assert_eq!(peer.reply(17).await["result"]["sessions"], json!([]));
+    peer.close().await;
+}
+
+#[tokio::test]
+async fn session_picker_paginates_equal_timestamps_and_filters_before_paging() -> anyhow::Result<()>
+{
+    let (root, _server, mut peer) = setup().await;
+    peer.init().await;
+    let id = peer.new_session(root.path(), json!([])).await;
+    let sessions = root.path().join("home/sessions");
+    let mut row: Value =
+        serde_json::from_slice(&std::fs::read(sessions.join(id).join("session.json"))?)?;
+    for _ in 0..50 {
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = sessions.join(&id);
+        std::fs::create_dir(&dir)?;
+        row["id"] = id.into();
+        std::fs::write(dir.join("session.json"), serde_json::to_vec(&row)?)?;
+    }
+    let other = peer.new_session(&root.path().join("home"), json!([])).await;
+    peer.send(3, "session/list", json!({"cwd":root.path()}))
+        .await;
+    let first = peer.reply(3).await;
+    let cursor = first["result"]["nextCursor"]
+        .as_str()
+        .expect("another page");
+    peer.send(
+        4,
+        "session/list",
+        json!({"cwd":root.path(),"cursor":cursor}),
+    )
+    .await;
+    let last = peer.reply(4).await;
+    assert!(last["result"].get("nextCursor").is_none());
+    let mut seen = std::collections::HashSet::new();
+    for page in [&first, &last] {
+        for row in page["result"]["sessions"]
+            .as_array()
+            .expect("page of sessions")
+        {
+            let id = row["sessionId"].as_str().expect("id");
+            assert_ne!(id, other);
+            assert!(seen.insert(id), "duplicate {id}");
+        }
+    }
+    assert_eq!(seen.len(), 51);
+    peer.close().await;
     Ok(())
 }

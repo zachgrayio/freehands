@@ -16,14 +16,17 @@ fn participant(id: &str) -> Peer {
 async fn live_drawer_stable_selection_scroll_and_resize() {
     let mut ui = sample();
     let (tx, rx) = tokio::sync::watch::channel(PeerView {
-        own: (0..36).map(|i| format!("Self line {i}\n\n")).collect(),
+        local: Peer {
+            markdown: (0..36).map(|i| format!("Self line {i}\n\n")).collect(),
+            ..participant("self1234")
+        },
         peers: vec![participant("b123"), participant("c123")],
         ..PeerView::default()
     });
     ui.drawer.attach(Some(rx));
     key(&mut ui, KeyCode::F(1));
     let solo = snapshot(&mut ui, 120, 44);
-    assert!(solo.contains("Self · shared.md") && !solo.contains("Peer b123"));
+    assert!(solo.contains("Self self1234") && !solo.contains("Peer b123"));
     key(&mut ui, KeyCode::F(3));
     let both = snapshot(&mut ui, 120, 44);
     assert!(both.contains("Peer b123 (1/2)") && both.contains(" more") && both.contains("F3 next"));
@@ -52,7 +55,7 @@ async fn live_drawer_stable_selection_scroll_and_resize() {
     mouse(&mut ui, Up(Left), 8, 0);
     assert!(pos(&snapshot(&mut ui, 120, 44), "↕ drag") < grip);
     key(&mut ui, KeyCode::F(1));
-    assert!(!snapshot(&mut ui, 100, 32).contains("Self · shared.md"));
+    assert!(!snapshot(&mut ui, 100, 32).contains("Self self1234"));
     for (w, h) in [(16, 24), (8, 37), (88, 12)] {
         snapshot(&mut ui, w, h);
     }
@@ -95,4 +98,43 @@ async fn peer_drawer_distinguishes_task_from_published_note() {
     ui.drawer.changed().await;
     let empty = snapshot(&mut ui, 100, 36);
     assert!(empty.contains("No shared.md") && !empty.contains("Migrate consumers"));
+}
+
+#[tokio::test]
+async fn self_drawer_tracks_claims_and_switches_back_to_solo_notes() {
+    let mut ui = sample();
+    let (tx, rx) = tokio::sync::watch::channel(PeerView {
+        local: Peer {
+            id: "abcd1234-5678".into(),
+            phase: "editing".into(),
+            task: "Check imports".into(),
+            ..Peer::default()
+        },
+        peers: vec![participant("other")],
+        ..PeerView::default()
+    });
+    ui.drawer.attach(Some(rx));
+    key(&mut ui, KeyCode::F(1));
+    let idle = snapshot(&mut ui, 110, 44);
+    assert!(idle.contains("Self abcd1234 · editing") && idle.contains("No locked files"));
+    assert!(idle.contains("Task: Check imports"));
+    tx.send_modify(|v| v.local.paths.push("local.rs".into()));
+    ui.drawer.changed().await;
+    key(&mut ui, KeyCode::F(2));
+    let both = snapshot(&mut ui, 110, 44);
+    assert!(
+        both.lines()
+            .any(|row| row.contains("local.rs") && row.contains("src/00.rs"))
+    );
+    tx.send_modify(|v| {
+        v.local.paths.clear();
+        v.local.phase = "idle".into();
+    });
+    ui.drawer.changed().await;
+    let released = snapshot(&mut ui, 110, 44);
+    assert!(released.contains("Self abcd1234 · idle") && !released.contains("local.rs"));
+    tx.send_modify(|v| v.peers.clear());
+    ui.drawer.changed().await;
+    let solo = snapshot(&mut ui, 110, 44);
+    assert!(solo.contains("Self · shared.md") && solo.contains("No live peers"));
 }

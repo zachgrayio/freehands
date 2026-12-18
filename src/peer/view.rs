@@ -7,6 +7,10 @@ use serde::Serialize;
 pub struct PeerView {
     /// This instance's most recently published Markdown.
     pub own: String,
+    /// This session's public state for the self drawer. Never included in
+    /// the peer count, remote change digest or serialized workspace list.
+    #[serde(skip)]
+    pub local: Peer,
     /// Live sessions, excluding self.
     pub peers: Vec<Peer>,
     /// Bounded (instance, session) tombstones for editors that left between requests.

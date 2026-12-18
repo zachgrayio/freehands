@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local development checks. CI also exercises the plain Cargo runner.
+# Optional offline checks, including Clippy and a parallel WSL run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,26 +8,30 @@ if [[ ${OS:-} == Windows_NT ]]; then
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/windows-check}"
 fi
 
-suite() {
+run_tests() {
     if command -v cargo-nextest >/dev/null; then
-        cargo nextest run --locked --offline --all-targets
+        cargo nt --offline "$@"
     else
-        cargo test --locked --offline --all-targets
+        cargo test --locked --offline "$@"
     fi
+}
+
+suite() {
+    run_tests --all-targets
 }
 
 verify() {
     cargo clippy --locked --offline --all-targets -- -D warnings && suite
 }
 
-case ${1:-} in
+case ${1:-suite} in
     fast)
         shift
         if (( $# == 0 )); then
             echo 'Specify a test target or name, e.g. fast --lib session::undo' >&2
             exit 2
         fi
-        cargo test --locked --offline "$@"
+        run_tests "$@"
         ;;
     suite) suite ;;
     verify) verify ;;
@@ -50,7 +54,7 @@ case ${1:-} in
         exit "$status"
         ;;
     *)
-        echo 'Usage: bash tools/check.sh fast <cargo test arguments> | suite | verify | full [WSL distro]' >&2
+        echo 'Usage: bash tools/check.sh [suite | fast <test arguments> | verify | full [WSL distro]]' >&2
         exit 2
         ;;
 esac

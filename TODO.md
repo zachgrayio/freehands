@@ -1,8 +1,44 @@
-# Freehands reference test coverage
+# Freehands TODO
+
+## Current issues
+
+- [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
+- [ ] **JetBrains verification:** Reopen a conversation in AI Chat after restarting the IDE. Stdio tests pass, but the live IDE flow has not been verified.
+
+## CI and Nextest
+
+- [x] **Rollout:** `cargo nt` is the shared local and CI test command. CI pins Nextest 0.9.154 and caches Cargo downloads and compiled dependencies.
+- [x] **Warm builds:** Verified cache restores on Linux, macOS and Windows. Linux and macOS recompiled only `freehands`. On Windows, fetch dropped from 48s to 23s and compilation from 7m 01s to 1m 46s.
+- [x] **Cache on failure:** Enabled `cache-on-failure: true` on all three platforms so a failed test does not skip the dependency cache save.
+- [ ] **Verify cache on failure:** On the next failed run with a new cache key, confirm that the cache was saved and a subsequent build restores it.
+- [ ] **Windows capacity repeats:** Re-enable the extra 16/12/16-agent runs after resolving unsettled writers during join and missing shutdown acknowledgements. The regular Windows suite still runs `concurrent_agents` once. Linux and macOS retain all repeats.
+- [ ] **Windows incremental rebuilds:** Check why `aws-lc-sys` and its dependents recompile on a cache hit.
+- [ ] **Superseded PR runs:** Cancel older runs for the same PR using Actions concurrency. Keep `main` cache-seeding runs independent.
+- [ ] **Windows test performance:** Profile the suite and capacity repeats separately from compilation. Replace unnecessary waits with event-driven synchronization.
+- [ ] **After merge:** Verify that `main` seeds a cache reusable by a different PR. Confirm cache key changes on toolchain updates. The iceoryx2 repin already changed the dependency key on Linux and macOS.
+
+## Completed fixes
+
+- [x] **Large diffs:** Inline and turn diffs with eight or more file or notice rows start as one expandable summary. File counts, additions, deletions and separate notice counts remain visible. Expanding restores per-file review and Undo; the footer hides the list without resetting open files.
+- [x] **F1 self view:** When peered, F1 uses the F2 layout with the local session ID, activity, live file reservations and shared note or task. Solo F1 retains the note size display. Covered by drawer and worker tests.
+- [x] **Reservation errors:** Show invalid edit paths without labeling them as peer conflicts.
+- [x] **Multiline paste:** Normalize CRLF and keep multiline Windows ConPTY input in the draft until explicit submission. Covered by a real PTY test.
+- [x] **Windows crash recovery:** iceoryx2 `1bac110ec` treats missing optional type-definition directories as not found without changing ACLs. The ACP forced-restart test checks recovery diagnostics through exit.
+- [x] **Windows peer shutdown:** iceoryx2 `1bac110ec` removes registered wake sockets without attempting `SetFileSecurityA`. ConPTY regression covers resumed Ctrl+C, surviving roster and final `/quit` through EOF.
+
+## ACP v1 editor methods
+
+- [x] **Reconnect:** Reuse idle sessions with matching folder and MCP bindings, retry a contended lock for up to three seconds, and keep exclusive ownership. Repeated close/delete succeeds. Missing sessions, busy sessions and held locks no longer look like authentication failures. Covered by real stdio process handoffs and forced restarts.
+- [x] Advertise and implement `session/list` (absolute cwd filter, pagination), `session/resume` (no history replay), and `session/close` (cancel active work, close MCP clients, release the lock before replying).
+- [x] Support `session/set_title` for open and closed sessions, and `session/delete` via recoverable trash. Reject partial IDs and respect locks held by other sessions.
+- [x] Return model and reasoning effort selectors on new, load and resume. Validate and persist `session/set_config_option` without changing memory mode. Report credential configuration via read-only `auth/status` without network calls or secrets.
+- [x] Exercise the above over real stdio, including invalid requests, cancellation, reopening and journal replay. Document capability boundaries: CLI login/logout, memory changes that require fresh sessions, and experimental methods such as `session/fork` are not editor operations.
+
+## Reference test coverage
 
 Reference: upstream Freehand at `e1ba24d`, not `assistant1`. The reference has 151 `tests/test_*.py` files and 1,395 `def test_...` definitions before parametrization. This is an inventory, not a pytest run or a line-coverage percentage. The original comparison expanded the Rust suite from 16 to 36 passing tests. Some cover multiple Python assertions. **This is not full parity.**
 
-See [development checks](README.md#development-checks) for focused and full test commands. The Rust suite uses temporary files, Bash and loopback servers. It does not need real accounts, Docker, a browser or paid model calls.
+See [development checks](README.md#development) for focused and full test commands. The Rust suite uses temporary files, Bash and loopback servers. It does not need real accounts, Docker, a browser or paid model calls.
 
 ## Shared behaviors covered locally
 

@@ -35,7 +35,10 @@ impl Paths {
                 match part {
                     "." | "" => continue,
                     ".." => {
-                        ensure!(parts.pop().is_some(), "Editing path escapes the workspace");
+                        ensure!(
+                            parts.pop().is_some(),
+                            "Editing path escapes the workspace: {name:?}"
+                        );
                         path.pop();
                     }
                     _ => {

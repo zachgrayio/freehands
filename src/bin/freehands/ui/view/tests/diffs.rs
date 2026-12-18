@@ -174,3 +174,79 @@ fn confirmed_peer_is_a_green_notice_not_an_undoable_local_file() {
     click(&mut ui, &screen, "mine.txt");
     assert!(snapshot(&mut ui, 96, 25).contains("+mine"));
 }
+
+fn many_files(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("M src/file-{i}.rs +2 -1\n@@ hunk @@\n-old\n+new-{i}\n+extra\n"))
+        .collect()
+}
+
+#[test]
+fn large_turn_diff_hides_the_list_but_keeps_counts_and_review_state() {
+    let mut ui = Ui::default();
+    ui.feed.diff("Turn changes", many_files(12).into(), false);
+    let summary = snapshot(&mut ui, 82, 42);
+    assert!(summary.contains("▸ Turn changes · 12 files · +24 −12"));
+    assert!(!summary.contains("src/file-") && !summary.contains("Hide files"));
+    let narrow = snapshot(&mut ui, 36, 42);
+    assert!(narrow.contains("▸ 12 files · +24 −12"));
+    click(&mut ui, &narrow, "12 files");
+    let files = snapshot(&mut ui, 82, 42);
+    assert!(files.contains("▾ Turn changes") && files.contains("src/file-11.rs"));
+    assert!(!files.contains("+new-"));
+    click(&mut ui, &files, "file-2.rs");
+    let reviewed = snapshot(&mut ui, 82, 42);
+    assert!(reviewed.contains("+new-2") && !reviewed.contains("+new-3"));
+    click(&mut ui, &reviewed, "Hide files");
+    assert_eq!(snapshot(&mut ui, 82, 42), summary);
+    click(&mut ui, &summary, "Turn changes");
+    assert_eq!(snapshot(&mut ui, 82, 42), reviewed);
+    click(&mut ui, &reviewed, "Turn changes");
+    assert_eq!(snapshot(&mut ui, 82, 42), summary);
+}
+
+#[test]
+fn live_diff_groups_at_eight_and_tracks_updates_without_reopening() {
+    let mut ui = Ui::default();
+    ui.feed.inline_diff(many_files(7).into());
+    assert!(snapshot(&mut ui, 80, 36).contains("file-6.rs"));
+    ui.feed.inline_diff(many_files(8).into());
+    let closed = snapshot(&mut ui, 80, 36);
+    assert!(closed.contains("▸ 8 files · +16 −8") && !closed.contains("file-0.rs"));
+    click(&mut ui, &closed, "8 files");
+    let list = snapshot(&mut ui, 80, 36);
+    click(&mut ui, &list, "file-1.rs");
+    ui.feed.inline_diff(many_files(9).into());
+    let expanded = snapshot(&mut ui, 80, 36);
+    assert!(expanded.contains("+new-1") && expanded.contains("file-8.rs"));
+    click(&mut ui, &expanded, "9 files");
+    ui.feed.inline_diff(many_files(62).into());
+    let updated = snapshot(&mut ui, 80, 36);
+    assert!(updated.contains("▸ 62 files · +124 −62") && !updated.contains("file-1.rs"));
+    click(&mut ui, &updated, "62 files");
+    assert!(snapshot(&mut ui, 80, 24).contains("file-0.rs"));
+    ui.feed.scroll(crate::ui::feed::Scroll::Latest);
+    let end = snapshot(&mut ui, 80, 24);
+    assert!(end.contains("file-61.rs"));
+    click(&mut ui, &end, "Hide files");
+    assert_eq!(snapshot(&mut ui, 80, 36), updated);
+}
+
+#[test]
+fn grouped_diff_reports_notices_separately_from_file_totals() {
+    let mut ui = Ui::default();
+    let patch = format!(
+        "{}Peer a1b2c3d4 edited README.md\nShared: other.txt\n",
+        many_files(6)
+    );
+    ui.feed.diff("Changes", patch.into(), true);
+    let summary = snapshot(&mut ui, 90, 36);
+    assert!(summary.contains("▸ Changes · 6 files · +12 −6 · 2 notices"));
+    click(&mut ui, &summary, "6 files");
+    let expanded = snapshot(&mut ui, 90, 36);
+    assert!(
+        expanded.contains("Peer a1b2c3d4 edited README.md")
+            && expanded.contains("Shared: other.txt")
+    );
+    assert!(!expanded.contains("+new-"));
+}
