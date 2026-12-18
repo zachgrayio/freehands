@@ -2,7 +2,9 @@
 
 ## Current issues
 
-- [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
+- [ ] **Git changes and Undo:** Treat verified incoming Git changes as a new baseline, not session edits. Compare repository and workspace state, not command strings. Cover pulls first, then switches, merges and stash operations.
+  - A clean pull by the user (idle or mid-turn) or by Freehands must not produce a file list, changes card, file/line totals, peer edit notification, ACP edit diff or Undo action for upstream changes. Collapsing the list is not enough. Keep normal command output and surface conflicts.
+  - Test a 5,000-file fast-forward from both sources, including during a running command. A subsequent one-file edit should show only that edit, even on a pulled path. Undo must preserve upstream content and pre-existing local work; withhold Undo when attribution is uncertain.
 
 ## CI and Nextest
 
