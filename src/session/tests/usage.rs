@@ -164,3 +164,23 @@ fn model_settings_use_exact_ids_and_validate_custom_rates() -> anyhow::Result<()
     );
     Ok(())
 }
+
+#[test]
+fn astra_63_shows_cost_feedback_and_prices_cache_writes_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = local(dir.path());
+    s.meta.model = "gpt-6.3-astra".into();
+    for (input, expected) in [(272_000, 0.992), (272_001, 1.944016)] {
+        let price = s
+            .meta
+            .account(&json!({
+                "input_tokens": input,
+                "input_tokens_details": {"cached_tokens": 172000, "cache_write_tokens": 21600},
+                "output_tokens": 2000,
+            }))
+            .expect("Astra 6.3 has standard rates");
+        assert!((price - expected).abs() < 1e-10);
+    }
+    assert!(s.meta.meter(s.meta.window()).contains("est. $2.9360"));
+    Ok(())
+}

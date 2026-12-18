@@ -3,6 +3,12 @@ use super::*;
 #[tokio::test]
 async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
+    let expected_prompt = include_str!("../../src/agent/request/prompt.txt")
+        .replace(
+            "{transcript_path}",
+            &a.session.dir.join("transcript.json").display().to_string(),
+        )
+        .replace("{image_part}", "an input_image part");
     let server = tokio::spawn(async move {
         let mut ws = accept_async(
             listener
@@ -15,6 +21,11 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         .expect("failed to complete websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("context_management").is_none());
+        assert_eq!(
+            first["reasoning"],
+            json!({"effort":"low", "summary":"auto"})
+        );
+        assert!(first.get("text").is_none());
         let spec = &first["tools"][0];
         assert_eq!(
             first["tools"]
@@ -24,23 +35,16 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             1
         );
         assert_eq!(spec["name"], "bash");
-        assert_eq!(
-            spec["parameters"]["required"],
-            json!(["command", "description"])
-        );
         let parameters = &spec["parameters"];
         assert_eq!(parameters["additionalProperties"], false);
         assert_eq!(parameters["required"], json!(["command", "description"]));
+        assert_eq!(parameters["properties"]["description"]["type"], "string");
+        assert!(parameters["properties"].get("editing").is_none());
         let timeout = &parameters["properties"]["timeout_s"];
         assert_eq!(timeout["type"], "integer");
         assert_eq!(timeout["minimum"].as_f64(), Some(1.0));
         assert_eq!(timeout["maximum"].as_f64(), Some(86400.0));
-        assert!(
-            first["instructions"]
-                .as_str()
-                .expect("instructions should be a string")
-                .contains("transcript.json")
-        );
+        assert_eq!(first["instructions"], expected_prompt);
         let mut output = tool();
         output
             .as_array_mut()
@@ -561,4 +565,43 @@ async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() ->
             .is_ok_and(|e| e["kind"] == "api_error" && e["data"]["status"] == 503)
     }));
     Ok(())
+}
+
+#[tokio::test]
+async fn astra_uses_low_verbosity_and_all_turns_without_changing_effort() {
+    let (_dir, listener, mut agent) = setup(Mode::Local).await;
+    agent.session.meta.model = "gpt-6.3-astra".into();
+    agent.session.meta.effort = "high".into();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.expect("accept").0)
+            .await
+            .expect("websocket handshake");
+        let mut command_only = tool();
+        command_only[0]["arguments"] = json!(json!({"command":"echo hello"}).to_string());
+        for (id, output) in [("tool", command_only), ("end", say("done"))] {
+            let body = recv(&mut ws).await;
+            assert_eq!(
+                body["reasoning"],
+                json!({"effort":"high","context":"all_turns"})
+            );
+            assert_eq!(body["text"], json!({"verbosity":"low"}));
+            if id == "end" {
+                let meter = body["input"]
+                    .as_array()
+                    .expect("input")
+                    .last()
+                    .expect("meter");
+                assert!(
+                    meter["content"][0]["text"]
+                        .as_str()
+                        .expect("meter text")
+                        .contains("est. $")
+                );
+            }
+            assert_eq!(body["tools"][0]["name"], "bash");
+            send(&mut ws, done(id, output)).await;
+        }
+    });
+    agent.turn("run", &Control::new().0).await.expect("turn");
+    server.await.expect("server");
 }

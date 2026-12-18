@@ -115,8 +115,9 @@ impl Models {
 fn rates(model: &str, input: u64) -> Option<Rates> {
     let long = input > 272_000;
     let (plain, cached, write, output) = match (model, long) {
-        ("gpt-6.2-astra", false) => (8., 0.4, 10., 40.),
-        ("gpt-6.2-astra", true) => (16., 0.8, 20., 60.),
+        // Standard tier, short cache writes (developers.openai.com/api/docs/pricing).
+        ("gpt-6.3-astra" | "gpt-6.2-astra", false) => (8., 0.4, 10., 40.),
+        ("gpt-6.3-astra" | "gpt-6.2-astra", true) => (16., 0.8, 20., 60.),
         ("gpt-6.2-sol" | "gpt-6.1-sol", false) => (2., 0.1, 2.5, 10.),
         ("gpt-6.2-sol" | "gpt-6.1-sol", true) => (4., 0.2, 5., 15.),
         ("gpt-6.1-terra", false) => (1., 0.05, 1.25, 5.),

@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
-    // Adapted from Freehand v2, Appendix B: https://arxiv.org/html/2612.02442v2#A2
+    // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
     fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),

@@ -5,14 +5,13 @@ use crate::{
     shell,
 };
 use async_openai::types::responses::{
-    ContextManagementParamType, FunctionTool, ReasoningSummary, Tool,
+    ContextManagementParamType, FunctionTool, ReasoningContext, ReasoningSummary, Tool, Verbosity,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-// The advertised schema requires a description even though execution tolerates
-// its omission. Generate it once for both transports.
+// Only sessions sharing a workspace need to advertise write intent.
 static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {
@@ -24,18 +23,17 @@ static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
-// Derive the original schema from the
-// same type so that the runner and both schemas stay in sync.
+// Derive the solo schema from the same type, preserving legacy call decoding.
 static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let mut tools = TOOLS_ADVISORY.clone();
     let Tool::Function(tool) = &mut tools[0] else {
         unreachable!()
     };
     let params = tool.parameters.as_mut().expect("Bash parameters");
-    params["properties"]
+    let properties = params["properties"]
         .as_object_mut()
-        .expect("Bash properties")
-        .remove("editing");
+        .expect("Bash properties");
+    properties.remove("editing");
     tools
 });
 
@@ -47,6 +45,13 @@ struct Reasoning {
     effort: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<ReasoningSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<ReasoningContext>,
+}
+
+#[derive(Serialize)]
+struct Text {
+    verbosity: Verbosity,
 }
 
 // The session policy supports thresholds wider than the SDK's u32.
@@ -63,6 +68,8 @@ pub(in crate::agent) struct Request {
     model: String,
     instructions: String,
     reasoning: Reasoning,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<Text>,
     tools: &'static [Tool],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
@@ -94,6 +101,8 @@ impl Request {
         window: u64,
     ) -> Self {
         let m = &session.meta;
+        // Match Codex 0.178's Astra turn settings, not its code-mode tool policy.
+        let astra = m.model == "gpt-6.3-astra";
         let threshold = match m.mode {
             Mode::Api => m.compaction.budgets(&m.model, window).0,
             Mode::Local => None,
@@ -104,8 +113,12 @@ impl Request {
             instructions,
             reasoning: Reasoning {
                 effort: m.effort.clone(),
-                summary: Some(ReasoningSummary::Auto),
+                summary: (!astra).then_some(ReasoningSummary::Auto),
+                context: astra.then_some(ReasoningContext::AllTurns),
             },
+            text: astra.then_some(Text {
+                verbosity: Verbosity::Low,
+            }),
             tools: &*TOOLS_BASE,
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -131,7 +144,9 @@ impl Request {
             reasoning: Reasoning {
                 effort,
                 summary: None,
+                context: None,
             },
+            text: None,
             tools: &[],
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -144,7 +159,7 @@ impl Request {
 mod schema_tests {
     use super::*;
     #[test]
-    fn solo_schema_never_advertises_editing() {
+    fn only_peers_see_editing_and_both_schemas_require_descriptions() {
         let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
@@ -153,6 +168,12 @@ mod schema_tests {
             .remove("editing")
             .expect("advisory editing field");
         assert_eq!(editing["items"]["type"], "string");
+        let description = &parameters["properties"]["description"];
+        assert_eq!(description["type"], "string");
+        assert_eq!(
+            description["description"],
+            include_str!("../../shell/description.txt").trim_end()
+        );
         assert_eq!(
             parameters["required"],
             serde_json::json!(["command", "description"])
@@ -162,6 +183,7 @@ mod schema_tests {
             .as_object()
             .expect("Bash properties");
         assert_eq!(properties.len(), 3);
+        assert!(properties.contains_key("command"));
         assert!(properties.contains_key("timeout_s"));
     }
 }

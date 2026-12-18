@@ -23,6 +23,8 @@ freehand mcp --help               # Manage MCP servers and tools
 freehand acp                      # Launch command for an ACP-compatible editor
 ```
 
+For `gpt-6.3-astra`, agent turns request low text verbosity and all-turn reasoning context without requesting a reasoning summary. This does not change your selected reasoning effort.
+
 ## In a session
 
 - `/help` — See all commands and keyboard shortcuts.
@@ -32,6 +34,8 @@ freehand acp                      # Launch command for an ACP-compatible editor
 ## Working with other sessions
 
 Sessions in the same folder discover each other automatically. Press **F2** or use `/peers` to see plans and reserved files.
+
+Bash requests include a command and a plain-language description, with an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
 
 One agent can edit `file_a.rs` while another updates `README.md` concurrently. If both declare edits to `file_a.rs`, the second waits. If the first changes it, the second must reread it before retrying.
 

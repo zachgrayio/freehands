@@ -26,9 +26,9 @@ use tokio_util::sync::CancellationToken;
 pub struct Args {
     /// Shell command string executed via Bash.
     pub command: String,
-    /// Describe this command in 5-10 words
+    /// Human-readable description. Required by the schema; older calls may omit it.
     #[serde(default)]
-    #[schemars(!default)]
+    #[schemars(!default, description = include_str!("description.txt").trim_end())]
     pub description: String,
     /// Relative workspace paths this command intends to create, modify, rename, or delete.
     /// Omit or leave empty for read-only commands, searches, builds, or tests.
