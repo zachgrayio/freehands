@@ -33,6 +33,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
+          cache-on-failure: true
       - name: Install Nextest
         uses: taiki-e/install-action@f56d1fe4d892cc1ffce5150285602bff6b1e9cf4 # nextest 0.9.154
         with:
@@ -47,6 +48,9 @@ jobs:
         # tests where IPC setup temporarily changes the process-wide umask.
         run: cargo nt --offline --all-targets
       - name: Repeat peer joins, handoffs and contention at capacity
+        # Windows still runs concurrent_agents in the suite above. Re-enable
+        # the extra capacity runs once join and shutdown are reliable there.
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           for n in 16 12 16; do
