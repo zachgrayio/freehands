@@ -27,6 +27,15 @@ impl Peer {
         Self::launch(root, root.join("home").as_path(), server, &[])
     }
     fn launch(root: &Path, home: &Path, server: &TcpListener, args: &[&str]) -> Self {
+        Self::launch_with_stderr(root, home, server, args, Stdio::inherit())
+    }
+    fn launch_with_stderr(
+        root: &Path,
+        home: &Path,
+        server: &TcpListener,
+        args: &[&str],
+        stderr: Stdio,
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
             .current_dir(root)
             .env("FREEHANDS_HOME", home)
@@ -45,6 +54,7 @@ impl Peer {
             .args(["--auth", "api", "--memory", "self", "acp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(stderr)
             .kill_on_drop(true)
             .spawn()
             .expect("failed to spawn freehands acp child");

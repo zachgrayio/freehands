@@ -77,7 +77,16 @@ async fn replacing_editor_respects_locks_and_reopens_after_exit() {
     assert!(reply["result"]["configOptions"].is_array(), "{reply}");
     assert!(next.updates.is_empty());
     next.child.kill().await.expect("terminate replacement");
-    let mut fresh = Peer::start(root.path(), &server);
+    // Capture through EOF, not just the JSON-RPC reply: cleanup can log
+    // diagnostics after the session is restored or during process shutdown.
+    let log = root.path().join("recovery.stderr");
+    let mut fresh = Peer::launch_with_stderr(
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &[],
+        std::fs::File::create(&log).expect("recovery log").into(),
+    );
     fresh.init().await;
     fresh.send(6, "session/load", params).await;
     assert!(fresh.reply(6).await["result"]["configOptions"].is_array());
@@ -88,6 +97,11 @@ async fn replacing_editor_respects_locks_and_reopens_after_exit() {
             .any(|msg| msg["content"]["text"] == "saved before restart")
     );
     fresh.close().await;
+    let stderr = std::fs::read_to_string(log).expect("read recovery log");
+    assert!(
+        !stderr.contains("SetFileSecurityA") && !stderr.contains("DeleteFileA"),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]

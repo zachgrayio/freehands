@@ -4,7 +4,6 @@
 
 - [ ] **Git changes and Undo:** Distinguish incoming changes from local edits when pulling, switching branches, merging or applying a stash. Compare repository and workspace state, not command strings. Summarize Git transitions and keep genuine edits visible and undoable. Test a fast-forward with overlapping local edits: Undo must not revert upstream work.
 - [ ] **Large diffs:** Collapse long file lists into a single expandable summary with file and line counts. Keep per-file review and Undo available when expanded.
-- [ ] **Windows crash recovery:** Investigate the separate Win32 error 3 (path not found) observed during a forced process restart. Normal Ctrl+C and `/quit` shutdown are covered below.
 - [ ] **JetBrains verification:** Reopen a conversation in AI Chat after restarting the IDE. Stdio tests pass, but the live IDE flow has not been verified.
 
 ## CI and Nextest
@@ -23,7 +22,8 @@
 - [x] **F1 self view:** When peered, F1 uses the F2 layout with the local session ID, activity, live file reservations and shared note or task. Solo F1 retains the note size display. Covered by drawer and worker tests.
 - [x] **Reservation errors:** Show invalid edit paths without labeling them as peer conflicts.
 - [x] **Multiline paste:** Normalize CRLF and keep multiline Windows ConPTY input in the draft until explicit submission. Covered by a real PTY test.
-- [x] **Windows peer shutdown:** Pinned iceoryx2 `fcf8b5d8` removes registered wake sockets without attempting `SetFileSecurityA`. ConPTY regression covers resumed Ctrl+C, surviving roster and final `/quit` through EOF.
+- [x] **Windows crash recovery:** iceoryx2 `1bac110ec` treats missing optional type-definition directories as not found without changing ACLs. The ACP forced-restart test checks recovery diagnostics through exit.
+- [x] **Windows peer shutdown:** iceoryx2 `1bac110ec` removes registered wake sockets without attempting `SetFileSecurityA`. ConPTY regression covers resumed Ctrl+C, surviving roster and final `/quit` through EOF.
 
 ## ACP v1 editor methods
 
