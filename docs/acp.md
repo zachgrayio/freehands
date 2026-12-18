@@ -47,4 +47,4 @@ Client settings stay in memory and are literal, without `${NAME}` expansion. Pre
 
 ## Run the ACP integration tests
 
-`cargo test --locked --test acp` starts the real CLI with temporary homes, loopback model and MCP fixtures, and Bash. These offline tests do not exercise a live IDE or account.
+`cargo nt --test acp` starts the real CLI with temporary homes, loopback model and MCP fixtures, and Bash. These offline tests do not exercise a live IDE or account.

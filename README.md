@@ -47,3 +47,7 @@ One agent can edit `file_a.rs` while another updates `README.md` concurrently. I
 Use `/worktree` for an isolated checkout, in which case peering is not a factor unless you explicitly share the same worktree across multiple terminal sessions.
 
 [How peering works](docs/peering.md) explains reservations, Git checkpoints, conflict detection and recovery.
+
+## Development
+
+Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, then run `cargo nt` for the test suite or `cargo nt --test acp` for one target. CI runs `cargo nt --all-targets` to include examples. Without Nextest, use `cargo test --locked --all-targets`.
