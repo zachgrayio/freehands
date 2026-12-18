@@ -1,4 +1,4 @@
-# Reproducing the native Freehand SELF context findings
+# Reproducing the native Freehands SELF context findings
 
 **No automatic compaction was due under the recorded policy.** There were no starts, failures, provider overflows or server compactions. The interesting cases are missed opportunities to test a *lower* threshold, not proof of a broken summarizer. This is the 26-task pilot, not the earlier nine-task sample. The companion [results](native-linux-pilot.md), [paired scores](native-linux-pilot.csv), [selection pins](selection.json) and [control outcomes](pilot-extended-controls.json) use the same IDs.
 
@@ -53,13 +53,13 @@ This is **not** required for the offline tests. Use a dedicated Linux Docker hos
 # From repo root. Use a recent Docker Compose; the native run used 5.8.1.
 set -eu
 umask 077
-OUT=$(mktemp -d "$HOME/freehand-context.XXXXXX")
+OUT=$(mktemp -d "$HOME/freehands-context.XXXXXX")
 python3.12 -m venv "$OUT/venv"
 source "$OUT/venv/bin/activate"
 python -m pip install 'harbor==0.28.0' aiohttp
 export PYTHONPATH="$PWD"
 export CARGO_TARGET_DIR="$OUT/target"
-export FREEHAND_WORKER="$CARGO_TARGET_DIR/debug/examples/harbor"
+export FREEHANDS_WORKER="$CARGO_TARGET_DIR/debug/examples/harbor"
 cargo build --locked --example harbor
 python -m unittest evals.test_harbor
 python - "$OUT" <<'PY'

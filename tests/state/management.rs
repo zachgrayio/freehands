@@ -1,5 +1,5 @@
 //! Run the real CLI without loading project credentials, a network, or a TUI.
-use freehand::session::{self, Mode, Session, journal};
+use freehands::session::{self, Mode, Session, journal};
 use std::{
     fs,
     path::Path,
@@ -7,14 +7,14 @@ use std::{
 };
 
 fn cli(home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_freehand"))
+    Command::new(env!("CARGO_BIN_EXE_freehands"))
         .current_dir(cwd)
-        .env("FREEHAND_HOME", home)
+        .env("FREEHANDS_HOME", home)
         .env_remove("OPENAI_API_KEY")
         .arg("sessions")
         .args(args)
         .output()
-        .expect("failed to execute freehand sessions command")
+        .expect("failed to execute freehands sessions command")
 }
 fn success(run: Output) -> String {
     assert!(

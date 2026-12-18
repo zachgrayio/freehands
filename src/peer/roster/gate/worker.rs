@@ -385,7 +385,7 @@ impl Worker {
         let (ready, waiting) = oneshot::channel();
         let (done, stopped) = std::sync::mpsc::channel();
         let handle = thread::Builder::new()
-            .name("freehand-ipc".into())
+            .name("freehands-ipc".into())
             .spawn(move || {
                 let result = owner.run(rx, ready);
                 drop(done);

@@ -73,23 +73,23 @@ pub(crate) async fn start_terminal(
         ..Default::default()
     };
     let pair = native_pty_system().openpty(size)?;
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehand"));
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehands"));
     cmd.args(["--auth", "api", "--memory", "self", "tui"]);
     if browse {
         cmd.arg("--resume");
     }
     cmd.cwd(dir);
-    cmd.env_remove("FREEHAND_PEERING");
+    cmd.env_remove("FREEHANDS_PEERING");
     cmd.env("TERM", "xterm-256color");
-    cmd.env("FREEHAND_HOME", home);
+    cmd.env("FREEHANDS_HOME", home);
     cmd.env("OPENAI_API_KEY", "test-key");
     cmd.env(
         "OPENAI_BASE_URL",
         format!("http://{}/v1", server.local_addr()?),
     );
-    cmd.env_remove("FREEHAND_BASH");
+    cmd.env_remove("FREEHANDS_BASH");
     #[cfg(windows)]
-    cmd.env("FREEHAND_TEST_PROBE", std::env::current_exe()?);
+    cmd.env("FREEHANDS_TEST_PROBE", std::env::current_exe()?);
     let mut reader = pair.master.try_clone_reader()?;
     let (tx, output) = mpsc::unbounded_channel();
     std::thread::spawn(move || {

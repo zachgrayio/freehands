@@ -73,11 +73,11 @@ async def main(task):
         env = dict(
             os.environ,
             PYTHONPATH=str(ROOT),
-            FREEHAND_WORKER=os.environ.get(
-                'FREEHAND_WORKER', str(ROOT / 'target/debug/examples/harbor')
+            FREEHANDS_WORKER=os.environ.get(
+                'FREEHANDS_WORKER', str(ROOT / 'target/debug/examples/harbor')
             ),
-            FREEHAND_METER_PORT=str(runner.addresses[0][1]),
-            FREEHAND_METER_TOKEN='loopback-test',
+            FREEHANDS_METER_PORT=str(runner.addresses[0][1]),
+            FREEHANDS_METER_TOKEN='loopback-test',
             OPENAI_API_KEY='loopback-test',
         )
         with tempfile.TemporaryDirectory() as tmp:

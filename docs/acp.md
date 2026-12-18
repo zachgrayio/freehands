@@ -1,47 +1,47 @@
-# Run Freehand in an ACP editor
+# Run Freehands in an ACP editor
 
-`freehand acp` serves [Agent Client Protocol v1](https://agentclientprotocol.com/) over standard input and output. Have the editor launch it as a subprocess. It does not listen for ACP network connections. Use `freehand` without `acp` for the terminal interface.
+`freehands acp` serves [Agent Client Protocol v1](https://agentclientprotocol.com/) over standard input and output. Have the editor launch it as a subprocess. It does not listen for ACP network connections. Use `freehands` without `acp` for the terminal interface.
 
-**Use only trusted clients, projects and MCP servers.** Commands run locally as your user. Freehand does not ask the editor for permission or delegate command execution to an editor sandbox. Folder trust controls automatic project instructions and skills, not command permissions. Starting an ACP session never grants folder trust.
+**Use only trusted clients, projects and MCP servers.** Commands run locally as your user. Freehands does not ask the editor for permission or delegate command execution to an editor sandbox. Folder trust controls automatic project instructions and skills, not command permissions. Starting an ACP session never grants folder trust.
 
 ## JetBrains AI Chat
 
-1. Run `cargo install --path . --locked` from the repository root. Make sure the editor can find `freehand` and `bash` on its `PATH`.
-2. Run `freehand login` separately for ChatGPT, or configure `OPENAI_API_KEY` in the editor process environment or the Freehand home `.env`. There is no interactive login on the ACP connection. The process reads settings at startup, not from each requested project.
-3. In AI Chat, open `acp.json` and register the Rust CLI. If you already have an `agent_servers` object, add just the `Freehand Rust` entry to it.
+1. Run `cargo install --path . --locked` from the repository root. Make sure the editor can find `freehands` and `bash` on its `PATH`.
+2. Run `freehands login` separately for ChatGPT, or configure `OPENAI_API_KEY` in the editor process environment or the Freehands home `.env`. There is no interactive login on the ACP connection. The process reads settings at startup, not from each requested project.
+3. In AI Chat, open `acp.json` and register the Rust CLI. If you already have an `agent_servers` object, add just the `Freehands` entry to it.
 
 ```json
 {
   "agent_servers": {
-    "Freehand Rust": { "command": "freehand", "args": ["acp"], "env": {} }
+    "Freehands": { "command": "freehands", "args": ["acp"], "env": {} }
   }
 }
 ```
 
-4. Choose **Freehand Rust** in AI Chat and ask it to run `pwd`. Check that the result is the project directory you intended.
+4. Choose **Freehands** in AI Chat and ask it to run `pwd`. Check that the result is the project directory you intended.
 
 The usual CLI defaults apply. For example, `"args": ["--model", "your-model", "acp"]` changes the default for new sessions. A loaded session keeps its own model, reasoning effort and memory mode. Do not pass `--resume` or `--continue` to the editor.
 
 ## Session behavior
 
 - Send `initialize` first. Use `session/new` with an existing absolute `cwd` and `mcpServers` (use `[]` for none). Save the returned `sessionId`.
-- For `session/prompt`, send text directly or embed a UTF-8 document. Freehand forwards resource links without opening them. If the model supports images, you can include up to eight per prompt. Encode each PNG, JPEG, WebP or GIF as base64. The journal and local transcript can contain image data and tool output.
+- For `session/prompt`, send text directly or embed a UTF-8 document. Freehands forwards resource links without opening them. If the model supports images, you can include up to eight per prompt. Encode each PNG, JPEG, WebP or GIF as base64. The journal and local transcript can contain image data and tool output.
 - `session/update` streams assistant text, reasoning summaries when available, and tool progress. Command previews are bounded. Finish or cancel a prompt before starting another on that session. Separate sessions can run concurrently.
 - `session/cancel` is a notification. Wait for the original prompt's `cancelled` response before continuing. Closing stdin also stops active turns and releases session locks.
-- After disconnecting, use `session/load` with the full ID, original working directory and current `mcpServers`. Freehand replays the journal without executing commands. A session stays locked while open. There is no listing, forking, mode picker or slash command API on this frontend.
+- After disconnecting, use `session/load` with the full ID, original working directory and current `mcpServers`. Freehands replays the journal without executing commands. A session stays locked while open. There is no listing, forking, mode picker or slash command API on this frontend.
 
 The connection supports 64 open sessions, up to 64 editor MCP servers per session and newline-delimited JSON-RPC frames up to 16 MiB on input. Keep reading notifications during requests. The writer reserves capacity for replies. Under pressure it skips intermediate tool previews and slows the producing turn. A stalled update can cancel that turn. A blocked write lasting 10 seconds or an exhausted reply queue can disconnect the editor.
 
 ## Editor MCP servers
 
-Give each entry in `mcpServers` a unique `name` that is not already in your global configuration. The other fields depend on how Freehand connects:
+Give each entry in `mcpServers` a unique `name` that is not already in your global configuration. The other fields depend on how Freehands connects:
 
-- **Streamable HTTP:** Set `type` to `"http"` and supply the endpoint in `url`. Put request headers in `headers`. Freehand cannot connect to a standalone SSE endpoint.
+- **Streamable HTTP:** Set `type` to `"http"` and supply the endpoint in `url`. Put request headers in `headers`. Freehands cannot connect to a standalone SSE endpoint.
 - **Standard I/O:** Specify the executable in `command`, its arguments in `args` and its environment variables in `env`.
 
 For both `headers` and `env`, send an array of objects with string fields `name` and `value`. Use `[]` when there are no entries.
 
-The agent still uses `freehand mcp list`, `tools` and `call` through Bash. It passes names, not client connection settings, to the model. A short-lived authenticated loopback bridge connects these CLI calls to the session's reusable rmcp clients. Overlapping calls to one server fail rather than queue. The broker times out calls after 110 seconds.
+The agent still uses `freehands mcp list`, `tools` and `call` through Bash. It passes names, not client connection settings, to the model. A short-lived authenticated loopback bridge connects these CLI calls to the session's reusable rmcp clients. Overlapping calls to one server fail rather than queue. The broker times out calls after 110 seconds.
 
 Client settings stay in memory and are literal, without `${NAME}` expansion. Previously bound names remain reserved on disk so a missing binding cannot silently select a global server. Supply fresh bindings on every load. **Tool results are not redacted:** a server that prints credentials can expose them to the model and session history.
 

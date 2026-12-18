@@ -79,9 +79,9 @@ async def launch(args, key, bridge, task, arm):
             'PYTHONPATH': str(REPO),
             'DOCKER_CONFIG': str(root / 'docker'),
             'PILOT_CODEX': str(args.codex.resolve()),
-            'FREEHAND_WORKER': str(args.worker.resolve()),
-            'FREEHAND_METER_PORT': str(port),
-            'FREEHAND_METER_TOKEN': meter.token,
+            'FREEHANDS_WORKER': str(args.worker.resolve()),
+            'FREEHANDS_METER_PORT': str(port),
+            'FREEHANDS_METER_TOKEN': meter.token,
             'OPENAI_API_KEY': meter.token,
             'OPENAI_BASE_URL': f'http://{host}:{port}/v1',
         }

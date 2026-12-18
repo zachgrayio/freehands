@@ -1,0 +1,307 @@
+//! Active turn scheduling, progress rendering and steering input.
+use super::{Input, Terminal, Ui, feed::clean, next_event};
+use anyhow::Result;
+use crossterm::event::EventStream;
+use freehands::{
+    agent::{Agent, Control, Event as Update},
+    session::{
+        journal,
+        undo::{Checkpoints, Snapshots},
+    },
+    workspace,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+// The elapsed timer and command meter need only a heartbeat. An arriving
+// update brings the next frame forward; input never waits for that deadline.
+pub(super) const QUIET: Duration = Duration::from_millis(200);
+const STREAM: Duration = Duration::from_millis(50);
+
+struct CompletedTurn {
+    agent: Agent,
+    changes: Result<(Arc<String>, Checkpoints)>,
+    files: Vec<super::prompt::Candidate>,
+    result: Result<()>,
+}
+
+async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Result<CompletedTurn> {
+    let repo = Snapshots::new(&agent.session);
+    let label: String = text.chars().take(200).collect();
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    control.workspace = Some(rx);
+    // The first model request runs concurrently with the initial snapshot.
+    // Only tool execution needs to wait for the before image.
+    let coordinated = agent.settings.peering;
+    let start = async move {
+        let turn = Arc::new(repo?.checkpoint_for(&label, coordinated).await?);
+        let _ = tx.send(Some(turn.clone()));
+        Ok::<_, anyhow::Error>(turn)
+    };
+    let (turn, result) = tokio::join!(start, agent.turn(text, &control));
+    let dir = agent.session.meta.cwd.clone();
+    let stop = control.cancel.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        workspace::files(&dir, &stop)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    });
+    let changes = async {
+        let diff = turn?.finish().await?;
+        let saved = if diff.text.is_empty() {
+            Checkpoints::new()
+        } else {
+            journal::record_diff(
+                "diff",
+                &agent.session,
+                "Turn changes".into(),
+                diff.text.clone(),
+                diff.actions,
+            )
+            .await?
+        };
+        Ok((super::feed::plain_patch(diff.text), saved))
+    }
+    .await;
+    Ok(CompletedTurn {
+        agent,
+        result,
+        changes,
+        files: files.await?,
+    })
+}
+
+impl Ui {
+    pub(super) fn event(&mut self, e: Update) {
+        match e {
+            Update::Usage { context, cost } => self.usage(context, cost),
+            // Keep the last measurement through Waiting. Start a new set of
+            // timings only when we have a replacement reading.
+            Update::FirstResponse(first) => {
+                self.connection = super::interaction::Connection {
+                    first: Some(first),
+                    ..Default::default()
+                };
+            }
+            Update::Response {
+                elapsed,
+                ttft,
+                bytes,
+            } => {
+                self.connection.elapsed = Some(elapsed);
+                self.connection.ttft = ttft;
+                self.connection.bytes = bytes;
+            }
+            Update::Waiting => {
+                self.feed.end_response();
+                self.feed.waiting = Some(Instant::now());
+                self.feed.phase = "Thinking".into()
+            }
+            Update::Thinking(t) => {
+                self.feed.waiting = None;
+                if self.feed.thinking {
+                    self.feed.phase = clean(&t).chars().take(100).collect()
+                }
+            }
+            Update::Text(t) | Update::UnstreamedText(t) => {
+                self.feed.waiting = None;
+                self.feed.bytes += t.len();
+                self.feed.phase = "Writing".into();
+                self.feed.delta(&t)
+            }
+            Update::Tool { id, title, command } => {
+                self.feed.start_tool(id, &title, &command);
+                self.feed.tool_phase();
+                self.feed.waiting = None
+            }
+            Update::ToolResult {
+                id,
+                summary,
+                output,
+            } => {
+                self.feed.finish_tool(&id, &summary, &output);
+                self.feed.tool_phase();
+            }
+            Update::Workspace(patch) => self.feed.inline_diff(super::feed::plain_patch(patch)),
+            Update::Checkpoints(saved) => self.feed.checkpoints(saved),
+            Update::Steered(text) => {
+                self.feed.end_response();
+                self.feed.user(&text);
+            }
+            Update::Line(t) | Update::Retry(t) => {
+                self.feed.end_response();
+                self.feed.note(&t)
+            }
+            _ => (),
+        }
+    }
+
+    fn batch(&mut self, events: &mut tokio::sync::mpsc::Receiver<Update>) {
+        let start = Instant::now();
+        let mut text = String::new();
+        for _ in 0..128 {
+            let Ok(event) = events.try_recv() else { break };
+            if let Update::Text(delta) = event {
+                if text.is_empty() {
+                    text = delta;
+                } else {
+                    text.push_str(&delta);
+                }
+            } else {
+                if !text.is_empty() {
+                    self.event(Update::Text(std::mem::take(&mut text)));
+                }
+                self.event(event);
+            }
+            if start.elapsed() >= Duration::from_millis(4) || text.len() >= 64 << 10 {
+                break;
+            }
+        }
+        if !text.is_empty() {
+            self.event(Update::Text(text));
+        }
+    }
+    pub(super) async fn busy(
+        &mut self,
+        mut a: Agent,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+        mut text: String,
+    ) -> Result<(Agent, bool)> {
+        let (control, mut events) = Control::new();
+        let mut process = a.watch_process();
+        let _guard = control.cancel.clone().drop_guard();
+        let mut quit = false;
+        let mut draw_error = None;
+        loop {
+            let start = Instant::now();
+            self.feed.user(&text);
+            self.feed.bytes = 0;
+            self.feed.phase = "Recording workspace".into();
+            let mut job = tokio::spawn(run_turn(a, text, control.clone()));
+            let mut next = tokio::time::Instant::now();
+            let mut earliest = next;
+            let mut scheduled = true;
+            let CompletedTurn {
+                agent,
+                changes,
+                files,
+                result,
+            } = loop {
+                tokio::select! {
+                    ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
+                    r = &mut job => break r??,
+                    Some(event) = events.recv(), if !scheduled => {
+                        // Leave subsequent deltas in the bounded channel for
+                        // batch() to coalesce. Process the first in order even
+                        // if the turn finishes before the next paint.
+                        self.event(event);
+                        next = earliest;
+                        scheduled = true;
+                    }
+                    _ = tokio::time::sleep_until(next) => {
+                        let now = tokio::time::Instant::now();
+                        self.batch(&mut events);
+                        earliest = now + STREAM;
+                        scheduled = !events.is_empty();
+                        next = if scheduled { earliest } else { now + QUIET };
+                        if process.has_changed().unwrap_or(false) {
+                            self.running = process.borrow_and_update().clone();
+                        }
+                        if !quit && let Err(e) = self.draw(term, Some((&control, start))) {
+                            draw_error = Some(e);
+                            quit = true;
+                            control.cancel.cancel();
+                        }
+                    }
+                    e = next_event(keys), if !quit => {
+                        next = tokio::time::Instant::now();
+                        scheduled = true;
+                        let input = match e {
+                            Some(Ok(e)) => self.handle(e, false),
+                            _ => Input::Quit,
+                        };
+                        match input {
+                            Input::Quit => { quit = true; control.cancel.cancel() }
+                            Input::Cancel => control.cancel.cancel(),
+                            Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
+                            Input::Scroll(movement) => self.feed.scroll(movement),
+                            Input::Submit(s) if s == "/copy" => self.start_copy(),
+                            Input::Submit(s) if !s.is_empty() => match self.expand(s) {
+                                Ok(t) => control.enqueue(t),
+                                Err(s) => {
+                                    self.feed.line("Commands unavailable during a turn");
+                                    self.prompt.set(&s)
+                                }
+                            },
+                            _ => ()
+                        }
+                    }
+                }
+            };
+            // Short commands can finish between paints. Keep the last sample
+            // across model-only turns without retaining a running monitor.
+            if let Some(last) = process.borrow_and_update().as_ref() {
+                self.running = Some(last.clone());
+            }
+            a = agent;
+            if let Some(error) = draw_error {
+                return Err(error);
+            }
+            if quit {
+                return Ok((a, true));
+            }
+            // The sender is now idle. At most one channel capacity remains.
+            while !events.is_empty() {
+                self.batch(&mut events);
+            }
+            self.feed.end_response();
+            self.feed.end_tools();
+            if !control.cancel.is_cancelled() {
+                self.prompt.files = files;
+            }
+            match changes {
+                Ok((patch, saved)) if !patch.is_empty() => {
+                    self.feed.diff("Turn changes", patch, false);
+                    self.feed.checkpoints(saved);
+                }
+                Ok(_) => (),
+                Err(e) => self
+                    .interaction
+                    .notify(format!("Snapshots: {}", clean(&e.to_string()))),
+            }
+            self.status(&a).await?;
+            if result.is_err() || control.cancel.is_cancelled() {
+                self.connection.interrupted = true;
+                self.feed.line(format!(
+                    "╰─ {}",
+                    result
+                        .err()
+                        .map(|e| format!("{e:#}"))
+                        .unwrap_or_else(|| "Interrupted".into())
+                ));
+                let mut restore = String::new();
+                while let Some(s) = control.pop() {
+                    restore.push_str(&s);
+                    restore.push('\n');
+                }
+                for line in self.prompt.area.lines() {
+                    restore.push_str(line);
+                    restore.push('\n');
+                }
+                self.prompt.set(restore.trim_end());
+                break;
+            }
+            self.feed.line(format!(
+                "╰─ ✓ Worked for {:.1}s",
+                start.elapsed().as_secs_f32()
+            ));
+            let Some(next) = control.pop() else { break };
+            text = next;
+        }
+        Ok((a, false))
+    }
+}

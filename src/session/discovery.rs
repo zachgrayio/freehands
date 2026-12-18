@@ -213,7 +213,7 @@ fn relocate(home: &Path, id: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// Move a closed session directory into `$FREEHAND_HOME/trash/`.
+/// Move a closed session directory into `$FREEHANDS_HOME/trash/`.
 pub fn trash(home: &Path, id: &str) -> Result<()> {
     relocate(home, id).map(drop)
 }

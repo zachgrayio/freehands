@@ -67,7 +67,7 @@ impl Project {
             }
             for p in [project, cwd] {
                 skills.push(p.join(".agents/skills"));
-                for base in [".assistant1", ".freehand"] {
+                for base in [".assistant1", ".freehand", ".freehands"] {
                     skills.push(p.join(base).join("skills"));
                     commands.push(p.join(base).join("commands"));
                 }

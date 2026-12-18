@@ -222,11 +222,11 @@ async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
     let cli = async |args: &[&str]| -> anyhow::Result<String> {
         let result = timeout(
             WAIT,
-            Command::new(env!("CARGO_BIN_EXE_freehand"))
+            Command::new(env!("CARGO_BIN_EXE_freehands"))
                 .current_dir(&workspace)
-                .env("FREEHAND_HOME", root.path().join("home"))
+                .env("FREEHANDS_HOME", root.path().join("home"))
                 .env(
-                    "FREEHAND_SESSION",
+                    "FREEHANDS_SESSION",
                     root.path().join("home/sessions").join(&a),
                 )
                 .arg("peer")
@@ -260,7 +260,7 @@ async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
             .is_some_and(|item| item.to_string().contains("please use codec_core")),
         "{first}"
     );
-    bash(&mut ws,"printf 'use codec_core' > \"$FREEHAND_SESSION/shared.md\"; printf 'change' > integration.txt").await;
+    bash(&mut ws,"printf 'use codec_core' > \"$FREEHANDS_SESSION/shared.md\"; printf 'change' > integration.txt").await;
     let _ = request(&mut ws).await;
     finish(&mut ws, "done").await;
     let reply = peer.reply(3).await;
@@ -289,7 +289,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     assert!(solo["tools"][0]["parameters"]["properties"]["editing"].is_null());
     bash(
         &mut editor,
-        r#"printf 'retire legacy_codec' > "$FREEHAND_SESSION/shared.md""#,
+        r#"printf 'retire legacy_codec' > "$FREEHANDS_SESSION/shared.md""#,
     )
     .await;
     let _ = request(&mut editor).await;
@@ -308,7 +308,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     assert!(first["input"].to_string().contains("retire legacy_codec"));
     bash(
         &mut ui,
-        r#"printf 'extend codec_core' > "$FREEHAND_SESSION/shared.md""#,
+        r#"printf 'extend codec_core' > "$FREEHANDS_SESSION/shared.md""#,
     )
     .await;
     let _ = request(&mut ui).await;
@@ -332,7 +332,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     })
     .await??;
     assert_eq!(
-        freehand::peer::run(&home, &workspace, freehand::peer::Command::List)?,
+        freehands::peer::run(&home, &workspace, freehands::peer::Command::List)?,
         "[]"
     );
     Ok(())
@@ -357,8 +357,8 @@ async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Re
         Ok(())
     };
     let cli = |args: &[&str], success: bool| -> anyhow::Result<String> {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_freehand"))
-            .env("FREEHAND_HOME", home)
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+            .env("FREEHANDS_HOME", home)
             .current_dir(repo)
             .args(args)
             .output()?;
@@ -398,9 +398,9 @@ async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Re
     );
     peer.init().await;
     let id = peer.new_session(repo, json!([])).await;
-    let wt = freehand::session::resolve(home, &id)?.cwd;
+    let wt = freehands::session::resolve(home, &id)?.cwd;
     assert_eq!(
-        freehand::workspace::worktree::Layout::discover(&wt)?
+        freehands::workspace::worktree::Layout::discover(&wt)?
             .badge()
             .as_deref(),
         Some("feat/acp")

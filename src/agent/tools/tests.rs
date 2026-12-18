@@ -274,7 +274,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     let calls = batch(
         &mut a.session,
         &[
-            "printf 'Removing legacy_codec' > \"$FREEHAND_SESSION/shared.md\"",
+            "printf 'Removing legacy_codec' > \"$FREEHANDS_SESSION/shared.md\"",
             "sleep 0.5; touch finished",
         ],
     );

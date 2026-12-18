@@ -1,4 +1,4 @@
-# Freehand reference test coverage
+# Freehands reference test coverage
 
 Reference: upstream Freehand at `e1ba24d`, not `assistant1`. The reference has 151 `tests/test_*.py` files and 1,395 `def test_...` definitions before parametrization. This is an inventory, not a pytest run or a line-coverage percentage. The original comparison expanded the Rust suite from 16 to 36 passing tests. Some cover multiple Python assertions. **This is not full parity.**
 
@@ -12,7 +12,7 @@ See [development checks](README.md#development-checks) for focused and full test
 | `runtime`, `hardening`, `invalid_session_metadata`, `pricing_display` | `tests/state/`: malformed and bare-list edits, image item replay, resume repair, lock exclusion, interrupted save, metadata isolation, known and unknown costs. |
 | `auth`, `model_discovery`, `trust`, `inputs`, `file_index_paths`, `usercommands`, `skill_disable_model_invocation` | `tests/state/`: login routing and hints, plan visibility and API model lists, root-scoped trust, ignored files, Unicode/spaces, manual skill flags, command frontmatter. |
 | `runtime`, `hardening` | `src/shell/tests.rs`: actual timeout, bounds, shell discovery, bounded preview with head and tail. |
-| `terminal_safety`, `tui*`, `queue_withdrawal`, `wrap` | `src/bin/freehand/ui/` and `tests/state/`: terminal escape removal, split Markdown fences, completion at cursor, Esc priority, FIFO and newest-message recall. Not arbitrary withdrawal by ID. |
+| `terminal_safety`, `tui*`, `queue_withdrawal`, `wrap` | `src/bin/freehands/ui/` and `tests/state/`: terminal escape removal, split Markdown fences, completion at cursor, Esc priority, FIFO and newest-message recall. Not arbitrary withdrawal by ID. |
 | `acp`, `acp_mcp` | `tests/acp/`: real stdio CLI, validation, model, command and MCP cancellation, concurrent sessions, EOF cleanup, media replay, isolated HTTP and reusable stdio MCP. |
 | `mcp` | `tests/mcp.rs` and `tests/state/`: real CLI config round trip and discovery without server credentials. Not server interoperability. |
 

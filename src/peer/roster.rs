@@ -232,7 +232,7 @@ mod tests {
         io::{BufRead, BufReader, Write},
         process::{Command, Stdio},
     };
-    const HOLDER: &str = "FREEHAND_TEST_ROSTER_HOLDER";
+    const HOLDER: &str = "FREEHANDS_TEST_ROSTER_HOLDER";
     const NAME: &str = "fh/0123456789abcdef/roster";
 
     #[test]
@@ -243,7 +243,7 @@ mod tests {
         let node = node(FsPath::new(&home))?;
         let board = open(&node, &NAME.try_into()?)?;
         let writer = board.writer_builder().create()?;
-        let _entry = if std::env::var_os("FREEHAND_TEST_WITH_ENTRY").is_some() {
+        let _entry = if std::env::var_os("FREEHANDS_TEST_WITH_ENTRY").is_some() {
             let entry = writer.entry::<Roster>(&0)?;
             entry.update_with_copy(Roster {
                 version: PROTOCOL,
@@ -254,7 +254,7 @@ mod tests {
         } else {
             None
         };
-        if std::env::var_os("FREEHAND_TEST_ENTRY_ONLY").is_some() {
+        if std::env::var_os("FREEHANDS_TEST_ENTRY_ONLY").is_some() {
             drop(writer);
         }
         println!("READY:{}", node.id().value());
@@ -280,10 +280,10 @@ mod tests {
             .env(HOLDER, home.path())
             .stdout(Stdio::piped());
         if with_entry {
-            cmd.env("FREEHAND_TEST_WITH_ENTRY", "1");
+            cmd.env("FREEHANDS_TEST_WITH_ENTRY", "1");
         }
         if entry_only {
-            cmd.env("FREEHAND_TEST_ENTRY_ONLY", "1");
+            cmd.env("FREEHANDS_TEST_ENTRY_ONLY", "1");
         }
         let mut child = cmd.spawn()?;
         let output = BufReader::new(child.stdout.take().expect("piped child output"));

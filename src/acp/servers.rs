@@ -141,7 +141,7 @@ impl Bindings {
         path: &Path,
         cancel: &CancellationToken,
     ) -> Result<(String, i32)> {
-        let mut env = vec![("FREEHAND_HOME", self.home.as_os_str())];
+        let mut env = vec![("FREEHANDS_HOME", self.home.as_os_str())];
         if self.slots.is_empty() {
             return shell.run_with_env(args, cwd, dir, path, cancel, &env).await;
         }

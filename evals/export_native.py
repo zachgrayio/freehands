@@ -35,7 +35,7 @@ def extract(root):
                 data = json.loads(path.read_text())
                 agent = data['agent_info']
                 kwargs = data['config']['agent']['kwargs']
-                assert agent['name'] == ('codex' if arm == 'codex' else 'freehand-rust')
+                assert agent['name'] in ({'codex'} if arm == 'codex' else {'freehand-rust', 'freehands'})
                 assert kwargs.get('memory_mode', 'codex') == arm
                 assert data['task_name'].split('/')[-1] == task
                 m = measurement(path, data)

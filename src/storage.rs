@@ -69,7 +69,7 @@ pub(crate) fn publish(path: &Path, mut tmp: tempfile::NamedTempFile) -> Result<(
     Ok(())
 }
 
-/// Load `$FREEHAND_HOME/config.json`, returning an empty JSON object if absent.
+/// Load `$FREEHANDS_HOME/config.json`, returning an empty JSON object if absent.
 pub fn config(home: &Path) -> Result<Value> {
     let file = home.join("config.json");
     if !file.try_exists()? {
@@ -94,7 +94,7 @@ pub(crate) fn try_lock(path: &Path) -> Result<Option<fs::File>> {
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
-/// Atomically update `$FREEHAND_HOME/config.json` under `config.lock`.
+/// Atomically update `$FREEHANDS_HOME/config.json` under `config.lock`.
 pub fn configure(home: &Path, update: impl FnOnce(&mut Value)) -> Result<()> {
     let _guard = lock(&home.join("config.lock"))?;
     let mut data = config(home)?;

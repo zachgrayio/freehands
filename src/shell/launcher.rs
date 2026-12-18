@@ -1,5 +1,5 @@
 //! Git for Windows' bin/bash.exe normally starts a second usr/bin/bash.exe.
-//! Only bypass the known x64 layout. Keep explicit FREEHAND_BASH paths literal.
+//! Only bypass the known x64 layout. Keep explicit FREEHANDS_BASH paths literal.
 use super::{CommandWrap, PathBuf, Result, bash, command};
 #[cfg(windows)]
 use std::path::Path;

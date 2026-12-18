@@ -55,7 +55,7 @@ async fn run_tool(ws: &mut Socket, id: &str, command: &str) {
 #[tokio::test]
 async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     #[cfg(windows)]
-    if let Ok(pid) = std::env::var("FREEHAND_TEST_TUI_PID") {
+    if let Ok(pid) = std::env::var("FREEHANDS_TEST_TUI_PID") {
         probe_console(pid.parse()?);
         return Ok(());
     }
@@ -67,7 +67,7 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     assert_eq!(recv(&mut ws).await["input"][1]["content"][0]["text"], "run");
     #[cfg(windows)]
     let probe = format!(
-        r#"FREEHAND_TEST_TUI_PID={} "$FREEHAND_TEST_PROBE" --exact terminal::typing_during_tools_preserves_the_draft"#,
+        r#"FREEHANDS_TEST_TUI_PID={} "$FREEHANDS_TEST_PROBE" --exact terminal::typing_during_tools_preserves_the_draft"#,
         term.child
             .process_id()
             .expect("TUI child should have a process ID")
@@ -175,6 +175,31 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn double_ctrl_c_prints_resume_command_for_interrupted_session() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("remember this turn\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let rows = freehands::session::browse(home.path(), None)?;
+    assert_eq!(rows.len(), 1);
+    let prefix = &rows[0].id[..8];
+    term.type_keys("\x03");
+    term.until("Press Ctrl+C again").await;
+    term.type_keys("\x03");
+    term.until(&format!(
+        "Session saved · freehands --resume {prefix} (or freehands -c for the latest here)"
+    ))
+    .await;
+    assert_eq!(
+        freehands::session::resolve(home.path(), prefix)?.id,
+        rows[0].id
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
@@ -182,7 +207,7 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
     // The first terminal already saved the folder trust decision.
     let (_server_b, mut b) = start_terminal(dir.path(), home.path(), false).await?;
     b.until("Ask anything").await;
-    let list = freehand::peer::run(home.path(), dir.path(), freehand::peer::Command::List)?;
+    let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
     assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 2);
     for term in [&mut a, &mut b] {
         term.type_keys("\x1bOQ"); // F2
@@ -192,7 +217,7 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
     // Raw PTY output skips unchanged cells: an `e` in the previous peer
     // ID can split "No live peers" with a cursor move after the `p`.
     b.until("No live p").await;
-    let list = freehand::peer::run(home.path(), dir.path(), freehand::peer::Command::List)?;
+    let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
     assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 1);
     b.type_keys("/quit\r");
     Ok(())
@@ -208,7 +233,7 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     let added = dir.path().join("added.txt");
     fs::write(&keep, "original")?;
     let (server, mut term) = launch(dir.path(), home.path()).await?;
-    // Hold the same private lock a second Freehand process would take.
+    // Hold the same private lock a second Freehands process would take.
     let root = dir.path().canonicalize()?;
     let root = root
         .to_str()
@@ -334,7 +359,7 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
     term.until("Resumed").await;
     term.type_keys("/rename Orchid\r");
     term.until("Renamed:").await;
-    assert_eq!(freehand::session::resolve(home, &ids[0])?.title, "Orchid");
+    assert_eq!(freehands::session::resolve(home, &ids[0])?.title, "Orchid");
     term.type_keys("/resume\r");
     term.until("back").await;
     term.type_keys("\x01"); // Ctrl+A
@@ -344,7 +369,7 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
     term.type_keys("Fresh title\r");
     term.until("Ctrl+D").await;
     assert_eq!(
-        freehand::session::resolve(home, &ids[1])?.title,
+        freehands::session::resolve(home, &ids[1])?.title,
         "Fresh title"
     );
     term.type_keys("\x04");
@@ -354,8 +379,11 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("folder:").await;
-    assert_eq!(freehand::workspace::trust(home, there.path())?, Some(false));
-    assert_eq!(freehand::workspace::trust(home, here.path())?, Some(true));
+    assert_eq!(
+        freehands::workspace::trust(home, there.path())?,
+        Some(false)
+    );
+    assert_eq!(freehands::workspace::trust(home, here.path())?, Some(true));
     term.type_keys("/export history.md\r");
     term.until("Saved").await;
     assert!(fs::read_to_string(there.path().join("history.md"))?.contains("Second workspace"));
@@ -378,7 +406,7 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
 
 #[tokio::test]
 async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Result<()> {
-    use freehand::workspace::worktree::Layout;
+    use freehands::workspace::worktree::Layout;
     let home = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
     let repo = root.path();
@@ -415,7 +443,10 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
     term.until("Merged").await;
     assert_eq!(fs::read(repo.join("proof"))?, b"linked");
     assert!(!wt.exists());
-    assert_eq!(freehand::session::list(home.path(), &layout.main)?.len(), 1);
+    assert_eq!(
+        freehands::session::list(home.path(), &layout.main)?.len(),
+        1
+    );
     term.type_keys("/quit\r");
     Ok(())
 }
@@ -446,7 +477,7 @@ fn init_worktree_repo(repo: &Path) -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Result<()> {
-    use freehand::workspace::worktree::Layout;
+    use freehands::workspace::worktree::Layout;
     let home = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
     let repo = root.path();
@@ -499,7 +530,7 @@ async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Resul
 
 #[tokio::test]
 async fn worktree_picker_new_session_preserves_original() -> anyhow::Result<()> {
-    use freehand::{session, workspace::worktree::Layout};
+    use freehands::{session, workspace::worktree::Layout};
     let home = tempfile::tempdir()?;
     let root = tempfile::tempdir()?;
     let repo = root.path();
@@ -531,7 +562,14 @@ async fn worktree_picker_new_session_preserves_original() -> anyhow::Result<()> 
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].id, original);
     assert!(rows[0].title.is_empty());
+    term.type_keys("/rename Isolated\r");
+    term.until("Renamed").await;
     term.type_keys("/quit\r");
+    term.until(&format!(
+        "Session saved · freehands --resume {}",
+        &rows[0].id[..8]
+    ))
+    .await;
     Ok(())
 }
 
@@ -541,7 +579,7 @@ async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Resu
     let root = tempfile::tempdir()?;
     let repo = root.path();
     init_worktree_repo(repo)?;
-    let wt = freehand::workspace::worktree::add(home.path(), repo, Some("feature"), None).await?;
+    let wt = freehands::workspace::worktree::add(home.path(), repo, Some("feature"), None).await?;
     fs::write(wt.join("proof"), "committed")?;
     git(&wt, &["add", "proof"])?;
     git(&wt, &["commit", "-qm", "add proof"])?;

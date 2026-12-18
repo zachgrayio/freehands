@@ -247,7 +247,7 @@ mod tests {
             "sort -o x",
             "sort '--output=x'",
             "uniq a b",
-            "cat $FREEHAND_SESSION",
+            "cat $FREEHANDS_SESSION",
             "cat transcript.json",
             "echo $(pwd)",
             "cat <(pwd)",

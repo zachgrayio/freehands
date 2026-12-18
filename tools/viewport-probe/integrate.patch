@@ -1,5 +1,5 @@
---- a/src/bin/freehand/ui/feed/render.rs
-+++ b/src/bin/freehand/ui/feed/render.rs
+--- a/src/bin/freehands/ui/feed/render.rs
++++ b/src/bin/freehands/ui/feed/render.rs
 @@ -11,6 +11,37 @@
  
  impl Row {

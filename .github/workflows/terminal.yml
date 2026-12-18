@@ -22,7 +22,7 @@ jobs:
       - name: Select Git Bash for stdio fixtures
         if: runner.os == 'Windows'
         shell: bash
-        run: echo "FREEHAND_BASH=$(cygpath -w "$(command -v bash)")" >> "$GITHUB_ENV"
+        run: echo "FREEHANDS_BASH=$(cygpath -w "$(command -v bash)")" >> "$GITHUB_ENV"
       - run: cargo fetch --locked
       - name: Run offline suite including the real terminal and loopback provider
         # Iceoryx changes process-wide umask when binding datagrams. macOS has
@@ -33,5 +33,5 @@ jobs:
         shell: bash
         run: |
           for n in 16 12 16; do
-            FREEHAND_STRESS_COUNT=$n cargo test --offline --locked --test peer_stress -- --exact concurrent_agents
+            FREEHANDS_STRESS_COUNT=$n cargo test --offline --locked --test peer_stress -- --exact concurrent_agents
           done

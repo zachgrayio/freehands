@@ -4,7 +4,7 @@
 mod model;
 mod packages;
 use anyhow::{Context, Result, ensure};
-use freehand::{
+use freehands::{
     agent::Agent,
     auth::{Auth, Settings},
     peer,
@@ -18,7 +18,7 @@ use std::{
 use std::{path::PathBuf, time::Duration};
 use tokio::time::{sleep, timeout};
 
-const CHILD: &str = "FREEHAND_STRESS_INDEX";
+const CHILD: &str = "FREEHANDS_STRESS_INDEX";
 // Windows runners spawn Git for Windows and Git Bash for the checkpoint and
 // terminal fixtures. Allow for process startup across 16 peers, while still
 // bounding each phase independently of the whole test's watchdog.
@@ -338,7 +338,7 @@ async fn participant() -> Result<()> {
     let group = Group {
         dir: std::env::current_dir()?,
         i: i.parse()?,
-        n: std::env::var("FREEHAND_STRESS_COUNT")?.parse()?,
+        n: std::env::var("FREEHANDS_STRESS_COUNT")?.parse()?,
     };
     group
         .run()
@@ -357,7 +357,7 @@ impl Drop for Children {
 }
 #[test]
 fn concurrent_agents() -> Result<()> {
-    let n = std::env::var("FREEHAND_STRESS_COUNT").map_or(Ok(12), |s| s.parse::<usize>())?;
+    let n = std::env::var("FREEHANDS_STRESS_COUNT").map_or(Ok(12), |s| s.parse::<usize>())?;
     ensure!((2..=16).contains(&n));
     run(n, false)
 }
@@ -383,7 +383,7 @@ fn run(n: usize, packages: bool) -> Result<()> {
                 .current_dir(root)
                 .args(["--exact", "participant", "--nocapture"])
                 .env(CHILD, i.to_string())
-                .env("FREEHAND_STRESS_COUNT", n.to_string())
+                .env("FREEHANDS_STRESS_COUNT", n.to_string())
                 .stdin(Stdio::null())
                 .stdout(log.try_clone()?)
                 .stderr(log)

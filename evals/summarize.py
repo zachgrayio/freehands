@@ -1,6 +1,6 @@
 """Extract sanitized metrics, then compare the same tasks in all five arms.
 
-python evals/summarize.py --extract ~/harbor-runs/freehand-rust-9 > evals/results.json
+python evals/summarize.py --extract ~/harbor-runs/freehands-9 > evals/results.json
 python evals/summarize.py > evals/tables.md
 """
 import argparse

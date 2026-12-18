@@ -201,7 +201,7 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
                 json!({"type":"response.output_text.delta","delta":"partial"}),
             )
             .await;
-            while !matches!(events.recv().await, Some(freehand::agent::Event::Text(_))) {}
+            while !matches!(events.recv().await, Some(freehands::agent::Event::Text(_))) {}
             if cancel {
                 control.cancel.cancel();
             } else {
@@ -222,8 +222,8 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
 // Command-only arguments exercise the runtime fallback, not the advertised schema.
 async fn edit_before_successor(ws: &mut Socket) {
     steer(ws).await;
-    let command = r#"test "$FREEHAND_SESSION" = "$ASSISTANT_SESSION" || exit 1
-printf '%s' '[{"type":"message","role":"user","content":"unvalidated"}]' > "$FREEHAND_SESSION/transcript.json"
+    let command = r#"test "$FREEHANDS_SESSION" = "$ASSISTANT_SESSION" || exit 1
+printf '%s' '[{"type":"message","role":"user","content":"unvalidated"}]' > "$FREEHANDS_SESSION/transcript.json"
 echo once >> marker; echo edited"#;
     let mut call = tool();
     call[0]["arguments"] = json!(json!({"command": command}).to_string());
@@ -348,7 +348,7 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
             json!({"type":"response.output_text.delta","delta":"partial"}),
         )
         .await;
-        while !matches!(events.recv().await, Some(freehand::agent::Event::Text(_))) {}
+        while !matches!(events.recv().await, Some(freehands::agent::Event::Text(_))) {}
         c.cancel.cancel();
     };
     let (_, result) = timeout(Duration::from_secs(10), async {

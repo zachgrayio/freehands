@@ -33,7 +33,7 @@ pub(crate) fn reserve_names(dir: &Path, names: impl Iterator<Item = String>) -> 
 
 pub(super) fn names() -> Result<Option<(Names, Names)>> {
     let Some(dir) =
-        std::env::var_os("FREEHAND_SESSION").or_else(|| std::env::var_os("ASSISTANT_SESSION"))
+        std::env::var_os("FREEHANDS_SESSION").or_else(|| std::env::var_os("ASSISTANT_SESSION"))
     else {
         return Ok(None);
     };

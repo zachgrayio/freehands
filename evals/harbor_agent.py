@@ -50,7 +50,7 @@ class RustAgent(BaseAgent):
         self.sync_seconds = self.edits = self.tools = 0
         self.digest = None
         if max_parallel_reads is None:
-            max_parallel_reads = os.environ.get('FREEHAND_PARALLEL_READS', '1')
+            max_parallel_reads = os.environ.get('FREEHANDS_PARALLEL_READS', '1')
         self.max_parallel_reads = int(max_parallel_reads)
         if self.max_parallel_reads < 1:
             raise ValueError('max_parallel_reads must be positive')
@@ -58,7 +58,7 @@ class RustAgent(BaseAgent):
 
     @staticmethod
     def name():
-        return 'freehand-rust'
+        return 'freehands'
 
     def version(self):
         return '0.1.0'
@@ -91,7 +91,7 @@ class RustAgent(BaseAgent):
         else:
             try:
                 result = await env.exec(
-                    f'FREEHAND_SESSION={REMOTE} ASSISTANT_SESSION={REMOTE} bash -lc '
+                    f'FREEHANDS_SESSION={REMOTE} ASSISTANT_SESSION={REMOTE} bash -lc '
                     + shlex.quote(req['command']),
                     cwd=self.cwd,
                     timeout_sec=req['timeout'],
@@ -146,7 +146,7 @@ class RustAgent(BaseAgent):
             init['compaction_threshold'] = self.threshold
         with (self.logs_dir / 'worker.log').open('wb') as log:
             proc = await asyncio.create_subprocess_exec(
-                os.environ['FREEHAND_WORKER'],
+                os.environ['FREEHANDS_WORKER'],
                 cwd=ROOT,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,

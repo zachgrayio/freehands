@@ -31,7 +31,7 @@ pub enum Auth {
 /// Shared provider settings, credentials configuration, and HTTP connection pool.
 #[derive(Clone)]
 pub struct Settings {
-    /// Freehand user data directory (e.g. `~/.freehand`).
+    /// Freehands user data directory (e.g. `~/.freehands`).
     pub home: PathBuf,
     /// Normalized OpenAI-compatible API base URL without a trailing slash.
     pub base: String,

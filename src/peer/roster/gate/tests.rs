@@ -80,7 +80,7 @@ fn completion_before_ack_does_not_resurrect_reservation() -> Result<()> {
     Ok(())
 }
 
-const CHILD: &str = "FREEHAND_GATE_TEST_PEER";
+const CHILD: &str = "FREEHANDS_GATE_TEST_PEER";
 const AUTH: &str = "src/auth/mod.rs";
 const CONFIG: &str = "src/config.rs";
 
@@ -98,7 +98,7 @@ fn subprocess_peer() -> Result<()> {
         ensure!(lines.next().context("Parent closed")?? == "next");
         Ok(())
     };
-    if std::env::var_os("FREEHAND_TEST_MONITOR_PROBE").is_some() {
+    if std::env::var_os("FREEHANDS_TEST_MONITOR_PROBE").is_some() {
         // Emulate a Windows F_GETLK probe long enough for the parent to scan.
         // Keep the real state lock held and never touch the peer's data.
         let cfg = &b.node.config().global;
@@ -126,7 +126,7 @@ fn subprocess_peer() -> Result<()> {
     step("registered")?;
     ensure!(b.reconcile()?);
     let seen = b.observe()?;
-    if let Ok(mode) = std::env::var("FREEHAND_GATE_CRASH") {
+    if let Ok(mode) = std::env::var("FREEHANDS_GATE_CRASH") {
         if mode == "editing" {
             assert_eq!(b.admit(&seen, 10, paths(home, AUTH)?)?, Clear);
         }
@@ -164,7 +164,7 @@ fn cross_process_disjoint_overlap_and_stale() -> Result<()> {
             "--nocapture",
         ])
         .env(CHILD, home)
-        .env("FREEHAND_TEST_MONITOR_PROBE", "1")
+        .env("FREEHANDS_TEST_MONITOR_PROBE", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -229,7 +229,7 @@ fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
                 "--nocapture",
             ])
             .env(CHILD, home)
-            .env("FREEHAND_GATE_CRASH", mode)
+            .env("FREEHANDS_GATE_CRASH", mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;

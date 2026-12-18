@@ -1,7 +1,7 @@
 //! SELF memory only. Server-managed compaction is exercised in stored.rs.
 use super::*;
-use freehand::agent::Event;
-use freehand::session::message;
+use freehands::agent::Event;
+use freehands::session::message;
 use std::fs;
 
 async fn seeded() -> (tempfile::TempDir, TcpListener, Agent) {

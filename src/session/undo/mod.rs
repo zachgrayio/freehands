@@ -166,10 +166,10 @@ impl Snapshots {
         let home = session
             .parent()
             .and_then(Path::parent)
-            .context("Missing Freehand home")?;
+            .context("Missing Freehands home")?;
         ensure!(
-            !on("FREEHAND_NO_SNAPSHOTS"),
-            "Undo is off (FREEHAND_NO_SNAPSHOTS)"
+            !on("FREEHANDS_NO_SNAPSHOTS"),
+            "Undo is off (FREEHANDS_NO_SNAPSHOTS)"
         );
         ensure!(
             root.parent().is_some()
@@ -180,12 +180,12 @@ impl Snapshots {
             "Undo is off in the home or root directory"
         );
         ensure!(
-            !windows_mount(&root) || on("FREEHAND_FORCE_SNAPSHOTS"),
-            "Undo is off on WSL Windows drives (set FREEHAND_FORCE_SNAPSHOTS=1 to override)"
+            !windows_mount(&root) || on("FREEHANDS_FORCE_SNAPSHOTS"),
+            "Undo is off on WSL Windows drives (set FREEHANDS_FORCE_SNAPSHOTS=1 to override)"
         );
         ensure!(
             !home.starts_with(&root),
-            "Undo is off inside a workspace containing FREEHAND_HOME"
+            "Undo is off inside a workspace containing FREEHANDS_HOME"
         );
         let own = session.join("snapshots.git");
         let git = if own.join("HEAD").exists() {

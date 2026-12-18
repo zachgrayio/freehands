@@ -1,6 +1,6 @@
-# Freehand conversation rendering experiment
+# Freehands conversation rendering experiment
 
-For the integrated renderer, run `cargo test --release --locked --bin freehand viewport_speed -- --ignored --nocapture`.
+For the integrated renderer, run `cargo test --release --locked --bin freehands viewport_speed -- --ignored --nocapture`.
 
 The historical experiments below use the pre-virtualization source at `948bf8d`.
 Run from the repository root on Windows (Git Bash) or Linux (native filesystem):
@@ -11,7 +11,7 @@ bash tools/viewport-probe/run.sh jemalloc     # Linux only
 bash tools/viewport-probe/run.sh repeat       # five trials at 1,000 pages
 ```
 
-With no arguments the script runs all except `repeat`. It copies Freehand into a
+With no arguments the script runs all except `repeat`. It copies Freehands into a
 temporary directory and patches only that copy. It fetches the dependencies for
 the host before building release-mode tests offline. No API calls, user journals
 or real terminals are needed. Results, build logs and the experiment lockfile

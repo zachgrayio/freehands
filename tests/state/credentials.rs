@@ -1,4 +1,4 @@
-use freehand::{
+use freehands::{
     auth::{Auth, BASE, Settings},
     session::Mode,
 };
@@ -89,6 +89,6 @@ async fn auto_uses_api_key_without_login_and_anonymous_calls_explain_login() {
             .await
             .expect_err("anonymous local session should fail without login")
             .to_string()
-            .contains("freehand login")
+            .contains("freehands login")
     );
 }

@@ -58,7 +58,7 @@ impl Settings {
                 rejected.is_none(),
                 "ChatGPT login changed during the request. Retry the turn."
             );
-            let token=self.key.clone().context("Set OPENAI_API_KEY (required for memory=api) or run freehand login for memory=self")?;
+            let token=self.key.clone().context("Set OPENAI_API_KEY (required for memory=api) or run freehands login for memory=self")?;
             return Ok(Credentials {
                 token,
                 plan: false,
@@ -69,8 +69,11 @@ impl Settings {
         // rejected bearer, use its replacement instead of rotating a second time.
         let guard = self.guard().await?;
         let path = self.home.join("auth.json");
-        let mut login: Login =
-            serde_json::from_slice(&tokio::fs::read(&path).await.context("Run freehand login")?)?;
+        let mut login: Login = serde_json::from_slice(
+            &tokio::fs::read(&path)
+                .await
+                .context("Run freehands login")?,
+        )?;
         if login.expires_at > now() + REFRESH_MARGIN_S && rejected != Some(&login.access_token) {
             return Ok(Credentials {
                 token: login.access_token,

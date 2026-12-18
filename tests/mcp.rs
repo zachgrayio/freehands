@@ -7,13 +7,13 @@ fn user_config_roundtrip_preserves_existing_settings() {
     std::fs::write(&path, r#"{"context_window":8192}"#)
         .expect("failed to write initial config.json");
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_freehand"))
+        let out = Command::new(env!("CARGO_BIN_EXE_freehands"))
             .arg("--home")
             .arg(dir.path())
             .arg("mcp")
             .args(args)
             .output()
-            .expect("failed to execute freehand mcp command");
+            .expect("failed to execute freehands mcp command");
         assert!(
             out.status.success(),
             "{}",

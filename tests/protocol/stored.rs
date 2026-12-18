@@ -70,7 +70,7 @@ async fn compaction_never_replaces_remote_memory() {
 
 #[tokio::test]
 async fn stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements() {
-    use freehand::agent::Event;
+    use freehands::agent::Event;
     let (_temp, l, mut a) = setup(Mode::Api).await;
     a.session.meta.model = "gpt-6.1-sol".into();
     let server = tokio::spawn(async move {

@@ -1,4 +1,4 @@
-"""Read the retained Freehand pilot sessions; emit counts only, never conversation text."""
+"""Read the retained Freehands pilot sessions; emit counts only, never conversation text."""
 
 import argparse
 import csv

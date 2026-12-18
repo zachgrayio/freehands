@@ -7,7 +7,7 @@ mod steering;
 mod stored;
 mod terminal;
 
-use freehand::{
+use freehands::{
     agent::{Agent, Control},
     auth::{Auth, Settings},
     session::{Mode, Session},

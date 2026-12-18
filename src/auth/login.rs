@@ -90,7 +90,7 @@ impl Settings {
             ("nonce", nonce),
             ("code_challenge", &B64.encode(Sha256::digest(verifier))),
             ("code_challenge_method", "S256"),
-            ("agent_name_hint", "freehand"),
+            ("agent_name_hint", "freehands"),
             ("ext_agent_host_id", host_id.as_str()),
         ]);
         Ok(url)
@@ -129,7 +129,7 @@ impl Settings {
                     return "Invalid state";
                 }
                 let _ = tx.try_send(q);
-                "Return to freehand to check login."
+                "Return to freehands to check login."
             }),
         );
         println!("Open {url}");

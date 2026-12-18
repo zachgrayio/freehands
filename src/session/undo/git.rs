@@ -115,8 +115,8 @@ async fn run_with_index(
         "filter.lfs.process=",
         "filter.lfs.required=false",
         "core.hooksPath=/dev/null",
-        "user.name=freehand",
-        "user.email=freehand@localhost",
+        "user.name=freehands",
+        "user.email=freehands@localhost",
         "commit.gpgsign=false",
         "maintenance.auto=false",
     ] {

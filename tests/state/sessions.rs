@@ -1,4 +1,4 @@
-use freehand::session::{Mode, Session, message, tool_output};
+use freehands::session::{Mode, Session, message, tool_output};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -104,7 +104,7 @@ async fn malformed_metadata_does_not_hide_or_modify_healthy_sessions() {
     let file = broken.dir.join("session.json");
     fs::write(&file, "{").expect("failed to write malformed session.json");
     drop(broken);
-    let sessions = freehand::session::list(home, home)
+    let sessions = freehands::session::list(home, home)
         .expect("listing sessions should ignore malformed metadata");
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].id, good.meta.id);

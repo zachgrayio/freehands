@@ -7,7 +7,7 @@ os=$(uname -s)
 case "$os" in MINGW*|MSYS*) os=Windows;; esac
 out="$PWD/target/viewport-probe/$os"
 mkdir -p "$out"
-dir=$(mktemp -d "${TMPDIR:-/tmp}/freehand-view.XXXXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/freehands-view.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 # The historical experiment patches the old cumulative-height renderer.
 git archive 948bf8d -- Cargo.toml Cargo.lock src tests examples | tar -xf - -C "$dir"
@@ -15,10 +15,10 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$out/build"}
 cd "$dir"
 cat "$probe/deps.toml" >> Cargo.toml
 git apply --no-index "$probe/integrate.patch"
-cp "$probe/probe.rs" src/bin/freehand/ui/feed/
+cp "$probe/probe.rs" src/bin/freehands/ui/feed/
 cargo fetch --target "$(rustc -vV | awk '/host:/ {print $2}' | tr -d '\r')" > "$out/fetch.log" 2>&1
 cp Cargo.lock "$out/probe.lock"
-args=(--release --bin freehand --locked --offline)
+args=(--release --bin freehands --locked --offline)
 header='allocator,mode,pages,work,frames,feed_p50_ns,feed_p95_ns,frame_p50_ns,allocs,reallocs,bytes,net_bytes,slots,hwm_kib'
 measure() {
     local variant=$1 mode=$2 file=$3 log="$out/$1-$2.log"
