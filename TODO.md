@@ -9,6 +9,13 @@
 - [x] **Windows peer shutdown:** Pinned iceoryx2 `fcf8b5d8` removes registered wake sockets without attempting `SetFileSecurityA`. ConPTY regression covers resumed Ctrl+C, surviving roster and final `/quit` through EOF.
 - [ ] **CI caching and Nextest:** Finish rolling out `cargo nt` as the default test command. Verify Nextest 0.9.154, the full suite and repeated peer stress runs on Linux, macOS and Windows. Compare a cold build on `main` with a warm PR build to confirm compiled dependencies are reused. Verify cache invalidation after dependency or toolchain changes.
 
+## ACP v1 editor methods
+
+- [ ] Advertise and implement `session/list` (absolute cwd filter, pagination), `session/resume` (no history replay), and `session/close` (cancel active work, close MCP clients, release the lock before replying).
+- [ ] Support `session/set_title` for open and closed sessions, and `session/delete` via recoverable trash. Reject partial IDs and respect locks held by other sessions.
+- [ ] Return model and reasoning effort selectors on new, load and resume. Validate and persist `session/set_config_option` without changing memory mode. Report credential configuration via read-only `auth/status` without network calls or secrets.
+- [ ] Exercise the above over real stdio, including invalid requests, cancellation, reopening and journal replay. Document capability boundaries: CLI login/logout, memory changes that require fresh sessions, and experimental methods such as `session/fork` are not editor operations.
+
 ## Reference test coverage
 
 Reference: upstream Freehand at `e1ba24d`, not `assistant1`. The reference has 151 `tests/test_*.py` files and 1,395 `def test_...` definitions before parametrization. This is an inventory, not a pytest run or a line-coverage percentage. The original comparison expanded the Rust suite from 16 to 36 passing tests. Some cover multiple Python assertions. **This is not full parity.**
