@@ -43,7 +43,7 @@ This tests **voluntary transcript edits**, not the threshold-based summary contr
 
 The script requests a ~24k-character source file listing, then edits just that output in `$ASSISTANT_SESSION/transcript.json` from inside the task container. It checks the next request for the replacement note, unchanged initial messages and the editing tool's result. The usage counts are synthetic (the first is t7's recorded peak). The meter should distinguish that previous measurement from the roughly 6k new tokens. This checks the transport and telemetry, **not** whether a model would decide to edit, or whether editing improves cost or reward.
 
-The updated SELF prompt asks the model to manage its own history and keep important decisions. It does not force edits at any percentage. The original pilot predates this change; keep those results separate from any new runs.
+The Python-compatible SELF prompt leaves transcript edits to the model. It does not force edits at any percentage. The original pilot predates the updated meter; keep those results separate from new runs.
 
 ## Optional live check of the pinned tasks
 

@@ -100,9 +100,10 @@ Use a dedicated Linux x86-64 Docker host with the local Harbor 0.28.0 Python 3.1
 From the repository root, in Bash:
 
 ```bash
-source "$HOME/.venvs/harbor/bin/activate"
-RUNS="$HOME/benchmark-runs"
-pilot=(python -m evals.run_pilot --tasks "$RUNS/pilot-onPH" --codex "$RUNS/pilot-paid-LprZ")
+# Activate your Harbor virtualenv and set TASKS and CODEX_VENDOR to the paths above.
+RUNS="${RUNS:-$HOME/benchmark-runs}"
+mkdir -p "$RUNS"
+pilot=(python -m evals.run_pilot --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
 cargo build --locked --example harbor --target-dir target
 python -m unittest evals.test_harbor evals.test_pilot
 "${pilot[@]}"  # preflight only; no model requests
@@ -122,3 +123,16 @@ echo "$OUT"
 The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input, with an 8,192-token output ceiling per response. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
 
 To resume **between** trials, reuse the same `--run` path, selection and worker. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
+
+## Reproduce the measured deltas offline
+
+The [high-effort CSV](native-linux-high.csv) contains 26 matched pairs from the original GPT-6.3-Astra run (Rust SELF at `4100c3e`, Codex 0.178.0, Harbor 0.28.0). No diagnostic reruns are substituted. The worker predates the Astra request changes and built-in 6.3 price feedback. The separate meter captured costs, but Rust reported `cost unknown` to the agent. A current run is a new experiment.
+
+```bash
+python3 evals/pilot_deltas.py --tasks
+python3 evals/pilot_deltas.py evals/native-linux-pilot.csv  # separate medium run
+```
+
+Negative means less than Codex: `100 * (SELF / Codex - 1)`. The main row compares totals; the equal-suite row compares averages of within-suite means. `time_s` is Harbor agent execution summed over checkpoints, not end-to-end job time or normalized paper timing. `meter_usd` uses the run's estimates. `paper_usd` reprices the same tokens at [Appendix C](https://arxiv.org/pdf/2612.02442#page=19) short rates of $10/$1/$12.50/$50 per million ordinary/read/write/output tokens. Both native runs stayed below 272k input per request. Writes are part of noncached input; the legacy `flat_usd` field charges them at $10, not $12.50. Reasoning is already included in output. Intervals resample matched task pairs 4,000 times (seed 42); they do not capture run-to-run variance.
+
+These are different tasks, models and harness versions from the paper. Only six tasks are from the Terminal-Bench family. Table 4 pins Codex 0.156.1 and GPT-6-astra for Terminal-Bench 4 (63 tasks, five rounds). Appendix H reports both calibrated times and a separate simultaneous rerun; our trials were serial. Do not infer an implementation regression or a replication of the paper from the ratio alone.
