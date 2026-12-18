@@ -34,9 +34,8 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
     control.workspace = Some(rx);
     // The first model request runs concurrently with the initial snapshot.
     // Only tool execution needs to wait for the before image.
-    let coordinated = agent.settings.peering;
     let start = async move {
-        let turn = Arc::new(repo?.checkpoint_for(&label, coordinated).await?);
+        let turn = Arc::new(repo?.checkpoint_for(&label, true).await?);
         let _ = tx.send(Some(turn.clone()));
         Ok::<_, anyhow::Error>(turn)
     };

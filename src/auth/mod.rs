@@ -52,6 +52,8 @@ pub struct Settings {
     pub max_parallel_reads: usize,
     /// Coordinate local sessions that call `Agent::join_workspace` (enabled by default).
     pub peering: bool,
+    /// Offer the optional Bash write-intent field to workspace sessions.
+    pub advertise_editing: bool,
     /// Allow explicit peer requests for recent excerpts.
     pub peer_share: bool,
     /// Maximum reservation wait.
@@ -140,6 +142,7 @@ impl Settings {
             self_continuation: false,
             max_parallel_reads: 1,
             peering: true,
+            advertise_editing: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),
             http,

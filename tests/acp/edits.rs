@@ -15,8 +15,7 @@ async fn command_diffs_survive_later_changes_and_load() -> anyhow::Result<()> {
         "printf second > foo.md; head -c 3 /dev/zero > image.bin; printf '%0524289d' 0 > large.txt; exit 7",
         "rm foo.md",
     ] {
-        bash(&mut ws, command).await;
-        request(&mut ws).await;
+        edit(&mut ws, command, &["foo.md", "image.bin", "large.txt"]).await;
     }
     finish(&mut ws, "done").await;
     assert_eq!(client.reply(3).await["result"]["stopReason"], "end_turn");

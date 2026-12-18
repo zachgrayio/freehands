@@ -88,8 +88,10 @@ impl Request {
         h.update([u8::from(std::ptr::eq(self.tools, &TOOLS_ADVISORY[..]))]);
         h.finalize().into()
     }
-    pub(super) fn peers(&mut self, tail: &str) {
-        self.tools = &*TOOLS_ADVISORY;
+    pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
+        if advertise_editing {
+            self.tools = &*TOOLS_ADVISORY;
+        }
         self.history.peer_tail(tail);
     }
     pub(super) fn turn(
@@ -258,8 +260,13 @@ mod tests {
             solo.history.peer_tail("");
             assert_eq!(serde_json::to_vec(&solo)?, serde_json::to_vec(&request())?);
             assert!(base["tools"][0]["parameters"]["properties"]["editing"].is_null());
+            let mut vanilla = request();
+            vanilla.workspace("peer-only-markdown", false);
+            let plain = to_value(vanilla)?;
+            assert_eq!(plain["tools"], base["tools"]);
+            assert!(plain["input"].to_string().contains("peer-only-markdown"));
             let mut live = request();
-            live.peers("peer-only-markdown");
+            live.workspace("peer-only-markdown", true);
             assert!(!live.history.can_resume());
             let mut wire = to_value(&live)?;
             assert!(wire["tools"][0]["parameters"]["properties"]["editing"].is_object());
@@ -273,7 +280,7 @@ mod tests {
             assert_eq!(wire["instructions"], base["instructions"]);
             assert_eq!(wire["prompt_cache_key"], base["prompt_cache_key"]);
             let mut latched = request();
-            latched.peers("");
+            latched.workspace("", true);
             assert_eq!(latched.history.can_resume(), mode == Mode::Local);
             assert_eq!(wire, to_value(latched)?);
             s.save().await?;

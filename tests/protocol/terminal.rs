@@ -46,8 +46,14 @@ async fn wait_for_file(path: &Path) -> anyhow::Result<()> {
 }
 
 async fn run_tool(ws: &mut Socket, id: &str, command: &str) {
-    let args =
+    let mut args =
         json!({"command": command, "description": "Check terminal isolation", "timeout_s": 20});
+    if id == "edit" {
+        args["editing"] = json!(["keep.txt", "added.txt"]);
+    }
+    if id == "wt" {
+        args["editing"] = json!(["proof"]);
+    }
     let output = json!([{"type":"function_call", "name":"bash", "call_id":id, "arguments":args.to_string()}]);
     send(ws, done(id, output)).await;
 }

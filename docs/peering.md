@@ -8,6 +8,12 @@ TUI and ACP sessions with the same Freehands home and resolved working directory
 join automatically (up to 16). Each worktree has its own group. An in-process
 worker uses `iceoryx2` shared memory. There is no broker.
 
+## Vanilla Bash schema
+
+TUI and ACP advertise `editing` by default. For a benchmark with the vanilla Bash schema, set `"advertise_editing": false` in `~/.freehands/config.json`, set `FREEHANDS_ADVERTISE_EDITING=false`, or launch `freehands --advertise-editing=false`. CLI overrides environment, then configuration. The Harbor runner already uses the vanilla schema.
+
+With the field disabled, peering still coordinates commands using a workspace-wide reservation. This is not authorship evidence. In either mode, undeclared changes observed during commands are **Unknown**, not local edits; changes outside commands are **External** when no peer evidence overrides them. Neither grants Undo or an ACP tool diff. Snapshots remain enabled. Without write declarations, even real writes may be unattributed.
+
 ## Write intent starts with the model
 
 Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). The model supplies `command` and `description`, with optional `timeout_s`.
@@ -87,7 +93,7 @@ with roster writer:
 
 - **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
 - [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
-- While peered, omitted or empty `editing` takes no claim. The Bash parser only groups safe parallel reads. External editors and undeclared writes bypass reservations. Solo commands reserve `.` in case a peer joins mid-command.
+- While peered with the default schema, omitted or empty `editing` takes no claim. The Bash parser only groups safe parallel reads. External editors and undeclared writes bypass reservations. Solo commands without declared paths reserve `.` in case a peer joins mid-command.
 
 ## From Git objects to generations
 

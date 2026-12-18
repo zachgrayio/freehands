@@ -73,6 +73,9 @@ struct Options {
     /// Allow explicit peer requests for up to 8 KiB of recent conversation.
     #[arg(long, env = "FREEHANDS_PEER_SHARE", global = true)]
     peer_share: bool,
+    /// Advertise the optional Bash editing field in workspace sessions.
+    #[arg(long, env = "FREEHANDS_ADVERTISE_EDITING", global = true, action = clap::ArgAction::Set)]
+    advertise_editing: Option<bool>,
     #[arg(long, env = "OPENAI_MODEL", global = true)]
     model: Option<String>,
     #[arg(long, env = "OPENAI_REASONING_EFFORT", global = true)]
@@ -199,6 +202,13 @@ async fn start() -> Result<()> {
             s.self_continuation = o.self_continuation;
             s.max_parallel_reads = o.parallel_reads.get();
             s.peer_share = o.peer_share;
+            s.advertise_editing = match o.advertise_editing {
+                Some(value) => value,
+                None if cfg["advertise_editing"].is_null() => true,
+                None => cfg["advertise_editing"]
+                    .as_bool()
+                    .context("Expected boolean advertise_editing")?,
+            };
             let wait = match std::env::var("FREEHANDS_PEER_CLAIM_WAIT_MS") {
                 Ok(v) => v.parse::<u64>()?,
                 Err(_) if cfg["peer_claim_wait_ms"].is_null() => 5000,

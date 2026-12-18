@@ -83,22 +83,14 @@ impl<R: shell::Runner> Agent<R> {
             }
             let commands = wave.len();
             let args = &wave[0].args;
-            // The AST controls only intra-session concurrency. Across peers,
-            // a serial command (including a shared.md update) with no declared
-            // workspace edits needs no reservation. Still verify every wave.
+            // A reservation controls concurrency, not authorship. Even alone,
+            // an empty declaration must never claim incidental workspace edits.
             let serial = !wave[0].read;
-            let no_edits = args.editing.is_empty();
-            // A solo editor has no mandatory editing field. Respect explicit
-            // paths when present and never label concurrent saves as edits
-            // by a known read-only tool.
-            let mut declared =
-                (!no_edits || (c.observer().is_some() && !serial)).then(|| args.editing.clone());
+            let declared = args.editing.clone();
+            let no_edits = declared.is_empty() && self.settings.advertise_editing;
             let guard = if let Some(p) = &mut self.peer {
                 p.tool_phase(&self.session, &args.description, no_edits)
                     .await?;
-                if !p.solo() {
-                    declared = Some(args.editing.clone());
-                }
                 match p.claim(&args.editing, c).await {
                     Ok(guard) => Some(guard),
                     Err(e) => {
@@ -127,20 +119,13 @@ impl<R: shell::Runner> Agent<R> {
                 }
             };
             let done = match live.as_deref_mut() {
-                Some(w) => w.during(run, c, commands, declared.as_deref()).await,
+                Some(w) => w.during(run, c, commands, Some(&declared)).await,
                 None => run.await,
             };
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
             let verified = match live.as_deref_mut() {
-                Some(w) => {
-                    w.verify(
-                        c,
-                        self.peer.is_some() || c.observer().is_some(),
-                        declared.as_deref(),
-                    )
-                    .await
-                }
+                Some(w) => w.verify(c, true, Some(&declared)).await,
                 None => None,
             };
             let (mut diff, observation) = verified.unzip();
