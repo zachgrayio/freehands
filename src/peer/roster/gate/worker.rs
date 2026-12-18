@@ -175,6 +175,12 @@ impl Owner {
                 if matches!(result, Ok(true))
                     && let Some(mut session) = self.sessions.remove(&sid)
                 {
+                    // A following join can reuse this session ID in the same
+                    // dispatch batch, before refresh drops departed readers.
+                    // Release the old instance only after publishing leave.
+                    for sibling in self.sessions.values_mut() {
+                        sibling.peer.others.remove(&session.peer.me.instance);
+                    }
                     session.bye();
                     let _ = session.signal(LEFT);
                 }
