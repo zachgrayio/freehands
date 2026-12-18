@@ -7,6 +7,9 @@ use tokio_tungstenite::accept_async;
 
 async fn exercise(incremental: bool) -> Result<Vec<Value>> {
     let (_tmp, listener, mut agent) = setup(incremental).await?;
+    // Both traces must have the same clock, even on slow runners. Keep the
+    // entire status line in the comparison, including its elapsed field.
+    agent.session.meta.freeze_elapsed();
     let dir = agent.session.dir.clone();
     const TURNS: usize = 10;
     let server = async {

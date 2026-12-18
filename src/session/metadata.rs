@@ -107,6 +107,12 @@ impl Meta {
     pub(crate) fn known_window(&self) -> Option<u64> {
         self.models.known_window(&self.model)
     }
+    #[cfg(test)]
+    pub(crate) fn freeze_elapsed(&mut self) {
+        // The meter uses saturating subtraction. Keep elapsed time at zero
+        // across independently timed loopback sessions.
+        self.started = u64::MAX;
+    }
     pub(crate) fn meter(&self, window: u64) -> String {
         let cost = if self.cost_unknown {
             "cost unknown".to_owned()
