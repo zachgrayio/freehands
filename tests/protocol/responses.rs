@@ -61,7 +61,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(second, third);
         send(&mut ws, done("end", say("done"))).await;
     });
-    use freehand::agent::Event;
+    use freehands::agent::Event;
     let (control, mut events) = Control::new();
     a.turn("run", &control).await.expect("turn should succeed");
     let mut progress = Vec::new();
@@ -408,11 +408,11 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
     let (_tmp, listener, mut agent) = setup(Mode::Local).await;
     agent
         .session
-        .push(freehand::session::message("user", "original"));
+        .push(freehands::session::message("user", "original"));
     agent.session.save().await.expect("failed to save session");
-    freehand::atomic(
+    freehands::atomic(
         &agent.session.dir.join("transcript.json"),
-        &[freehand::session::message("user", "edit")],
+        &[freehands::session::message("user", "edit")],
     )
     .expect("failed to write transcript edit");
     let server = async {
@@ -526,7 +526,7 @@ async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() ->
         "{error:#}"
     );
     while let Ok(event) = events.try_recv() {
-        assert!(!matches!(event, freehand::agent::Event::Retry(_)));
+        assert!(!matches!(event, freehands::agent::Event::Retry(_)));
     }
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))?.trim(),

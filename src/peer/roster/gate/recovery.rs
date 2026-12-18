@@ -233,7 +233,7 @@ fn verify(
     sid: Uuid,
 ) -> Result<thread::JoinHandle<Result<()>>> {
     Ok(thread::Builder::new()
-        .name("freehand-reverify".into())
+        .name("freehands-reverify".into())
         .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()

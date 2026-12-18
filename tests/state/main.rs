@@ -6,7 +6,7 @@ mod workspace;
 
 #[test]
 fn fifo_delivery_and_lifo_recall() {
-    let (c, _) = freehand::agent::Control::new();
+    let (c, _) = freehands::agent::Control::new();
     for s in ["a", "b", "c"] {
         c.enqueue(s.into())
     }
@@ -29,8 +29,8 @@ fn interrupted_atomic_save_preserves_last_valid_file() {
     let t = tempfile::tempdir().expect("failed to create temp test dir");
     let file = t.path().join("session.json");
     let previous = serde_json::json!({"id":"keep"});
-    freehand::atomic(&file, &previous).expect("initial atomic save should succeed");
-    assert!(freehand::atomic(&file, &Interrupted).is_err());
+    freehands::atomic(&file, &previous).expect("initial atomic save should succeed");
+    assert!(freehands::atomic(&file, &Interrupted).is_err());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(
             &std::fs::read(&file).expect("failed to read saved session.json")

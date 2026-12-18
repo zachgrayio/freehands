@@ -1,16 +1,16 @@
-# How Freehand peers coordinate
+# How Freehands peers coordinate
 
 Peering lets agents work in the same checkout without taking turns on unrelated
-edits. Freehand coordinates access to files. Agents share their plans so they
+edits. Freehands coordinates access to files. Agents share their plans so they
 can spot conflicts before either writes code.
 
-TUI and ACP sessions with the same Freehand home and resolved working directory
+TUI and ACP sessions with the same Freehands home and resolved working directory
 join automatically (up to 16). Each worktree has its own group. An in-process
 worker uses `iceoryx2` shared memory. There is no broker.
 
 ## Write intent starts with the model
 
-Freehand exposes one tool: [`bash`](../src/agent/request/body.rs). Peering adds
+Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). Peering adds
 one optional argument, `editing`, for the paths the model intends to change:
 
 ```json
@@ -21,7 +21,7 @@ one optional argument, `editing`, for the paths the model intends to change:
 }
 ```
 
-[Freehand](../src/agent/tools.rs) reserves `src/parser.rs` **before launching Bash**.
+[Freehands](../src/agent/tools.rs) reserves `src/parser.rs` **before launching Bash**.
 It doesn't infer intent from shell syntax or ask the model to call a lock tool.
 The model gets output and exit status, or a conflict instead of execution.
 
@@ -69,7 +69,7 @@ session owns its claims and change history. Unlike [Lamport's Bakery
 algorithm](https://doi.org/10.1145/361082.361093), there are no tickets or FIFO
 guarantees. Monotonic clocks bound waits, not priority.
 
-Before each model request, Freehand records the membership **epoch** and each
+Before each model request, Freehands records the membership **epoch** and each
 peer's `(instance, generation)`. Retries use that same observation:
 
 ```text
@@ -122,13 +122,13 @@ fails, A advances to **8** with `.` (the whole checkout) as potentially changed.
 
 ### Is B’s proposed edit still valid?
 
-B recorded A at **7**, so Freehand checks only A’s newer path lists in shared
+B recorded A at **7**, so Freehands checks only A’s newer path lists in shared
 memory, without opening Git. Generation **8** lists `src/parser.rs`. That makes
 B’s parser edit stale, but doesn’t block an edit to `README.md`.
 
 Each agent keeps up to **32 change batches**. Its history and active reservation
 share a total budget of **128 paths and 4 KiB of path data**. Large batches can
-push older ones out sooner. If any batch B needs is missing, Freehand can’t rule
+push older ones out sooner. If any batch B needs is missing, Freehands can’t rule
 out an overlap. It rejects the command before Bash runs so B can reread and replan.
 
 ### Why can’t B undo A’s edit?
@@ -137,7 +137,7 @@ Suppose B runs `cat README.md` while A saves `src/parser.rs`. B’s checkpoints
 cover the whole workspace, so they show that the parser changed during B’s command.
 They don’t prove B changed it.
 
-Freehand compares each session’s declared edit paths with its before-and-after
+Freehands compares each session’s declared edit paths with its before-and-after
 checkpoints. If they confirm A made the edit, B sees a green **Peer A edited
 `src/parser.rs`** notice. B’s `/undo` won’t revert it. Shared or uncertain edits
 are also excluded from automatic Undo.
@@ -170,8 +170,8 @@ edits. Wake events tell workers to drain messages. A gap triggers a targeted
 
 ## Sharing intent
 
-In contrast to other, heavier harnesses, in the freehand spirit, this one gets out
-of the way. But building on the freehand core principals, we allow the model to
+In contrast to other, heavier harnesses, in the freehands spirit, this one gets out
+of the way. But building on the freehands core principals, we allow the model to
 discover and collaborate with other parallel sessions in the same workspace.
 
 The file locking cooridnation above allows for safety in concurrent edits to
@@ -190,21 +190,21 @@ For example, A plans to retire `legacy_codec`. B is adding a new format in a
 different file. No file lock would warn B, but A’s note points B to the
 replacement, `codec_core`.
 
-**A writes the plan.** Each session has its own `$FREEHAND_SESSION/shared.md`.
-The model updates it when its plan changes, not on every turn. Freehand never
+**A writes the plan.** Each session has its own `$FREEHANDS_SESSION/shared.md`.
+The model updates it when its plan changes, not on every turn. Freehands never
 fills it from the user’s prompt. A uses a separate Bash call with `editing: []`:
 
 ```bash
-echo 'Replacing legacy_codec with codec_core to remove duplication.' > "$FREEHAND_SESSION/shared.md"
+echo 'Replacing legacy_codec with codec_core to remove duplication.' > "$FREEHANDS_SESSION/shared.md"
 ```
 
-**Freehand broadcasts changes.** It checks the file at the start of a turn and
+**Freehands broadcasts changes.** It checks the file at the start of a turn and
 after each serial Bash call, before the next command runs. A changed note goes
 out in `Status`. Peers replace their cached copy and **F2** updates immediately.
 Clear or delete the file to withdraw the plan. Invalid UTF-8 or more than 1 KiB
 leaves the last valid note in place.
 
-**B sees the update on its next model request.** Freehand appends a short
+**B sees the update on its next model request.** Freehands appends a short
 [peer digest](../src/peer/notes.rs) after the conversation, leaving the cached
 prefix and local transcript alone. Here’s an example, wrapped for readability:
 
@@ -213,8 +213,8 @@ prefix and local transcript alone. Here’s an example, wrapped for readability:
 Declare writes in editing. Keep edits short; separate sleeps/tests. Re-read
 changed files. Before coordinated edits, use a separate Bash call (editing:
 []) to write your own plan, why and constraints to
-$FREEHAND_SESSION/shared.md (1 KiB). Replace on change; clear when done.
-Never copy the prompt or secrets. Use freehand peer context <id> or freehand
+$FREEHANDS_SESSION/shared.md (1 KiB). Replace on change; clear when done.
+Never copy the prompt or secrets. Use freehands peer context <id> or freehands
 peer say.
 Peer a1b2c3d4 shared.md: Replacing legacy_codec with codec_core to remove duplication.
 ```
@@ -222,8 +222,8 @@ Peer a1b2c3d4 shared.md: Replacing legacy_codec with codec_core to remove duplic
 B can target `codec_core` instead, update its own plan, or ask A a question:
 
 ```bash
-freehand peer context a1b2c3d4
-freehand peer say --to a1b2c3d4 'Will codec_core support streaming?'
+freehands peer context a1b2c3d4
+freehands peer say --to a1b2c3d4 'Will codec_core support streaming?'
 ```
 
 Unchanged plans aren’t repeated. If a plan won’t fit the 2,000-character digest,

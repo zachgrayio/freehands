@@ -20,7 +20,7 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
         .http2_keep_alive_interval(Some(Duration::from_secs(20)))
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
-        .user_agent("freehand/0.1")
+        .user_agent("freehands/0.1")
 }
 
 impl Transport {

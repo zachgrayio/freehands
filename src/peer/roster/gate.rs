@@ -435,12 +435,12 @@ impl Participant {
         let allowed = |id: Uuid| id.as_bytes() == &self.me.session || Some(id) == own;
         let live = self
             .live()?
-            .context("Cannot verify live Freehand sessions")?;
+            .context("Cannot verify live Freehands sessions")?;
         for name in live.values() {
             if let Some(s) = name.strip_prefix(&prefix) {
                 ensure!(
                     allowed(Uuid::parse_str(s)?),
-                    "Another Freehand session is active in the worktree"
+                    "Another Freehands session is active in the worktree"
                 );
             }
         }
@@ -450,7 +450,7 @@ impl Participant {
             r.entries()
                 .iter()
                 .all(|m| allowed(Uuid::from_bytes(m.session))),
-            "Worktree in use by Freehand"
+            "Worktree in use by Freehands"
         );
         let i = r.position(self.me.instance)?;
         r.members[i].active = 2;

@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Local workspace coordination via `freehand peer`.
+/// Local workspace coordination via `freehands peer`.
 #[derive(clap::Subcommand)]
 #[non_exhaustive]
 pub enum Command {
@@ -86,8 +86,8 @@ pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
                 !message.trim().is_empty() && message.len() <= 1024,
                 "Expected a 1–1024 byte message"
             );
-            let dir = std::env::var_os("FREEHAND_SESSION")
-                .context("Run peer say from a Freehand session")?;
+            let dir = std::env::var_os("FREEHANDS_SESSION")
+                .context("Run peer say from a Freehands session")?;
             let id = FsPath::new(&dir)
                 .file_name()
                 .and_then(|s| s.to_str())

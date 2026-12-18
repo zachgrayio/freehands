@@ -108,7 +108,7 @@ pub(super) async fn turn(agent: &mut Lane, request: PromptRequest, c: &Control) 
                 None => {
                     return Err(Error::new(
                         -32000,
-                        "Turn failed. Check Freehand credentials, model and session logs.",
+                        "Turn failed. Check Freehands credentials, model and session logs.",
                     ));
                 }
             },

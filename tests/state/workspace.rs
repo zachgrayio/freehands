@@ -1,4 +1,4 @@
-use freehand::workspace;
+use freehands::workspace;
 use serde_json::json;
 use std::fs;
 
@@ -69,7 +69,7 @@ fn trust_is_scoped_to_repository_and_unknown_values_prompt_again() {
         workspace::trust(home, &cwd).expect("trust lookup at subdir should succeed"),
         Some(false)
     );
-    freehand::configure(home, |v| {
+    freehands::configure(home, |v| {
         v["projects"][root.to_str().expect("repo root path should be valid UTF-8")] = json!("oops")
     })
     .expect("configuring invalid trust value should succeed");
@@ -148,7 +148,7 @@ fn workspace_index_preserves_names_while_excluding_ignored_and_dependency_files(
 fn mcp_discovery_advertises_names_not_configuration() {
     let t = tempfile::tempdir().expect("failed to create temp test dir");
     let home = t.path();
-    freehand::configure(home, |v| {
+    freehands::configure(home, |v| {
         v["mcp_servers"] = json!({"example-docs":{"url":"https://example.org/private-path","headers":{"X-Test":"private-header"}}})
     })
     .expect("failed to configure mcp_servers");

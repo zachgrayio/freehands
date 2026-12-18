@@ -71,7 +71,7 @@ class BridgeTests(IsolatedAsyncioTestCase):
             self.env.commands,
             [
                 (
-                    "FREEHAND_SESSION=/tmp/.assistant1 ASSISTANT_SESSION=/tmp/.assistant1 bash -lc 'echo hello'",
+                    "FREEHANDS_SESSION=/tmp/.assistant1 ASSISTANT_SESSION=/tmp/.assistant1 bash -lc 'echo hello'",
                     '/testbed',
                     120,
                 )

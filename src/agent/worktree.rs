@@ -57,7 +57,7 @@ impl Agent {
             resolved(&self.session.meta.cwd)? == *root,
             "Start at the repository root to migrate session-relative Undo paths"
         );
-        let auto = format!("freehand/{}", &self.session.meta.id[..8]);
+        let auto = format!("freehands/{}", &self.session.meta.id[..8]);
         let name = name.unwrap_or(&auto);
         let home = self.settings.home.clone();
         let from = Snapshots::new(&self.session)?;
@@ -145,7 +145,7 @@ impl Agent {
             leases.exclusive(old, Some(&self.session.meta.id)).await?;
             ensure!(
                 worktree::active(&home, old)?.iter().all(|s| *s == self.session.meta.id),
-                "Worktree in use by Freehand"
+                "Worktree in use by Freehands"
             );
             let branch = worktree::branch(old)?;
             let mut report = worktree::merge(main, old).await?;

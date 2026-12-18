@@ -1,14 +1,14 @@
 use super::*;
 
 fn bash_path() -> std::path::PathBuf {
-    std::env::var_os("FREEHAND_BASH")
+    std::env::var_os("FREEHANDS_BASH")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| which::which("bash").expect("bash should be on PATH"))
 }
 fn cli() -> String {
     format!(
         "'{}'",
-        env!("CARGO_BIN_EXE_freehand")
+        env!("CARGO_BIN_EXE_freehands")
             .replace(std::path::MAIN_SEPARATOR, "/")
             .replace(char::from(39), r#"'"'"'"#)
     )

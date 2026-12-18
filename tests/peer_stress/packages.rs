@@ -13,7 +13,7 @@ impl Group {
         model
             .edit(
                 agent,
-                &format!("printf '%s' '{plan}' > \"$FREEHAND_SESSION/shared.md\""),
+                &format!("printf '%s' '{plan}' > \"$FREEHANDS_SESSION/shared.md\""),
                 &[],
                 "Plan adapter migration",
             )

@@ -95,7 +95,7 @@ impl Runner for Local {
     }
 }
 
-pub(crate) const MCP_BRIDGE: &str = "FREEHAND_ACP_BRIDGE";
+pub(crate) const MCP_BRIDGE: &str = "FREEHANDS_ACP_BRIDGE";
 
 /// Noninteractive tools must not share the UI's controlling terminal. Redirecting
 /// stdio alone still allows a child to access the console or open `/dev/tty`.
@@ -142,7 +142,7 @@ fn bash() -> Result<PathBuf> {
     let path = which::which("bash").context("Install bash or Git Bash")?;
     ensure!(
         !cfg!(windows) || !is_wsl_stub(&path),
-        "Set FREEHAND_BASH to the Git Bash executable"
+        "Set FREEHANDS_BASH to the Git Bash executable"
     );
     Ok(path)
 }
@@ -175,7 +175,7 @@ impl Local {
     // PATH discovery is pinned per runner, not per process. Explicit overrides
     // always win. Never cache a failed lookup or retry a submitted command.
     async fn executable(&self) -> Result<launcher::Bash> {
-        if let Some(path) = std::env::var_os("FREEHAND_BASH").filter(|v| !v.is_empty()) {
+        if let Some(path) = std::env::var_os("FREEHANDS_BASH").filter(|v| !v.is_empty()) {
             return Ok(launcher::Bash::literal(path.into()));
         }
         let cached = self.executable.read().await.clone();
@@ -218,7 +218,8 @@ impl Local {
             .arg(if cfg!(windows) { "-c" } else { "-lc" })
             .arg(&args.command)
             .current_dir(cwd)
-            .env("FREEHAND_SESSION", dir)
+            .env("FREEHANDS_SESSION", dir)
+            .env("FREEHAND_SESSION", dir) // Commands in imported transcripts.
             .env("ASSISTANT_SESSION", dir)
             .envs(env.iter().copied())
             .stdout(file)

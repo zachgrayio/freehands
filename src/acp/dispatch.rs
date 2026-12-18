@@ -67,7 +67,7 @@ impl Dispatcher {
             }
             self.initialized = true;
             return Ok(Some(
-                json!({"protocolVersion":1,"agentInfo":{"name":"freehand","version":env!("CARGO_PKG_VERSION")},"authMethods":[],"agentCapabilities":{
+                json!({"protocolVersion":1,"agentInfo":{"name":"freehands","version":env!("CARGO_PKG_VERSION")},"authMethods":[],"agentCapabilities":{
                     "loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},
                     "mcpCapabilities":{"http":true,"sse":false}
                 }}),

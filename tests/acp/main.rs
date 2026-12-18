@@ -26,11 +26,11 @@ impl Peer {
         Self::launch(root, root.join("home").as_path(), server, &[])
     }
     fn launch(root: &Path, home: &Path, server: &TcpListener, args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_freehand"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
             .current_dir(root)
-            .env("FREEHAND_HOME", home)
+            .env("FREEHANDS_HOME", home)
             .args(args)
-            .env_remove("FREEHAND_PEERING")
+            .env_remove("FREEHANDS_PEERING")
             .env("OPENAI_API_KEY", "dummy")
             .env(
                 "OPENAI_BASE_URL",
@@ -46,7 +46,7 @@ impl Peer {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .expect("failed to spawn freehand acp child");
+            .expect("failed to spawn freehands acp child");
         let reader =
             BufReader::new(child.stdout.take().expect("child stdout should be piped")).lines();
         Self {

@@ -40,7 +40,7 @@ pub fn run(app: impl Future<Output = Result<()>>) -> Result<()> {
     }
     let runtime = builder.enable_all().build()?;
     let result = runtime.block_on(app);
-    if std::env::var_os("FREEHAND_RUNTIME_STATS").is_some() {
+    if std::env::var_os("FREEHANDS_RUNTIME_STATS").is_some() {
         let stats = runtime.metrics();
         eprintln!(
             "runtime: workers={} tasks={} queued={}",

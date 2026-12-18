@@ -61,7 +61,7 @@ fn completion_before_ack_does_not_resurrect_reservation() -> Result<()> {
     Ok(())
 }
 
-const CHILD: &str = "FREEHAND_GATE_TEST_PEER";
+const CHILD: &str = "FREEHANDS_GATE_TEST_PEER";
 const AUTH: &str = "src/auth/mod.rs";
 const CONFIG: &str = "src/config.rs";
 
@@ -82,7 +82,7 @@ fn subprocess_peer() -> Result<()> {
     step("registered")?;
     ensure!(b.reconcile()?);
     let seen = b.observe()?;
-    if let Ok(mode) = std::env::var("FREEHAND_GATE_CRASH") {
+    if let Ok(mode) = std::env::var("FREEHANDS_GATE_CRASH") {
         if mode == "editing" {
             assert_eq!(b.admit(&seen, 10, paths(home, AUTH)?)?, Clear);
         }
@@ -168,7 +168,7 @@ fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
                 "--nocapture",
             ])
             .env(CHILD, home)
-            .env("FREEHAND_GATE_CRASH", mode)
+            .env("FREEHANDS_GATE_CRASH", mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;

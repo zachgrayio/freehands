@@ -126,7 +126,7 @@ impl Prepared {
         let Some(label) = phase.label() else {
             return Ok(self.tree);
         };
-        let who = Signature::now("freehand", "freehand@localhost")?;
+        let who = Signature::now("freehands", "freehands@localhost")?;
         let tree = self.db.find_tree(self.tree)?;
         Ok(self
             .db

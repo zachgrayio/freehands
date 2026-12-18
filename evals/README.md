@@ -4,7 +4,7 @@
 
 `examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
 
-To compare serial and parallel reads, set `FREEHAND_PARALLEL_READS=1` (default) or `FREEHAND_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
+To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (default) or `FREEHANDS_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
 
 ## Review the recorded run (offline)
 
@@ -25,11 +25,11 @@ Use a dedicated Linux host with Docker, Rust, Harbor 0.28.0 and the same local `
 python -m unittest evals.test_harbor
 
 # Two Rust arms x nine tasks. Use a new output path each time.
-OUT="$RUNS/freehand-rust-9"
+OUT="$RUNS/freehands-9"
 bash evals/run_eval.sh "$OUT"
 
 # Historical baseline layout: {smoke3,rest7}/{assistant1-self,assistant1-api,codex}/<job>/<trial>/result.json
-python3 evals/summarize.py --extract "$OUT" --reference "$RUNS" > "$RUNS/freehand-results.json"
+python3 evals/summarize.py --extract "$OUT" --reference "$RUNS" > "$RUNS/freehands-results.json"
 ```
 
 Review the output before replacing `evals/results.json`. Extraction refuses missing or duplicate trials. The official dataset is not vendored. This experiment only uses the nine tasks explicitly listed in `run_eval.sh`. The Python and Codex numbers are from prior trials, not re-executions. Reruns of this checkout include the WebSocket idle-rotation fix described in [the results](../EVAL_RESULTS.md).
@@ -39,8 +39,8 @@ Review the output before replacing `evals/results.json`. Extraction refuses miss
 The recorded primary worker predates the 60-second idle socket rotation. The diagnostic used a separate build and output directory. With the original raw runs present, supply their path as the second argument to select only the mode/task pairs whose worker log contains `Error: WebSocket closed`:
 
 ```sh
-PREVIOUS="$RUNS/freehand-rust-9"
-RECHECK="$RUNS/freehand-rust-recheck"
+PREVIOUS="$RUNS/freehands-9"
+RECHECK="$RUNS/freehands-recheck"
 CARGO_TARGET_DIR="$RUNS/diagnostic-build" bash evals/run_eval.sh "$RECHECK" "$PREVIOUS"
 python3 evals/summarize.py --diagnostic "$RECHECK"
 ```

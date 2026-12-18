@@ -226,7 +226,7 @@ pub async fn add(
     base: Option<&str>,
 ) -> Result<PathBuf> {
     let layout = Layout::discover(cwd)?;
-    let auto = format!("freehand/{}", &Uuid::new_v4().to_string()[..8]);
+    let auto = format!("freehands/{}", &Uuid::new_v4().to_string()[..8]);
     let trust = super::trust(home, cwd)?;
     let leases = Leases::acquire(home, &[&layout.current]).await?;
     let result = leases
@@ -360,7 +360,7 @@ pub async fn manage(
                 leases.exclusive(&linked, None).await?;
                 ensure!(
                     active(home, &linked)?.is_empty(),
-                    "Worktree in use by Freehand"
+                    "Worktree in use by Freehands"
                 );
             }
             let mut report = String::new();

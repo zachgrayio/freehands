@@ -1,4 +1,4 @@
-# Freehand Rust vs. assistant1 and Codex
+# Freehands vs. assistant1 and Codex
 
 **Native Linux pilot:** [26 matched tasks](evals/native-linux-pilot.md) · [Reproduce the context audit offline](evals/compaction-repro.md) · [Legacy comparison](evals/native-linux-legacy.md)
 

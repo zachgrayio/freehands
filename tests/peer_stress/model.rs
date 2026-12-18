@@ -2,7 +2,7 @@
 //! credentials, provider calls, or access to private reservation state.
 use super::{Group, WAIT};
 use anyhow::{Context, Result, ensure};
-use freehand::{
+use freehands::{
     agent::{Agent, Control},
     session::undo::Snapshots,
 };
@@ -77,7 +77,7 @@ impl Model {
                 // Session-local Markdown writes must run serially in this agent,
                 // but must not contend for a workspace reservation.
                 let args = json!({"description":"read while reserved", "editing":[],
-                    "command": r#"cat own-0.txt && echo 'Read under claim' > "$FREEHAND_SESSION/shared.md""#});
+                    "command": r#"cat own-0.txt && echo 'Read under claim' > "$FREEHANDS_SESSION/shared.md""#});
                 reply(ws,json!({"type":"function_call","id":"fc_read","call_id":"read","name":"bash","arguments":args.to_string()})).await?;
                 let followup = request(ws).await?;
                 ensure!(
@@ -167,7 +167,7 @@ impl Model {
                 .context("missing peer instructions")?
                 .to_string();
             ensure!(
-                text.contains("$FREEHAND_SESSION/shared.md") && !text.contains("private request"),
+                text.contains("$FREEHANDS_SESSION/shared.md") && !text.contains("private request"),
                 "incorrect peer tail: {text}"
             );
             let id = Uuid::new_v4().to_string();

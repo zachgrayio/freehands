@@ -1,7 +1,7 @@
 //! Host-only worker. Stdout is reserved for newline-delimited JSON with Harbor.
 //! No model-generated command executes on the host, even if the bridge exits.
 use anyhow::{Context, Result, ensure};
-use freehand::{
+use freehands::{
     agent::{Agent, Control},
     auth::{Auth, BASE, Settings},
     session::{Mode, Session},
@@ -140,7 +140,7 @@ impl Runner for Harbor {
     }
 }
 fn main() -> Result<()> {
-    freehand::run(start())
+    freehands::run(start())
 }
 
 async fn start() -> Result<()> {
@@ -161,10 +161,10 @@ async fn start() -> Result<()> {
         .as_str()
         .context("Missing reasoning effort")?;
     // A local usage meter must never receive the checkout's provider credential.
-    let (base, key) = match std::env::var("FREEHAND_METER_PORT") {
+    let (base, key) = match std::env::var("FREEHANDS_METER_PORT") {
         Ok(port) => (
             format!("http://127.0.0.1:{}/v1", port.parse::<u16>()?),
-            Some(std::env::var("FREEHAND_METER_TOKEN").context("Missing local meter token")?),
+            Some(std::env::var("FREEHANDS_METER_TOKEN").context("Missing local meter token")?),
         ),
         Err(_) => (
             BASE.into(),

@@ -5,7 +5,7 @@ For repeated capacity and rollover trials in Bash:
 
 ```sh
 for n in 12 16 12 16; do
-  FREEHAND_STRESS_COUNT=$n cargo test --locked --test peer_stress concurrent_agents || exit 1
+  FREEHANDS_STRESS_COUNT=$n cargo test --locked --test peer_stress concurrent_agents || exit 1
 done
 ```
 

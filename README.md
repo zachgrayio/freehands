@@ -1,4 +1,4 @@
-# Freehand
+# Freehands
 
 A terminal coding assistant for the OpenAI Responses API.
 
@@ -6,22 +6,28 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Start on macOS or Linux
 
-You need [stable Rust](https://rustup.rs/), a C compiler, Git and Bash. Install once from this repository. With `~/.cargo/bin` on your `PATH`, you can run `freehand` from any project.
+You need [stable Rust](https://rustup.rs/), a C compiler, Git and Bash. Install once from this repository. With `~/.cargo/bin` on your `PATH`, you can run `freehands` from any project.
 
 ```bash
-cargo install --path . --locked   # Run from the Freehand repository
-freehand login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
+cargo install --path . --locked   # Run from the Freehands repository
+freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
 
 cd /path/to/your/project
-freehand                          # Start a new session
-freehand -c                       # Continue the latest session in this folder
-freehand --resume                 # Browse saved sessions
-freehand sessions --all           # List recent sessions across folders
-freehand sessions export ID       # Print Markdown using a session ID or unique prefix
+freehands                          # Start a new session
+freehands -c                       # Continue the latest session in this folder
+freehands --resume                 # Browse saved sessions
+freehands sessions --all           # List recent sessions across folders
+freehands sessions export ID       # Print Markdown using a session ID or unique prefix
 
-freehand mcp --help               # Manage MCP servers and tools
-freehand acp                      # Launch command for an ACP-compatible editor
+freehands mcp --help               # Manage MCP servers and tools
+freehands acp                      # Launch command for an ACP-compatible editor
 ```
+
+## Upgrading from the Rust `freehand` CLI
+
+Close old sessions before starting `freehands`. On first use, Freehands copies Rust sessions and their Undo history from `~/.freehand` into `~/.freehands`. Run `freehands --resume` to pick up where you left off. Busy checkouts retry on the next launch.
+
+Python sessions, credentials and folder trust stay in the old profile. Sign in again if needed. A custom `--home` or `FREEHANDS_HOME` skips automatic import.
 
 ## In a session
 

@@ -40,7 +40,7 @@ case ${1:-} in
         fi
         # WSL runs from the same checkout, but never shares host artifacts.
         MSYS_NO_PATHCONV=1 wsl -d "$2" -- bash -lc '
-            export CARGO_TARGET_DIR="$HOME/.cache/freehand-rust-target"
+            export CARGO_TARGET_DIR="$HOME/.cache/freehands-target"
             exec bash tools/check.sh verify
         ' &
         guest=$!
