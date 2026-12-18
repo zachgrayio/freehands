@@ -304,8 +304,14 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
 #[tokio::test]
 async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyhow::Result<()> {
     // Use single words: Ratatui can emit cursor moves instead of spaces on a partial redraw.
-    let here = tempfile::tempdir()?;
-    let there = tempfile::tempdir()?;
+    // Match the TUI's current_dir() when seeding sessions. macOS TMPDIR can
+    // start with /var while the child sees /private/var. Discovery and trust
+    // deliberately key on the exact cwd, not a potentially mutable alias.
+    let temp = std::env::temp_dir();
+    #[cfg(unix)]
+    let temp = temp.canonicalize()?;
+    let here = tempfile::tempdir_in(&temp)?;
+    let there = tempfile::tempdir_in(&temp)?;
     let home = tempfile::tempdir()?;
     let home = home.path();
     let mut ids = Vec::new();
