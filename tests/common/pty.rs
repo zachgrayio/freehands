@@ -53,6 +53,30 @@ impl Terminal {
             String::from_utf8_lossy(&screen[screen.len().saturating_sub(512)..])
         );
     }
+    #[cfg(windows)]
+    #[allow(dead_code)] // The ACP fixture shares this module.
+    pub(crate) async fn exit_output(mut self) -> anyhow::Result<String> {
+        timeout(Duration::from_secs(10), async move {
+            let status = loop {
+                if let Some(status) = self.child.try_wait()? {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            // Close the pseudoconsole before waiting for EOF. The reader
+            // thread continues draining bytes after the TUI restores stdout.
+            let mut output = std::mem::replace(&mut self.output, mpsc::unbounded_channel().1);
+            drop(self);
+            let mut tail = Vec::new();
+            while let Some(bytes) = output.recv().await {
+                tail.extend(bytes);
+            }
+            let tail = String::from_utf8_lossy(&tail).into_owned();
+            anyhow::ensure!(status.success(), "{status:?}: {tail}");
+            Ok(tail)
+        })
+        .await?
+    }
     pub(crate) fn type_keys(&mut self, text: &str) {
         self.input
             .write_all(text.as_bytes())
@@ -66,6 +90,14 @@ pub(crate) async fn start_terminal(
     home: &Path,
     browse: bool,
 ) -> anyhow::Result<(TcpListener, Terminal)> {
+    launch_terminal(dir, home, if browse { &["--resume"] } else { &[] }).await
+}
+
+pub(crate) async fn launch_terminal(
+    dir: &Path,
+    home: &Path,
+    args: &[&str],
+) -> anyhow::Result<(TcpListener, Terminal)> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let size = PtySize {
         rows: 30,
@@ -75,9 +107,7 @@ pub(crate) async fn start_terminal(
     let pair = native_pty_system().openpty(size)?;
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehands"));
     cmd.args(["--auth", "api", "--memory", "self", "tui"]);
-    if browse {
-        cmd.arg("--resume");
-    }
+    cmd.args(args);
     cmd.cwd(dir);
     cmd.env_remove("FREEHANDS_PEERING");
     cmd.env("TERM", "xterm-256color");
