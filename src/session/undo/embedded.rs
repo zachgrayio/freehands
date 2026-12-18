@@ -55,13 +55,18 @@ impl Snapshots {
         Ok((lock, id))
     }
 
-    fn prepare_tree(&self) -> Result<Prepared> {
+    pub(super) fn workspace_db(&self) -> Result<Repository> {
         let db = Repository::open_ext(
             &self.git,
             RepositoryOpenFlags::NO_SEARCH | RepositoryOpenFlags::NO_DOTGIT,
             std::iter::empty::<&Path>(),
         )?;
         db.set_workdir(&self.root, false)?;
+        Ok(db)
+    }
+
+    fn prepare_tree(&self) -> Result<Prepared> {
+        let db = self.workspace_db()?;
         let parent = db.head()?.peel_to_commit()?;
         let mut index = db.index()?;
         ensure!(!index.has_conflicts());
