@@ -13,7 +13,10 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
 };
-use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    WebSocketStream, accept_async,
+    tungstenite::{Error as WsError, Message, error::ProtocolError},
+};
 use uuid::Uuid;
 
 type Socket = WebSocketStream<TcpStream>;
@@ -21,16 +24,35 @@ pub struct Model {
     listener: TcpListener,
     socket: Option<Socket>,
 }
-async fn request(ws: &mut Socket) -> Result<Value> {
-    let frame = ws.next().await.context("agent closed the socket")??;
-    Ok(serde_json::from_str(frame.to_text()?)?)
-}
-async fn reply(ws: &mut Socket, item: Value) -> Result<()> {
-    let response = json!({"type":"response.completed","response":{"id":Uuid::new_v4().to_string(),"output":[item]}});
-    ws.send(Message::text(response.to_string())).await?;
-    Ok(())
-}
 impl Model {
+    async fn reply(&mut self, item: Value) -> Result<()> {
+        let ws = self.socket.as_mut().context("missing request socket")?;
+        let response = json!({"type":"response.completed","response":{"id":Uuid::new_v4().to_string(),"output":[item]}});
+        ws.send(Message::text(response.to_string())).await?;
+        Ok(())
+    }
+    // Long stress phases can exceed the transport's idle reuse window. The
+    // next request then arrives on a new socket. Only replace an idle socket
+    // before receiving a frame; never replay a request or retry a reply.
+    async fn request(&mut self) -> Result<Value> {
+        if let Some(ws) = self.socket.as_mut() {
+            match ws.next().await {
+                None
+                | Some(Ok(Message::Close(_)))
+                | Some(Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => (),
+                Some(Err(WsError::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                Some(frame) => {
+                    return Ok(serde_json::from_str(frame?.to_text()?)?);
+                }
+            }
+        }
+        let ws = self
+            .socket
+            .insert(accept_async(self.listener.accept().await?.0).await?);
+        let frame = ws.next().await.context("agent closed the new socket")??;
+        Ok(serde_json::from_str(frame.to_text()?)?)
+    }
+
     pub async fn bind() -> Result<Self> {
         Ok(Self {
             listener: TcpListener::bind("127.0.0.1:0").await?,
@@ -54,13 +76,7 @@ impl Model {
         read: bool,
     ) -> Result<String> {
         let server = async {
-            let ws = match self.socket.as_mut() {
-                Some(ws) => ws,
-                None => self
-                    .socket
-                    .insert(accept_async(self.listener.accept().await?.0).await?),
-            };
-            let body = request(ws).await?;
+            let body = self.request().await?;
             let last = body["input"]
                 .as_array()
                 .and_then(|a| a.last())
@@ -78,8 +94,8 @@ impl Model {
                 // but must not contend for a workspace reservation.
                 let args = json!({"description":"read while reserved", "editing":[],
                     "command": r#"cat own-0.txt && echo 'Read under claim' > "$FREEHAND_SESSION/shared.md""#});
-                reply(ws,json!({"type":"function_call","id":"fc_read","call_id":"read","name":"bash","arguments":args.to_string()})).await?;
-                let followup = request(ws).await?;
+                self.reply(json!({"type":"function_call","id":"fc_read","call_id":"read","name":"bash","arguments":args.to_string()})).await?;
+                let followup = self.request().await?;
                 ensure!(
                     followup["input"]
                         .as_array()
@@ -96,8 +112,8 @@ impl Model {
                 // Every request must be frozen before a contender can write.
                 g.barrier("observed").await?;
                 let args = json!({"description":"contend for winner", "command":format!("echo {} >> winner",g.i),"editing":["winner"]});
-                reply(ws,json!({"type":"function_call","id":"fc_win","call_id":"win","name":"bash","arguments":args.to_string()})).await?;
-                let followup = request(ws).await?;
+                self.reply(json!({"type":"function_call","id":"fc_win","call_id":"win","name":"bash","arguments":args.to_string()})).await?;
+                let followup = self.request().await?;
                 let result = followup["input"]
                     .as_array()
                     .and_then(|a| {
@@ -111,7 +127,7 @@ impl Model {
                     "unexpected Bash result: {result}"
                 );
             }
-            reply(ws,json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await?;
+            self.reply(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await?;
             Ok::<_, anyhow::Error>(tail.to_owned())
         };
         let (mut control, _events) = Control::new();
@@ -154,13 +170,7 @@ impl Model {
         let (mut control, _events) = Control::new();
         control.workspace = Some(tokio::sync::watch::channel(Some(turn.clone())).1);
         let server = async {
-            let ws = match self.socket.as_mut() {
-                Some(ws) => ws,
-                None => self
-                    .socket
-                    .insert(accept_async(self.listener.accept().await?.0).await?),
-            };
-            let body = request(ws).await?;
+            let body = self.request().await?;
             let text = body["input"]
                 .as_array()
                 .and_then(|a| a.last())
@@ -172,8 +182,8 @@ impl Model {
             );
             let id = Uuid::new_v4().to_string();
             let args = json!({"description":description,"command":command,"editing":editing});
-            reply(ws,json!({"type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":"bash","arguments":args.to_string()})).await?;
-            let followup = request(ws).await?;
+            self.reply(json!({"type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":"bash","arguments":args.to_string()})).await?;
+            let followup = self.request().await?;
             let output = followup["input"]
                 .as_array()
                 .and_then(|a| {
@@ -183,7 +193,7 @@ impl Model {
                 .and_then(|v| v["output"].as_str())
                 .context("no execution result")?;
             ensure!(output.contains("exit 0"), "{command}: {output}");
-            reply(ws,json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await
+            self.reply(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await
         };
         timeout(WAIT, async {
             tokio::try_join!(server, agent.turn("private request", &control))
@@ -192,4 +202,28 @@ impl Model {
         turn.finish().await?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn loopback_accepts_idle_socket_replacement() -> Result<()> {
+    let mut model = Model::bind().await?;
+    let url = format!("ws://{}", model.listener.local_addr()?);
+    let client = async {
+        for n in 0..2 {
+            let (mut socket, _) = tokio_tungstenite::connect_async(&url).await?;
+            socket.send(Message::text(n.to_string())).await?;
+            ensure!(socket.next().await.context("no response")??.is_text());
+            // Drop without a closing handshake, as the idle transport does.
+        }
+        anyhow::Ok(())
+    };
+    let server = async {
+        for n in 0..2 {
+            assert_eq!(model.request().await?, json!(n));
+            model.reply(json!(n)).await?;
+        }
+        anyhow::Ok(())
+    };
+    timeout(WAIT, async { tokio::try_join!(client, server) }).await??;
+    Ok(())
 }
