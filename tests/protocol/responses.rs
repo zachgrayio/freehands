@@ -21,10 +21,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         .expect("failed to complete websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("context_management").is_none());
-        assert_eq!(
-            first["reasoning"],
-            json!({"effort":"low", "summary":"auto"})
-        );
+        assert_eq!(first["reasoning"], json!({"effort":"low"}));
         assert!(first.get("text").is_none());
         let spec = &first["tools"][0];
         assert_eq!(
@@ -568,7 +565,7 @@ async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() ->
 }
 
 #[tokio::test]
-async fn astra_uses_low_verbosity_and_all_turns_without_changing_effort() {
+async fn astra_uses_low_verbosity_and_provider_context_without_changing_effort() {
     let (_dir, listener, mut agent) = setup(Mode::Local).await;
     agent.session.meta.model = "gpt-6.3-astra".into();
     agent.session.meta.effort = "high".into();
@@ -580,10 +577,7 @@ async fn astra_uses_low_verbosity_and_all_turns_without_changing_effort() {
         command_only[0]["arguments"] = json!(json!({"command":"echo hello"}).to_string());
         for (id, output) in [("tool", command_only), ("end", say("done"))] {
             let body = recv(&mut ws).await;
-            assert_eq!(
-                body["reasoning"],
-                json!({"effort":"high","context":"all_turns"})
-            );
+            assert_eq!(body["reasoning"], json!({"effort":"high"}));
             assert_eq!(body["text"], json!({"verbosity":"low"}));
             if id == "end" {
                 let meter = body["input"]

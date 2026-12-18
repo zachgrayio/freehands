@@ -66,7 +66,7 @@ impl<R: shell::Runner> Agent<R> {
             .context_window
             .or_else(|| m.known_window())
             .unwrap_or(0);
-        let (limit, keep) = m.compaction.budgets(&m.model, window);
+        let (limit, keep) = m.compaction_budgets(window);
         if !forced && limit.is_none() {
             return Ok(false);
         }

@@ -5,7 +5,7 @@ use crate::{
     shell,
 };
 use async_openai::types::responses::{
-    ContextManagementParamType, FunctionTool, ReasoningContext, ReasoningSummary, Tool, Verbosity,
+    ContextManagementParamType, FunctionTool, ReasoningContext, Tool, Verbosity,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -43,8 +43,6 @@ pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
 #[derive(Serialize)]
 struct Reasoning {
     effort: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<ReasoningSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<ReasoningContext>,
 }
@@ -101,10 +99,8 @@ impl Request {
         window: u64,
     ) -> Self {
         let m = &session.meta;
-        // Match Codex 0.178's Astra turn settings, not its code-mode tool policy.
-        let astra = m.model == "gpt-6.3-astra";
         let threshold = match m.mode {
-            Mode::Api => m.compaction.budgets(&m.model, window).0,
+            Mode::Api => m.compaction_budgets(window).0,
             Mode::Local => None,
         };
         Self {
@@ -113,12 +109,9 @@ impl Request {
             instructions,
             reasoning: Reasoning {
                 effort: m.effort.clone(),
-                summary: (!astra).then_some(ReasoningSummary::Auto),
-                context: astra.then_some(ReasoningContext::AllTurns),
+                context: m.reasoning_context(),
             },
-            text: astra.then_some(Text {
-                verbosity: Verbosity::Low,
-            }),
+            text: m.verbosity().map(|verbosity| Text { verbosity }),
             tools: &*TOOLS_BASE,
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -143,7 +136,6 @@ impl Request {
             instructions: compaction::INSTRUCTIONS.into(),
             reasoning: Reasoning {
                 effort,
-                summary: None,
                 context: None,
             },
             text: None,
@@ -193,6 +185,59 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use serde_json::{Value, to_value};
+
+    #[test]
+    fn model_preferences_resolve_per_field_and_follow_model_switches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = serde_json::json!({
+            "verbosity": "medium",
+            "reasoning_context": "all_turns",
+            "model_overrides": {
+                "gpt-6.3-astra": {"reasoning_context":"auto"},
+                "gpt-6.2-astra": {"verbosity":"provider"},
+                "custom": {"verbosity":"high", "reasoning_context":"current_turn"}
+            }
+        });
+        std::fs::write(dir.path().join("config.json"), config.to_string())?;
+        for mode in [Mode::Local, Mode::Api] {
+            let mut s = Session::open(
+                dir.path(),
+                dir.path(),
+                mode,
+                "gpt-6.3-astra".into(),
+                "high".into(),
+                None,
+            )?;
+            for (model, verbosity, context) in [
+                ("gpt-6.3-astra", Some("medium"), None),
+                ("gpt-6.2-astra", None, Some("all_turns")),
+                ("gpt-6-sol", Some("medium"), Some("all_turns")),
+                ("gpt-5.5", Some("medium"), None),
+                ("gpt-4.1", None, None),
+                ("gpt-6.3-astra-preview", None, None),
+                ("custom", Some("high"), Some("current_turn")),
+            ] {
+                s.meta.model = model.into();
+                let body = to_value(Request::turn(&s, String::new(), "", s.meta.window()))?;
+                assert_eq!(body["reasoning"]["effort"], "high");
+                assert!(body["reasoning"].get("summary").is_none());
+                assert_eq!(
+                    body["reasoning"].get("context"),
+                    context.map(Value::from).as_ref()
+                );
+                assert_eq!(
+                    body.get("text"),
+                    verbosity
+                        .map(|v| serde_json::json!({"verbosity":v}))
+                        .as_ref()
+                );
+                if mode == Mode::Api && model == "gpt-6.3-astra" {
+                    assert_eq!(body["context_management"][0]["compact_threshold"], 922_000);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn peer_tail_preserves_wire_prefix_and_never_enters_transcript() -> Result<()> {

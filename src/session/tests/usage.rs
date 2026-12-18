@@ -170,6 +170,9 @@ fn astra_63_shows_cost_feedback_and_prices_cache_writes_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut s = local(dir.path());
     s.meta.model = "gpt-6.3-astra".into();
+    assert_eq!(s.meta.known_window(), Some(1_050_000));
+    assert_eq!(s.meta.compaction_budgets(s.meta.window()).0, Some(922_000));
+    assert_eq!(s.meta.compaction_budgets(100_000).0, Some(83_616));
     for (input, expected) in [(272_000, 0.992), (272_001, 1.944016)] {
         let price = s
             .meta
@@ -182,5 +185,52 @@ fn astra_63_shows_cost_feedback_and_prices_cache_writes_once() -> Result<()> {
         assert!((price - expected).abs() < 1e-10);
     }
     assert!(s.meta.meter(s.meta.window()).contains("est. $2.9360"));
+    Ok(())
+}
+
+#[test]
+fn model_defaults_allow_provider_opt_out_and_reject_invalid_options() -> Result<()> {
+    use async_openai::types::responses::Verbosity;
+    let dir = tempfile::tempdir()?;
+    let mut s = local(dir.path());
+    for id in [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.5",
+    ] {
+        s.meta.model = id.into();
+        assert_eq!(s.meta.verbosity(), Some(Verbosity::Low));
+        assert!(s.meta.reasoning_context().is_none());
+    }
+    s.meta.model = "gpt-daybreak-red-latest".into();
+    assert_eq!(s.meta.verbosity(), Some(Verbosity::High));
+    let path = dir.path().join("config.json");
+    atomic(
+        &path,
+        &json!({"verbosity":"provider", "reasoning_context":"auto"}),
+    )?;
+    let mut s = local(dir.path());
+    s.meta.model = "gpt-6.3-astra".into();
+    assert_eq!(s.meta.verbosity(), None);
+    assert!(s.meta.reasoning_context().is_none());
+    for invalid in [
+        json!({"verbosity":"very"}),
+        json!({"model_overrides":{"x":{"reasoning_context":"none"}}}),
+    ] {
+        atomic(&path, &invalid)?;
+        assert!(
+            Session::open(
+                dir.path(),
+                dir.path(),
+                Mode::Local,
+                "x".into(),
+                "low".into(),
+                None
+            )
+            .is_err()
+        );
+    }
     Ok(())
 }
