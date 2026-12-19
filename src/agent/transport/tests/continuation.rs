@@ -56,8 +56,8 @@ pub(super) async fn setup(
         Some("fake".into()),
     )?;
     settings.loopback(format!("http://{}", l.local_addr()?));
-    if incremental {
-        settings.self_continuation = true;
+    if !incremental {
+        settings.self_continuation = false;
     }
     let s = Session::open(
         dir.path(),

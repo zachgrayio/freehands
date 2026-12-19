@@ -145,7 +145,7 @@ impl Settings {
             context_window: None,
             max_turns: std::num::NonZeroU64::new(1_000),
             chatgpt_websocket: true,
-            self_continuation: false,
+            self_continuation: true,
             max_parallel_reads: 1,
             peering: true,
             tool: crate::shell::ToolMode::Bash,
@@ -158,9 +158,9 @@ impl Settings {
             test_origin: None,
         })
     }
-    /// Incremental SELF requires WebSockets even if steering was disabled.
+    /// The explicit HTTP/2 opt-out takes precedence over SELF continuation.
     pub fn chatgpt_uses_websocket(&self) -> bool {
-        self.chatgpt_websocket || self.self_continuation
+        self.chatgpt_websocket
     }
     /// Return whether requests in `mode` should route through the ChatGPT plan gateway.
     pub fn plan(&self, mode: Mode) -> Result<bool> {

@@ -177,10 +177,16 @@ impl Transport {
         if prefer_ws {
             self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
         }
-        self.incremental = self.select_input(settings, &mut body);
+        let use_socket = prefer_ws && !(plan && self.http_fallback);
+        if use_socket {
+            self.incremental = self.select_input(settings, &mut body);
+        } else {
+            // Never send a connection-local parent over HTTP.
+            self.continuation = Default::default();
+        }
         // Decide the wire format before encoding. Only a failed handshake can
         // fall back, never a send or a read, nor a connection-bound request.
-        let socket = if prefer_ws && !(plan && self.http_fallback) {
+        let socket = if use_socket {
             let result = tokio::select! {
                 biased;
                 _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),

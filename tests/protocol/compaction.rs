@@ -106,23 +106,26 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
 }
 #[tokio::test]
 async fn overflow_after_tool_retries_only_request() {
-    for id in [None, Some("resp_rejected")] {
-        overflow_after_tool(id).await;
+    for incremental in [true, false] {
+        for id in [None, Some("resp_rejected")] {
+            overflow_after_tool(id, incremental).await;
+        }
     }
 }
 
-async fn overflow_after_tool(id: Option<&'static str>) {
+async fn overflow_after_tool(id: Option<&'static str>, incremental: bool) {
     let (temp, l, mut a) = seeded().await;
+    a.settings.self_continuation = incremental;
     let server = tokio::spawn(async move {
         let mut ws = connect(&l).await;
         recv(&mut ws).await;
         send(&mut ws, done("tool", tool())).await;
-        assert!(
-            recv(&mut ws)
-                .await
-                .to_string()
-                .contains("function_call_output")
+        let next = recv(&mut ws).await;
+        assert_eq!(
+            next["previous_response_id"].as_str(),
+            incremental.then_some("tool")
         );
+        assert!(next.to_string().contains("function_call_output"));
         let mut failure = json!({"type":"response.failed","response":{
             "error":{"code":"context_length_exceeded","message":"too large"}
         }});
@@ -136,6 +139,7 @@ async fn overflow_after_tool(id: Option<&'static str>) {
             send(&mut ws, done(id, say("notes"))).await;
         }
         let retry = recv(&mut ws).await;
+        assert!(retry.get("previous_response_id").is_none());
         assert!(retry.to_string().contains("function_call_output"));
         assert!(!retry.to_string().contains("old history"));
         send(&mut ws, done("answer", say("done"))).await;

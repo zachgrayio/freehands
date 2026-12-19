@@ -59,8 +59,13 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(first["prompt_cache_key"], second["prompt_cache_key"]);
         // SELF reports the previous measured input separately from the newly
         // appended tool output, including when no automatic policy is enabled.
-        assert_eq!(first["input"][0], second["input"][0]);
-        let history = self_history(&second);
+        assert_eq!(second["previous_response_id"], "tool");
+        send(&mut ws, done("empty", say(" \n\t"))).await;
+        // The empty response does not provide a reusable parent. Retry in full.
+        let third = recv(&mut ws).await;
+        assert_eq!(first["input"][0], third["input"][0]);
+        let history = self_history(&third);
+        assert_eq!(second["input"], json!(&history[4..]));
         let output = history[4]["output"].as_str().expect("tool output");
         let meter = history[5]["content"][0]["text"]
             .as_str()
@@ -75,9 +80,6 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             history[2],
             json!({"type":"reasoning","encrypted_content":"opaque"})
         );
-        send(&mut ws, done("empty", say(" \n\t"))).await;
-        let third = recv(&mut ws).await;
-        assert_eq!(second, third);
         send(&mut ws, done("end", say("done"))).await;
     });
     use freehands::agent::Event;
@@ -167,8 +169,9 @@ async fn invalid_tool_answers_and_resets_empty_budget_then_refusal_ends_turn() {
         for n in 0..6 {
             let b = recv(&mut ws).await;
             if n == 3 {
+                assert_eq!(b["previous_response_id"], "2");
                 assert!(
-                    self_history(&b)[3]["output"]
+                    b["input"][0]["output"]
                         .as_str()
                         .expect("tool output should be a string")
                         .contains("Invalid bash arguments")

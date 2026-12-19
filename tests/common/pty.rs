@@ -115,6 +115,7 @@ pub(crate) async fn launch_terminal(
     cmd.cwd(dir);
     cmd.env_remove("FREEHANDS_PEERING");
     cmd.env_remove("FREEHANDS_TOOL");
+    cmd.env_remove("FREEHANDS_SELF_CONTINUATION");
     cmd.env("TERM", "xterm-256color");
     cmd.env("FREEHANDS_HOME", home);
     cmd.env("OPENAI_API_KEY", "test-key");

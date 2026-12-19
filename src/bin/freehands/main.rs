@@ -72,8 +72,13 @@ struct Options {
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
     chatgpt_websocket: bool,
-    /// Use WebSockets with ChatGPT and reuse the latest SELF response (experimental).
-    #[arg(long, env = "FREEHANDS_SELF_CONTINUATION", global = true)]
+    /// Reuse the latest SELF response on a live WebSocket. Set to false for full history.
+    #[arg(
+        long, env = "FREEHANDS_SELF_CONTINUATION", global = true,
+        action = clap::ArgAction::Set, default_value_t = true,
+        value_parser = clap::builder::BoolishValueParser::new(),
+        num_args = 0..=1, require_equals = true, default_missing_value = "true"
+    )]
     self_continuation: bool,
     /// Choose the single agent tool (default: ocaml).
     #[arg(
@@ -294,6 +299,19 @@ mod options_tests {
         assert!(!cli.options.chatgpt_websocket);
     }
 
+    #[test]
+    fn self_continuation_default_and_opt_out() {
+        if std::env::var_os("FREEHANDS_SELF_CONTINUATION").is_none() {
+            let cli = Cli::try_parse_from(["freehands"]).expect("defaults");
+            assert!(cli.options.self_continuation);
+        }
+        let cli =
+            Cli::try_parse_from(["freehands", "--self-continuation", "acp"]).expect("bare flag");
+        assert!(cli.options.self_continuation);
+        let cli = Cli::try_parse_from(["freehands", "tui", "--self-continuation=false"])
+            .expect("opt out");
+        assert!(!cli.options.self_continuation);
+    }
     #[test]
     fn parallel_reads_limit() {
         let cli = Cli::try_parse_from(["freehands", "--parallel-reads", "acp"]).expect("bare flag");

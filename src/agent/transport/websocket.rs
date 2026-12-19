@@ -221,12 +221,11 @@ impl Transport {
                     }
                 }
                 Some("error" | "response.failed") => {
-                    // Validate lane, parent and response identity before authorizing
-                    // recovery. Never replay a delta or a failure after progress.
+                    // A structured, pre-generation context overflow can compact
+                    // local history even for a delta. Never replay after progress.
                     self.rejected = initial
-                        && !self.incremental
                         && super::no_generation(&e)
-                        && (id.is_none() || super::input_overflow(&e));
+                        && (super::input_overflow(&e) || (!self.incremental && id.is_none()));
                     self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
                     bail!("Response failed: {}", failure(&e))
                 }
