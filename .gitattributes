@@ -1,5 +1,6 @@
 /src/agent/request/prompt.txt text eol=lf
 /tools/check.sh text eol=lf
+/tools/ci/*.sh text eol=lf
 /evals/selection.json text eol=lf
 /evals/native-linux-*.csv text eol=lf
 /ocaml/* text eol=lf

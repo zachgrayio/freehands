@@ -1,4 +1,6 @@
 /target
+/tools/ci/target
+/freehands-linux-x86_64.tar.gz
 *.log
 
 .env

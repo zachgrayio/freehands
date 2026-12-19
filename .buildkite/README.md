@@ -1,0 +1,61 @@
+# Freehands CI
+
+The Buildkite web UI owns the bootstrap. [pipeline.yml](pipeline.yml) mirrors it;
+committing that file does **not** change the UI. The job builds and tests the
+standalone [generator](../tools/ci/src/bin/gen_ci_pipeline.rs) before uploading
+its stdout. No Freehands build or opam installation is needed for this job.
+
+## Hosted setup
+
+- Configure the `linux-medium` x86-64 queue, hosted cache volumes, Docker and
+  Buildx. Use trusted builds only. The bootstrap can read `GITHUB_LFS_TOKEN`
+  for the private diff-base fetch. The repository does not require any LFS pull.
+- Grant `PACKAGES_TOKEN` push/pull access to the
+  `packages.buildkite.com/zachgray/freehands_ci` Docker registry. The host publishes the toolchain on
+  the first cache miss. Bump the image revision in the generator when editing
+  [Dockerfile](../tools/ci/Dockerfile); existing tags are reused, not rebuilt.
+- The UI uses `bard-generator`, `/cache/bkcache/cargo-home` and
+  `/cache/bkcache/target`. Keep these paths. The root Cargo config selects
+  `host-tuple` because the UI runs Cargo from the checkout root, then executes
+  `/cache/bkcache/target/x86_64-unknown-linux-gnu/debug/gen_ci_pipeline`.
+  Buildkite determines cache sharing across pipelines; the name alone does not
+  guarantee a hit. The application steps have a separate `freehands-linux` cache.
+- The bootstrap image has Rust 1.97.1. To reuse that compiler instead of letting
+  rustup download the application's newer `rust-toolchain.toml` pin, add
+  `export RUSTUP_TOOLCHAIN=1.97.1` before the two Cargo commands in the UI.
+  Do not apply this override to the generated steps.
+- Enable branch, PR and tag builds. After a successful hosted run, replace any
+  required GitHub Actions checks in branch protection with the Buildkite check.
+
+## Jobs
+
+The host checks the registry before building an image. Linux containers run
+formatting and strict Clippy for the application, terminal-only configuration,
+GUI and generator. Non-main branches run [the test suite](../tools/ci/test.sh)
+after lint. A cold job fetches locked dependencies and builds the CLI online
+before running Nextest offline and repeating the 16/12/16 peer stress cases.
+Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge]`
+build a release `.tar.gz` as a Buildkite artifact, not a GitHub release.
+
+The Docker image maps the private OCaml switch to the hosted volume. Only that
+container opts out of nested opam sandboxing. [seccomp.json](../tools/ci/seccomp.json)
+is [Moby's default profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json)
+([Apache 2.0](../tools/ci/LICENSE.moby)) plus one rule: allow `unshare(CLONE_FS)`
+for the peer thread's private umask. Do not use privileged mode for these tests.
+
+**Native Windows and macOS are not scheduled yet.** `build.rs` links the native
+OCaml runtime and rejects cross-builds. Add jobs with `no_default_plugins`,
+platform-specific agents and separate caches when those hosts are available.
+Use Git Bash for Windows fixtures, and skip the extra Windows capacity repeats.
+
+## Check locally
+
+From the repository root:
+
+```sh
+cargo test --locked --manifest-path tools/ci/Cargo.toml
+cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
+```
+
+To exercise the Linux suite outside Docker, install the usual native build
+prerequisites and Nextest 0.9.154, then run `bash tools/ci/test.sh`.

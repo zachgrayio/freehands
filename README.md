@@ -6,7 +6,7 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Native workspace (experimental)
 
-The default build includes the native workspace. Build with `cargo build --locked`, then run `target/debug/freehands --gui` (on Windows, `target\debug\freehands.exe --gui`). The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build` or `cargo install`. See [the native workspace guide](gui/README.md) for setup and current limits.
+The default build includes the native workspace. Run `cargo run --locked --bin freehands -- --gui`. `cargo build --locked` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build` or `cargo install`. See [the native workspace guide](gui/README.md) for setup and current limits.
 
 ## Start on macOS or Linux
 
@@ -77,4 +77,4 @@ Use `/worktree` for an isolated checkout, in which case peering is not a factor 
 
 ## Development
 
-Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, then run `cargo nt` for the test suite or `cargo nt --test acp` for one target. CI runs `cargo nt --all-targets` to include examples. Without Nextest, use `cargo test --locked --all-targets`.
+Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, then run `cargo nt` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --all-targets` to include examples. Without Nextest, use `cargo test --locked --all-targets`.

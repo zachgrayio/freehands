@@ -1,0 +1,18 @@
+# Standalone so the bootstrap never resolves Freehands, Stylo or OCaml.
+[workspace]
+resolver = "3"
+
+[package]
+name = "freehands-ci"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[dependencies]
+anyhow = "1"
+rust-buildkite = { git = "https://github.com/zachgrayio/rust-buildkite", rev = "d4c33084624a34ca6210e7dd40d9f8558ef8974c", default-features = false }
+serde_yaml = "0.9"
+
+[lints.rust]
+unsafe_code = "forbid"

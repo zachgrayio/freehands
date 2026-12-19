@@ -1,0 +1,45 @@
+# Mirror only: the Buildkite UI pipeline is authoritative and Buildkite never reads this
+# file. Generated steps live in tools/ci/src/bin/gen_ci_pipeline.rs.
+
+steps:
+  - label: ":pipeline: Generate pipeline"
+    # Runs before the toolchain image exists, so it uses a plain Rust image. Not slim: the
+    # agent applies `if_changed` during upload and needs `git`. The helper authenticates
+    # the diff-base fetch and reads its secret at run time, so no token is in the image.
+    command: |
+      set -e
+      git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$(buildkite-agent secret get GITHUB_LFS_TOKEN)"; }; f'
+      cargo build --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
+      cargo test --manifest-path tools/ci/Cargo.toml
+      /cache/bkcache/target/x86_64-unknown-linux-gnu/debug/gen_ci_pipeline > /tmp/ci-pipeline.yml
+      buildkite-agent pipeline upload /tmp/ci-pipeline.yml
+    env:
+      # Host checkout needs no assets; each step's container pulls what it needs.
+      BUILDKITE_GIT_LFS_ENABLED: "false"
+      GIT_LFS_SKIP_SMUDGE: "1"
+      # Diff against the PR's base branch, so stacked PRs resolve.
+      BUILDKITE_FETCH_DIFF_BASE: "true"
+      GIT_TERMINAL_PROMPT: "0"
+      CARGO_HOME: "/cache/bkcache/cargo-home"
+      CARGO_TARGET_DIR: "/cache/bkcache/target"
+    cache:
+      name: "bard-generator"
+      paths:
+        - "tools/ci/target"
+      size: "20g"
+    plugins:
+      - docker#v5.14.0:
+          image: rust:1.97.1-bookworm
+          mount-buildkite-agent: true
+          chown: true
+          environment:
+            # The agent resolves the diff base from these before falling back to main.
+            - "BUILDKITE_PULL_REQUEST_BASE_BRANCH"
+            - "BUILDKITE_PIPELINE_DEFAULT_BRANCH"
+            - "BUILDKITE_FETCH_DIFF_BASE"
+            - "GIT_TERMINAL_PROMPT"
+            - "CARGO_HOME"
+            - "CARGO_TARGET_DIR"
+          volumes:
+            - "/cache/bkcache:/cache/bkcache"
+    timeout_in_minutes: 15

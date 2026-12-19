@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/freehands-target}"
-export FREEHANDS_WORKER="$CARGO_TARGET_DIR/debug/examples/harbor"
+export FREEHANDS_WORKER="$CARGO_TARGET_DIR/$(rustc --print host-tuple)/debug/examples/harbor"
 HARBOR="${HARBOR:-$HOME/.venvs/harbor/bin/harbor}"
 DATASET="${DATASET:-$HOME/harbor-datasets/tb-sample/terminal-bench-sample}"
 OUT="${1:?supply a fresh output directory}"

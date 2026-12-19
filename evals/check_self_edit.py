@@ -10,6 +10,11 @@ from pathlib import Path
 
 from aiohttp import web
 
+if __package__:
+    from .notebook import cargo_worker
+else:
+    from notebook import cargo_worker
+
 ROOT = Path(__file__).resolve().parents[1]
 # Read the shipped checkout (not tests or solutions) and retain only a note.
 READ = (
@@ -85,9 +90,7 @@ async def main(task, tool):
             'PATH': os.environ['PATH'],
             'HOME': os.environ['HOME'],
             'PYTHONPATH': str(ROOT),
-            'FREEHANDS_WORKER': os.environ.get(
-                'FREEHANDS_WORKER', str(ROOT / 'target/debug/examples/harbor')
-            ),
+            'FREEHANDS_WORKER': str(cargo_worker()),
             'FREEHANDS_METER_PORT': str(runner.addresses[0][1]),
             'FREEHANDS_METER_TOKEN': 'loopback-test',
             'OPENAI_API_KEY': 'loopback-test',

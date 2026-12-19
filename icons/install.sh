@@ -2,7 +2,7 @@
 # Run after cargo build --release.
 set -eu
 cd "$(dirname "$0")"
-bin=../target/release/freehands
+bin=../target/$(rustc --print host-tuple)/release/freehands
 test -x "$bin" || { echo 'Build with cargo build --release first.' >&2; exit 1; }
 id=io.github.zachgrayio.Freehands
 case $(uname -s) in
