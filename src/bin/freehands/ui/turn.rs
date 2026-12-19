@@ -110,8 +110,13 @@ impl Ui {
                 self.feed.phase = "Writing".into();
                 self.feed.delta(&t)
             }
-            Update::Tool { id, title, command } => {
-                self.feed.start_tool(id, &title, &command);
+            Update::Tool {
+                id,
+                title,
+                command,
+                tool,
+            } => {
+                self.feed.start_tool(id, &title, &command, tool);
                 self.feed.tool_phase();
                 self.feed.waiting = None
             }

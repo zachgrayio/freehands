@@ -80,14 +80,15 @@ pub(super) async fn open(
     }
     let session = acquire(&d, &cwd, resume.as_deref(), &out).await?;
     let home = d.settings.home.clone();
+    let tool = d.settings.tool;
     let (mut session, context, bindings, updates) = tokio::task::spawn_blocking(move || {
         let cfg = crate::config(&home).map_err(|_| Error::internal_error())?;
         let project = workspace::Project::new(&cwd, &cfg);
         let context = project
-            .context(&home, &cwd)
+            .context_for(&home, &cwd, tool)
             .map_err(|_| Error::internal_error())?
             .block;
-        let bindings = servers::Bindings::new(&home, &session, servers, &project.servers)
+        let bindings = servers::Bindings::new(&home, &session, servers, &project.servers, tool)
             .map_err(|_| Error::new(-32602, "Invalid or conflicting MCP server configuration"))?;
         // The ACP lane is bound to one exact workspace for its lifetime.
         // Resolve its snapshot store once, off the dispatcher thread.

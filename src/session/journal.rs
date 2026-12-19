@@ -3,6 +3,7 @@ use super::{
     Session,
     undo::{Checkpoints, CommandEdits},
 };
+use crate::shell::ToolMode;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -128,6 +129,8 @@ pub(crate) enum Entry<Text = String, Images = Vec<String>> {
         #[serde(default)]
         exit: i32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<ToolMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<Text>,
         // Legacy tool summaries may have no captured output.
         #[serde(default)]
@@ -229,16 +232,18 @@ impl Session {
     pub(crate) async fn record_tool(
         &self,
         text: String,
+        tool: ToolMode,
         command: String,
         exit: i32,
         output: String,
         edits: Option<CommandEdits>,
     ) -> Result<(String, String)> {
-        let (text, _, _, output, _) = self
+        let (text, _, _, output, _, _) = self
             .record(
-                (text, command, exit, output, edits),
-                |(text, command, exit, output, edits)| Entry::Tool {
+                (text, command, exit, output, edits, tool),
+                |(text, command, exit, output, edits, tool)| Entry::Tool {
                     text,
+                    tool: (*tool == ToolMode::Ocaml).then_some(*tool),
                     command: Some(command),
                     exit: *exit,
                     output,
@@ -259,15 +264,27 @@ pub fn replay_text(
     replay(dir, stop, |role, text, _, _| display(role, text))
 }
 
-/// Include recorded Bash details for interactive disclosures. Old journals
+/// Include recorded tool details for interactive disclosures. Old journals
 /// can lack either field, independently of the editable model transcript.
 pub fn replay(
     dir: &Path,
     stop: &CancellationToken,
     mut display: impl FnMut(Role, &str, &str, &str),
 ) -> Result<()> {
+    replay_with_tools(dir, stop, |role, text, command, output, _| {
+        display(role, text, command, output)
+    })
+}
+
+/// Replay with each call's original language, independent of the current tool.
+pub fn replay_with_tools(
+    dir: &Path,
+    stop: &CancellationToken,
+    mut display: impl FnMut(Role, &str, &str, &str, ToolMode),
+) -> Result<()> {
     #[derive(Deserialize)]
     struct Line<'a> {
+        tool: Option<ToolMode>,
         role: Role,
         #[serde(default, borrow)]
         text: std::borrow::Cow<'a, str>,
@@ -294,7 +311,14 @@ pub fn replay(
         }
         ensure!(n <= MAX_LINE, "Journal entry too large");
         if let Ok(row) = serde_json::from_slice::<Line>(&line) {
-            display(row.role, &row.text, &row.command, &row.output);
+            // The first notebook builds only tagged results, not journal rows.
+            let tool = row.tool.unwrap_or_else(|| match row.output.lines().last() {
+                Some("[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]") => {
+                    ToolMode::Ocaml
+                }
+                _ => ToolMode::Bash,
+            });
+            display(row.role, &row.text, &row.command, &row.output, tool);
         }
     }
     Ok(())

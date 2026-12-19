@@ -45,6 +45,8 @@ pub(crate) enum Outcome {
     Refusal,
 }
 
+const NOTEBOOK_RESET: &str = "[harness] The OCaml notebook was reset to an empty notebook. Previous bindings, functions and values are gone. The reset did not undo file or process effects. Recreate definitions as needed, or load saved helpers with `load_library ();;`.";
+
 /// Single-owner coding agent combining model transport, session state, and a command runner.
 pub struct Agent<R = shell::Local> {
     peer: Option<crate::peer::Peering>,
@@ -69,7 +71,7 @@ impl Agent {
         self.runner.watch_process()
     }
 
-    /// Create an agent using the default local Bash runner.
+    /// Create an agent using the local tool runner.
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
         let runner = shell::Local::new(settings.max_parallel_reads);
         Self::with_runner(settings, session, context, runner)
@@ -78,6 +80,10 @@ impl Agent {
 impl<R: shell::Runner> Agent<R> {
     /// Create an agent with a custom command runner.
     pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
+        let mut notes = Vec::new();
+        if settings.tool == shell::ToolMode::Ocaml && session.meta.calls > 0 {
+            notes.push(NOTEBOOK_RESET.into());
+        }
         Self {
             peer: None,
             needs_join: false,
@@ -87,7 +93,7 @@ impl<R: shell::Runner> Agent<R> {
             context,
             transport: Transport::default(),
             plan_digest: None,
-            notes: Vec::new(),
+            notes,
         }
     }
 

@@ -332,6 +332,9 @@ pub(super) struct Editor {
     pub local: shell::Local,
 }
 impl shell::Runner for Editor {
+    fn take_notebook_reset(&self) -> bool {
+        self.local.take_notebook_reset()
+    }
     fn instructions(&self) -> &str {
         &self.bindings.instructions
     }
@@ -348,14 +351,22 @@ impl shell::Runner for Editor {
     ) -> anyhow::Result<(String, i32)> {
         let id = self.updates.tool_id(output);
         let title = if args.description.trim().is_empty() {
-            "Bash"
+            if args.action.is_some() {
+                "OCaml"
+            } else {
+                "Bash"
+            }
         } else {
             &args.description
         };
         let start = ToolCall::new(id.clone(), title)
             .kind(ToolKind::Execute)
             .status(ToolCallStatus::InProgress)
-            .raw_input(json!({"command":args.command}));
+            .raw_input(match args.action {
+                None => json!({"command":args.command}),
+                Some(shell::cell::Action::Eval) => json!({"action":"eval", "code":args.command}),
+                Some(action) => json!({"action":action}),
+            });
         self.updates
             .tool(self.updates.message(SessionUpdate::ToolCall(start)), cancel)
             .await?;

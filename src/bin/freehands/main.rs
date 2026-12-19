@@ -2,6 +2,8 @@
 
 mod dotenv;
 mod legacy;
+#[cfg(feature = "ocaml")]
+mod notebook;
 mod sessions;
 mod ui;
 mod worktrees;
@@ -67,6 +69,9 @@ struct Options {
     /// Reuse the latest OpenAI WebSocket response in SELF mode (experimental).
     #[arg(long, env = "FREEHANDS_SELF_CONTINUATION", global = true)]
     self_continuation: bool,
+    /// Choose the single agent tool (OCaml needs the ocaml build feature).
+    #[arg(long = "tool", env = "FREEHANDS_TOOL", global = true, value_enum)]
+    agent_tool: Option<freehands::shell::ToolMode>,
     /// Run up to N independent Bash reads at once (4 without N, otherwise serial by default).
     #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4", default_value = "1")]
     parallel_reads: std::num::NonZeroUsize,
@@ -113,6 +118,11 @@ enum Action {
 }
 
 fn main() -> Result<()> {
+    #[cfg(feature = "ocaml")]
+    if std::env::args_os().nth(1).as_deref() == Some("--internal-ocaml".as_ref()) {
+        notebook::start();
+        return Ok(());
+    }
     freehands::run(start())
 }
 
@@ -176,6 +186,22 @@ async fn start() -> Result<()> {
             let mut s = s;
             let supervisor = s.clone();
             let cfg = config(&s.home)?;
+            s.tool = match o.agent_tool {
+                Some(tool) => tool,
+                None if cfg["tool"].is_null() => freehands::shell::ToolMode::Bash,
+                None => serde_json::from_value(cfg["tool"].clone())
+                    .context("Expected tool: bash or ocaml")?,
+            };
+            if s.tool == freehands::shell::ToolMode::Ocaml {
+                anyhow::ensure!(
+                    cfg!(feature = "ocaml"),
+                    "OCaml support is not built in. Build with --features ocaml or select --tool bash"
+                );
+                anyhow::ensure!(
+                    !o.self_continuation,
+                    "OCaml is incompatible with experimental SELF continuation"
+                );
+            }
             let model = o
                 .model
                 .take()

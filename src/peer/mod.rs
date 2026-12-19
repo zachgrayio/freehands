@@ -42,6 +42,7 @@ pub(crate) struct Peering {
     note: notes::Note,
     pub(crate) advisory: bool,
     advertise_editing: bool,
+    notebook: bool,
 }
 
 fn excerpts(s: &Session) -> Vec<String> {
@@ -88,6 +89,7 @@ impl Peering {
             seen: None,
             advisory: false,
             advertise_editing: settings.advertise_editing,
+            notebook: settings.tool == crate::shell::ToolMode::Ocaml,
             note: notes::Note::new(s.dir.join("shared.md")),
             status: bus::Snapshot {
                 phase: "idle".into(),
@@ -96,6 +98,12 @@ impl Peering {
                 ..Default::default()
             },
         };
+        #[cfg(windows)]
+        if p.notebook {
+            p.handle.notebook_job = Some(crate::shell::writers::Writers::new(Uuid::parse_str(
+                &s.meta.id,
+            )?)?);
+        }
         p.publish(s).await?;
         Ok(p)
     }
@@ -196,7 +204,7 @@ impl Peering {
         let seen = self.seen.as_ref().context("No peer observation")?;
         // Without a write-intent field a command can write anywhere. Serialize
         // with other workspace writers, but never pass this lock as intent.
-        if self.advertise_editing && editing.is_empty() && !seen.alone() {
+        if !self.notebook && self.advertise_editing && editing.is_empty() && !seen.alone() {
             return Ok(self.handle.read());
         }
         let paths = if !self.advertise_editing || editing.is_empty() {

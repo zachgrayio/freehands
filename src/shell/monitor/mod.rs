@@ -83,6 +83,7 @@ pub(super) fn observe<'a>(
     path: &'a Path,
     command: &str,
     child: &dyn ChildWrapper,
+    fresh: bool,
 ) -> impl Future<Output = std::convert::Infallible> + use<'a> {
     let active = monitor.filter(|m| !m.tx.is_closed()).map(|m| {
         let sample = Running {
@@ -103,15 +104,23 @@ pub(super) fn observe<'a>(
             let Some(mut sampler) = sampler else {
                 return std::future::pending().await;
             };
-            let mut previous = (Instant::now(), 0.0);
+            // A persistent notebook's counters include earlier calls. Start
+            // its delta from the current reading, not from process creation.
+            let baseline = if fresh {
+                Some(0.0)
+            } else {
+                sampler.sample().await.map(|s| s.cpu)
+            };
+            let mut previous = (Instant::now(), baseline);
             loop {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 let sample = sampler.sample().await;
                 let now = Instant::now();
                 let cpu = sample.as_ref().and_then(|s| {
                     let elapsed = now.duration_since(previous.0).as_secs_f64();
-                    let delta = s.cpu - previous.1;
-                    previous = (now, s.cpu);
+                    let last = previous.1;
+                    previous = (now, Some(s.cpu));
+                    let delta = s.cpu - last?;
                     (delta >= 0.0).then(|| (100.0 * delta / elapsed).min(100.0))
                 });
                 let mut calls = active.0.active.lock().expect("process samples");

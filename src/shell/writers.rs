@@ -22,6 +22,13 @@ pub(crate) struct Writers {
 tokio::task_local! { static ACTIVE: Vec<Writers>; }
 
 impl Writers {
+    #[cfg(windows)]
+    pub(crate) fn next_command(&self) -> Self {
+        Self {
+            id: TAG | (uuid::Uuid::new_v4().as_u128() as u64 & MASK),
+            group: self.group.clone(),
+        }
+    }
     pub(crate) fn new(sid: uuid::Uuid) -> io::Result<Self> {
         let id = TAG | (uuid::Uuid::new_v4().as_u128() as u64 & MASK);
         let group = Arc::new(os::Group::create(id, sid)?);
@@ -57,3 +64,15 @@ pub(crate) fn retire(id: u64) {
 pub(crate) fn session_quiet(sid: uuid::Uuid) -> io::Result<bool> {
     os::quiet(0, sid)
 }
+
+// On Unix each new reservation publishes its own session IDs. A reused
+// notebook doesn't fork again, so register it before handing it a new cell.
+#[cfg(all(feature = "ocaml", unix))]
+pub(super) fn reuse(pid: u32) -> io::Result<()> {
+    ACTIVE
+        .try_with(|groups| os::reuse(pid, groups))
+        .unwrap_or(Ok(()))
+}
+
+#[cfg(all(feature = "ocaml", unix))]
+pub(super) use os::alone;

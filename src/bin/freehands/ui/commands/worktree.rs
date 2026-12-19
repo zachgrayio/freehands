@@ -131,7 +131,8 @@ impl Ui {
                     )?;
                     next.save().await?;
                     let trusted = workspace::trust(&home, &dest)?.unwrap_or(false);
-                    let context = workspace::Context::discover(&home, &dest, trusted)?;
+                    let context =
+                        workspace::Context::discover_for(&home, &dest, trusted, a.settings.tool)?;
                     self.activate_session(a, next, false, (trusted, context), keys, term)
                         .await
                 };
@@ -166,7 +167,8 @@ impl Ui {
             self.trusted = false;
             a.context.clear();
             self.trusted = workspace::trust(&home, dest)?.unwrap_or(false);
-            let context = workspace::Context::discover(&home, dest, self.trusted)?;
+            let context =
+                workspace::Context::discover_for(&home, dest, self.trusted, a.settings.tool)?;
             self.prompt.commands = context.commands;
             a.context = context.block;
         }

@@ -250,8 +250,15 @@ impl Ui {
                 .await?;
         }
         let (trusted, context) = if resume {
-            let Some(project) =
-                super::startup::project(home, &next.meta.cwd, self.theme, keys, term).await?
+            let Some(project) = super::startup::project(
+                home,
+                &next.meta.cwd,
+                a.settings.tool,
+                self.theme,
+                keys,
+                term,
+            )
+            .await?
             else {
                 return Ok(());
             };
@@ -264,10 +271,13 @@ impl Ui {
                 self.trusted
             };
             let (home, cwd) = (home.clone(), cwd.clone());
+            let tool = a.settings.tool;
             let context = self
                 .wait(keys, term, async move {
-                    tokio::task::spawn_blocking(move || Context::discover(&home, &cwd, trusted))
-                        .await?
+                    tokio::task::spawn_blocking(move || {
+                        Context::discover_for(&home, &cwd, trusted, tool)
+                    })
+                    .await?
                 })
                 .await?;
             (trusted, context)

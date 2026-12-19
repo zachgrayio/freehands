@@ -1,9 +1,11 @@
 //! One logical feed row per disclosure. Cache byte offsets, not styled rows.
 mod diff;
+mod ocaml;
 use super::{Feed, Kind, Row, clean};
 use crate::ui::theme::Palette;
 pub(super) use diff::Action;
 use diff::Diff;
+use freehands::shell::ToolMode;
 use ratatui::prelude::*;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -17,7 +19,7 @@ pub(super) struct Fold {
 
 enum Content {
     Diff(Diff),
-    Bash {
+    Tool {
         titled: bool,
         command: Section,
         output: Option<Section>,
@@ -27,6 +29,8 @@ enum Content {
 #[derive(Default)]
 struct Section {
     text: String,
+    // Keep collapsed cells cheap, including on long journal replays.
+    ocaml: Option<Box<std::sync::OnceLock<ocaml::Cell>>>,
     starts: Vec<usize>,
     full: bool,
     omitted: usize,
@@ -41,11 +45,11 @@ impl Feed {
             content,
         });
     }
-    // Journal replay always delivers one start/result pair at a time.
+    #[cfg(test)]
     pub fn tool(&mut self, title: &str, command: &str) {
-        self.start_tool(String::new(), title, command);
+        self.start_tool(String::new(), title, command, ToolMode::Bash);
     }
-    pub fn start_tool(&mut self, id: String, title: &str, command: &str) {
+    pub fn start_tool(&mut self, id: String, title: &str, command: &str, tool: ToolMode) {
         self.end_response();
         // Replay supplies the completed summary, live calls just the title.
         let description = title
@@ -62,10 +66,13 @@ impl Feed {
         if command.text.is_empty() {
             command.text.push_str("Details");
         }
+        if tool == ToolMode::Ocaml {
+            command.ocaml = Some(Box::default());
+        }
         self.running.push((id, self.lines.len()));
         self.fold(
             title,
-            Content::Bash {
+            Content::Tool {
                 titled,
                 command,
                 output: None,
@@ -96,7 +103,7 @@ impl Feed {
             unreachable!()
         };
         let fold = &mut self.folds[id];
-        let Content::Bash { output: result, .. } = &mut fold.content else {
+        let Content::Tool { output: result, .. } = &mut fold.content else {
             unreachable!()
         };
         fold.title = clean(summary);
@@ -172,7 +179,7 @@ impl Fold {
     pub(super) fn layout(&mut self, width: u16) -> usize {
         match &mut self.content {
             Content::Diff(diff) => diff.layout(width),
-            Content::Bash {
+            Content::Tool {
                 command,
                 output,
                 titled,
@@ -201,7 +208,7 @@ impl Fold {
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
         match &mut self.content {
             Content::Diff(diff) => return diff.toggle(offset, x, width),
-            Content::Bash {
+            Content::Tool {
                 command,
                 output,
                 titled,
@@ -240,7 +247,7 @@ impl Fold {
     pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
         let (command, output, header) = match &self.content {
             Content::Diff(diff) => return diff.draw(f, rect, cut, p, &self.title),
-            Content::Bash {
+            Content::Tool {
                 command,
                 output,
                 titled,
@@ -250,7 +257,7 @@ impl Fold {
             let mut line = Line::from(" │  ".fg(p.edge));
             if i < header {
                 line.push_span(self.title.as_str().fg(p.muted));
-            } else if i == header && !command.full {
+            } else if i == header && (!self.open || !command.full) {
                 let arrow = if self.open { "  ▾ " } else { "  ▸ " };
                 line.push_span(arrow.fg(p.muted));
                 preview_line(&mut line, &command.text, row.width, p.muted);
@@ -291,6 +298,12 @@ impl Section {
     }
     fn layout(&mut self, width: u16, preview: usize) {
         self.starts.clear();
+        if let Some(cell) = &self.ocaml {
+            let cell = cell.get_or_init(|| ocaml::Cell::new(&self.text));
+            wrap(&cell.text, width, &mut self.starts, usize::MAX);
+            self.full = true;
+            return;
+        }
         let limit = if self.full { usize::MAX } else { preview + 1 };
         wrap(&self.text, width, &mut self.starts, limit);
         // Count a partially shown logical line among the hidden lines.
@@ -304,7 +317,7 @@ impl Section {
     }
     fn height(&self) -> usize {
         // In preview mode the first hidden row is replaced by the link.
-        self.starts.len() + usize::from(self.full)
+        self.starts.len() + usize::from(self.full && self.omitted != 0)
     }
     fn draw<'a>(&'a self, line: &mut Line<'a>, i: usize, p: Palette) {
         if self.omitted > 0 && i + 1 == self.height() {
@@ -315,6 +328,9 @@ impl Section {
                 format!("▸ +{} {noun} · Show all", self.omitted)
             };
             line.push_span(action.fg(p.accent).underlined());
+        } else if let Some(cell) = self.ocaml.as_ref().and_then(|c| c.get()) {
+            let text = segment(&cell.text, &self.starts, i);
+            cell.draw(line, self.starts[i], text.len(), p);
         } else {
             push_text(line, segment(&self.text, &self.starts, i), p.muted);
         }

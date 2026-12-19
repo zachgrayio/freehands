@@ -64,8 +64,15 @@ pub(crate) async fn start(
     if options.worktree.is_some() {
         session.save().await?;
     }
-    let Some((trusted, ctx)) =
-        project(home, &session.meta.cwd, theme, &mut keys, &mut term).await?
+    let Some((trusted, ctx)) = project(
+        home,
+        &session.meta.cwd,
+        settings.tool,
+        theme,
+        &mut keys,
+        &mut term,
+    )
+    .await?
     else {
         return Ok(());
     };
@@ -124,6 +131,7 @@ fn resume_hint(agent: &Agent) -> Option<String> {
 pub(super) async fn project(
     home: &Path,
     cwd: &Path,
+    tool: freehands::shell::ToolMode,
     theme: Theme,
     keys: &mut EventStream,
     term: &mut Terminal,
@@ -170,7 +178,7 @@ pub(super) async fn project(
         if project.trusted.is_none() {
             project.decide(&home, &cwd, trusted)?;
         }
-        project.context(&home, &cwd)
+        project.context_for(&home, &cwd, tool)
     })
     .await??;
     Ok(Some((trusted, ctx)))

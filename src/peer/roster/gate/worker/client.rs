@@ -27,6 +27,10 @@ pub(in crate::peer) struct PeerHandle {
     _detach: WakeOnDetach,
     worker: Worker,
     sid: Uuid,
+    // Windows names the observation job by session, not command. A persistent
+    // notebook remains in that job across separately admitted evaluations.
+    #[cfg(windows)]
+    pub(in crate::peer) notebook_job: Option<Writers>,
 }
 
 impl Worker {
@@ -39,6 +43,8 @@ impl Worker {
             worker: self.clone(),
             _detach: detach,
             sid,
+            #[cfg(windows)]
+            notebook_job: None,
             updates,
         })
     }
@@ -127,6 +133,12 @@ impl PeerHandle {
         let deadline = Instant::now()
             .checked_add(wait)
             .context("Invalid wait interval")?;
+        #[cfg(windows)]
+        let writers = match &self.notebook_job {
+            Some(job) => job.next_command(),
+            None => Writers::new(self.sid)?,
+        };
+        #[cfg(unix)]
         let writers = Writers::new(self.sid)?;
         let command = writers.id;
         let mut report = Some(waiting);

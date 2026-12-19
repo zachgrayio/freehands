@@ -25,7 +25,14 @@ struct Completed {
     summary: String,
 }
 
-fn arguments(v: &Value) -> Result<shell::Args, String> {
+fn arguments(v: &Value, mode: shell::ToolMode) -> Result<shell::Args, String> {
+    if mode == shell::ToolMode::Ocaml {
+        if v["name"] != "ocaml" {
+            return Err("Unknown tool: use ocaml".into());
+        }
+        return shell::cell::Cell::decode(v["arguments"].as_str().unwrap_or_default())
+            .map_err(|e| format!("Invalid ocaml arguments: {e}"));
+    }
     if v["name"] != "bash" {
         return Err("Unknown tool".into());
     }
@@ -49,10 +56,11 @@ impl<R: shell::Runner> Agent<R> {
                 Call::Stored(v) => v,
             };
             let id = v["call_id"].as_str().context("Missing call_id")?.to_owned();
-            pending.push(match arguments(v) {
+            pending.push(match arguments(v, self.settings.tool) {
                 Err(text) => Err((id, text)),
                 Ok(args) => Ok(Job {
-                    read: limit > 1
+                    read: args.action.is_none()
+                        && limit > 1
                         && args.editing.is_empty()
                         && shell::is_parallel_read_safe(&args.command),
                     path: self
@@ -189,6 +197,7 @@ async fn run_wave(
                 c.emit(Event::Tool {
                     id: job.id.clone(),
                     title: title.clone(),
+                    tool: args.tool(),
                     command: args.command.clone(),
                 })
                 .await;
@@ -256,7 +265,7 @@ async fn record(
         })
         .await?;
         let (_, out) = s
-            .record_tool(summary, job.args.command, code, out, edits)
+            .record_tool(summary, job.args.tool(), job.args.command, code, out, edits)
             .await?;
         if s.meta.mode == crate::session::Mode::Local {
             tool_chars += out.chars().count();

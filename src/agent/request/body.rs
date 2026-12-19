@@ -23,19 +23,33 @@ static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
+static OCAML_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
+    let schema = shell::cell::Cell::json_schema(&mut schemars::SchemaGenerator::default());
+    [Tool::Function(FunctionTool {
+        name: "ocaml".into(),
+        description: Some("Evaluate one OCaml phrase in the live workspace notebook, list cells (stack), or restore previous bindings (pop). Files and process effects persist.".into()),
+        parameters: Some(schema.to_value()),
+        strict: Some(false),
+        ..Default::default()
+    })]
+});
+static OCAML_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| without_editing(OCAML_ADVISORY.clone()));
+pub(super) static OCAML_SCHEMA: LazyLock<serde_json::Value> =
+    LazyLock::new(|| serde_json::to_value(&*OCAML_BASE).expect("OCaml schema"));
+
 // Derive the non-workspace schema from the same type, preserving legacy call decoding.
-static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
-    let mut tools = TOOLS_ADVISORY.clone();
+static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| without_editing(TOOLS_ADVISORY.clone()));
+fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
     let Tool::Function(tool) = &mut tools[0] else {
         unreachable!()
     };
-    let params = tool.parameters.as_mut().expect("Bash parameters");
+    let params = tool.parameters.as_mut().expect("Tool parameters");
     let properties = params["properties"]
         .as_object_mut()
-        .expect("Bash properties");
+        .expect("Tool properties");
     properties.remove("editing");
     tools
-});
+}
 
 pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
     LazyLock::new(|| serde_json::to_value(&*TOOLS_BASE).expect("Bash schema"));
@@ -68,6 +82,8 @@ pub(in crate::agent) struct Request {
     reasoning: Reasoning,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Text>,
+    #[serde(skip)]
+    mode: shell::ToolMode,
     tools: &'static [Tool],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
@@ -90,7 +106,10 @@ impl Request {
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
         if advertise_editing {
-            self.tools = &*TOOLS_ADVISORY;
+            self.tools = match self.mode {
+                shell::ToolMode::Bash => &*TOOLS_ADVISORY,
+                shell::ToolMode::Ocaml => &*OCAML_ADVISORY,
+            };
         }
         self.history.peer_tail(tail);
     }
@@ -99,6 +118,7 @@ impl Request {
         instructions: String,
         runner_context: &str,
         window: u64,
+        mode: shell::ToolMode,
     ) -> Self {
         let m = &session.meta;
         let threshold = match m.mode {
@@ -114,9 +134,13 @@ impl Request {
                 context: m.reasoning_context(),
             },
             text: m.verbosity().map(|verbosity| Text { verbosity }),
-            tools: &*TOOLS_BASE,
+            mode,
+            tools: match mode {
+                shell::ToolMode::Bash => &*TOOLS_BASE,
+                shell::ToolMode::Ocaml => &*OCAML_BASE,
+            },
             max_output_tokens: None,
-            parallel_tool_calls: true,
+            parallel_tool_calls: mode == shell::ToolMode::Bash,
             context_management: threshold.map(|compact_threshold| {
                 [ContextManagement {
                     r#type: ContextManagementParamType::Compaction,
@@ -141,6 +165,7 @@ impl Request {
                 context: None,
             },
             text: None,
+            mode: shell::ToolMode::Bash,
             tools: &[],
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -220,7 +245,13 @@ mod tests {
                 ("custom", Some("high"), Some("current_turn")),
             ] {
                 s.meta.model = model.into();
-                let body = to_value(Request::turn(&s, String::new(), "", s.meta.window()))?;
+                let body = to_value(Request::turn(
+                    &s,
+                    String::new(),
+                    "",
+                    s.meta.window(),
+                    shell::ToolMode::Bash,
+                ))?;
                 assert_eq!(body["reasoning"]["effort"], "high");
                 assert!(body["reasoning"].get("summary").is_none());
                 assert_eq!(
@@ -254,7 +285,8 @@ mod tests {
                 None,
             )?;
             s.push(crate::session::message("user", "stable input"));
-            let request = || Request::turn(&s, "unchanged".into(), "", 100000);
+            let request =
+                || Request::turn(&s, "unchanged".into(), "", 100000, shell::ToolMode::Bash);
             let base = to_value(request())?;
             let mut solo = request();
             solo.history.peer_tail("");

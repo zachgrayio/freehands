@@ -151,7 +151,7 @@ pub(super) fn digest(
         if advertise_editing {
             out.push_str("Declare writes in editing. ");
         }
-        out.push_str("Keep edits short; separate sleeps/tests. Re-read changed files. Before coordinated edits, use a separate Bash call to write your own plan, why and constraints to $FREEHANDS_SESSION/shared.md (1 KiB). Replace on change; clear when done. Never copy the prompt or secrets. Use freehands peer context <id> or freehands peer say.");
+        out.push_str("Keep edits short; separate sleeps/tests. Re-read changed files. Before coordinated edits, use a separate tool call to write your own plan, why and constraints to $FREEHANDS_SESSION/shared.md (1 KiB). Replace on change; clear when done. Never copy the prompt or secrets. Use freehands peer context <id> or freehands peer say.");
         out.push('\n');
     }
     let room = 2000usize.saturating_sub(out.chars().count() + plans.len() * 50);

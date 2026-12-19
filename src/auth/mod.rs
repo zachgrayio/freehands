@@ -48,6 +48,8 @@ pub struct Settings {
     pub max_turns: Option<std::num::NonZeroU64>,
     /// Allow connection-local SELF continuation on the OpenAI WebSocket endpoint.
     pub self_continuation: bool,
+    /// Single tool exposed to the model for this invocation.
+    pub tool: crate::shell::ToolMode,
     /// Maximum simultaneous read commands per batch (one disables parallelism).
     pub max_parallel_reads: usize,
     /// Coordinate local sessions that call `Agent::join_workspace` (enabled by default).
@@ -142,6 +144,7 @@ impl Settings {
             self_continuation: false,
             max_parallel_reads: 1,
             peering: true,
+            tool: crate::shell::ToolMode::Bash,
             advertise_editing: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),

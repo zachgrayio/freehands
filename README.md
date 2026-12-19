@@ -2,7 +2,7 @@
 
 A terminal coding assistant for the OpenAI Responses API.
 
-**Bash runs as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
+**Tools run as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
 
 ## Start on macOS or Linux
 
@@ -22,6 +22,8 @@ freehands sessions export ID       # Print Markdown using a session ID or unique
 freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
+
+Optional: [build with the OCaml notebook](ocaml/README.md) and select it with `--tool ocaml` instead of Bash.
 
 ## Upgrading from the Rust `freehand` CLI
 

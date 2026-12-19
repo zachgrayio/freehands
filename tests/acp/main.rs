@@ -1,6 +1,8 @@
 //! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local Bash.
 mod edits;
 mod mcp;
+#[cfg(feature = "ocaml")]
+mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
 mod reconnect;

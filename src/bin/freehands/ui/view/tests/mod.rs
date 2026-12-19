@@ -5,6 +5,7 @@ mod drawer;
 mod footer;
 mod interaction;
 mod layout;
+mod notebook;
 mod resume;
 mod search;
 mod undo;
