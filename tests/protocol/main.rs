@@ -1,5 +1,6 @@
 //! Loopback-only Responses tests. Never use a real API key or external service.
 mod compaction;
+mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
 mod responses;
@@ -29,6 +30,15 @@ async fn recv(ws: &mut Socket) -> Value {
         .expect("failed to read websocket frame");
     serde_json::from_str(msg.to_text().expect("websocket message should be text"))
         .expect("websocket message should be valid JSON")
+}
+// Only full SELF requests have a wire-only developer prefix. Assertions about
+// transcript positions should use the remaining items, not count the prefix.
+fn self_history(request: &Value) -> &[Value] {
+    assert!(request.get("instructions").is_none());
+    assert!(request.get("previous_response_id").is_none());
+    let input = request["input"].as_array().expect("full SELF input");
+    assert_eq!(input[0]["role"], "developer");
+    &input[1..]
 }
 async fn send(ws: &mut Socket, event: Value) {
     ws.send(Message::text(event.to_string()))

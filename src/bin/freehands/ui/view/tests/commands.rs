@@ -5,6 +5,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     let mut ui = Ui::default();
     ui.feed.user("inspect");
     ui.event(Update::Tool {
+        tool: freehands::shell::ToolMode::Bash,
         id: "first".into(),
         title: "Inspect repo".into(),
         command: "echo hello".into(),
@@ -39,6 +40,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         output: "\x1b]52;c;secret\x07hello\nlast line".into(),
     });
     ui.event(Update::Tool {
+        tool: freehands::shell::ToolMode::Bash,
         id: "first".into(),
         title: "Second".into(),
         command: "pwd".into(),
@@ -191,6 +193,7 @@ fn concurrent_calls_complete_in_their_original_rows() {
     let mut ui = Ui::default();
     for id in ["first", "second"] {
         ui.event(Update::Tool {
+            tool: freehands::shell::ToolMode::Bash,
             id: id.into(),
             title: id.into(),
             command: "pwd".into(),

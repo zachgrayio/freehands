@@ -1,0 +1,46 @@
+--- a/shexp/bigstring-io-lib/src/bigstring_io_stubs.c
++++ b/shexp/bigstring-io-lib/src/bigstring_io_stubs.c
+@@ -44 +44 @@
+-  char* buf = get_buf(buf, ofs);
++  char *ptr = get_buf(buf, ofs);
+@@ -50 +50 @@
+-    ret = recv(s, buf, Long_val(len), 0);
++    ret = recv(s, ptr, Long_val(len), 0);
+@@ -57 +57 @@
+-    if (! ReadFile(h, buf, Long_val(len), &numread, NULL))
++    if (! ReadFile(h, ptr, Long_val(len), &numread, NULL))
+@@ -60,0 +61 @@
++  if (err == ERROR_BROKEN_PIPE) CAMLreturn(Val_int(0));
+@@ -65 +65,0 @@
+-  return Val_int(numread);
+@@ -74 +74 @@
+-  char* buf = get_buf(buf, ofs);
++  char *ptr = get_buf(buf, ofs);
+@@ -80 +80 @@
+-    ret = send(s, buf, Long_val(len), 0);
++    ret = send(s, ptr, Long_val(len), 0);
+@@ -87 +87 @@
+-    if (! WriteFile(h, src, Long_val(len), &numwritten, NULL))
++    if (! WriteFile(h, ptr, Long_val(len), &numwritten, NULL))
+@@ -95 +94,0 @@
+-  return Val_int(numwritten);
+--- a/shexp/process-lib/src/env.ml
++++ b/shexp/process-lib/src/env.ml
+@@ -145 +145 @@
+-    let is_sep c = c = ':' in
++    let is_sep c = c = (if Sys.win32 then ';' else ':') in
+@@ -175,0 +176 @@
++          let key = if Sys.win32 && Stdlib.String.uppercase_ascii key = "PATH" then "PATH" else key in
+@@ -265 +266,2 @@
+-      if Sys.file_exists fn then Some fn else loop rest
++      if Sys.win32 && Sys.file_exists (fn ^ ".exe") then Some (fn ^ ".exe")
++      else if Sys.file_exists fn then Some fn else loop rest
+--- a/base/src/obj_stubs.c
++++ b/base/src/obj_stubs.c
+@@ -5 +5 @@
+-CAMLprim value caml_dummy_obj_is_stack(__attribute__((unused)) value blk) {
++CAMLprim value caml_dummy_obj_is_stack(value blk) {
+--- a/posixat/src/posixat_stubs.c
++++ b/posixat/src/posixat_stubs.c
+@@ -7,0 +8 @@
++NA(readlinkat);

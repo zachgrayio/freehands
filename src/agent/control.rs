@@ -46,7 +46,9 @@ pub enum Event {
         id: String,
         /// Short human-readable title for the tool call.
         title: String,
-        /// Raw shell command being executed.
+        /// Language of the displayed command.
+        tool: crate::shell::ToolMode,
+        /// Raw command or notebook cell being executed.
         command: String,
     },
     /// Tool execution completed.

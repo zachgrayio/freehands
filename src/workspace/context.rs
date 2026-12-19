@@ -1,5 +1,6 @@
 //! Assemble the instruction block and command index for a workspace.
 use super::{Project, read};
+use crate::shell::ToolMode;
 use anyhow::Result;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -16,25 +17,33 @@ pub struct Context {
 impl Context {
     /// Discover workspace instructions, skills, and custom commands for `cwd`.
     pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
+        Self::discover_for(home, cwd, trusted, ToolMode::Bash)
+    }
+    /// Discover workspace guidance for the selected execution environment.
+    pub fn discover_for(home: &Path, cwd: &Path, trusted: bool, mode: ToolMode) -> Result<Self> {
         let mut project = Project::new(cwd, &crate::config(home)?);
         project.trusted = Some(trusted);
-        project.context(home, cwd)
+        project.context_for(home, cwd, mode)
     }
 }
 impl Project {
     /// Build the workspace context block and command index for `cwd`.
     pub fn context(&self, home: &Path, cwd: &Path) -> Result<Context> {
+        self.context_for(home, cwd, ToolMode::Bash)
+    }
+    /// Render environment and MCP guidance without changing user instructions.
+    pub fn context_for(&self, home: &Path, cwd: &Path, mode: ToolMode) -> Result<Context> {
         let project = self.root.as_path();
         let trusted = self.trusted == Some(true);
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
         let mut ctx = Context::default();
-        let shell = if cfg!(windows) {
-            "Git Bash (bash -c)"
-        } else {
-            "bash -lc"
+        let shell = match mode {
+            ToolMode::Bash if cfg!(windows) => "shell: Git Bash (bash -c)",
+            ToolMode::Bash => "shell: bash -lc",
+            ToolMode::Ocaml => "tool: OCaml notebook",
         };
         ctx.block = format!(
-            "<context>\n<environment>cwd: {}\nos: {}\nshell: {shell}</environment>\n",
+            "<context>\n<environment>cwd: {}\nos: {}\n{shell}</environment>\n",
             cwd.display(),
             std::env::consts::OS
         );
@@ -141,7 +150,19 @@ impl Project {
         ctx.block.push_str("</skills>\n");
         let servers = &self.servers;
         if !servers.is_empty() {
-            ctx.block.push_str(&format!("<mcp_servers>{}. Use '{}' mcp tools SERVER or mcp call SERVER TOOL JSON via bash.</mcp_servers>\n",servers.join(", "),std::env::current_exe()?.to_string_lossy().replace(std::path::MAIN_SEPARATOR,"/")))
+            let exe = std::env::current_exe()?
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let usage = match mode {
+                ToolMode::Bash => {
+                    format!("Use '{exe}' mcp tools SERVER or mcp call SERVER TOOL JSON via bash.")
+                }
+                ToolMode::Ocaml => crate::shell::notebook_mcp(&exe),
+            };
+            ctx.block.push_str(&format!(
+                "<mcp_servers>{}. {usage}</mcp_servers>\n",
+                servers.join(", ")
+            ));
         }
         ctx.block.push_str("</context>");
         Ok(ctx)

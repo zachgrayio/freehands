@@ -30,14 +30,16 @@ struct History {
     local: bool,
     anchor: Option<uuid::Uuid>,
     start: usize,
+    // Wire-only: transcript edits and compaction must never replace the SELF prompt.
+    developer_prefix: Option<Value>,
     // Per-request editor bindings are neither prompt text nor persistent history.
-    runner_context: Option<Value>,
+    runner_context: Option<Box<Value>>,
     peer_context: Option<Value>,
     results: Option<Vec<usize>>,
 }
 
 impl Session {
-    pub(crate) fn model_input(&self, runner_context: &str) -> ModelInput {
+    pub(crate) fn model_input(&self, runner_context: &str, prefix: Option<String>) -> ModelInput {
         let api = self.meta.mode == Mode::Api;
         ModelInput {
             prompt_cache_key: self.meta.id.clone(),
@@ -49,8 +51,9 @@ impl Session {
                 local: !api,
                 anchor: self.transcript.anchor,
                 start: 0,
+                developer_prefix: prefix.map(|s| super::message("developer", s)),
                 runner_context: (!runner_context.is_empty())
-                    .then(|| super::message("developer", runner_context)),
+                    .then(|| Box::new(super::message("developer", runner_context))),
                 peer_context: None,
                 results: None,
             }),
@@ -64,11 +67,17 @@ impl Session {
     ///
     /// Panics if the internal JSON request representation fails to serialize.
     pub fn input(&self) -> Value {
-        serde_json::to_value(self.model_input("")).expect("JSON request")
+        serde_json::to_value(self.model_input("", None)).expect("JSON request")
     }
 }
 
 impl ModelInput {
+    pub(crate) fn developer_prefix(&self) -> Option<&Value> {
+        match &self.input {
+            Items::History(h) => h.developer_prefix.as_ref(),
+            Items::Standalone(_) => None,
+        }
+    }
     pub(crate) fn peer_tail(&mut self, text: &str) {
         if !text.is_empty()
             && let Items::History(h) = &mut self.input
@@ -100,6 +109,8 @@ impl ModelInput {
         if h.anchor != Some(anchor) || through >= h.items.len() {
             return false;
         }
+        // The parent already contains the prefix. `through` counts only transcript items.
+        h.developer_prefix = None;
         h.start = through;
         self.previous_response_id = Some(id);
         true
@@ -147,8 +158,9 @@ impl ModelInput {
 
 impl History {
     fn sendable(&self) -> impl Iterator<Item = LocalItem<'_>> {
-        self.runner_context
+        self.developer_prefix
             .iter()
+            .chain(self.runner_context.as_deref())
             .chain(self.items[self.start..].iter())
             .chain(self.peer_context.iter())
             .filter_map(|item| {

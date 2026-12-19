@@ -9,6 +9,8 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - build.rs
+      - ocaml/**
       - rust-toolchain.toml
       - .cargo/config.toml
       - .github/workflows/terminal.yml
@@ -24,7 +26,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,10 +44,22 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: echo "FREEHANDS_BASH=$(cygpath -w "$(command -v bash)")" >> "$GITHUB_ENV"
+      - name: Cache private OCaml build tools
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.os == 'Windows' && '~/fhopam' || '~/.cache/freehands/opam' }}
+          key: ocaml-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ocaml/bootstrap.sh', 'ocaml/*.opam*', 'ocaml/*.patch') }}
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y bubblewrap rsync
       - run: cargo fetch --locked
+      - name: Build with the same automatic toolchain setup as local Cargo
+        run: cargo build --locked --bin freehands
       - name: Run offline suite including the real terminal and loopback provider
         # Nextest isolates each test in its own process, including macOS
         # tests where IPC setup temporarily changes the process-wide umask.
+        env:
+          CARGO_NET_OFFLINE: 'true'
         run: cargo nt --offline --all-targets
       - name: Repeat peer joins, handoffs and contention at capacity
         # Windows still runs concurrent_agents in the suite above. Re-enable

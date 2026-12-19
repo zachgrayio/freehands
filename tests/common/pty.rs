@@ -90,7 +90,11 @@ pub(crate) async fn start_terminal(
     home: &Path,
     browse: bool,
 ) -> anyhow::Result<(TcpListener, Terminal)> {
-    launch_terminal(dir, home, if browse { &["--resume"] } else { &[] }).await
+    let mut args = vec!["--tool", "bash"];
+    if browse {
+        args.push("--resume");
+    }
+    launch_terminal(dir, home, &args).await
 }
 
 pub(crate) async fn launch_terminal(
@@ -110,6 +114,7 @@ pub(crate) async fn launch_terminal(
     cmd.args(args);
     cmd.cwd(dir);
     cmd.env_remove("FREEHANDS_PEERING");
+    cmd.env_remove("FREEHANDS_TOOL");
     cmd.env("TERM", "xterm-256color");
     cmd.env("FREEHANDS_HOME", home);
     cmd.env("OPENAI_API_KEY", "test-key");

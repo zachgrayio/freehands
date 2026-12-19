@@ -2,6 +2,7 @@
 
 mod dotenv;
 mod legacy;
+mod notebook;
 mod sessions;
 mod ui;
 mod worktrees;
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 #[command(
     version,
     subcommand_precedence_over_arg = true,
-    about = "Freehands · coding assistant with unsandboxed bash"
+    about = "Freehands · coding assistant with unsandboxed OCaml or Bash"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -67,13 +68,22 @@ struct Options {
     /// Reuse the latest OpenAI WebSocket response in SELF mode (experimental).
     #[arg(long, env = "FREEHANDS_SELF_CONTINUATION", global = true)]
     self_continuation: bool,
+    /// Choose the single agent tool (default: ocaml).
+    #[arg(
+        long = "tool",
+        env = "FREEHANDS_TOOL",
+        global = true,
+        value_enum,
+        value_name = "TOOL"
+    )]
+    agent_tool: Option<freehands::shell::ToolMode>,
     /// Run up to N independent Bash reads at once (4 without N, otherwise serial by default).
     #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4", default_value = "1")]
     parallel_reads: std::num::NonZeroUsize,
     /// Allow explicit peer requests for up to 8 KiB of recent conversation.
     #[arg(long, env = "FREEHANDS_PEER_SHARE", global = true)]
     peer_share: bool,
-    /// Advertise the optional Bash editing field in workspace sessions.
+    /// Advertise the optional editing field in workspace sessions.
     #[arg(long, env = "FREEHANDS_ADVERTISE_EDITING", global = true, action = clap::ArgAction::Set)]
     advertise_editing: Option<bool>,
     #[arg(long, env = "OPENAI_MODEL", global = true)]
@@ -113,6 +123,10 @@ enum Action {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some("--internal-ocaml".as_ref()) {
+        notebook::start();
+        return Ok(());
+    }
     freehands::run(start())
 }
 
@@ -176,6 +190,18 @@ async fn start() -> Result<()> {
             let mut s = s;
             let supervisor = s.clone();
             let cfg = config(&s.home)?;
+            s.tool = match o.agent_tool {
+                Some(tool) => tool,
+                None if cfg["tool"].is_null() => freehands::shell::ToolMode::Ocaml,
+                None => serde_json::from_value(cfg["tool"].clone())
+                    .context("Expected tool: bash or ocaml")?,
+            };
+            if s.tool == freehands::shell::ToolMode::Ocaml {
+                anyhow::ensure!(
+                    !o.self_continuation,
+                    "Experimental SELF continuation requires --tool bash"
+                );
+            }
             let model = o
                 .model
                 .take()

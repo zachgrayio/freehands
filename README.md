@@ -2,18 +2,19 @@
 
 A terminal coding assistant for the OpenAI Responses API.
 
-**Bash runs as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
+**Tools run as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
 
 ## Start on macOS or Linux
 
-You need [stable Rust](https://rustup.rs/), a C compiler, Git and Bash. Install once from this repository. With `~/.cargo/bin` on your `PATH`, you can run `freehands` from any project.
+You need [stable Rust](https://rustup.rs/), Git, Bash and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](ocaml/README.md#build-once) on the first build. With `~/.cargo/bin` on your `PATH`, you can then run `freehands` from any project.
 
 ```bash
-cargo install --path . --locked   # Run from the Freehands repository
+cargo install --path . --locked     # Run once from this repository
 freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
 
 cd /path/to/your/project
-freehands                          # Start a new session
+freehands                          # Start with the built-in OCaml notebook
+freehands --tool bash              # Use Bash instead for this launch
 freehands -c                       # Continue the latest session in this folder
 freehands --resume                 # Browse saved sessions
 freehands sessions --all           # List recent sessions across folders
@@ -22,6 +23,12 @@ freehands sessions export ID       # Print Markdown using a session ID or unique
 freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
+
+## OCaml mode
+
+By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.
+
+For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 
 ## Upgrading from the Rust `freehand` CLI
 
@@ -40,7 +47,7 @@ Python sessions, credentials and folder trust stay in the old profile. Sign in a
 
 Sessions in the same folder discover each other automatically. Press **F2** or use `/peers` to see plans and reserved files.
 
-Bash requests include a command and a plain-language description, with an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
+Tool requests include a plain-language description and an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
 
 One agent can edit `file_a.rs` while another updates `README.md` concurrently. If both declare edits to `file_a.rs`, the second waits. If the first changes it, the second must reread it before retrying.
 

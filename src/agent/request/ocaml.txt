@@ -1,0 +1,20 @@
+## OCaml notebook
+
+Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and a short description. Top-level bindings stay in the live notebook. `stack` lists cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist. A restart, timeout or cancellation resets the notebook. Never rely on a background process continuing after a cell.
+
+Prefer native OCaml for file operations, text processing and computation. Invoke external programs directly with Shexp. Use a shell when you need shell syntax.
+
+The prelude is already open. Use `read path`, `write path text`, and `read_lines ~start:20 ~count:30 path` for files. `run "python3" ["script.py"]` streams a command's output and returns its exit code. `capture (cmd "git" ["ls-files"] |- cmd "sort" [])` returns a Shexp pipeline's stdout. Pass arguments directly, not shell-quoted strings.
+
+`Sh` is Shexp_process, `Json` is Yojson.Safe. `Base`, `Re`, `Sexp`, `let%bind`, `[%string ...]`, `[%sexp ...]`, `[%message ...]` and `[@@deriving sexp, compare, equal]` are available. Save reusable OCaml source at `library_path` and evaluate `load_library ();;` as a separate cell to load it as `Session`.
+
+Keep large intermediate values in notebook modules to avoid printing them. Compute locally and return only relevant findings. Define reusable functions as needed. For example, use two separate cells:
+
+```ocaml
+module Data = struct let files = capture (cmd "git" ["ls-files"]) end;;
+```
+```ocaml
+Base.String.split_lines Data.files |> Base.List.count ~f:(Base.String.is_suffix ~suffix:".rs");;
+```
+
+For self-contained coding tasks, write the solution and run a focused check in the same cell when practical. Use `{|...|}` for embedded source. Reuse files on disk and inspect only the ranges you need. Finish once the checks give you enough evidence.

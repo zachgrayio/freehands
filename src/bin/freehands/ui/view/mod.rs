@@ -44,7 +44,7 @@ pub(super) fn trust(f: &mut Frame, p: Palette, path: &str, armed: bool) {
         Line::from("Trust this folder?".fg(p.text).bold()),
         Line::from(path.fg(p.muted)),
         Line::default(),
-        Line::from("Bash runs without a sandbox in either mode.".fg(p.warn)),
+        Line::from("Tools run without a sandbox in either mode.".fg(p.warn)),
         Line::from("Trust also loads the project's instructions, skills and commands.".fg(p.muted)),
         Line::default(),
         Line::from(vec![

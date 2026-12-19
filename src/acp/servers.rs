@@ -122,6 +122,7 @@ impl Bindings {
         session: &Session,
         servers: Vec<McpServer>,
         globals: &[String],
+        mode: shell::ToolMode,
     ) -> Result<Self> {
         let slots = Self::parse(servers)?;
         ensure!(
@@ -138,10 +139,18 @@ impl Bindings {
             let names = names.replace(',', ", ");
             let exe = std::env::current_exe()?
                 .to_string_lossy()
-                .replace(std::path::MAIN_SEPARATOR, "/")
-                .replace(char::from(39), r#"'"'"'"#);
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let usage = match mode {
+                shell::ToolMode::Ocaml => shell::notebook_mcp(&exe),
+                shell::ToolMode::Bash => {
+                    let exe = exe.replace(char::from(39), r#"'"'"'"#);
+                    format!(
+                        "Run '{exe}' mcp tools SERVER or '{exe}' mcp call SERVER TOOL JSON via bash."
+                    )
+                }
+            };
             instructions = format!(
-                " Current editor MCP servers (replaces earlier editor lists): [{names}]. Run '{exe}' mcp tools SERVER or '{exe}' mcp call SERVER TOOL JSON via bash."
+                " Current editor MCP servers (replaces earlier editor lists): [{names}]. {usage}"
             );
         }
         Ok(Self {

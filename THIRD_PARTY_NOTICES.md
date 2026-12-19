@@ -1,5 +1,7 @@
 # Third-party notices
 
+See [embedded OCaml component notices](ocaml/NOTICES.md) for the notebook runtime and libraries.
+
 The SELF prompt (`src/agent/request/prompt.txt`) and Bash description guidance
 (`src/shell/description.txt`) are from [Microsoft Freehand v0.1.5](https://github.com/microsoft/freehand/tree/v0.1.5/src/freehand)
 (`prompt.md` and `runtime/agent.py`), under the Microsoft MIT license below.

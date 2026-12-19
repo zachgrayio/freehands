@@ -2,7 +2,7 @@
 
 **Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
 
-`examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
+`examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. Harbor defaults to Bash for historical comparisons. See [OCaml mode](#benchmark-the-embedded-ocaml-notebook) to select the notebook explicitly. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
 
 To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (default) or `FREEHANDS_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
 
@@ -123,6 +123,30 @@ echo "$OUT"
 The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input, with an 8,192-token output ceiling per response. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
 
 To resume **between** trials, reuse the same `--run` path, selection and worker. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
+
+## Benchmark the embedded OCaml notebook
+
+Use the same Linux host, pinned Codex, tasks and Harbor venv as above. Build all three targets together. Keep Cargo's layout: `examples/harbor` runs on the host; the adapter uploads `freehands` and `examples/harbor_notebook` to the task. The latter runs the standard `Local` runner as the task user. It launches the notebook **embedded in `freehands`**, not a separate OCaml installation. The task image needs compatible Linux libraries, Bash, coreutils and an executable `/tmp`.
+
+```bash
+cargo build --locked --release --target-dir target --bin freehands --example harbor --example harbor_notebook
+export FREEHANDS_WORKER="$PWD/target/release/examples/harbor"
+# No provider calls: exercise persistence, stack, pop and timeout/reset on a local image.
+FREEHANDS_TEST_IMAGE=ubuntu:24.04 python -m unittest evals.test_notebook
+# Scripted local Responses server, real Harbor task, no grader or API key.
+python evals/check_self_edit.py --tool ocaml "$TASKS/t7"
+
+pilot=(python -m evals.run_pilot --tool ocaml --worker "$FREEHANDS_WORKER" \
+       --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
+"${pilot[@]}"  # preflight only
+
+# Paid: same 26 pairs and estimated stop threshold as above. Use a new run directory.
+OUT=$(mktemp -d "$RUNS/ocaml-high-XXXXXX")
+"${pilot[@]}" --run "$OUT" --budget 100 &&
+    python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
+```
+
+Each Freehands checkpoint starts a fresh notebook. Cells run serially and share state within that checkpoint. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
 
 ## Reproduce the measured deltas offline
 

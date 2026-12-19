@@ -9,11 +9,17 @@ use crate::{
 use anyhow::{Result, bail};
 pub(super) use body::Request;
 
+const NOTEBOOK: &str = include_str!("ocaml.txt");
+
 impl<R: shell::Runner> Agent<R> {
     // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
     fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
+            tool = match self.settings.tool {
+                shell::ToolMode::Bash => "Tool: bash.",
+                shell::ToolMode::Ocaml => concat!(include_str!("ocaml.txt"), "\n## Context"),
+            },
             transcript_path = self.runner.transcript(&self.session.dir).display(),
             image_part = "an input_image part",
         )
@@ -23,7 +29,10 @@ impl<R: shell::Runner> Agent<R> {
             &self.session.meta.model,
             &self.local_instructions(),
             self.runner.instructions(),
-            &body::TOOL_SCHEMA,
+            match self.settings.tool {
+                shell::ToolMode::Bash => &body::TOOL_SCHEMA,
+                shell::ToolMode::Ocaml => &body::OCAML_SCHEMA,
+            },
         )
     }
     fn body(&self) -> Request {
@@ -32,6 +41,12 @@ impl<R: shell::Runner> Agent<R> {
         let (instructions, context) = match s.meta.mode {
             Mode::Local => (self.local_instructions(), runner),
             // Stored sessions have no editable file.
+            Mode::Api if self.settings.tool == shell::ToolMode::Ocaml => (
+                format!(
+                    "You are a coding assistant. When done, answer without a tool call.\n\n{NOTEBOOK}{runner}"
+                ),
+                "",
+            ),
             Mode::Api => (
                 format!(
                     "You are a coding assistant. Use bash to inspect and change the workspace. \
@@ -41,7 +56,13 @@ impl<R: shell::Runner> Agent<R> {
                 "",
             ),
         };
-        Request::turn(s, instructions, context, self.context_window())
+        Request::turn(
+            s,
+            instructions,
+            context,
+            self.context_window(),
+            self.settings.tool,
+        )
     }
     pub(super) async fn credentials(
         &self,
@@ -68,6 +89,15 @@ impl<R: shell::Runner> Agent<R> {
             self.compact_local(c, false).await?;
         }
         let eligible = !self.transport.pending();
+        // A cancelled API turn discards its unsent inputs. Consume the reset
+        // only when the next full request can carry a developer message.
+        if eligible
+            && self.settings.tool == shell::ToolMode::Ocaml
+            && self.runner.take_notebook_reset()
+        {
+            self.session
+                .push(message("developer", super::NOTEBOOK_RESET));
+        }
         let tail = if eligible && let Some(peer) = &mut self.peer {
             peer.prepare(mode).await?
         } else {

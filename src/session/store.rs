@@ -118,6 +118,7 @@ impl Session {
                 compaction: Policy::load(&cfg)?,
                 clean: None,
                 clean_context: None,
+                clean_tool: None,
             }
         };
         let dir = home.join("sessions").join(&meta.id);
@@ -154,6 +155,7 @@ impl Session {
         Ok(Self {
             dir,
             previous: meta.clean.clone(),
+            tool: None,
             meta,
             lock: Arc::new(super::SessionLock(guard)),
             snapshot_timeouts: Default::default(),

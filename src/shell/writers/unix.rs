@@ -156,40 +156,8 @@ pub(super) fn quiet(id: u64, _: uuid::Uuid) -> io::Result<bool> {
     }
     // A session leader may already have exited. Never probe only its PID.
     #[cfg(target_os = "linux")]
-    {
-        for entry in std::fs::read_dir("/proc")? {
-            let entry = entry?;
-            if !entry
-                .file_name()
-                .as_encoded_bytes()
-                .iter()
-                .all(u8::is_ascii_digit)
-            {
-                continue;
-            }
-            let stat = match std::fs::read(entry.path().join("stat")) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
-            };
-            let end = stat
-                .iter()
-                .rposition(|&c| c == b')')
-                .ok_or(io::ErrorKind::InvalidData)?;
-            let mut fields = std::str::from_utf8(&stat[end + 1..])
-                .map_err(|_| io::ErrorKind::InvalidData)?
-                .split_ascii_whitespace();
-            if matches!(fields.next(), Some("Z" | "X")) {
-                continue;
-            }
-            let sid = fields
-                .nth(2)
-                .and_then(|v| v.parse::<i32>().ok())
-                .ok_or(io::ErrorKind::InvalidData)?;
-            if sessions.contains(&sid) {
-                return Ok(false);
-            }
-        }
+    if !sessions_quiet(&sessions, None)? {
+        return Ok(false);
     }
     #[cfg(not(target_os = "linux"))]
     for pid in sessions {
@@ -208,4 +176,78 @@ pub(super) fn quiet(id: u64, _: uuid::Uuid) -> io::Result<bool> {
         }
     }
     Ok(true)
+}
+
+pub(super) fn reuse(pid: u32, groups: &[Writers]) -> io::Result<()> {
+    for g in groups {
+        if !g.group.map.slots().iter().any(|slot| {
+            slot.compare_exchange(0, pid as i32, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        }) {
+            return Err(io::Error::from_raw_os_error(libc::E2BIG));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn sessions_quiet(sessions: &[i32], exclude: Option<i32>) -> io::Result<bool> {
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        if exclude.is_some_and(|leader| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|v| v.parse::<i32>().ok())
+                == Some(leader)
+        }) {
+            continue;
+        }
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let end = stat
+            .iter()
+            .rposition(|&c| c == b')')
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut fields = std::str::from_utf8(&stat[end + 1..])
+            .map_err(|_| io::ErrorKind::InvalidData)?
+            .split_ascii_whitespace();
+        if matches!(fields.next(), Some("Z" | "X")) {
+            continue;
+        }
+        let sid = fields
+            .nth(2)
+            .and_then(|v| v.parse::<i32>().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if sessions.contains(&sid) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
+    sessions_quiet(&[leader], Some(leader))
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
+    let mut pids = [0i32; 2];
+    // SAFETY: the array is writable and the supplied capacity is in bytes.
+    let n = unsafe {
+        libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
+    };
+    Ok(n == 1 && pids[0] == leader)
 }

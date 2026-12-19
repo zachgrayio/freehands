@@ -1,0 +1,139 @@
+//! Embed the notebook runtime in the Freehands binary, not library consumers.
+use std::{env, fs, path::PathBuf, process::Command};
+
+fn run(cmd: &mut Command) -> String {
+    let output = cmd.output().unwrap_or_else(|e| {
+        panic!("{cmd:?}: {e}. See ocaml/README.md for native build prerequisites")
+    });
+    assert!(
+        output.status.success(),
+        "{cmd:?}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("OCaml tool output")
+}
+
+fn bootstrap() {
+    let home = env::home_dir().expect("Home directory for cached OCaml build tools");
+    // Keep Windows paths short for opam and its private Cygwin install.
+    let cache = home.join(if cfg!(windows) {
+        "fhopam"
+    } else {
+        ".cache/freehands/opam"
+    });
+    fs::create_dir_all(&cache).expect("Create OCaml build cache");
+    let lock = fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(cache.join("bootstrap.lock"))
+        .expect("Open OCaml build lock");
+    lock.lock().expect("Lock OCaml build cache");
+    // Windows' bash.exe alias launches WSL. Use the native Git installation.
+    #[cfg(windows)]
+    let bash = PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
+        .ancestors()
+        .nth(3)
+        .expect("Git for Windows installation")
+        .join("bin/bash.exe");
+    #[cfg(not(windows))]
+    let bash = "bash";
+    let status = Command::new(bash)
+        .arg("ocaml/bootstrap.sh")
+        .env("OPAMROOT", cache)
+        .env(
+            "FREEHANDS_BUILD_SCRIPT",
+            env::current_exe().expect("Build script path"),
+        )
+        .status()
+        .expect("Start OCaml bootstrap (requires Bash; Git for Windows on Windows)");
+    assert!(
+        status.success(),
+        "OCaml build failed ({status}); see ocaml/README.md"
+    );
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    assert_eq!(
+        env::var("HOST"),
+        env::var("TARGET"),
+        "Build Freehands on its native target with OCaml 5.3"
+    );
+    println!("cargo:rerun-if-changed=ocaml");
+    println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
+    // Re-enter only this build script under opam, never Cargo itself.
+    if env::args_os().nth(1).is_none() {
+        bootstrap();
+        return;
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    for file in ["pack.ml", "notebook.ml", "prelude.ml", "redirect.c"] {
+        fs::copy(format!("ocaml/{file}"), out.join(file)).expect("copy notebook source");
+    }
+    let stdlib = run(Command::new("ocamlc").arg("-where"));
+    let stdlib = stdlib.trim();
+    let runtime = concat!(
+        "shexp.process,base,yojson,re,ppx_string.runtime,ppx_sexp_conv.runtime-lib,",
+        "ppx_compare.runtime-lib,ppx_here.runtime-lib"
+    );
+    let extensions = "ppx_let,ppx_string,ppx_sexp_conv,ppx_sexp_value,ppx_sexp_message,ppx_compare";
+    let paths = run(Command::new("ocamlfind").args(["query", "-recursive", runtime]));
+    // Marshal the public interfaces at build time, not the compiler or PPX internals.
+    run(Command::new("ocamlc").current_dir(&out).args([
+        "-I",
+        "+compiler-libs",
+        "ocamlcommon.cma",
+        "pack.ml",
+        "-o",
+        "pack.byte",
+    ]));
+    run(Command::new("ocamlrun")
+        .current_dir(&out)
+        .args(["pack.byte", stdlib])
+        .args(paths.lines()));
+
+    let packages = run(Command::new("ocamlfind").args([
+        "query",
+        "-recursive",
+        "-predicates",
+        "byte,mt,mt_posix,ppx_driver,custom_ppx",
+        "-format",
+        "%d|%a",
+        &format!("compiler-libs.toplevel,{runtime},{extensions}"),
+    ]));
+    let mut compiler = Command::new("ocamlc");
+    compiler.current_dir(&out).arg("-thread");
+    for line in packages.lines() {
+        let (dir, archive) = line.split_once('|').expect("OCaml library path");
+        compiler.args(["-I", dir, archive]);
+    }
+    let obj = if cfg!(windows) {
+        "notebook.obj"
+    } else {
+        "notebook.o"
+    };
+    run(compiler.args([
+        "-linkall",
+        "-output-complete-obj",
+        "-o",
+        obj,
+        "redirect.c",
+        "interfaces.ml",
+        "notebook.ml",
+    ]));
+    println!(
+        "cargo:rustc-link-arg-bin=freehands={}",
+        out.join(obj).display()
+    );
+    if cfg!(windows) {
+        println!("cargo:rustc-link-arg-bin=freehands=/ENTRY:mainCRTStartup");
+        println!("cargo:rustc-link-arg-bin=freehands={stdlib}/flexdll/flexdll_msvc64.obj");
+    }
+    let libs = run(Command::new("ocamlc").args(["-config-var", "bytecomp_c_libraries"]));
+    for lib in libs.split_whitespace() {
+        println!("cargo:rustc-link-arg-bin=freehands={lib}");
+    }
+}

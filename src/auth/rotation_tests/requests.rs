@@ -75,8 +75,10 @@ async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
         h.bearers,
         ["Bearer access-0", "Bearer access-0", "Bearer access-1"]
     );
-    assert_eq!(h.inputs[0][0]["content"][0]["text"], "edited");
-    assert_eq!(h.inputs[1][0]["content"][0]["text"], "original");
+    assert_eq!(h.inputs[0][0], h.inputs[1][0]);
+    assert_eq!(h.inputs[0][0]["role"], "developer");
+    assert_eq!(h.inputs[0][1]["content"][0]["text"], "edited");
+    assert_eq!(h.inputs[1][1]["content"][0]["text"], "original");
     assert!(
         h.inputs[1]
             .as_array()

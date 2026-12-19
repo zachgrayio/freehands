@@ -1,0 +1,353 @@
+//! Exercise the real CLI, peer guard, model request and same-executable worker.
+use super::*;
+use anyhow::{Context, Result, ensure};
+
+async fn submit(ws: &mut Socket, id: &str, args: Value) -> Result<String> {
+    let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":id, "arguments":args.to_string()}]);
+    send(ws, done(id, calls)).await;
+    let next = recv(ws).await;
+    if matches!(id, "timeout" | "reset") {
+        assert_eq!(resets(&next), 1);
+    } else if id == "double" {
+        assert_eq!(resets(&next), 0);
+    }
+    let reply = next["input"]
+        .as_array()
+        .context("No model input")?
+        .iter()
+        .find(|v| v["type"] == "function_call_output" && v["call_id"] == id)
+        .context("No notebook result")?;
+    Ok(reply["output"]
+        .as_str()
+        .context("Missing cell output")?
+        .into())
+}
+
+async fn eval(ws: &mut Socket, id: &str, code: &str) -> Result<String> {
+    submit(
+        ws,
+        id,
+        json!({"action":"eval", "description":id,"code":code}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        pty::launch_terminal(dir.path(), home.path(), &["--parallel-reads"]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("Run notebook\r");
+    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    let request = recv(&mut ws).await;
+    let tools = request["tools"].as_array().context("tools")?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "ocaml");
+    assert_eq!(
+        tools[0]["parameters"]["required"],
+        json!(["action", "description"])
+    );
+    assert!(tools[0]["parameters"]["properties"]["editing"].is_object());
+    assert_eq!(request["parallel_tool_calls"], false);
+    assert!(request.get("instructions").is_none());
+    assert_eq!(request["input"][0]["role"], "developer");
+    let prompt = request["input"][0]["content"][0]["text"]
+        .as_str()
+        .context("notebook prompt")?;
+    assert!(
+        prompt.contains("OCaml notebook")
+            && prompt.contains("Prefer native OCaml")
+            && prompt.contains("module Data = struct")
+            && prompt.contains("large intermediate values in notebook modules")
+            && prompt.contains("transcript.json")
+            && !prompt.contains("Tool: bash")
+    );
+    let text = eval(&mut ws, "define", "let x = 21;;").await?;
+    ensure!(text.contains("val x : int = 21"), "{text}");
+    let text = submit(&mut ws,"edit",json!({"action":"eval","description":"Shadow x", "code":r#"let x = write "proof" "persist"; 100;;"#, "editing":["proof"]})).await?;
+    ensure!(text.contains("100"), "{text}");
+    let text = submit(
+        &mut ws,
+        "pop",
+        json!({"action":"pop","description":"Restore binding"}),
+    )
+    .await?;
+    ensure!(text.contains("Removed Shadow x"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("proof"))?,
+        "persist"
+    );
+    let text = eval(&mut ws, "multiple", r#"write "unexpected" "bad";; x;;"#).await?;
+    ensure!(
+        text.contains("one phrase") && !dir.path().join("unexpected").exists(),
+        "{text}"
+    );
+    let text = eval(&mut ws, "bad", "x + true;;").await?;
+    ensure!(text.contains("Error:"), "{text}");
+    let text = eval(&mut ws, "double", "2 * x;;").await?;
+    ensure!(text.contains("int = 42"), "{text}");
+    let text = eval(
+        &mut ws,
+        "bind",
+        "let open Base.Option.Let_syntax in let%bind v = Some x in Some (v * 2);;",
+    )
+    .await?;
+    ensure!(text.contains("Some 42"), "{text}");
+    let text = eval(
+        &mut ws,
+        "sexp",
+        "type sample = { a : string } [@@deriving sexp];;",
+    )
+    .await?;
+    ensure!(text.contains("sexp_of_sample"), "{text}");
+    let text = eval(
+        &mut ws,
+        "store",
+        r#"module Data = struct
+            let raw = String.make 65536 'x' ^ "marker 42"
+            let number = Re.Perl.compile_pat {|[0-9]+|}
+        end;;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("module Data") && !text.contains("xxxxxxxx"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "extract",
+        r#"let n = Re.Group.get (Re.exec Data.number Data.raw) 0 |> int_of_string in
+            assert ([%equal: int option] (Some n) (Some 42));
+            Sexp.to_string_hum [%sexp { answer = (n : int) }];;"#,
+    )
+    .await?;
+    ensure!(text.contains("(answer 42)"), "{text}");
+    let text = eval(
+        &mut ws,
+        "derive",
+        "type point = { x : int } [@@deriving compare, equal];;",
+    )
+    .await?;
+    ensure!(
+        text.contains("compare_point") && text.contains("equal_point"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "message",
+        r#"let order = compare_point {x=1} {x=2} in
+            Sexp.to_string_hum [%message "result" (order : int)];;"#,
+    )
+    .await?;
+    ensure!(text.contains("(result (order -1))"), "{text}");
+    let text = eval(&mut ws, "git", r#"capture (cmd "git" ["--version"]);;"#).await?;
+    ensure!(text.contains("git version"), "{text}");
+    let text = eval(
+        &mut ws,
+        "pipeline",
+        r#"capture (cmd "git" ["--version"] |- cmd "sort" []);;"#,
+    )
+    .await?;
+    ensure!(text.contains("git version"), "{text}");
+    let text = eval(
+        &mut ws,
+        "save",
+        r#"write library_path {|let answer = 42|};;"#,
+    )
+    .await?;
+    ensure!(text.contains("unit = ()"), "{text}");
+    let text = submit(
+        &mut ws,
+        "history",
+        json!({"action":"stack","description":"Inspect bindings"}),
+    )
+    .await?;
+    ensure!(
+        text.contains("#1 define") && !text.contains("Shadow x") && !text.contains("bad"),
+        "{text}"
+    );
+    let text = submit(&mut ws,"timeout",json!({"action":"eval","code":"while true do () done;;","description":"Stop spinning","timeout_s":1})).await?;
+    ensure!(text.contains("notebook reset"), "{text}");
+    let text = eval(&mut ws, "reset", "x;;").await?;
+    ensure!(text.contains("Unbound value"), "{text}");
+    let text = eval(&mut ws, "load", "load_library ();;").await?;
+    ensure!(text.contains("module Session"), "{text}");
+    let text = eval(&mut ws, "json", "Json.to_string (`Int Session.answer);;").await?;
+    ensure!(text.contains("42"), "{text}");
+    send(&mut ws, done("finish", say("Finished notebook"))).await;
+    term.until("Finished notebook").await;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn notebook_api_schema_omits_transcript_and_rejects_bash_calls() -> Result<()> {
+    let (root, listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = freehands::shell::ToolMode::Ocaml;
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        let body = recv(&mut ws).await;
+        let prompt = body["instructions"].as_str().context("instructions")?;
+        assert!(
+            prompt.contains("OCaml notebook")
+                && prompt.contains("Prefer native OCaml")
+                && prompt.contains("module Data = struct")
+                && prompt.contains("large intermediate values in notebook modules")
+                && !prompt.contains("transcript.json")
+        );
+        assert_eq!(body["tools"][0]["name"], "ocaml");
+        assert!(body["tools"][0]["parameters"]["properties"]["editing"].is_null());
+        send(&mut ws, done("rejected", tool())).await;
+        let next = recv(&mut ws).await;
+        assert_eq!(next["previous_response_id"], "rejected");
+        assert!(
+            next["input"]
+                .to_string()
+                .contains("Unknown tool: use ocaml")
+        );
+        send(&mut ws, done("finish", say("done"))).await;
+        Ok::<_, anyhow::Error>(())
+    });
+    agent.turn("test", &Control::new().0).await?;
+    server.await??;
+    assert!(!root.path().join("marker").exists());
+    Ok(())
+}
+
+fn resets(body: &Value) -> usize {
+    body["input"]
+        .as_array()
+        .expect("input")
+        .iter()
+        .filter(|item| {
+            item["role"] == "developer"
+                && item["content"]
+                    .to_string()
+                    .contains("OCaml notebook was reset")
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn notebook_resume_notifies_once_in_self_and_api_but_not_bash() -> Result<()> {
+    use freehands::shell::ToolMode;
+    for (mode, tool) in [
+        (Mode::Local, ToolMode::Ocaml),
+        (Mode::Api, ToolMode::Ocaml),
+        (Mode::Local, ToolMode::Bash),
+    ] {
+        let (root, listener, mut agent) = setup(mode).await;
+        agent.settings.tool = tool;
+        let server = tokio::spawn(async move {
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            assert_eq!(resets(&recv(&mut ws).await), 0);
+            send(&mut ws, done("initial", say("first"))).await;
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            let body = recv(&mut ws).await;
+            assert_eq!(resets(&body), usize::from(tool == ToolMode::Ocaml));
+            send(&mut ws, done("resume", say("second"))).await;
+            let body = recv(&mut ws).await;
+            assert_eq!(
+                resets(&body),
+                usize::from(tool == ToolMode::Ocaml && mode == Mode::Local)
+            );
+            send(&mut ws, done("again", say("third"))).await;
+            Ok::<_, anyhow::Error>(())
+        });
+        agent.turn("start", &Control::new().0).await?;
+        let settings = agent.settings.clone();
+        let id = agent.session.meta.id.clone();
+        drop(agent);
+        let session = Session::open(
+            &settings.home,
+            root.path(),
+            mode,
+            "model".into(),
+            "low".into(),
+            Some(&id),
+        )?;
+        let mut resumed = Agent::new(settings, session, "test context".into());
+        resumed.turn("resume", &Control::new().0).await?;
+        resumed.turn("again", &Control::new().0).await?;
+        server.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history() -> Result<()> {
+    use freehands::{
+        shell::ToolMode::{Bash, Ocaml},
+        workspace::Project,
+    };
+    for mode in [Mode::Local, Mode::Api] {
+        for (before, after) in [(Bash, Ocaml), (Ocaml, Bash)] {
+            let (root, listener, mut agent) = setup(mode).await;
+            let settings = &mut agent.settings;
+            settings.tool = before;
+            let project = Project::new(root.path(), &json!({"mcp_servers":{"docs":{}}}));
+            std::fs::write(settings.home.join("AGENTS.md"), "saved guidance")?;
+            agent.context = project
+                .context_for(&settings.home, root.path(), before)?
+                .block;
+            let server = tokio::spawn(async move {
+                let mut ws = accept_async(listener.accept().await?.0).await?;
+                let first = recv(&mut ws).await;
+                assert_eq!(first["tools"][0]["name"], json!(before));
+                send(&mut ws, done("original", say("original answer"))).await;
+                let mut ws = accept_async(listener.accept().await?.0).await?;
+                let resumed = recv(&mut ws).await;
+                send(&mut ws, done("switched", say("second"))).await;
+                let next = recv(&mut ws).await;
+                send(&mut ws, done("again", say("third"))).await;
+                Ok::<_, anyhow::Error>((resumed, next))
+            });
+            agent.turn("first", &Control::new().0).await?;
+            let id = agent.session.meta.id.clone();
+            let mut settings = agent.settings.clone();
+            drop(agent);
+            settings.tool = after;
+            std::fs::write(settings.home.join("AGENTS.md"), "new guidance")?;
+            let session = Session::open(
+                &settings.home,
+                root.path(),
+                mode,
+                "model".into(),
+                "low".into(),
+                Some(&id),
+            )?;
+            let context = project
+                .context_for(&settings.home, root.path(), after)?
+                .block;
+            let mut resumed = Agent::new(settings, session, context);
+            resumed.turn("resume", &Control::new().0).await?;
+            resumed.turn("again", &Control::new().0).await?;
+            let (body, next) = server.await??;
+            assert_eq!(body["tools"][0]["name"], json!(after));
+            let input = body["input"].to_string();
+            assert_eq!(input.matches("<environment>").count(), 1);
+            assert_eq!(input.matches("<mcp_servers>").count(), 1);
+            assert_eq!(input.contains("tool: OCaml notebook"), after == Ocaml);
+            assert_eq!(input.contains("shell: "), after == Bash);
+            assert_eq!(input.contains("via bash"), after == Bash);
+            assert_eq!(input.contains("Use `run "), after == Ocaml);
+            assert!(!input.contains("new guidance"));
+            if mode == Mode::Local {
+                assert!(input.contains("saved guidance") && input.contains("original answer"));
+                assert_eq!(next["input"][0], body["input"][0]);
+                assert_eq!(self_history(&next)[0], self_history(&body)[0]);
+            } else {
+                assert_eq!(body["previous_response_id"], "original");
+                assert_eq!(next["previous_response_id"], "switched");
+                assert!(!input.contains("saved guidance") && !input.contains("original answer"));
+                assert!(!next["input"].to_string().contains("<environment>"));
+            }
+        }
+    }
+    Ok(())
+}

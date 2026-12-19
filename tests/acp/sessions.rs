@@ -49,7 +49,7 @@ async fn tools_content_and_history_roundtrip_without_reexecution() {
     let mut ws = accept(&server).await;
     let req = request(&mut ws).await;
     assert!(!req.to_string().contains("UNTRUSTED_PROJECT"));
-    let parts = &req["input"][1]["content"];
+    let parts = &req["input"][2]["content"];
     assert_eq!(
         parts[1]["image_url"],
         format!("data:image/png;base64,{png}")
@@ -406,6 +406,7 @@ async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Re
         cli(&["--worktree", "test", opt], false)?;
     }
     let server = TcpListener::bind("127.0.0.1:0").await?;
+    std::fs::write(home.join("config.json"), r#"{"tool":"bash"}"#)?;
     let mut peer = Peer::launch(
         repo,
         home,

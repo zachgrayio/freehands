@@ -37,11 +37,11 @@ impl super::Ui {
 }
 
 pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> Result<()> {
-    journal::replay(dir, stop, |role, text, command, output| match role {
+    journal::replay_with_tools(dir, stop, |role, text, command, output, tool| match role {
         Role::Assistant => feed.markdown(text),
         Role::User => feed.user(text),
         Role::Tool => {
-            feed.tool(text, command);
+            feed.start_tool(String::new(), text, command, tool);
             feed.tool_result(text, output);
         }
         Role::Other(name) if name == "git_update" => {

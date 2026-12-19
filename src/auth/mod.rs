@@ -48,11 +48,14 @@ pub struct Settings {
     pub max_turns: Option<std::num::NonZeroU64>,
     /// Allow connection-local SELF continuation on the OpenAI WebSocket endpoint.
     pub self_continuation: bool,
+    /// Single tool exposed to the model. Library hosts default to Bash because
+    /// only the Freehands executable embeds the notebook and can self-spawn it.
+    pub tool: crate::shell::ToolMode,
     /// Maximum simultaneous read commands per batch (one disables parallelism).
     pub max_parallel_reads: usize,
     /// Coordinate local sessions that call `Agent::join_workspace` (enabled by default).
     pub peering: bool,
-    /// Offer the optional Bash write-intent field to workspace sessions.
+    /// Offer the optional write-intent field to workspace sessions.
     pub advertise_editing: bool,
     /// Allow explicit peer requests for recent excerpts.
     pub peer_share: bool,
@@ -142,6 +145,7 @@ impl Settings {
             self_continuation: false,
             max_parallel_reads: 1,
             peering: true,
+            tool: crate::shell::ToolMode::Bash,
             advertise_editing: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),

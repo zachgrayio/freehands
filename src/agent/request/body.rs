@@ -23,19 +23,33 @@ static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     })]
 });
 
+static OCAML_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
+    let schema = shell::cell::Cell::json_schema(&mut schemars::SchemaGenerator::default());
+    [Tool::Function(FunctionTool {
+        name: "ocaml".into(),
+        description: Some("Evaluate one OCaml phrase in the live workspace notebook, list cells (stack), or restore previous bindings (pop). Files and process effects persist.".into()),
+        parameters: Some(schema.to_value()),
+        strict: Some(false),
+        ..Default::default()
+    })]
+});
+static OCAML_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| without_editing(OCAML_ADVISORY.clone()));
+pub(super) static OCAML_SCHEMA: LazyLock<serde_json::Value> =
+    LazyLock::new(|| serde_json::to_value(&*OCAML_BASE).expect("OCaml schema"));
+
 // Derive the non-workspace schema from the same type, preserving legacy call decoding.
-static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| {
-    let mut tools = TOOLS_ADVISORY.clone();
+static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| without_editing(TOOLS_ADVISORY.clone()));
+fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
     let Tool::Function(tool) = &mut tools[0] else {
         unreachable!()
     };
-    let params = tool.parameters.as_mut().expect("Bash parameters");
+    let params = tool.parameters.as_mut().expect("Tool parameters");
     let properties = params["properties"]
         .as_object_mut()
-        .expect("Bash properties");
+        .expect("Tool properties");
     properties.remove("editing");
     tools
-});
+}
 
 pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
     LazyLock::new(|| serde_json::to_value(&*TOOLS_BASE).expect("Bash schema"));
@@ -64,10 +78,13 @@ pub(in crate::agent) struct Request {
     #[serde(flatten)]
     pub(in crate::agent) history: ModelInput,
     model: String,
-    instructions: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<String>,
     reasoning: Reasoning,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Text>,
+    #[serde(skip)]
+    mode: shell::ToolMode,
     tools: &'static [Tool],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
@@ -81,16 +98,20 @@ impl Request {
     pub(in crate::agent) fn signature(&self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
-        for part in [&self.model, &self.instructions, &self.reasoning.effort] {
+        for part in [&self.model, &self.reasoning.effort] {
             h.update(part.len().to_le_bytes());
             h.update(part.as_bytes());
         }
+        serde_json::to_writer(&mut h, &self.history.developer_prefix()).expect("SELF prefix");
         h.update([u8::from(std::ptr::eq(self.tools, &TOOLS_ADVISORY[..]))]);
         h.finalize().into()
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
         if advertise_editing {
-            self.tools = &*TOOLS_ADVISORY;
+            self.tools = match self.mode {
+                shell::ToolMode::Bash => &*TOOLS_ADVISORY,
+                shell::ToolMode::Ocaml => &*OCAML_ADVISORY,
+            };
         }
         self.history.peer_tail(tail);
     }
@@ -99,14 +120,17 @@ impl Request {
         instructions: String,
         runner_context: &str,
         window: u64,
+        mode: shell::ToolMode,
     ) -> Self {
         let m = &session.meta;
-        let threshold = match m.mode {
-            Mode::Api => m.compaction_budgets(window).0,
-            Mode::Local => None,
+        // Keep the stable SELF prompt in the cacheable history. Stored Responses
+        // need fresh top-level instructions even when chaining by response ID.
+        let (prefix, instructions, threshold) = match m.mode {
+            Mode::Local => (Some(instructions), None, None),
+            Mode::Api => (None, Some(instructions), m.compaction_budgets(window).0),
         };
         Self {
-            history: session.model_input(runner_context),
+            history: session.model_input(runner_context, prefix),
             model: m.model.clone(),
             instructions,
             reasoning: Reasoning {
@@ -114,9 +138,13 @@ impl Request {
                 context: m.reasoning_context(),
             },
             text: m.verbosity().map(|verbosity| Text { verbosity }),
-            tools: &*TOOLS_BASE,
+            mode,
+            tools: match mode {
+                shell::ToolMode::Bash => &*TOOLS_BASE,
+                shell::ToolMode::Ocaml => &*OCAML_BASE,
+            },
             max_output_tokens: None,
-            parallel_tool_calls: true,
+            parallel_tool_calls: mode == shell::ToolMode::Bash,
             context_management: threshold.map(|compact_threshold| {
                 [ContextManagement {
                     r#type: ContextManagementParamType::Compaction,
@@ -135,12 +163,13 @@ impl Request {
         Self {
             history: ModelInput::standalone(key, prompt),
             model,
-            instructions: compaction::INSTRUCTIONS.into(),
+            instructions: Some(compaction::INSTRUCTIONS.into()),
             reasoning: Reasoning {
                 effort,
                 context: None,
             },
             text: None,
+            mode: shell::ToolMode::Bash,
             tools: &[],
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -220,7 +249,13 @@ mod tests {
                 ("custom", Some("high"), Some("current_turn")),
             ] {
                 s.meta.model = model.into();
-                let body = to_value(Request::turn(&s, String::new(), "", s.meta.window()))?;
+                let body = to_value(Request::turn(
+                    &s,
+                    String::new(),
+                    "",
+                    s.meta.window(),
+                    shell::ToolMode::Bash,
+                ))?;
                 assert_eq!(body["reasoning"]["effort"], "high");
                 assert!(body["reasoning"].get("summary").is_none());
                 assert_eq!(
@@ -241,6 +276,46 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn self_prefix_precedes_editor_bindings_and_invalidates_a_changed_parent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut session = Session::open(
+            dir.path(),
+            dir.path(),
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            None,
+        )?;
+        let user = crate::session::message("user", "task");
+        session.push(user.clone());
+        let request = |prompt: &str, runner: &str| {
+            Request::turn(
+                &session,
+                prompt.into(),
+                runner,
+                100000,
+                shell::ToolMode::Bash,
+            )
+        };
+        let first = request("rules", "");
+        assert_ne!(first.signature(), request("changed", "").signature());
+        let bound = request("rules", "editor");
+        assert!(!bound.history.can_resume());
+        let wire = to_value(bound)?;
+        assert!(wire.get("instructions").is_none());
+        assert_eq!(
+            wire["input"],
+            serde_json::json!([
+                crate::session::message("developer", "rules"),
+                crate::session::message("developer", "editor"),
+                user,
+            ])
+        );
+        assert_eq!(session.items(), &[user]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn peer_tail_preserves_wire_prefix_and_never_enters_transcript() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -254,7 +329,8 @@ mod tests {
                 None,
             )?;
             s.push(crate::session::message("user", "stable input"));
-            let request = || Request::turn(&s, "unchanged".into(), "", 100000);
+            let request =
+                || Request::turn(&s, "unchanged".into(), "", 100000, shell::ToolMode::Bash);
             let base = to_value(request())?;
             let mut solo = request();
             solo.history.peer_tail("");

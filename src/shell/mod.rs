@@ -1,10 +1,29 @@
-//! Runner interface and the local Bash implementation.
+//! Local tool selection, execution and terminal isolation.
 use anyhow::{Context, Result, ensure};
 #[cfg(unix)]
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
+pub(crate) mod cell;
+pub use cell::Cell;
+mod notebook;
+
+/// The model sees exactly one tool, selected at launch.
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ToolMode {
+    /// Run each command in its own shell.
+    Bash,
+    /// Submit OCaml phrases directly to a persistent notebook.
+    Ocaml,
+}
+pub(crate) fn notebook_mcp(exe: &str) -> String {
+    format!(
+        r#"Use `run {exe:?} ["mcp"; "tools"; server]` or `run {exe:?} ["mcp"; "call"; server; tool; json]`."#
+    )
+}
 mod classify;
 pub(crate) use classify::is_parallel_read_safe;
 mod launcher;
@@ -19,13 +38,15 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-/// Arguments supplied by the model for a single `bash` tool invocation.
+/// Shared execution request. Bash arguments decode directly; notebook cells are validated separately.
 #[non_exhaustive]
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct Args {
     /// Shell command string executed via Bash.
     pub command: String,
+    #[serde(skip)]
+    pub(crate) action: Option<cell::Action>,
     /// Human-readable description. Required by the schema; older calls may omit it.
     #[serde(default)]
     #[schemars(!default, description = include_str!("description.txt").trim_end())]
@@ -45,12 +66,25 @@ pub struct Args {
     )]
     pub timeout_s: Option<u64>,
 }
-/// The model always sees a single Bash tool. A runner controls where commands
+impl Args {
+    pub(crate) fn tool(&self) -> ToolMode {
+        if self.action.is_some() {
+            ToolMode::Ocaml
+        } else {
+            ToolMode::Bash
+        }
+    }
+}
+/// The model always sees one tool. A runner controls where commands
 /// execute and which transcript path is visible in that environment.
 pub trait Runner: Sync {
     /// Maximum number of simultaneous read commands. Serial unless explicitly enabled.
     fn max_concurrency(&self) -> usize {
         1
+    }
+    /// Report a lost notebook once, before the next full model request.
+    fn take_notebook_reset(&self) -> bool {
+        false
     }
     /// Optional runner-specific instructions appended to the model request.
     fn instructions(&self) -> &str {
@@ -71,15 +105,19 @@ pub trait Runner: Sync {
     ) -> impl Future<Output = Result<(String, i32)>> + Send;
 }
 
-/// Local noninteractive Bash runner using OS process-group isolation.
+/// Local noninteractive runner using OS process-group isolation.
 #[derive(Default)]
 pub struct Local {
     executable: tokio::sync::RwLock<Option<launcher::Bash>>,
     max_parallel_reads: usize,
     monitor: Option<monitor::Monitor>,
+    pub(crate) notebook: notebook::Notebook,
 }
 
 impl Runner for Local {
+    fn take_notebook_reset(&self) -> bool {
+        self.notebook.take_reset()
+    }
     fn max_concurrency(&self) -> usize {
         self.max_parallel_reads.max(1)
     }
@@ -211,6 +249,12 @@ impl Local {
         let secs = args.timeout_s.unwrap_or(120);
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
         ensure!(!cancel.is_cancelled(), "Interrupted");
+        if args.action.is_some() {
+            return self
+                .notebook
+                .run(self.monitor.as_ref(), args, cwd, dir, path, cancel, env)
+                .await;
+        }
         let executable = self.executable().await?;
         let file = tokio::fs::File::create(path).await?.into_std().await;
         let err = file.try_clone()?;
@@ -232,7 +276,8 @@ impl Local {
         })
         .await??;
         let status = {
-            let sample = monitor::observe(self.monitor.as_ref(), path, &args.command, &*child);
+            let sample =
+                monitor::observe(self.monitor.as_ref(), path, &args.command, &*child, true);
             tokio::select! {
                 // The wrapper waits for the entire group. A compiler cache or other
                 // background helper may outlive a successful foreground command.
