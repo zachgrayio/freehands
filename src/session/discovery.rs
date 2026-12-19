@@ -137,7 +137,7 @@ fn lookup(home: &Path, cwd: Option<&Path>, prefix: &str) -> Result<Meta> {
     Ok(row)
 }
 
-/// Fall back to the first user message even in API mode, or after compaction.
+/// Fall back to the first user message, or the linked branch for an empty worktree.
 /// Stop at that row rather than reading a long transcript or loading tool output.
 pub fn browse(home: &Path, cwd: Option<&Path>) -> Result<Vec<Meta>> {
     let mut rows: Vec<_> = matching(home, cwd, "")?
@@ -152,6 +152,16 @@ impl Meta {
     fn with_title(mut self, home: &Path) -> Self {
         if self.title.is_empty() {
             self.title = first_line(&home.join("sessions").join(&self.id));
+            // Derive this only for display. Existing worktree sessions benefit
+            // too, and the first real message will replace the fallback.
+            if self.title.is_empty()
+                && self.calls == 0
+                && self.cwd.join(".git").is_file()
+                && let Ok(layout) = crate::workspace::worktree::Layout::discover(&self.cwd)
+                && let Some(branch) = layout.badge()
+            {
+                self.title = branch;
+            }
         }
         self
     }

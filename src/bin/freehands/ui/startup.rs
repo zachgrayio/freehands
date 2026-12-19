@@ -54,11 +54,16 @@ pub(crate) async fn start(
     };
     let resume = prefix.is_some();
     let root = home.clone();
-    let session = tokio::task::spawn_blocking(move || match prefix {
+    let mut session = tokio::task::spawn_blocking(move || match prefix {
         Some(id) => crate::sessions::resume(&root, &id),
         None => Session::open(&root, &cwd, options.memory, model, effort, None),
     })
     .await??;
+    // --worktree already created a checkout. Make its session resumable even
+    // if the user exits before sending a message, as the /worktree picker does.
+    if options.worktree.is_some() {
+        session.save().await?;
+    }
     let Some((trusted, ctx)) =
         project(home, &session.meta.cwd, theme, &mut keys, &mut term).await?
     else {

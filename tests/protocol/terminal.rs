@@ -430,6 +430,9 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
         .find(|(_, b)| b == "feat/terminal")
         .expect("linked checkout")
         .0;
+    let empty = freehands::session::browse(home.path(), Some(&wt))?;
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].title, "feat/terminal");
     assert_eq!(fs::read(repo.join("pending"))?, b"pre-session");
     assert_eq!(fs::read(wt.join("pending"))?, b"pre-session");
     fs::remove_file(repo.join("pending"))?;
@@ -443,6 +446,10 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
     assert!(!repo.join("proof").exists());
     send(&mut ws, done("completed", say("verified!"))).await;
     term.until("verified!").await;
+    assert_eq!(
+        freehands::session::resolve(home.path(), &empty[0].id)?.title,
+        "verify current working directory"
+    );
     git(&wt, &["add", "-A"])?;
     git(&wt, &["commit", "-qm", "linked changes"])?;
     term.type_keys("/worktree finish -d\r");
@@ -568,14 +575,72 @@ async fn worktree_picker_new_session_preserves_original() -> anyhow::Result<()> 
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].id, original);
     assert!(rows[0].title.is_empty());
+    assert_eq!(
+        session::resolve(home.path(), &rows[0].id)?.title,
+        "feat/isolated"
+    );
     term.type_keys("/rename Isolated\r");
     term.until("Renamed").await;
+    assert_eq!(
+        session::resolve(home.path(), &rows[0].id)?.title,
+        "Isolated"
+    );
     term.type_keys("/quit\r");
     term.until(&format!(
         "Session saved · freehands --resume {}",
         &rows[0].id[..8]
     ))
     .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::Result<()> {
+    use freehands::{session, workspace::worktree::Layout};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let main = Layout::discover(root.path())?.main;
+    let home = home.path();
+    // An ordinary empty session in the main checkout should stay hidden.
+    let mut blank = Session::open(home, &main, Mode::Local, "model".into(), "low".into(), None)?;
+    blank.save().await?;
+    drop(blank);
+    let branch = "feat/empty";
+    let (_server, mut term) =
+        super::pty::launch_terminal(&main, home, &["--worktree", branch]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    let rows = session::browse(home, None)?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.calls, 0);
+    assert_eq!(row.title, branch);
+    assert_ne!(row.cwd, main);
+    let prefix = &row.id[..8];
+    term.type_keys("/quit\r");
+    term.until(&format!("freehands --resume {prefix}")).await;
+    drop(term);
+
+    let listed = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .current_dir(&main)
+        .env("FREEHANDS_HOME", home)
+        .arg("sessions")
+        .output()?;
+    assert!(listed.status.success());
+    let text = String::from_utf8(listed.stdout)?;
+    assert!(text.contains(&row.id), "{text}");
+    assert_eq!(text.matches(branch).count(), 1, "{text}");
+
+    let (_server, mut picker) = start_terminal(&main, home, true).await?;
+    picker.until(branch).await;
+    picker.type_keys("\r");
+    picker.until("Resumed").await;
+    picker.type_keys("/rename PickedUp\r");
+    picker.until("Renamed").await;
+    assert_eq!(session::resolve(home, prefix)?.title, "PickedUp");
+    picker.type_keys("/quit\r");
     Ok(())
 }
 
