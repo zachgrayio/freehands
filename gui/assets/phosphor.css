@@ -1,0 +1,110 @@
+/* Adapted from ZGUI Gallery (Apache-2.0). Only ZGUI tokens retained; see README.md. */
+/* Phosphor.
+
+   A green P1 phosphor tube. VT323 everywhere, square corners, scanlines over the
+   page, a glow on every glyph and no motion at all: the screen redraws, it does not animate. */
+
+/* --- shape: corners, density, type, depth and motion -------------------------- */
+
+--zui-radius-base: 0px;
+--zui-space-base: 4px;
+--zui-type-family-sans: "VT323", "JetBrains Mono", monospace;
+--zui-type-family-mono: "JetBrains Mono", "VT323", monospace;
+--zui-type-size-xs: 16px;
+--zui-type-size-sm: 19px;
+--zui-type-size-md: 21px;
+--zui-type-size-lg: 24px;
+--zui-type-size-xl: 26px;
+--zui-type-size-2xl: 32px;
+--zui-type-size-3xl: 40px;
+--zui-type-leading-xs: 16px;
+--zui-type-leading-sm: 20px;
+--zui-type-leading-md: 22px;
+--zui-type-leading-lg: 26px;
+--zui-type-leading-xl: 28px;
+--zui-type-leading-2xl: 34px;
+--zui-type-leading-3xl: 42px;
+--zui-type-weight-medium: 400;
+--zui-type-weight-semibold: 400;
+--zui-type-weight-bold: 400;
+--zui-shadow-2xs: none;
+--zui-shadow-xs: none;
+--zui-shadow-sm: 0 0 10px -2px oklch(0.85 0.25 145 / 25%);
+--zui-shadow-md: 0 0 18px -4px oklch(0.85 0.25 145 / 35%);
+--zui-shadow-lg: 0 0 28px -6px oklch(0.85 0.25 145 / 40%);
+--zui-shadow-xl: 0 0 40px -8px oklch(0.85 0.25 145 / 45%);
+--zui-motion-duration-fast: 0ms;
+--zui-motion-duration-normal: 0ms;
+--zui-motion-duration-slow: 0ms;
+--zui-motion-duration-slower: 0ms;
+--zui-motion-duration-slowest: 0ms;
+--zui-motion-ease-standard: steps(1, end);
+--zui-motion-ease-out: steps(1, end);
+--zui-motion-ease-in: steps(1, end);
+
+/* --- colour ------------------------------------------------------------------ */
+
+/* Surfaces. */
+--zui-color-background: #020803;
+--zui-color-foreground: #5cff8a;
+--zui-color-card: oklch(0.16 0.05 150 / 55%);
+--zui-color-card-foreground: #5cff8a;
+--zui-color-popover: #04120a;
+--zui-color-popover-foreground: #5cff8a;
+
+/* Actions. */
+--zui-color-primary: #39ff6a;
+--zui-color-primary-foreground: #021004;
+--zui-color-secondary: #0d2a16;
+--zui-color-secondary-foreground: #8dffb0;
+
+/* Quiet planes and highlights. */
+--zui-color-muted: #071a0d;
+--zui-color-muted-foreground: #2fc45a;
+--zui-color-accent: #124d24;
+--zui-color-accent-foreground: #c8ffd8;
+
+/* Tones. */
+--zui-color-destructive: #ff6a4d;
+--zui-color-destructive-foreground: #140402;
+--zui-color-success: #a8ffc4;
+--zui-color-success-foreground: #021004;
+--zui-color-warning: #ffb000;
+--zui-color-warning-foreground: #140c00;
+--zui-color-info: #4dffd2;
+--zui-color-info-foreground: #021004;
+
+/* Lines, focus and the scrim. */
+--zui-color-border: #1d6b33;
+--zui-color-input: #2a9a48;
+--zui-color-ring: #8dffb0;
+--zui-color-scrim: oklch(0 0 0 / 70%);
+
+/* Chart series. */
+--zui-color-chart-1: #39ff6a;
+--zui-color-chart-2: #1fae48;
+--zui-color-chart-3: #ffb000;
+--zui-color-chart-4: #a8ffc4;
+--zui-color-chart-5: #4dffd2;
+
+/* The sidebar. */
+--zui-color-sidebar: #010502;
+--zui-color-sidebar-foreground: #4ee67c;
+--zui-color-sidebar-primary: #39ff6a;
+--zui-color-sidebar-primary-foreground: #021004;
+--zui-color-sidebar-accent: #0d2a16;
+--zui-color-sidebar-accent-foreground: #a8ffc4;
+--zui-color-sidebar-border: #1d6b33;
+--zui-color-sidebar-ring: #8dffb0;
+
+/* Tooltips. */
+--zui-color-tooltip: #39ff6a;
+--zui-color-tooltip-foreground: #021004;
+--zui-color-tooltip-border: #39ff6a;
+
+/* Control details. */
+--zui-color-control-switch-off: transparent;
+--zui-color-control-switch-thumb: #1fae48;
+--zui-color-control-switch-thumb-on: #021004;
+--zui-color-control-tab-fill: #39ff6a;
+--zui-color-control-tab-border: #39ff6a;

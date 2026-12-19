@@ -1,0 +1,16 @@
+[package]
+name = "freehands-gui-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+unicode-width = "0.2"
+glyphon = "0.12"
+ratatui = { version = "0.30", default-features = false }
+zgui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui-tokens = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+
+[profile.dev]
+debug = 0
