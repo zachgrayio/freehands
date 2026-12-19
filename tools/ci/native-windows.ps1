@@ -6,6 +6,17 @@ $bash = Get-Command git.exe -CommandType Application | ForEach-Object {
 if (!$bash) { throw 'Git for Windows Bash not found' }
 # rustc can find link.exe itself, but opam's conf-msvc64 also needs the
 # x64 compiler, assembler, include paths, import libraries and SDK tools.
+# Buildkite can pass uppercase environment keys. Windows ignores case, but
+# msvs-detect under Cygwin calls printenv 'ProgramFiles(x86)' to find vswhere.
+foreach ($name in 'ProgramFiles(x86)', 'COMSPEC') {
+    if ($name -cnotin [Environment]::GetEnvironmentVariables().Keys) {
+        Write-Host "Normalizing $name for Cygwin"
+    }
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if (!$value) { throw "Missing $name" }
+    [Environment]::SetEnvironmentVariable($name, $null)
+    [Environment]::SetEnvironmentVariable($name, $value)
+}
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vcvars = & $vswhere -all -prerelease -products '*' -find VC\Auxiliary\Build\vcvars64.bat |
     Select-Object -First 1
