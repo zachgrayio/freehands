@@ -38,4 +38,7 @@ export FREEHANDS_OPAM_ROOT="$prefix/opam" RUSTUP_AUTO_INSTALL=0
 export PATH="$root/cargo/bin:$PATH"
 rustc -Vv
 cargo nextest --version
-exec bash tools/ci/test.sh run
+bash tools/ci/test.sh run
+if [[ -n ${BUILDKITE_TAG:-} ]]; then
+    CARGO_NET_OFFLINE=true bash tools/ci/package.sh
+fi

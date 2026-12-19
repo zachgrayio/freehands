@@ -30,6 +30,10 @@ fn generate() -> Result<String> {
     generate_with(MAC_INPUTS, WINDOWS_INPUTS)
 }
 
+// Buildkite interpolates $ during upload. $$ preserves the regex end anchor.
+const RELEASE_IF: &str =
+    r#"build.tag != null && build.tag =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/"#;
+
 fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
     let pipeline = pipeline! {
         agents: { queue: "linux-medium" },
@@ -150,17 +154,24 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
                 commands: [cmd!("bash tools/ci/test.sh run")]
             },
+            // The branch suite is diff-filtered and excludes tags. A release
+            // always needs real Linux tests, even if its diff against main is empty.
+            command {
+                key: "release-test-linux",
+                label: ":test_tube: Linux release checks",
+                depends_on: ["publish"],
+                preset: "linux",
+                r#if: runtime!(RELEASE_IF),
+                commands: [cmd!("bash tools/ci/test.sh run")]
+            },
             // Main may be its own diff base. Never use if_changed on artifacts.
             command {
                 key: "package-linux",
                 label: ":package: Linux x86_64",
-                depends_on: ["publish"],
+                depends_on: ["publish", "release-test-linux"],
                 preset: "linux",
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
-                commands: [
-                    cmd!("cargo build --locked --release --bin freehands"),
-                    cmd!("tar -czf freehands-linux-x86_64.tar.gz -C /cache/bkcache/target/x86_64-unknown-linux-gnu/release freehands")
-                ],
+                commands: [cmd!("bash tools/ci/package.sh")],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
             },
             // Independent gates, not a global wait. Skipped gates on tags or
@@ -206,6 +217,15 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     TOOLCHAIN_SHA256: "7e3625c19fed92314f79e51786e19ac456805103f30768c27d6b616a61daae4f"
                 },
                 commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1 -Check")]
+            },
+            command {
+                key: "github-release",
+                label: ":github: Draft GitHub release",
+                no_default_plugins: true,
+                r#if: runtime!(RELEASE_IF),
+                depends_on: ["lint", "release-test-linux", "package-linux", "check-macos", "check-windows"],
+                timeout_in_minutes: 15,
+                commands: [cmd!("bash tools/ci/github-release.sh")]
             }
         ]
     };
@@ -384,6 +404,37 @@ mod tests {
         let changed: Value = serde_yaml::from_str(&generate_with(&mac, "old")?)?;
         assert!(step(&changed, "toolchain-macos").is_err());
         assert!(step(&changed, "toolchain-windows").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn release_requires_version_tag_and_all_platforms() -> Result<()> {
+        let yaml: Value = serde_yaml::from_str(&generate()?)?;
+        let publish = step(&yaml, "github-release")?;
+        let tests = step(&yaml, "release-test-linux")?;
+        assert_eq!(tests["if"], RELEASE_IF);
+        assert_eq!(publish["if"], RELEASE_IF);
+        assert!(RELEASE_IF.contains("build.tag =~ /^v"));
+        assert!(RELEASE_IF.ends_with("$$/"));
+        assert!(publish["plugins"].is_null());
+        assert!(publish["cache"].is_null());
+        assert!(publish["if_changed"].is_null());
+        assert!(tests["if_changed"].is_null());
+        assert_eq!(tests["command"], "bash tools/ci/test.sh run");
+        assert_eq!(
+            step(&yaml, "package-linux")?["depends_on"][1],
+            "release-test-linux"
+        );
+        assert_eq!(
+            publish["depends_on"],
+            serde_yaml::to_value([
+                "lint",
+                "release-test-linux",
+                "package-linux",
+                "check-macos",
+                "check-windows"
+            ])?
+        );
         Ok(())
     }
 

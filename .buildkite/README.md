@@ -24,7 +24,7 @@ its stdout. No Freehands build or opam installation is needed for this job.
   rustup download the application's newer `rust-toolchain.toml` pin, add
   `export RUSTUP_TOOLCHAIN=1.97.1` before the two Cargo commands in the UI.
   Do not apply this override to the generated steps.
-- Enable branch, PR and tag builds. After a successful hosted run, replace any
+- Enable branch and PR builds. Configure tags as described below. Replace any
   required GitHub Actions checks in branch protection with the Buildkite check.
 
 ## Jobs
@@ -38,7 +38,35 @@ test failure does not discard compilation. The runner can also start cold if
 the volume is unavailable. It fetches locked dependencies, checks the CLI build,
 then runs Nextest offline and repeats the 16/12/16 peer stress cases.
 Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge]`
-build a release `.tar.gz` as a Buildkite artifact, not a GitHub release.
+build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
+create a draft GitHub release.
+
+## GitHub releases
+
+Before enabling **Build tags** in the pipeline's GitHub provider settings:
+
+1. Protect `v*` tags in GitHub. Limit creation to trusted release operators and
+   prevent updates and deletion. Tag only reviewed commits on `main` that
+   contain this pipeline. Buildkite runs the scripts from the tagged checkout.
+2. Provide a dedicated `GITHUB_RELEASE_TOKEN` Buildkite secret. Prefer a
+   short-lived GitHub App installation token; a fine-grained token limited to
+   `zachgrayio/freehands` with **Contents: Read and write** also works. Do not
+   reuse `GITHUB_LFS_TOKEN` or `PACKAGES_TOKEN`. Restrict secret access to
+   trusted tag builds of this pipeline using Buildkite policy. A step's `if`
+   condition alone does not prevent other jobs from requesting a secret.
+3. Enable tag builds. Push an annotated or signed tag such as `v0.1.0`.
+   The release pattern is `vMAJOR.MINOR.PATCH` (no leading zeroes, suffixes
+   or build metadata). Branch names and commit message markers do not qualify.
+
+Tags bypass native prompts. Each native check packages the optimized binary
+after its tests pass. Version tags also run the full Linux suite without a
+diff filter. The `github-release` job downloads the Linux x86_64 and macOS
+arm64 tarballs and Windows x64 ZIP from their specific steps in this build.
+It verifies the remote tag still identifies the tested commit, refuses to
+replace existing drafts or releases, and creates a **draft** with generated
+notes, the three archives and `SHA256SUMS`. Review and publish it in GitHub.
+The binaries are not code-signed or notarized. If an upload fails partway,
+inspect any existing draft before retrying.
 
 The Docker image maps the private OCaml switch to the hosted volume. Only that
 container opts out of nested opam sandboxing. [seccomp.json](../tools/ci/seccomp.json)
