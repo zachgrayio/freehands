@@ -617,3 +617,73 @@ async fn session_picker_paginates_equal_timestamps_and_filters_before_paging() -
     peer.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn usage_reports_latest_context_and_cumulative_cost_when_known() {
+    let root = tempfile::tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut peer = Peer::launch(
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &["--model", "unpriced", "--context-window", "64000"],
+    );
+    peer.init().await;
+    let id = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &id).await;
+    let mut ws = accept(&server).await;
+    for (turn, used, price, total) in [
+        (3, 100, Some(0.25), Some(0.25)),
+        (4, 150, Some(0.5), Some(0.75)),
+        (5, 120, None, None),
+    ] {
+        if turn != 3 {
+            peer.ask(turn, &id).await;
+        }
+        request(&mut ws).await;
+        send(&mut ws, json!({"type":"response.completed","response":{
+            "id":format!("response-{turn}"),
+            "usage":{"input_tokens":used,"output_tokens":10,"cost_usd":price},
+            "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]
+        }})).await;
+        assert_eq!(peer.reply(turn).await["result"]["stopReason"], "end_turn");
+        let mut expected = json!({"sessionUpdate":"usage_update","used":used,"size":64000});
+        if let Some(amount) = total {
+            expected["cost"] = json!({"amount":amount,"currency":"USD"});
+        }
+        let usage: Vec<_> = peer
+            .updates
+            .drain(..)
+            .filter(|u| u["sessionUpdate"] == "usage_update")
+            .collect();
+        assert_eq!(usage, [expected]);
+    }
+    peer.close().await;
+}
+
+#[tokio::test]
+async fn usage_reports_self_working_budget_instead_of_full_window() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = Peer::launch(
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &["--model", "gpt-6.3-astra", "--context-window", "1050000"],
+    );
+    peer.init().await;
+    let id = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &id).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    finish(&mut ws, "done").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    let usage = peer
+        .updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "usage_update")
+        .expect("missing usage update");
+    assert_eq!(usage["size"], 250_000);
+    peer.close().await;
+    Ok(())
+}
