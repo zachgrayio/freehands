@@ -54,7 +54,11 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     );
     assert!(tools[0]["parameters"]["properties"]["editing"].is_object());
     assert_eq!(request["parallel_tool_calls"], false);
-    let prompt = request["instructions"].as_str().context("instructions")?;
+    assert!(request.get("instructions").is_none());
+    assert_eq!(request["input"][0]["role"], "developer");
+    let prompt = request["input"][0]["content"][0]["text"]
+        .as_str()
+        .context("notebook prompt")?;
     assert!(
         prompt.contains("OCaml notebook")
             && prompt.contains("Prefer native OCaml")
@@ -336,6 +340,7 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
             if mode == Mode::Local {
                 assert!(input.contains("saved guidance") && input.contains("original answer"));
                 assert_eq!(next["input"][0], body["input"][0]);
+                assert_eq!(self_history(&next)[0], self_history(&body)[0]);
             } else {
                 assert_eq!(body["previous_response_id"], "original");
                 assert_eq!(next["previous_response_id"], "switched");

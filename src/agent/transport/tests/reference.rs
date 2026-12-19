@@ -29,6 +29,14 @@ async fn exercise(incremental: bool) -> Result<Vec<Value>> {
                 history.extend_from_slice(selected);
             } else {
                 history.clone_from(selected);
+                // The two traces have different temp directories and session IDs.
+                // Normalize only the embedded transcript filename on full requests.
+                let path = dir.join("transcript.json");
+                let prompt = &mut history[0]["content"][0]["text"];
+                let text = prompt.as_str().expect("SELF prompt");
+                assert!(text.contains(path.to_string_lossy().as_ref()));
+                *prompt =
+                    Value::String(text.replace(path.to_string_lossy().as_ref(), "<transcript>"));
             }
             trace.push(Value::Array(history.clone()));
             let mut event = done(&format!("resp_{i}"));

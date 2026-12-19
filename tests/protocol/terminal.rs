@@ -70,7 +70,10 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     let (server, mut term) = launch(dir.path(), home.path()).await?;
     term.type_keys("run\r");
     let mut ws = connect(&server).await?;
-    assert_eq!(recv(&mut ws).await["input"][1]["content"][0]["text"], "run");
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "run"
+    );
     #[cfg(windows)]
     let probe = format!(
         r#"FREEHANDS_TEST_TUI_PID={} "$FREEHANDS_TEST_PROBE" --exact terminal::typing_during_tools_preserves_the_draft"#,
@@ -696,7 +699,7 @@ async fn multiline_paste_waits_for_explicit_submit() -> anyhow::Result<()> {
     term.type_keys("\r");
     let mut ws = connect(&server).await?;
     assert_eq!(
-        recv(&mut ws).await["input"][1]["content"][0]["text"],
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
         "first\nsecond\n\nthird\nlastline\nsuffix"
     );
     Ok(())

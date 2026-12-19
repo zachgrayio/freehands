@@ -78,7 +78,8 @@ pub(in crate::agent) struct Request {
     #[serde(flatten)]
     pub(in crate::agent) history: ModelInput,
     model: String,
-    instructions: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<String>,
     reasoning: Reasoning,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Text>,
@@ -97,10 +98,11 @@ impl Request {
     pub(in crate::agent) fn signature(&self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
-        for part in [&self.model, &self.instructions, &self.reasoning.effort] {
+        for part in [&self.model, &self.reasoning.effort] {
             h.update(part.len().to_le_bytes());
             h.update(part.as_bytes());
         }
+        serde_json::to_writer(&mut h, &self.history.developer_prefix()).expect("SELF prefix");
         h.update([u8::from(std::ptr::eq(self.tools, &TOOLS_ADVISORY[..]))]);
         h.finalize().into()
     }
@@ -121,12 +123,14 @@ impl Request {
         mode: shell::ToolMode,
     ) -> Self {
         let m = &session.meta;
-        let threshold = match m.mode {
-            Mode::Api => m.compaction_budgets(window).0,
-            Mode::Local => None,
+        // Keep the stable SELF prompt in the cacheable history. Stored Responses
+        // need fresh top-level instructions even when chaining by response ID.
+        let (prefix, instructions, threshold) = match m.mode {
+            Mode::Local => (Some(instructions), None, None),
+            Mode::Api => (None, Some(instructions), m.compaction_budgets(window).0),
         };
         Self {
-            history: session.model_input(runner_context),
+            history: session.model_input(runner_context, prefix),
             model: m.model.clone(),
             instructions,
             reasoning: Reasoning {
@@ -159,7 +163,7 @@ impl Request {
         Self {
             history: ModelInput::standalone(key, prompt),
             model,
-            instructions: compaction::INSTRUCTIONS.into(),
+            instructions: Some(compaction::INSTRUCTIONS.into()),
             reasoning: Reasoning {
                 effort,
                 context: None,
@@ -269,6 +273,46 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn self_prefix_precedes_editor_bindings_and_invalidates_a_changed_parent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut session = Session::open(
+            dir.path(),
+            dir.path(),
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            None,
+        )?;
+        let user = crate::session::message("user", "task");
+        session.push(user.clone());
+        let request = |prompt: &str, runner: &str| {
+            Request::turn(
+                &session,
+                prompt.into(),
+                runner,
+                100000,
+                shell::ToolMode::Bash,
+            )
+        };
+        let first = request("rules", "");
+        assert_ne!(first.signature(), request("changed", "").signature());
+        let bound = request("rules", "editor");
+        assert!(!bound.history.can_resume());
+        let wire = to_value(bound)?;
+        assert!(wire.get("instructions").is_none());
+        assert_eq!(
+            wire["input"],
+            serde_json::json!([
+                crate::session::message("developer", "rules"),
+                crate::session::message("developer", "editor"),
+                user,
+            ])
+        );
+        assert_eq!(session.items(), &[user]);
         Ok(())
     }
 
