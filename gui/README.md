@@ -3,18 +3,18 @@
 From the repository root, install the [usual prerequisites](../README.md), plus a working Python 3 for Stylo's build script. On Windows, if `python.exe` is a Store alias, set `$env:PYTHON3 = (uv python find)` in PowerShell or set `PYTHON3` to a Python executable path.
 
 ```sh
-cargo run --locked --features gui -- --gui
-cargo run --locked --features gui -- --gui --resume
-cargo install --locked --path . --features gui
+cargo run --locked -- --gui
+cargo run --locked -- --gui --resume
+cargo install --locked --path .
 ```
 
-Start `freehands --gui` from any folder. The window shows a global workspace chooser and starts no agent until you select a session or start a new one. Use `--gui -c` for the latest session here or `--gui --resume ID` to open a specific session. Plain `freehands` still opens the terminal. Builds without the feature do not compile the graphics stack.
+Start `freehands --gui` from any folder. The window shows a global workspace chooser and starts no agent until you select a session or start a new one. Use `--gui -c` for the latest session here or `--gui --resume ID` to open a specific session. Plain `freehands` still opens the terminal. Use `cargo build --locked --no-default-features` for a terminal-only binary without the graphics stack.
 
 **This is a live agent, not the renderer demo.** It uses your existing Freehands profile and account, including folder trust, keys, and history. Tools run as your user without confirmation or sandboxing. Closing the window requests cancellation, not background execution.
 
 ## Desktop icons
 
-Windows builds embed the FH² icon in `freehands.exe`. On Linux and macOS, run `cargo build --locked --release --features gui` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
+Windows builds embed the FH² icon in `freehands.exe`. On Linux and macOS, run `cargo build --locked --release` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
 
 Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/mark.rs` using the GUI terminal’s font renderer. The checked-in capture uses Windows’ Segoe UI Symbol fallback for Braille. Other systems may select a different fallback.
 
@@ -56,7 +56,7 @@ Click a row or use ↑/↓. Use the wheel or PgUp/PgDn for details. F5 reloads a
 
 ```sh
 cargo test --locked --bin freehands
-cargo test --locked --features gui --bin freehands
+cargo test --locked --bin freehands
 cargo test --locked --manifest-path gui/Cargo.toml
 ```
 

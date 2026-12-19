@@ -6,11 +6,11 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Native workspace (experimental)
 
-Build with `cargo build --locked --features gui`, then run `target/debug/freehands --gui` (on Windows, `target\debug\freehands.exe --gui`). The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. GUI builds also need Python 3 for Stylo. See [the native workspace guide](gui/README.md) for setup and current limits.
+The default build includes the native workspace. Build with `cargo build --locked`, then run `target/debug/freehands --gui` (on Windows, `target\debug\freehands.exe --gui`). The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build` or `cargo install`. See [the native workspace guide](gui/README.md) for setup and current limits.
 
 ## Start on macOS or Linux
 
-You need [stable Rust](https://rustup.rs/), Git, Bash and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](ocaml/README.md#build-once) on the first build. With `~/.cargo/bin` on your `PATH`, you can then run `freehands` from any project.
+You need [stable Rust](https://rustup.rs/), Git, Bash, Python 3 and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](ocaml/README.md#build-once) on the first build. With `~/.cargo/bin` on your `PATH`, you can then run `freehands` from any project.
 
 ```bash
 cargo install --path . --locked     # Run once from this repository

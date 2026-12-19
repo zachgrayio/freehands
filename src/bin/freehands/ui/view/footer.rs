@@ -110,25 +110,6 @@ impl Ui {
         } else {
             0
         };
-        let x = start + left.width() + 2;
-        f.render_widget(left, column(start, room - start)[0]);
-        let middle = room.saturating_sub(x);
-        if let Some(run) = &self.running
-            && middle >= MIN_PAIR
-        {
-            let size = ((middle - 2) / 2).min(MAX_TRACK + RESOURCE_TEXT);
-            for (offset, label, pct, color) in [
-                (0, "CPU", run.cpu, p.warn),
-                (size + 2, "RAM", run.ram, p.good),
-            ] {
-                let color = if run.finished { p.muted } else { color };
-                f.render_widget(
-                    resource(label, pct, size, color, p.edge),
-                    column(x + offset, size)[0],
-                );
-            }
-        }
-
         // The lower row ends at the label, not at the (wider) context bar.
         let label = labels
             .into_iter()
@@ -144,13 +125,41 @@ impl Ui {
         } else {
             available
         };
+        // Share the command marker's column with CPU. Shorten long paths
+        // before dropping a pair of meters that still fits beside the model.
+        let max_path = room.saturating_sub(start + 2 + MIN_PAIR);
+        let show_resources = self.running.is_some() && room >= start + left.width() + 2 + MIN_PAIR;
+        let path = if show_resources {
+            path.clamp(left.width(), max_path)
+        } else {
+            path
+        };
         self.project_row(f, column(start, path)[1], p);
+        let x = start + path + 2;
+        f.render_widget(left, column(start, room - start)[0]);
+        let middle = room.saturating_sub(x);
+        if let Some(run) = &self.running
+            && show_resources
+        {
+            let size = ((middle - 2) / 2).min(MAX_TRACK + RESOURCE_TEXT);
+            for (offset, label, pct, color) in [
+                (0, "CPU", run.cpu, p.warn),
+                (size + 2, "RAM", run.ram, p.good),
+            ] {
+                let color = if run.finished { p.muted } else { color };
+                f.render_widget(
+                    resource(label, pct, size, color, p.edge),
+                    column(x + offset, size)[0],
+                );
+            }
+        }
+
         let space = available.saturating_sub(path + 2);
         if let Some(run) = &self.running
             && space >= 6
         {
             let yellow = if run.finished { p.muted } else { p.warn };
-            let mut command = column(start + path + 2, space)[1];
+            let mut command = column(x, space)[1];
             let line = Line::from(format!("{DOT} {}", clean(&run.command))).fg(yellow);
             if line.width() > space {
                 command.width -= 1;

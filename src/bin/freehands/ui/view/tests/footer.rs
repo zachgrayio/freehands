@@ -147,6 +147,7 @@ fn footer_caps_resource_bars_above_the_yellow_command() {
         .iter()
         .position(|c| c.symbol() == "•")
         .expect("running indicator");
+    assert_eq!(cpu, dot);
     assert_eq!(ram, cpu + 32);
     let p = ui.theme.palette();
     for (start, used, color) in [(cpu, 5, p.warn), (ram, 3, p.good)] {
@@ -212,6 +213,12 @@ fn footer_fits_command_and_usage_on_smaller_terminals() {
         if width < 90 {
             assert!(!top.contains("CPU") && !top.contains("RAM"));
         } else {
+            use unicode_width::UnicodeWidthStr;
+            assert_eq!(
+                top.split_once("CPU").expect("CPU label").0.width(),
+                bottom.split_once('•').expect("command marker").0.width(),
+                "{frame}"
+            );
             let tracks: Vec<_> = top
                 .split(|c| c != '━')
                 .filter(|s| !s.is_empty())

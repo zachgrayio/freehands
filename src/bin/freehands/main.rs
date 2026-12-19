@@ -41,7 +41,7 @@ struct Cli {
 }
 #[derive(Args, Clone)]
 struct Options {
-    /// Open the native workspace (requires a build with --features gui).
+    /// Open the native workspace instead of the terminal.
     #[arg(long, global = true)]
     gui: bool,
     /// Launch in a new managed Git worktree.
@@ -144,7 +144,7 @@ async fn start() -> Result<()> {
         );
         anyhow::ensure!(
             cfg!(feature = "gui"),
-            "Rebuild Freehands with --features gui to use --gui"
+            "This terminal-only build does not include the native workspace. Rebuild with default features to use --gui."
         );
     }
     let home = match cli.home {

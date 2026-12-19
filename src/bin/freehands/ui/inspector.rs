@@ -232,7 +232,7 @@ impl Inspector {
             tab,
             split: self.split,
             ocaml: ocaml && tab == Tab::Notebook,
-            tail: matches!(tab, Tab::Notebook | Tab::Trace),
+            tail: matches!(tab, Tab::Context | Tab::Notebook | Tab::Edits | Tab::Trace),
             ..Default::default()
         };
         self.interaction.clipboard = clipboard;
@@ -786,6 +786,28 @@ impl super::Ui {
 mod tests {
     use super::*;
     use freehands::session::{Mode, Session};
+    #[tokio::test]
+    async fn context_and_edits_open_at_the_bottom_but_keep_selection_on_refresh() {
+        let mut view = Inspector::default();
+        for tab in [Tab::Context, Tab::Edits] {
+            view.open(tab, true);
+            for expected in [29, 28] {
+                view.loading.spawn(async {
+                    let mut page = Page::new("test".into());
+                    page.rows = (0..30)
+                        .map(|i| Row::new(i.to_string(), String::new()))
+                        .collect();
+                    Ok(page)
+                });
+                view.loaded().await;
+                view.draw((80, 12), super::super::Theme::default().palette());
+                assert_eq!(view.selected, expected);
+                assert_eq!(view.top + usize::from(view.list.height), 30);
+                view.input(Event::Key(Key::Up.into()));
+            }
+        }
+    }
+
     #[test]
     fn panes_copy_only_their_own_text_and_f2_switches_to_json() {
         use crossterm::event::{KeyEvent, MouseEvent};
