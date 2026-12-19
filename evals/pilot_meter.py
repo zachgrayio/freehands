@@ -215,14 +215,22 @@ class Meter:
             if blob.startswith(b'\x28\xb5\x2f\xfd'):
                 blob = zstandard.ZstdDecompressor().decompress(blob, max_output_size=LIMIT)
             obj = json.loads(blob)
-            if not obj.get('stream'):
-                raise web.HTTPBadRequest()
             async with self.lock:
                 payload = self.prepare(obj)
                 headers['Content-Type'] = 'application/json'
                 async with client.post(
                     URL, data=payload.encode(), headers=headers, allow_redirects=False
                 ) as res:
+                    # Python Freehand's upstream Harbor runtime requests plain JSON.
+                    if not obj.get('stream'):
+                        data = await res.read()
+                        if res.status != 200:
+                            raise web.HTTPBadGateway()
+                        result = json.loads(data)
+                        event = {'type': 'response.' + result['status'], 'response': result}
+                        if not self.account(event):
+                            raise web.HTTPBadGateway()
+                        return web.Response(body=data, content_type='application/json')
                     response = web.StreamResponse(
                         status=res.status,
                         headers={

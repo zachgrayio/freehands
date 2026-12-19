@@ -146,6 +146,32 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertNotIn('private', meter.ledger.read_text())
         self.assertAlmostEqual(spent(self.root), 0.0024)
 
+    async def test_nonstreaming_python_control(self):
+        result = COMPLETED['response'] | {'status': 'completed', 'input_transformations': []}
+
+        async def upstream(req):
+            self.assertEqual(req.headers['Authorization'], 'Bearer fake-key')
+            self.assertEqual((await req.json())['max_output_tokens'], 32768)
+            return web.json_response(result)
+
+        app = web.Application()
+        app.router.add_post('/responses', upstream)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        port = await self.meter.start('127.0.0.1')
+        self.addAsyncCleanup(self.meter.runner.cleanup)
+        url = f'http://127.0.0.1:{port}/v1/responses'
+        headers = {'Authorization': 'Bearer ' + self.meter.token}
+        with patch('evals.pilot_meter.URL', str(server.make_url('/responses'))):
+            async with aiohttp.ClientSession() as client:
+                async with client.post(url, headers=headers, json=REQUEST | {'stream': False}) as res:
+                    self.assertEqual(await res.json(), result)
+        row = json.loads(self.meter.ledger.read_text())
+        self.assertEqual(row['input_transformations_count'], 0)
+        self.assertAlmostEqual(spent(self.root), 0.0012)
+        self.assertFalse(self.meter.pending.exists())
+
     async def test_streamed_reasoning_context_is_observed_without_changing_sse(self):
         created = {'type': 'response.created', 'response': {
             'reasoning': {'context': 'all_turns'}, 'input_transformations': []}}

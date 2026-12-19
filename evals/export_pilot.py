@@ -19,6 +19,10 @@ SUITES = {
 ARMS = ('self', 'codex')
 
 
+def arms_for(checks):
+    return (*ARMS, 'python') if 'python_freehand_version' in checks else ARMS
+
+
 def seconds(stage):
     return (
         datetime.fromisoformat(stage['finished_at']) - datetime.fromisoformat(stage['started_at'])
@@ -58,7 +62,8 @@ def extract(root, *, partial=False):
         for x in suite['candidates']
     }
     usage = [json.loads(line) for line in (root / 'usage.jsonl').read_text().splitlines()]
-    jobs = {f'{key}-{arm}' for key in checks['selected'] for arm in ARMS}
+    arms = arms_for(checks)
+    jobs = {f'{key}-{arm}' for key in checks['selected'] for arm in arms}
     actual = {f.name for f in (root / 'jobs').iterdir() if f.is_dir()}
     if (
         (root / 'unresolved').exists()
@@ -69,7 +74,7 @@ def extract(root, *, partial=False):
         raise ValueError('Incomplete or unmatched run')
     rows = []
     for key in checks['selected']:
-        for arm in ARMS:
+        for arm in arms:
             job = f'{key}-{arm}'
             if job not in actual:
                 continue
@@ -103,6 +108,8 @@ def extract(root, *, partial=False):
             agent = trial['agent_info']
             # Preserve the original raw version field in historical CSVs.
             version = agent['version']
+            if arm == 'python' and version != checks['python_freehand_version']:
+                raise ValueError(f'Unexpected Python Freehand version for {job}')
             if arm == 'codex' and ('worker_sha256' in checks or 'freehands_sha256' in checks) and trial.get('step_results'):
                 version = codex_version(path.parent, trial)
             meta = [(p['agent_result'].get('metadata') or {}) for p in parts]
@@ -147,8 +154,9 @@ def extract(root, *, partial=False):
 
 
 def summarize(rows):
+    arms = list(dict.fromkeys(r['arm'] for r in rows))
     for suite in [None, *SUITES.values()]:
-        for arm in ARMS:
+        for arm in arms:
             x = [r for r in rows if r['arm'] == arm and (not suite or r['suite'] == suite)]
             if not x:
                 continue
@@ -176,18 +184,22 @@ def summarize(rows):
                 *(round(median(r[k] for r in x), 4) for k in ('estimated_usd', 'execution_s')),
                 file=sys.stderr,
             )
-    for k in ('estimated_usd', 'execution_s', 'input', 'score'):
-        deltas = [a[k] - b[k] for a, b in zip(rows[::2], rows[1::2])]
-        print(
-            k,
-            'self lower/equal/higher',
-            sum(x < 0 for x in deltas),
-            deltas.count(0),
-            sum(x > 0 for x in deltas),
-            'mean diff',
-            mean(deltas),
-            file=sys.stderr,
-        )
+    by_task = {(r['id'], r['arm']): r for r in rows}
+    for arm in arms:
+        if arm == 'self':
+            continue
+        for k in ('estimated_usd', 'execution_s', 'input', 'score'):
+            deltas = [by_task[r['id'], 'self'][k] - r[k] for r in rows if r['arm'] == arm]
+            print(
+                k,
+                f'self vs {arm} lower/equal/higher',
+                sum(x < 0 for x in deltas),
+                deltas.count(0),
+                sum(x > 0 for x in deltas),
+                'mean diff',
+                mean(deltas),
+                file=sys.stderr,
+            )
 
 
 if __name__ == '__main__':

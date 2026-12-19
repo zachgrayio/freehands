@@ -1,4 +1,4 @@
-"""Preflight or run the frozen native Linux pairs. Invoke with python -m evals.run_pilot."""
+"""Preflight or run the frozen native Linux comparisons. Invoke with python -m evals.run_pilot."""
 
 import argparse
 import asyncio
@@ -16,7 +16,7 @@ import harbor
 from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
-from .export_pilot import ARMS, extract
+from .export_pilot import arms_for, extract
 from .pilot_meter import gateway
 from .pilot_meter import EFFORT, MODEL, Meter, spent
 from .pinned_codex import FILES
@@ -61,7 +61,12 @@ def preflight(args):
     checks['override_cpus'] = args.override_cpus
     bridge = gateway()
     print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) vs Codex 0.178.0, Docker bridge {bridge}')
-    print(len(checks['selected']), 'pairs:', *checks['selected'], flush=True)
+    if args.include_python:
+        from .pinned_freehand import VERSION
+
+        checks['python_freehand_version'] = VERSION
+        print('Including Python Freehand', VERSION)
+    print(len(checks['selected']), 'tasks:', *checks['selected'], flush=True)
     return checks, bridge
 
 
@@ -85,11 +90,14 @@ async def launch(args, key, bridge, task, arm):
         }
         if arm == 'self':
             env['FREEHANDS_SELF_CONTINUATION'] = '1' if args.self_continuation else '0'
-        agent = (
-            ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
-            if arm == 'self'
-            else ['evals.pinned_codex:PinnedCodex']
-        )
+            agent = ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
+        elif arm == 'python':
+            import freehand
+
+            env['PYTHONPATH'] += os.pathsep + str(Path(freehand.__file__).resolve().parents[1])
+            agent = ['evals.pinned_freehand:PinnedFreehand']
+        else:
+            agent = ['evals.pinned_codex:PinnedCodex']
         cmd = [
             HARBOR,
             'run',
@@ -161,7 +169,7 @@ async def run(args, checks, bridge, key):
         tasks = checks['selected'].copy()
         random.Random(42).shuffle(tasks)
         for task in tasks:
-            arms = list(ARMS)
+            arms = list(arms_for(checks))
             random.Random('42:' + task).shuffle(arms)
             for arm in arms:
                 job = f'{task}-{arm}'
@@ -191,13 +199,14 @@ def main():
     parser.add_argument(
         '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
     )
+    parser.add_argument('--include-python', action='store_true', help='Add freehand-ai 0.1.6 to each task')
     parser.add_argument('--tool', choices=('bash', 'ocaml'), default='ocaml')
     parser.add_argument(
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',
     )
     parser.add_argument('--binary', type=Path, default=REPO / 'target/release/freehands')
-    parser.add_argument('--override-cpus', type=int, help='CPU quota for both agents (default: task specification)')
+    parser.add_argument('--override-cpus', type=int, help='CPU quota per agent (default: task specification)')
     parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
     parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')
     parser.add_argument(
