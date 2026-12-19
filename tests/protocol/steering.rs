@@ -42,21 +42,16 @@ async fn automatic_successor_commits_once_and_replays_in_order() {
         .await;
         send(&mut ws, done("r2", say("finished"))).await;
         let next = recv(&mut ws).await;
-        assert_eq!(
-            next["input"]
-                .as_array()
-                .expect("next input should be an array")
-                .len(),
-            6
-        );
+        let history = self_history(&next);
+        assert_eq!(history.len(), 6);
         assert!(
-            next["input"][4]["content"][0]["text"]
+            history[4]["content"][0]["text"]
                 .as_str()
                 .expect("harness status text should be a string")
                 .starts_with("[harness] turn 2 | context 8 / 272000 tokens")
         );
-        assert_eq!(next["input"][2]["content"][0]["text"], "change");
-        assert!(next["input"][3].get("id").is_none());
+        assert_eq!(history[2]["content"][0]["text"], "change");
+        assert!(history[3].get("id").is_none());
         send(&mut ws, done("r3", say("finished"))).await;
     });
     let (c, _) = Control::new();
@@ -163,7 +158,13 @@ async fn mid_call_steer_survives_empty_successor_exactly_once() {
         .await;
         send(&mut ws, done("r2", json!([]))).await;
         let req = recv(&mut ws).await;
-        assert_eq!(req["input"].to_string().matches("change").count(), 1);
+        assert_eq!(
+            self_history(&req)
+                .iter()
+                .filter(|item| item["role"] == "user" && item["content"][0]["text"] == "change")
+                .count(),
+            1
+        );
         send(&mut ws, done("r3", say("answer"))).await;
     });
     let (c, _) = Control::new();
@@ -270,9 +271,7 @@ async fn results_only_steer_does_not_validate_an_edit_or_repeat_bash() {
         send(&mut ws, done("r2", say("finished"))).await;
         let full = recv(&mut ws).await;
         assert!(full.get("previous_response_id").is_none());
-        let items = full["input"]
-            .as_array()
-            .expect("full input should be an array");
+        let items = self_history(&full);
         assert_eq!(items[0]["content"], "unvalidated");
         assert_eq!(items[1]["call_id"], "c1");
         assert_eq!(items[2]["type"], "function_call_output");
@@ -300,9 +299,7 @@ async fn results_only_steer_does_not_validate_an_edit_or_repeat_bash() {
         .await
         .expect("failed to complete websocket handshake");
         let retry = recv(&mut ws).await;
-        let restored = retry["input"]
-            .as_array()
-            .expect("retry input should be an array");
+        let restored = self_history(&retry);
         assert_eq!(restored[1]["content"][0]["text"], "first");
         assert_eq!(&restored[2..restored.len() - 1], &items[1..]);
         send(&mut ws, done("r3", say("done"))).await;

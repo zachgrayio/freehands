@@ -38,7 +38,7 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
     let mut ws = accept(&server).await;
     let first = request(&mut ws).await;
     assert!(
-        !first["instructions"]
+        !first["input"][0]["content"][0]["text"]
             .as_str()
             .expect("instructions should be a string")
             .contains("[editor]")

@@ -56,11 +56,14 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
         send(&mut ws, done("summary", say("handoff"))).await;
         let request = recv(&mut ws).await;
         assert_eq!(
-            request["input"][0],
+            self_history(&request)[0],
             message("developer", "pinned workspace")
         );
-        assert!(request["input"][1].to_string().contains("handoff"));
-        assert_eq!(request["input"][2], message("user", "current request"));
+        assert!(self_history(&request)[1].to_string().contains("handoff"));
+        assert_eq!(
+            self_history(&request)[2],
+            message("user", "current request")
+        );
         assert!(!request.to_string().contains("old history"));
         send(&mut ws, done("answer", say("done"))).await;
     });
@@ -321,14 +324,14 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
         assert!(request.get("context_management").is_none());
         assert_eq!(request["tools"][0]["name"], "bash");
         assert_eq!(
-            request["input"][4]["encrypted_content"]
+            self_history(&request)[4]["encrypted_content"]
                 .as_str()
                 .expect("encrypted_content should be a string")
                 .len(),
             359_376
         );
         assert_eq!(
-            request["input"][6]["content"][0]["image_url"]
+            self_history(&request)[6]["content"][0]["image_url"]
                 .as_str()
                 .expect("image_url should be a string")
                 .len(),
@@ -379,7 +382,7 @@ async fn enabled_self_uses_measured_input_after_restart_then_resets_on_summary()
         send(&mut ws, done("summary", say("summary notes"))).await;
         let next = recv(&mut ws).await;
         assert!(
-            next["input"][1]["content"][0]["text"]
+            self_history(&next)[1]["content"][0]["text"]
                 .as_str()
                 .expect("handoff text should be a string")
                 .ends_with("<summary>\nsummary notes\n</summary>")

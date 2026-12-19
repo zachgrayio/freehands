@@ -49,7 +49,7 @@ async fn tools_content_and_history_roundtrip_without_reexecution() {
     let mut ws = accept(&server).await;
     let req = request(&mut ws).await;
     assert!(!req.to_string().contains("UNTRUSTED_PROJECT"));
-    let parts = &req["input"][1]["content"];
+    let parts = &req["input"][2]["content"];
     assert_eq!(
         parts[1]["image_url"],
         format!("data:image/png;base64,{png}")

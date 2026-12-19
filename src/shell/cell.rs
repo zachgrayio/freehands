@@ -13,9 +13,10 @@ pub(crate) enum Action {
     Pop,
 }
 
-#[derive(Deserialize, JsonSchema)]
+/// Serializable notebook request for runners that execute in another environment.
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Cell {
+pub struct Cell {
     action: Action,
     /// One OCaml phrase ending in ;; for eval. Omit for stack and pop.
     #[serde(default)]
@@ -38,7 +39,8 @@ pub(crate) struct Cell {
 }
 
 impl Cell {
-    pub(crate) fn decode(json: &str) -> Result<Args> {
+    /// Validate a notebook call, keeping it distinct from shell commands.
+    pub fn decode(json: &str) -> Result<Args> {
         let cell: Self = serde_json::from_str(json)?;
         ensure!(!cell.description.trim().is_empty(), "Provide a description");
         let command = match cell.action {
@@ -68,6 +70,24 @@ impl Cell {
             editing: cell.editing,
             timeout_s: cell.timeout_s,
             action: Some(cell.action),
+        })
+    }
+}
+
+impl Args {
+    /// Reconstruct the wire request for an external notebook, never a Bash command.
+    pub fn cell(&self) -> Option<Cell> {
+        let action = self.action?;
+        Some(Cell {
+            action,
+            code: if matches!(action, Action::Eval) {
+                self.command.clone()
+            } else {
+                String::new()
+            },
+            description: self.description.clone(),
+            editing: self.editing.clone(),
+            timeout_s: self.timeout_s,
         })
     }
 }

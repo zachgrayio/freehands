@@ -18,7 +18,15 @@ async fn recv(ws: &mut Peer) -> Value {
         .expect("websocket frame should be valid JSON");
     assert_eq!(body["store"], false);
     assert_eq!(body["stream_id"], "main");
-    assert!(body["instructions"].is_string());
+    assert!(body.get("instructions").is_none());
+    if body.get("previous_response_id").is_none() {
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert!(
+            body["input"][0]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Tool: bash."))
+        );
+    }
     body
 }
 pub(super) async fn send(ws: &mut Peer, event: Value) {
@@ -96,7 +104,7 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
         assert_eq!(
             &retry["input"]
                 .as_array()
-                .expect("retry input should be an array")[3..],
+                .expect("retry input should be an array")[4..],
             delta["input"]
                 .as_array()
                 .expect("delta input should be an array")
@@ -121,7 +129,8 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
         send(&mut ws, done("three")).await;
         let edit = recv(&mut ws).await;
         assert!(edit.get("previous_response_id").is_none());
-        assert_eq!(edit["input"][0], message("user", "edited"));
+        assert_eq!(edit["input"][0], first["input"][0]);
+        assert_eq!(edit["input"][1], message("user", "edited"));
         send(&mut ws, done("four")).await;
         assert_eq!(recv(&mut ws).await["previous_response_id"], "four");
         send(
@@ -241,7 +250,7 @@ async fn continuation_requires_the_same_socket_settings_and_replayable_output() 
                 "request {index}"
             );
             if parent.is_none() {
-                assert_eq!(request["input"][1], message("user", "start"));
+                assert_eq!(request["input"][2], message("user", "start"));
             }
             let mut event = done(&index.to_string());
             if index == 3 {
@@ -301,8 +310,8 @@ async fn cancelled_delta_requires_fresh_full_input() -> Result<()> {
         let input = body["input"]
             .as_array()
             .expect("resume input should be an array");
-        assert_eq!(input[1], message("user", "first"));
-        assert_eq!(input[4], message("user", "interrupted"));
+        assert_eq!(input[2], message("user", "first"));
+        assert_eq!(input[5], message("user", "interrupted"));
         assert_eq!(
             input.last().expect("resume input should be non-empty"),
             &message("user", "resume")

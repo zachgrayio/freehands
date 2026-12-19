@@ -5,7 +5,7 @@ use freehands::{
     agent::{Agent, Control},
     auth::{Auth, BASE, Settings},
     session::{Mode, Session},
-    shell::{Args, Runner},
+    shell::{Args, Runner, ToolMode},
 };
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::sync::oneshot;
@@ -54,6 +54,7 @@ type Pending = Option<HashMap<u64, oneshot::Sender<Value>>>;
 struct Harbor {
     limit: usize,
     next: AtomicU64,
+    reset: AtomicBool,
     pending: Arc<Mutex<Pending>>,
 }
 impl Harbor {
@@ -81,6 +82,7 @@ impl Harbor {
         Self {
             limit,
             next: AtomicU64::new(1),
+            reset: AtomicBool::new(false),
             pending,
         }
     }
@@ -98,6 +100,9 @@ impl Harbor {
     }
 }
 impl Runner for Harbor {
+    fn take_notebook_reset(&self) -> bool {
+        self.reset.swap(false, Ordering::Relaxed)
+    }
     fn transcript(&self, _: &Path) -> PathBuf {
         "/tmp/.assistant1/transcript.json".into()
     }
@@ -119,7 +124,12 @@ impl Runner for Harbor {
             .context("Missing output file name")?
             .to_string_lossy();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let op = json!({"op":"bash","id":id,"command":args.command,"timeout":secs,"output":file});
+        let op = match args.cell() {
+            Some(cell) => json!({"op":"ocaml","id":id,"cell":cell,"timeout":secs,"output":file}),
+            None => {
+                json!({"op":"bash","id":id,"command":args.command,"timeout":secs,"output":file})
+            }
+        };
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Interrupted")),
@@ -133,6 +143,9 @@ impl Runner for Harbor {
             cancel.cancel();
         }
         let result = result?;
+        if result["reset"] == true {
+            self.reset.store(true, Ordering::Relaxed);
+        }
         Ok((
             result["text"].as_str().context("Missing result")?.into(),
             result["code"].as_i64().context("Missing exit code")? as i32,
@@ -178,6 +191,11 @@ async fn start() -> Result<()> {
         ),
     };
     let mut settings = Settings::new(home.clone(), base, Auth::Api, key)?;
+    if let Some(tool) = init.get("tool") {
+        settings.tool = serde_json::from_value(tool.clone())?;
+    }
+    let tool = settings.tool;
+    let limit = if tool == ToolMode::Ocaml { 1 } else { limit };
     if let Some(limit) = init.get("max_turns") {
         settings.max_turns = Some(
             limit
@@ -208,7 +226,7 @@ async fn start() -> Result<()> {
                 .context("Expected a positive compaction_threshold")?,
         );
     }
-    let ready = json!({"op":"ready","session_id":session.meta.id});
+    let ready = json!({"op":"ready","session_id":session.meta.id,"tool":tool});
     bridge(10, move || send(ready)).await?;
     let mut agent = Agent::with_runner(
         settings,

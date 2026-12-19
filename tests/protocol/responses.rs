@@ -42,7 +42,10 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(timeout["type"], "integer");
         assert_eq!(timeout["minimum"].as_f64(), Some(1.0));
         assert_eq!(timeout["maximum"].as_f64(), Some(86400.0));
-        assert_eq!(first["instructions"], expected_prompt);
+        assert_eq!(
+            first["input"][0],
+            freehands::session::message("developer", expected_prompt)
+        );
         let mut output = tool();
         output
             .as_array_mut()
@@ -56,8 +59,10 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(first["prompt_cache_key"], second["prompt_cache_key"]);
         // SELF reports the previous measured input separately from the newly
         // appended tool output, including when no automatic policy is enabled.
-        let output = second["input"][4]["output"].as_str().expect("tool output");
-        let meter = second["input"][5]["content"][0]["text"]
+        assert_eq!(first["input"][0], second["input"][0]);
+        let history = self_history(&second);
+        let output = history[4]["output"].as_str().expect("tool output");
+        let meter = history[5]["content"][0]["text"]
             .as_str()
             .expect("usage meter");
         assert!(meter.contains("context 8 / 272000 tokens"));
@@ -67,7 +72,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
             output.chars().count().div_ceil(4)
         )));
         assert_eq!(
-            second["input"][2],
+            history[2],
             json!({"type":"reasoning","encrypted_content":"opaque"})
         );
         send(&mut ws, done("empty", say(" \n\t"))).await;
@@ -163,7 +168,7 @@ async fn invalid_tool_answers_and_resets_empty_budget_then_refusal_ends_turn() {
             let b = recv(&mut ws).await;
             if n == 3 {
                 assert!(
-                    b["input"][3]["output"]
+                    self_history(&b)[3]["output"]
                         .as_str()
                         .expect("tool output should be a string")
                         .contains("Invalid bash arguments")
@@ -233,7 +238,10 @@ async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
                 .replace("{tool}", "Tool: bash.")
                 .replace("{image_part}", "an input_image part")
                 .replace("{transcript_path}", &path.to_string_lossy());
-            assert_eq!(first["instructions"], prompt);
+            assert_eq!(
+                first["input"][0],
+                freehands::session::message("developer", prompt)
+            );
             let mut calls = tool();
             let args = json!({
                 "command": r#"echo once >> marker
@@ -255,7 +263,8 @@ echo completed"#,
                 );
             send(&mut ws, done("r1", calls)).await;
             let edited = recv(&mut ws).await;
-            assert_eq!(edited["input"][0]["content"], "bad edit");
+            assert_eq!(edited["input"][0], first["input"][0]);
+            assert_eq!(self_history(&edited)[0]["content"], "bad edit");
             let saved: Value = serde_json::from_slice(
                 &std::fs::read(path.with_file_name("last_good.json"))
                     .expect("failed to read last_good.json"),
@@ -285,15 +294,9 @@ echo completed"#,
             .await
             .expect("failed to complete websocket handshake");
             let retry = recv(&mut ws).await;
-            let items = retry["input"]
-                .as_array()
-                .expect("retry input should be an array");
-            assert_eq!(
-                &items[..2],
-                first["input"]
-                    .as_array()
-                    .expect("first input should be an array")
-            );
+            let items = self_history(&retry);
+            assert_eq!(retry["input"][0], first["input"][0]);
+            assert_eq!(&items[..2], self_history(&first));
             assert_eq!(items[2]["encrypted_content"], "opaque");
             assert_eq!(items[3]["type"], "function_call");
             assert_eq!(items[3]["call_id"], "c1");
@@ -312,12 +315,7 @@ echo completed"#,
                     .contains("est. $")
             );
             // Only the edited prefix and the final recovery warning differ.
-            assert_eq!(
-                &items[2..items.len() - 1],
-                &edited["input"]
-                    .as_array()
-                    .expect("edited input should be an array")[1..]
-            );
+            assert_eq!(&items[2..items.len() - 1], &self_history(&edited)[1..]);
             assert_eq!(items[items.len() - 2]["content"][0]["text"], "follow-up");
             assert!(
                 items.last().expect("retry items should not be empty")["content"][0]["text"]
@@ -441,7 +439,7 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
         .await
         .expect("failed to complete websocket handshake");
         let body = recv(&mut ws).await;
-        assert_eq!(body["input"][0]["content"][0]["text"], "edit");
+        assert_eq!(self_history(&body)[0]["content"][0]["text"], "edit");
         send(
             &mut ws,
             json!({"type":"response.output_text.delta","delta":"started"}),
