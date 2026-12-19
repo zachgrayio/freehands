@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-rust-buildkite = { git = "https://github.com/zachgrayio/rust-buildkite", rev = "d4c33084624a34ca6210e7dd40d9f8558ef8974c", default-features = false }
+rust-buildkite = { git = "https://github.com/zachgrayio/rust-buildkite", branch = "main", default-features = false }
 serde_yaml = "0.9"
 
 [lints.rust]
