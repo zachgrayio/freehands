@@ -1,10 +1,12 @@
 //! Project saved sessions and live worker state into sidebar entries.
+pub(super) type Catalog = (Vec<freehands_gui::Workspace>, Option<String>);
+
 pub(super) fn build(
     home: &std::path::Path,
     launch: std::path::PathBuf,
     current: Option<freehands::session::Meta>,
     live: &std::collections::HashMap<String, freehands_gui::AgentState>,
-) -> anyhow::Result<(Vec<freehands_gui::Workspace>, Option<String>)> {
+) -> anyhow::Result<Catalog> {
     use freehands_gui::{SessionEntry, Workspace};
     use std::{collections::BTreeMap, path::PathBuf};
     let mut folders = BTreeMap::<PathBuf, Vec<SessionEntry>>::new();
@@ -23,7 +25,7 @@ pub(super) fn build(
     let mut heading = None;
     if let Some(mut active) = current {
         if let Some(index) = saved.iter().position(|m| m.id == active.id) {
-            let meta = saved.remove(index);
+            let meta = saved.swap_remove(index);
             if active.title.is_empty() {
                 active.title = meta.title;
             }

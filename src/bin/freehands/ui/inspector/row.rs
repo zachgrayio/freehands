@@ -6,7 +6,16 @@ impl Row {
     pub(super) fn new(label: impl AsRef<str>, body: String) -> Self {
         Self {
             label: clean(label.as_ref()).replace(['\n', '\t'], " "),
-            body: clean(&body).into(),
+            // Retain the owned allocation for plain records; parse terminal
+            // control sequences only when the input can contain them.
+            body: if body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            {
+                clean(&body)
+            } else {
+                body
+            },
             code: None,
             raw: None,
             raw_syntax: Default::default(),
@@ -38,27 +47,27 @@ impl Row {
     pub(super) fn record(&mut self, value: &serde_json::Value) {
         let raw = transcript::pretty(value);
         if self.body.trim().is_empty() {
-            self.body = raw.into();
+            self.body = raw;
             self.code = Some((0..self.body.len(), "json"));
         } else {
-            self.raw = Some(raw.into());
+            self.raw = Some(raw);
         }
     }
     pub(super) fn lines(&self, p: Palette, raw: bool) -> Vec<Line<'_>> {
         if raw && let Some(json) = &self.raw {
             return self
                 .raw_syntax
-                .get_or_init(|| Syntax::syntax(json.to_string(), "json"))
+                .get_or_init(|| Box::new(Syntax::syntax(json.clone(), "json")))
                 .lines(p);
         }
         if let Some((range, ext)) = &self.code {
             let syntax = self.syntax.get_or_init(|| {
                 let s = &self.body[range.clone()];
-                if *ext == "ml" {
+                Box::new(if *ext == "ml" {
                     Syntax::new(s)
                 } else {
                     Syntax::syntax(s.into(), ext)
-                }
+                })
             });
             let mut lines: Vec<_> = self.body[..range.start].lines().map(Line::raw).collect();
             lines.extend(syntax.lines(p));

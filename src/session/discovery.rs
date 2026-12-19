@@ -241,20 +241,42 @@ pub fn rename(home: &Path, id: &str, title: &str) -> Result<()> {
     write_title(&dir, title)
 }
 
+fn persist_title(dir: &Path, title: &str, initial: impl FnOnce() -> Meta) -> Result<()> {
+    ensure!(!title.is_empty(), "Usage: /rename <title>");
+    let path = dir.join("session.json");
+    if path.try_exists()? {
+        write_title(dir, title)
+    } else {
+        let mut meta = initial();
+        meta.title = title.into();
+        crate::atomic(&path, &meta)
+    }
+}
+
 impl Session {
     /// The current session already owns its lock. Do not rewrite the editable
     /// transcript or update the conversation time just to change a title.
     pub fn rename(&mut self, title: &str) -> Result<()> {
-        ensure!(!title.trim().is_empty(), "Usage: /rename <title>");
-        let path = self.dir.join("session.json");
-        if path.try_exists()? {
-            write_title(&self.dir, title)?;
-        } else {
-            let mut meta = self.meta.clone();
-            meta.title = title.trim().into();
-            crate::atomic(&path, &meta)?;
-        }
-        self.meta.title = title.trim().into();
+        let title = title.trim();
+        persist_title(&self.dir, title, || self.meta.clone())?;
+        self.meta.title = title.into();
+        Ok(())
+    }
+
+    /// Rename without blocking the UI executor. Keep the lock alive even if
+    /// the caller is cancelled while the atomic write is still running.
+    pub async fn rename_async(&mut self, title: String) -> Result<()> {
+        let (dir, meta, lock) = (self.dir.clone(), self.meta.clone(), self.lock.clone());
+        self.meta.title = tokio::task::spawn_blocking(move || -> Result<String> {
+            let _lock = lock;
+            persist_title(&dir, title.trim(), || meta)?;
+            Ok(if title.len() == title.trim().len() {
+                title
+            } else {
+                title.trim().into()
+            })
+        })
+        .await??;
         Ok(())
     }
 }

@@ -20,7 +20,7 @@ use super::{
 use freehands::{peer::PeerView, session::Meta};
 use ratatui::prelude::*;
 use ratatui_textarea::{TextArea, WrapMode};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::Path, sync::Arc};
 use tokio::task::JoinSet;
 
 #[derive(Clone, Default)]
@@ -34,14 +34,13 @@ enum Link {
     },
     Turn(usize),
 }
-#[derive(Clone)]
 struct Row {
     label: String,
-    body: Arc<str>,
+    body: String,
     code: Option<(std::ops::Range<usize>, &'static str)>,
-    raw: Option<Arc<str>>,
-    raw_syntax: Arc<std::sync::OnceLock<Syntax>>,
-    syntax: Arc<std::sync::OnceLock<Syntax>>,
+    raw: Option<String>,
+    raw_syntax: std::cell::OnceCell<Box<Syntax>>,
+    syntax: std::cell::OnceCell<Box<Syntax>>,
     key: String,
     link: Link,
     live: bool,
@@ -51,6 +50,7 @@ struct Page {
     title: String,
     rows: Vec<Row>,
     roots: Vec<Arc<processes::Node>>,
+    processes: data::Cache,
 }
 impl Page {
     fn new(title: String) -> Self {
@@ -77,7 +77,6 @@ pub(super) enum Intent {
 #[derive(Default)]
 pub(super) struct Inspector {
     pub tab: Tab,
-    processes: data::Cache,
     tree: processes::Tree,
     page: Page,
     feeds: activity::Feeds,
@@ -131,10 +130,10 @@ impl Inspector {
     }
     pub fn load(
         &mut self,
-        home: PathBuf,
-        meta: Option<Meta>,
-        prefix: String,
-        peers: Option<&PeerView>,
+        home: &Path,
+        meta: Option<&Meta>,
+        prefix: impl FnOnce() -> String,
+        peers: impl FnOnce() -> Option<PeerView>,
     ) {
         if !self.loading.is_empty() || self.confirm {
             return;
@@ -144,7 +143,7 @@ impl Inspector {
             Tab::Chat => return,
             Tab::Notebook if self.ocaml && !self.book.history => return,
             Tab::Outbox => {
-                let next = self.feeds.load(peers);
+                let next = self.feeds.load(peers());
                 let previous = self.page.rows.get(self.selected);
                 self.selected = previous
                     .and_then(|old| next.rows.iter().position(|r| r.key == old.key))
@@ -157,10 +156,15 @@ impl Inspector {
             }
             _ => (),
         }
-        let processes = self.processes.clone();
+        // Don't copy the model prefix, peer view or session for unrelated tabs.
+        let home = home.to_owned();
+        let meta = meta.filter(|_| tab != Tab::Processes).cloned();
+        let prefix = (tab == Tab::Context).then(prefix).unwrap_or_default();
+        // One loader at a time. Move its cache into the job and back with the page.
+        let processes = std::mem::take(&mut self.page.processes);
         self.loading.spawn_blocking(move || {
             if tab == Tab::Processes {
-                return data::processes(&home, &processes);
+                return data::processes(&home, processes);
             }
             let m = meta.ok_or_else(|| anyhow::anyhow!("No session selected"))?;
             data::session(&home.join("sessions").join(&m.id), &m, tab, prefix)

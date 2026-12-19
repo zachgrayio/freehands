@@ -216,7 +216,7 @@ fn outbox_is_a_live_read_only_projection_even_with_ocaml_enabled() {
     };
     let mut browser = Inspector::default();
     browser.open(Tab::Outbox, true);
-    browser.load(PathBuf::new(), None, String::new(), Some(&feed));
+    browser.load(Path::new(""), None, String::new, || Some(feed.clone()));
     browser.draw(
         (100, 24),
         crate::ui::shared::theme::Theme::default().palette(),
@@ -239,7 +239,7 @@ fn outbox_is_a_live_read_only_projection_even_with_ocaml_enabled() {
     browser.input(Event::Key(Key::Down.into()));
     browser.input(Event::Key(Key::Down.into()));
     feed.peers[0].phase = "Updated".into();
-    browser.load(PathBuf::new(), None, String::new(), Some(&feed));
+    browser.load(Path::new(""), None, String::new, || Some(feed));
     assert!(
         browser.page.rows[browser.selected]
             .label
@@ -293,8 +293,8 @@ async fn saved_inspectors_group_by_session_and_link_to_turns() -> anyhow::Result
         None,
     )?;
     s.save().await?;
-    let cache = data::Cache::default();
-    assert!(data::processes(tmp.path(), &cache)?.roots.is_empty());
+    let empty = data::processes(tmp.path(), data::Cache::default())?;
+    assert!(empty.roots.is_empty());
     s.journal("user", "first").await?;
     s.journal("assistant", "reply").await?;
     s.journal("user", "second").await?;
@@ -315,12 +315,14 @@ async fn saved_inspectors_group_by_session_and_link_to_turns() -> anyhow::Result
     )
     .await?;
     s.log("tool_call",serde_json::json!({"output_file":"a","command":"echo hello","duration_s":1.2,"exit_code":0})).await?;
-    let page = data::processes(tmp.path(), &cache)?;
+    let page = data::processes(tmp.path(), empty.processes)?;
     assert_eq!(page.roots.len(), 1);
     let job = &page.roots[0].children[0];
     assert_eq!(job.session, s.meta.id);
     assert_eq!(job.cpu, Some(2.4));
     assert_eq!(job.label, "echo hello");
+    let next = data::processes(tmp.path(), page.processes)?;
+    assert!(Arc::ptr_eq(job, &next.roots[0].children[0]));
     assert_eq!(
         data::session(&s.dir, &s.meta, Tab::Trace, String::new())?
             .rows

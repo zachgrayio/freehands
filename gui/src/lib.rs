@@ -19,7 +19,53 @@ use zgui::{prelude::*, surface::SurfaceRenderCx};
 use zgui_ui::prelude::*;
 use zgui_ui_tokens::prelude::ThemeProviderProps;
 
-type Input = mpsc::UnboundedSender<Option<Event>>;
+/// Ordered window messages. An overflow is a barrier: the desktop must not
+/// submit a partially received draft without user acknowledgement.
+pub enum WindowInput {
+    Event(Event),
+    Overflow,
+    Closed,
+}
+
+#[derive(Clone)]
+struct Input(mpsc::Sender<WindowInput>);
+impl Input {
+    fn send(&self, event: Event) {
+        // Never wait in a native callback. Reserve space for keys and button
+        // releases during a drag, and report saturation in FIFO order.
+        if matches!(event, Event::Mouse(m) if matches!(m.kind, Mouse::Drag(_)))
+            && self.0.capacity() < 32
+        {
+            return;
+        }
+        if let Ok(slot) = self.0.try_reserve() {
+            slot.send(if self.0.capacity() == 0 {
+                WindowInput::Overflow
+            } else {
+                WindowInput::Event(event)
+            });
+        }
+    }
+}
+
+#[test]
+fn saturation_marks_the_draft_and_preserves_window_close() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let close = tx.try_reserve().expect("close slot");
+    let input = Input(tx.clone());
+    for _ in 0..10 {
+        input.send(Event::FocusGained);
+    }
+    close.send(WindowInput::Closed);
+    for _ in 0..2 {
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WindowInput::Event(Event::FocusGained))
+        ));
+    }
+    assert!(matches!(rx.try_recv(), Ok(WindowInput::Overflow)));
+    assert!(matches!(rx.try_recv(), Ok(WindowInput::Closed)));
+}
 
 /// Worker end of a pane. Only the most recent complete frame is retained.
 pub struct Display<T> {
@@ -74,7 +120,18 @@ impl<T> Display<T> {
         self.invalidate.invalidate();
     }
     pub fn listen(&self, folder: String, feed: Option<watch::Receiver<T>>) {
-        self.bindings.send_replace(Binding { folder, feed });
+        self.bindings.send_if_modified(|current| {
+            let same_feed = match (&current.feed, &feed) {
+                (Some(old), Some(new)) => old.same_channel(new),
+                (None, None) => true,
+                _ => false,
+            };
+            if same_feed && current.folder == folder {
+                return false;
+            }
+            *current = Binding { folder, feed };
+            true
+        });
     }
 }
 
@@ -91,14 +148,19 @@ impl SurfaceRenderer for Pane {
         let scale = cx.scale * self.zoom.borrow().factor();
         let cols = ((cx.size.width as f32 / (grid::CELL * scale)) as u16).max(1);
         let rows = ((cx.size.height as f32 / (grid::LINE * scale)) as u16).max(1);
-        if self.size.send_replace((cols, rows)) != (cols, rows) {
-            let _ = self.input.send(Some(Event::Resize(cols, rows)));
-        }
+        self.size.send_if_modified(|size| {
+            if *size == (cols, rows) {
+                return false;
+            }
+            *size = (cols, rows);
+            true
+        });
         let frame = self.frame.borrow_and_update().clone();
         if let Some(frame) = frame {
+            let face = *self.face.borrow();
             self.painter
                 .get_or_insert_with(|| grid::Painter::new(cx))
-                .draw(cx, &frame, *self.face.borrow(), scale);
+                .draw(cx, &frame, face, scale);
         }
     }
 }
@@ -172,11 +234,11 @@ fn workspace(
                             ev.prevent_default();
                             let tx=input.clone();
                             clipboard.read_text(ClipboardKind::Standard,move |text| {
-                                if let Some(text)=text {let _=tx.send(Some(Event::Paste(text)));}
+                                if let Some(text)=text {tx.send(Event::Paste(text));}
                             });
                         } else if let Some(event)=input::key(key,ev.modifiers) {
                             ev.prevent_default();
-                            let _=input.send(Some(event));
+                            input.send(event);
                         }
                     }) {
                     column(class="grid",node_ref=field,
@@ -185,23 +247,23 @@ fn workspace(
                             focus.focus();
                             ev.capture_pointer();
                             dragging.set(true);
-                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Down(Left)) {let _=down.send(Some(e));}
+                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Down(Left)) {down.send(e);}
                         },
                         on:pointer_move=move |ev| {
-                            if dragging.get_untracked() && let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Drag(Left)) {let _=drag.send(Some(e));}
+                            if dragging.get_untracked() && let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Drag(Left)) {drag.send(e);}
                         },
                         on:pointer_up=move |ev| {
                             if !dragging.get_untracked() {return;}
                             dragging.set(false);
                             ev.release_pointer();
-                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Up(Left)) {let _=up.send(Some(e));}
+                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Up(Left)) {up.send(e);}
                         },
                         on:pointer_cancel=move |ev| {dragging.set(false);ev.release_pointer();},
                         on:wheel=move |ev| {
                             let delta=ev.delta.to_pixels(zgui::geom::CssPx(grid::LINE * zoom.get_untracked().factor())).height.0;
                             if delta==0. {return;}
                             let kind=if delta>0. {Mouse::ScrollDown} else {Mouse::ScrollUp};
-                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,kind) {let _=wheel.send(Some(e));}
+                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,kind) {wheel.send(e);}
                             ev.prevent_default();
                         }
                     ) {
@@ -217,9 +279,12 @@ fn workspace(
 /// Run the window on the caller's main thread and join the session after input EOF.
 pub fn run<T: Clone + Send + Sync + 'static>(
     project: fn(&T) -> Vec<Member>,
-    worker: impl FnOnce(Display<T>, mpsc::UnboundedReceiver<Option<Event>>) -> anyhow::Result<()> + Send,
+    worker: impl FnOnce(Display<T>, mpsc::Receiver<WindowInput>) -> anyhow::Result<()> + Send,
 ) -> anyhow::Result<()> {
-    let (input, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(1026);
+    // Even a saturated queue must accept window close without blocking.
+    let close = tx.try_reserve().expect("new input queue");
+    let keys = Input(tx.clone());
     let (size, size_rx) = watch::channel((100, 30));
     let (frame, frame_rx) = watch::channel(None);
     let (bindings, binding_rx) = watch::channel(Binding {
@@ -237,7 +302,6 @@ pub fn run<T: Clone + Send + Sync + 'static>(
         bindings,
         invalidate: invalidate.clone(),
     };
-    let keys = input.clone();
     std::thread::scope(|scope| {
         let session = scope.spawn(move || worker(display, rx));
         let window = launch(move || {
@@ -257,7 +321,7 @@ pub fn run<T: Clone + Send + Sync + 'static>(
                 actions_tx.clone(),
             )
         });
-        let _ = input.send(None);
+        close.send(WindowInput::Closed);
         session
             .join()
             .map_err(|_| anyhow::anyhow!("Session worker panicked"))??;

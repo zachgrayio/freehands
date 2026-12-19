@@ -145,7 +145,7 @@ fn prefix<'a>(field: &'a TextArea<'_>) -> &'a str {
         .next()
         .unwrap_or_default()
 }
-pub(super) fn suggestions(field: &TextArea<'_>, state: &NotebookState) -> Vec<String> {
+pub(super) fn suggestions<'a>(field: &TextArea<'_>, state: &'a NotebookState) -> Vec<&'a str> {
     let prefix = prefix(field);
     if prefix.is_empty() {
         return vec![];
@@ -156,9 +156,8 @@ pub(super) fn suggestions(field: &TextArea<'_>, state: &NotebookState) -> Vec<St
         .map(|(_, name, _)| name.as_str())
         .chain(WORDS.split_whitespace())
         .filter(|name| name.starts_with(prefix) && *name != prefix)
-        .map(str::to_owned)
         .collect();
-    choices.sort();
+    choices.sort_unstable();
     choices.dedup();
     choices
 }

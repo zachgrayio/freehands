@@ -115,7 +115,7 @@ impl Inspector {
             self.feeds.filter(row);
             self.feeds.draw(body, p, &mut buf);
             if let Some(row) = row {
-                let text = Paragraph::new(row.body.as_ref())
+                let text = Paragraph::new(row.body.as_str())
                     .fg(p.muted)
                     .wrap(Wrap { trim: false });
                 self.scroll = self.scroll.min(

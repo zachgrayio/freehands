@@ -107,6 +107,7 @@ pub(super) fn observe<'a>(
             };
             // A persistent notebook's counters include earlier calls. Start
             // its delta from the current reading, not from process creation.
+            let history = history::lookup(path);
             let baseline = if fresh {
                 Some(0.0)
             } else {
@@ -128,14 +129,21 @@ pub(super) fn observe<'a>(
                     let delta = s.cpu - last?;
                     (delta >= 0.0).then(|| (100.0 * delta / elapsed).min(100.0))
                 });
-                #[cfg(windows)]
-                history::members(path, &sampler.members);
+                let ram = sample.and_then(|s| s.ram);
+                // Never nest the per-runner lock with process-wide history or a row watch.
+                if let Some(job) = &history {
+                    job.update(
+                        cpu,
+                        ram,
+                        #[cfg(windows)]
+                        &mut sampler.members,
+                    );
+                }
                 let mut calls = active.0.active.lock().expect("process samples");
                 let selected = calls.last().is_some_and(|(id, _)| id == path);
                 if let Some(r) = calls.get_mut(path) {
                     r.cpu = cpu;
-                    r.ram = sample.and_then(|s| s.ram);
-                    history::update(path, r);
+                    r.ram = ram;
                     if selected {
                         active.0.tx.send_replace(Some(r.clone()));
                     }

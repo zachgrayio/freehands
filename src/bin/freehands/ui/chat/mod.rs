@@ -282,12 +282,12 @@ impl Ui {
                         stop.token().cancel();
                         let quit;
                         #[cfg(feature = "gui")]
-                        term.working(true);
+                        term.working(true).await;
                         (a, quit) = self.busy(a, keys, term, text).await?;
                         #[cfg(feature = "gui")]
                         if !quit {
-                            term.listen(&a);
-                            term.working(false);
+                            term.listen(&a).await;
+                            term.working(false).await;
                         }
                         if quit {
                             break;

@@ -23,7 +23,7 @@ pub(crate) struct Notebook {
 
 /// Read-only view of this runner, never reconstructed from recorded sessions.
 #[derive(Clone, Default)]
-pub struct NotebookView(Arc<RwLock<NotebookState>>);
+pub struct NotebookView(Arc<RwLock<Arc<NotebookState>>>);
 
 /// Current runtime only. Failed evaluations are visible but consume no slot.
 #[derive(Clone, Default)]
@@ -60,7 +60,16 @@ pub struct NotebookCell {
 impl NotebookView {
     /// Inspect without acquiring the execution lock or evaluating a phrase.
     pub fn snapshot(&self) -> NotebookState {
-        self.0.read().map(|state| state.clone()).unwrap_or_default()
+        self.shared_snapshot().as_ref().clone()
+    }
+
+    /// Retain an immutable snapshot across a paint without holding a read
+    /// guard or copying binding strings. Writers copy only if a reader overlaps.
+    pub fn shared_snapshot(&self) -> Arc<NotebookState> {
+        self.0
+            .read()
+            .map(|state| Arc::clone(&state))
+            .unwrap_or_default()
     }
 }
 
@@ -81,7 +90,7 @@ struct Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Ok(mut view) = self.view.0.write() {
-            *view = NotebookState::default();
+            *view = Arc::default();
         }
         let _ = self.child.start_kill();
     }
@@ -255,7 +264,7 @@ impl Notebook {
         };
         let started = Instant::now();
         if let Ok(mut view) = self.view.0.write() {
-            view.running = Some((args.description.clone(), started));
+            Arc::make_mut(&mut view).running = Some((args.description.clone(), started));
         }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
         let status = {
@@ -268,31 +277,38 @@ impl Notebook {
                 never = observe => match never {},
             }
         };
-        let (code, label, text) = match status {
+        let (code, label, mut text) = match status {
             Ok((code, depth, bindings)) => {
                 let text = preview(path, 40_000).await;
+                // Build the potentially large preview before taking the view lock.
+                let cell = matches!(args.action, Some(super::cell::Action::Eval)).then(|| {
+                    Arc::new(NotebookCell {
+                        // Only Agent::user_notebook allocates outputs/user-*.txt.
+                        user: path
+                            .file_name()
+                            .is_some_and(|s| s.to_string_lossy().starts_with("user-")),
+                        title: args.description.chars().take(256).collect(),
+                        code: args.command.chars().take(40_000).collect(),
+                        output: text.as_ref().ok().cloned().unwrap_or_default(),
+                        failed: code != 0,
+                        elapsed: started.elapsed(),
+                    })
+                });
                 if let Ok(mut view) = self.view.0.write() {
+                    let view = Arc::make_mut(&mut view);
                     view.running = None;
                     view.live = true;
                     view.depth = depth;
                     view.bindings = bindings;
                     if !matches!(args.action, Some(super::cell::Action::Stack)) {
-                        view.cells.retain(|cell| !cell.failed);
-                        match args.action {
-                            Some(super::cell::Action::Eval) => {
-                                view.cells.push(Arc::new(NotebookCell {
-                                    // Only Agent::user_notebook allocates outputs/user-*.txt.
-                                    user: path
-                                        .file_name()
-                                        .is_some_and(|s| s.to_string_lossy().starts_with("user-")),
-                                    title: args.description.chars().take(256).collect(),
-                                    code: args.command.chars().take(40_000).collect(),
-                                    output: text.as_ref().ok().cloned().unwrap_or_default(),
-                                    failed: code != 0,
-                                    elapsed: started.elapsed(),
-                                }))
-                            }
-                            _ => view.cells.truncate(depth),
+                        // At most the last evaluation is a failed, unstacked cell.
+                        if view.cells.last().is_some_and(|cell| cell.failed) {
+                            view.cells.pop();
+                        }
+                        if let Some(cell) = cell {
+                            view.cells.push(cell);
+                        } else {
+                            view.cells.truncate(depth);
                         }
                     }
                 }
@@ -315,6 +331,20 @@ impl Notebook {
                 )
             }
         };
-        Ok((format!("{text}\n[{label} {code}]"), code))
+        use std::fmt::Write;
+        write!(text, "\n[{label} {code}]")?;
+        Ok((text, code))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn notebook_paints_share_a_snapshot_until_the_next_write() {
+    let view = NotebookView::default();
+    let first = view.shared_snapshot();
+    assert!(Arc::ptr_eq(&first, &view.shared_snapshot()));
+    Arc::make_mut(&mut view.0.write().expect("notebook view")).depth = 1;
+    assert_eq!(first.depth, 0);
+    assert_eq!(view.shared_snapshot().depth, 1);
+    assert_eq!(view.snapshot().depth, 1);
 }
