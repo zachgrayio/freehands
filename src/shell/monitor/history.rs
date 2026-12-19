@@ -1,6 +1,5 @@
-//! The footer only needs the last sample. The desktop needs every concurrent
-//! invocation, including siblings that finish between paints. Use the same key
-//! as events.jsonl, not the (potentially reused) PID or command string.
+//! Per-invocation samples for command rows and the process inspector. Key by
+//! output file, not the (potentially reused) PID or command string.
 use super::{Instant, Mutex, Path, PathBuf, Running};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::LazyLock};
@@ -12,6 +11,7 @@ struct Job {
     cpu: Option<f64>,
     ram: Option<f64>,
     members: Vec<Value>,
+    display: Option<tokio::sync::watch::Sender<(Option<f64>, Option<f64>)>>,
 }
 static JOBS: LazyLock<Mutex<HashMap<PathBuf, Job>>> = LazyLock::new(Default::default);
 
@@ -49,6 +49,14 @@ pub(crate) fn track(path: &Path, command: &str) -> Track {
     Track(path.into())
 }
 impl Track {
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)> {
+        let (tx, rx) = tokio::sync::watch::channel((None, None));
+        if let Some(job) = jobs().get_mut(&self.0) {
+            job.display = Some(tx);
+        }
+        rx
+    }
+
     pub(crate) async fn finish(self, s: &crate::session::Session) {
         let job = jobs().remove(&self.0);
         if let Some(job) = job
@@ -59,9 +67,16 @@ impl Track {
     }
 }
 pub(super) fn update(path: &Path, sample: &Running) {
-    if let Some(j) = jobs().get_mut(path) {
+    // Never hold the process-wide history lock while waiting on a UI reader.
+    let mut guard = jobs();
+    if let Some(j) = guard.get_mut(path) {
         j.cpu = sample.cpu.or(j.cpu);
         j.ram = sample.ram.or(j.ram);
+        if let Some(tx) = &j.display {
+            let (tx, sample) = (tx.clone(), (j.cpu, j.ram));
+            drop(guard);
+            tx.send_replace(sample);
+        }
     }
 }
 #[cfg(windows)]

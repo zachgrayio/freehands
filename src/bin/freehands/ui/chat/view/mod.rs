@@ -1,4 +1,5 @@
 mod footer;
+mod title;
 use super::{DOT, Ui, theme::Palette};
 use freehands::agent::Control;
 use ratatui::{
@@ -77,6 +78,13 @@ impl Ui {
             && let Some(theme) = panel.pending_theme()
         {
             self.theme = theme;
+        }
+        match terminal {
+            super::Terminal::Console(_) => {
+                self.update_title(busy.map(|(_, start)| start.elapsed()))
+            }
+            #[cfg(feature = "gui")]
+            super::Terminal::Native { .. } => {}
         }
         terminal.draw(|f| self.render(f, busy))?;
         self.draw_rate.0.push_back(Instant::now());

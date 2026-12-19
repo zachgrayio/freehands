@@ -89,9 +89,20 @@ printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2
 : >ready
 while [[ ! -e release ]]; do sleep 0.05; done"#
     );
+    term.until("Thinking | ").await;
     run_tool(&mut ws, "run", &command).await;
     wait_for_file(&dir.path().join("ready")).await?;
-    term.until("isolation").await;
+    let folder = dir
+        .path()
+        .file_name()
+        .expect("workspace folder")
+        .to_string_lossy();
+    // Only tab titles use this separator. Wait for a second spinner frame
+    // while the command is blocked and nothing else is changing on screen.
+    for _ in 0..2 {
+        term.until(&format!("Check terminal isolation | {folder}"))
+            .await;
+    }
     term.type_keys("literal [12;34R ");
     term.type_keys("\x1b[<64;5;6M\x1b[<65;5;6M\x1b[200~[200~\x1b[201~");
     // A frame may split the typed word over several redraws. Synchronize on

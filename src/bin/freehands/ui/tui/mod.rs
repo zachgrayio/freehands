@@ -14,7 +14,10 @@ impl Drop for TerminalGuard {
         let _ = crossterm::execute!(
             std::io::stdout(),
             DisableMouseCapture,
-            DisableBracketedPaste
+            DisableBracketedPaste,
+            // Clear a stale spinner even on terminals without a title stack.
+            crossterm::terminal::SetTitle(""),
+            crossterm::style::Print("\x1b[23;0t")
         );
         ratatui::restore();
     }
@@ -35,7 +38,13 @@ pub(super) async fn start(
     // EnableMouseCapture would also report every pointer movement (1003).
     #[cfg(not(windows))]
     let mouse = crossterm::style::Print("\x1b[?1002h\x1b[?1006h");
-    crossterm::execute!(std::io::stdout(), EnableBracketedPaste, mouse)?;
+    // Save the icon and window titles where supported, without querying stdin.
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::style::Print("\x1b[22;0t"),
+        EnableBracketedPaste,
+        mouse
+    )?;
     let agent = chat::drive(
         settings,
         cwd,
