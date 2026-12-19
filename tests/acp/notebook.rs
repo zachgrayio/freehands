@@ -10,7 +10,7 @@ async fn notebook_config_selects_one_tool_and_records_real_editor_diffs() -> Res
     std::fs::create_dir(&cwd)?;
     std::fs::write(home.join("config.json"), r#"{"tool":"ocaml"}"#)?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut client = Peer::launch(root.path(), &home, &server, &[]);
+    let mut client = Peer::launch(root.path(), &home, &server, &["--self-continuation"]);
     client.init().await;
     let sid = client.new_session(&cwd, json!([])).await;
     client.ask(3, &sid).await;
@@ -21,6 +21,9 @@ async fn notebook_config_selects_one_tool_and_records_real_editor_diffs() -> Res
     let args = json!({"action":"eval","code":code,"description":"Calculate answer","editing":["result.txt"]});
     send(&mut ws, json!({"type":"response.completed","response":{"id":"resp","output":[{"type":"function_call","name":"ocaml","call_id":"write","arguments":args.to_string()}]}})).await;
     let next = request(&mut ws).await;
+    assert_eq!(next["previous_response_id"], "resp");
+    assert_eq!(next["store"], false);
+    assert_eq!(next["input"][0]["call_id"], "write");
     let reply = next["input"]
         .as_array()
         .context("input")?

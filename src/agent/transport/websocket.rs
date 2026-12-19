@@ -61,12 +61,26 @@ impl Transport {
         let config = WebSocketConfig::default()
             .max_message_size(Some(16 << 20))
             .max_frame_size(Some(16 << 20));
-        Ok(timeout(
+        match timeout(
             Duration::from_secs(20),
             connect_async_with_config(req, Some(config), true),
         )
-        .await??
-        .0)
+        .await?
+        {
+            Ok((ws, _)) => Ok(ws),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                // Upgrade failed before any create. Only auth rejection may
+                // retry; a handshake error says nothing about transcript validity.
+                let status = response.status().as_u16();
+                self.status = Some(status);
+                if status == 401 {
+                    self.refresh_reason = crate::auth::refresh_reason(status, "");
+                    self.rejected = true;
+                }
+                bail!("WebSocket upgrade failed: HTTP {status}")
+            }
+            Err(e) => Err(e.into()),
+        }
     }
     pub(super) async fn websocket(
         &mut self,

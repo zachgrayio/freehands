@@ -65,7 +65,10 @@ struct Options {
         global = true
     )]
     memory: Mode,
-    /// Reuse the latest OpenAI WebSocket response in SELF mode (experimental).
+    /// Enable WebSocket steering with ChatGPT login (experimental).
+    #[arg(long, env = "FREEHANDS_CHATGPT_WEBSOCKET", global = true)]
+    chatgpt_websocket: bool,
+    /// Use WebSockets with ChatGPT and reuse the latest SELF response (experimental).
     #[arg(long, env = "FREEHANDS_SELF_CONTINUATION", global = true)]
     self_continuation: bool,
     /// Choose the single agent tool (default: ocaml).
@@ -156,7 +159,7 @@ async fn start() -> Result<()> {
         return sessions::run(&home, &cwd, args);
     }
     let vars = dotenv::Dotenv::load(&home, &cwd)?;
-    let s = Settings::new(
+    let mut s = Settings::new(
         home,
         cli.base_url,
         cli.auth,
@@ -164,6 +167,8 @@ async fn start() -> Result<()> {
             .ok()
             .or_else(|| vars.get("OPENAI_API_KEY")),
     )?;
+    s.chatgpt_websocket = o.chatgpt_websocket;
+    s.self_continuation = o.self_continuation;
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
         Action::Sessions(_) | Action::Worktree(_) => unreachable!(),
@@ -173,7 +178,11 @@ async fn start() -> Result<()> {
                 "{} models · {} · {}",
                 models.len(),
                 if s.plan(o.memory)? {
-                    "ChatGPT · HTTP/2"
+                    if s.chatgpt_uses_websocket() {
+                        "ChatGPT · WebSocket"
+                    } else {
+                        "ChatGPT · HTTP/2"
+                    }
                 } else {
                     "API key · WebSocket"
                 },
@@ -187,7 +196,6 @@ async fn start() -> Result<()> {
         }
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         action @ (Action::Tui | Action::Acp) => {
-            let mut s = s;
             let supervisor = s.clone();
             let cfg = config(&s.home)?;
             s.tool = match o.agent_tool {
@@ -196,12 +204,6 @@ async fn start() -> Result<()> {
                 None => serde_json::from_value(cfg["tool"].clone())
                     .context("Expected tool: bash or ocaml")?,
             };
-            if s.tool == freehands::shell::ToolMode::Ocaml {
-                anyhow::ensure!(
-                    !o.self_continuation,
-                    "Experimental SELF continuation requires --tool bash"
-                );
-            }
             let model = o
                 .model
                 .take()
@@ -225,7 +227,6 @@ async fn start() -> Result<()> {
                         .and_then(|v| v.parse().ok())
                 })
                 .map(|v| v.max(1));
-            s.self_continuation = o.self_continuation;
             s.max_parallel_reads = o.parallel_reads.get();
             s.peer_share = o.peer_share;
             s.advertise_editing = match o.advertise_editing {

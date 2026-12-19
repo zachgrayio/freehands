@@ -24,6 +24,11 @@ freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
 
+ChatGPT login defaults to HTTP/2 and queues messages for the next step. Two experimental options are available:
+
+- `freehands --chatgpt-websocket` enables live steering with full SELF history.
+- `freehands --self-continuation` uses WebSockets and sends only new SELF input when possible (ChatGPT or API key). The editable transcript stays local with `store: false`. Editing it or reconnecting sends full history again. If the provider rejects a steer, Freehands queues it for the next step.
+
 ## OCaml mode
 
 By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.

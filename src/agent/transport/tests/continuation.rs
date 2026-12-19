@@ -8,14 +8,17 @@ use crate::{
 use tokio::{net::TcpStream, sync::oneshot};
 use tokio_tungstenite::{WebSocketStream, accept_async};
 type Peer = WebSocketStream<TcpStream>;
-async fn recv(ws: &mut Peer) -> Value {
+async fn frame(ws: &mut Peer) -> Value {
     let msg = ws
         .next()
         .await
         .expect("expected next websocket frame")
         .expect("websocket frame error");
-    let body: Value = serde_json::from_str(msg.to_text().expect("websocket frame should be text"))
-        .expect("websocket frame should be valid JSON");
+    serde_json::from_str(msg.to_text().expect("websocket frame should be text"))
+        .expect("websocket frame should be valid JSON")
+}
+async fn recv(ws: &mut Peer) -> Value {
+    let body = frame(ws).await;
     assert_eq!(body["store"], false);
     assert_eq!(body["stream_id"], "main");
     assert!(body.get("instructions").is_none());
@@ -66,6 +69,80 @@ pub(super) async fn setup(
     )?;
 
     Ok((dir, l, Agent::new(settings, s, "context".into())))
+}
+
+#[tokio::test]
+async fn chatgpt_delta_can_steer_and_requeues_a_failed_successor_once() -> Result<()> {
+    let (dir, listener, mut agent) = setup(true).await?;
+    agent.settings.auth = Auth::Chatgpt;
+    agent.settings.tool = crate::shell::ToolMode::Ocaml;
+    crate::atomic(
+        &dir.path().join("auth.json"),
+        &json!({
+            "client_id":"test", "access_token":"plan", "refresh_token":"refresh",
+            "expires_at":crate::now() + 3600,
+        }),
+    )?;
+    let server = async {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        let first = frame(&mut ws).await;
+        assert_eq!(first["type"], "response.create");
+        assert_eq!(first["store"], false);
+        assert!(first.get("stream_id").is_none());
+        assert!(first.get("previous_response_id").is_none());
+        send(&mut ws, done("parent")).await;
+        let delta = frame(&mut ws).await;
+        assert_eq!(delta["previous_response_id"], "parent");
+        assert!(delta.get("stream_id").is_none());
+        send(&mut ws, json!({"type":"response.created","response":{"id":"active","previous_response_id":"parent"}})).await;
+        assert_eq!(
+            frame(&mut ws).await,
+            json!({"type":"response.steer","previous_response_id":"active","input":"change"})
+        );
+        let steer = json!({"id":"s", "previous_response_id":"active"});
+        send(
+            &mut ws,
+            json!({"type":"response.steer.accepted","steer":steer}),
+        )
+        .await;
+        send(&mut ws, done("active")).await;
+        send(&mut ws, json!({"type":"response.steer.failed","steer":steer,"error":{"code":"successor_creation_failed"}})).await;
+        let followup = frame(&mut ws).await;
+        assert!(followup.get("previous_response_id").is_none());
+        assert_eq!(
+            followup["input"]
+                .as_array()
+                .context("history")?
+                .iter()
+                .filter(|item| item["content"][0]["text"] == "change")
+                .count(),
+            1
+        );
+        send(&mut ws, done("last")).await;
+        // A live parent is available, but steering alone must not enable deltas.
+        let full = frame(&mut ws).await;
+        assert!(full.get("previous_response_id").is_none());
+        assert!(full.get("stream_id").is_none());
+        assert_eq!(full["input"][0]["role"], "developer");
+        send(&mut ws, done("full")).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        let (c, _) = Control::new();
+        agent.turn("start", &c).await?;
+        c.enqueue("change".into());
+        agent.turn("next", &c).await?;
+        assert_eq!(c.queued(), ["change"]);
+        agent.turn(c.pop().context("restored steer")?, &c).await?;
+        agent.settings.chatgpt_websocket = true;
+        agent.settings.self_continuation = false;
+        agent.turn("full history", &c).await
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
 }
 
 #[tokio::test]
@@ -284,7 +361,7 @@ async fn continuation_requires_the_same_socket_settings_and_replayable_output() 
         agent.turn("off", &c).await?;
         agent.settings.self_continuation = true;
         agent.turn("on", &c).await?;
-        agent.settings.base = "http://127.0.0.1:1234".into();
+        agent.settings.base = "https://custom.example/v1".into();
         agent.turn("custom", &c).await
     };
     timeout(Duration::from_secs(10), async {

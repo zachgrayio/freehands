@@ -191,6 +191,7 @@ async fn start() -> Result<()> {
         ),
     };
     let mut settings = Settings::new(home.clone(), base, Auth::Api, key)?;
+    settings.self_continuation = std::env::var("FREEHANDS_SELF_CONTINUATION").as_deref() == Ok("1");
     if let Some(tool) = init.get("tool") {
         settings.tool = serde_json::from_value(tool.clone())?;
     }

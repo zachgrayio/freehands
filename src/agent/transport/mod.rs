@@ -87,7 +87,8 @@ enum Wire<'a> {
     },
     WebSocket {
         r#type: &'static str,
-        stream_id: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stream_id: Option<&'static str>,
         #[serde(flatten)]
         body: &'a Request,
     },
@@ -171,14 +172,15 @@ impl Transport {
         self.streamed_text = false;
         let start = std::time::Instant::now();
         let url = settings.endpoint(&settings.base, "responses");
+        let http = plan && !settings.chatgpt_uses_websocket();
         ensure!(
-            !plan || !self.pending(),
+            !http || !self.pending(),
             "Cannot switch transports mid-steer"
         );
-        if !plan {
+        if !http {
             self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
         }
-        self.incremental = self.select_input(settings, plan, &mut body);
+        self.incremental = self.select_input(settings, &mut body);
         self.results_only = self.pending();
         if let Some(s) = &self.steer {
             s.continue_with(&mut body)?;
@@ -193,7 +195,7 @@ impl Transport {
             _ => 4096,
         };
         let encoder = crate::runtime::spawn_cpu(move || -> Result<_> {
-            let wire = if plan {
+            let wire = if http {
                 Wire::Http {
                     stream: true,
                     body: &body,
@@ -201,7 +203,8 @@ impl Transport {
             } else {
                 Wire::WebSocket {
                     r#type: "response.create",
-                    stream_id: "main",
+                    // The ChatGPT gateway accepts only the default lane.
+                    stream_id: (!plan).then_some("main"),
                     body: &body,
                 }
             };
@@ -228,7 +231,7 @@ impl Transport {
             start,
         };
         let send = async {
-            if plan {
+            if http {
                 self.socket = None;
                 self.http(&settings.http, request, c).await
             } else {

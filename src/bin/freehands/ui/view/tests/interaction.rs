@@ -56,6 +56,7 @@ fn badge_stays_above_input_and_retains_last_timings_until_replaced() {
     use std::time::Duration;
     let mut ui = sample();
     ui.plan = true;
+    ui.http = true;
     ui.event(Update::Waiting);
     let idle = snapshot(&mut ui, 80, 24);
     assert!(
@@ -123,7 +124,8 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
     ui.feed.bytes = 48;
     let (control, _rx) = Control::new();
     control.enqueue("queued question".into());
-    for width in [80, 40] {
+    for (width, http) in [(80, true), (40, true), (80, false)] {
+        ui.http = http;
         let mut t = Terminal::new(TestBackend::new(width, 28)).expect("test terminal");
         t.draw(|f| ui.render(f, Some((&control, Instant::now()))))
             .expect("draw ui");
@@ -142,7 +144,12 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
         assert!(rows[i - 4].trim().is_empty());
         assert!(rows[i - 3].contains("queued question"));
         assert!(rows[i - 2].trim().is_empty() && rows[i - 1].trim().is_empty());
-        assert!(rows[i].contains("╭─ • Thinking") && rows[i].contains("• http2 —ms ─╮"));
+        let protocol = if http { "http2" } else { "ws" };
+        let label = if http { "next step" } else { "steer" };
+        assert!(rows[i - 3].contains(label));
+        assert!(
+            rows[i].contains("╭─ • Thinking") && rows[i].contains(&format!("• {protocol} —ms ─╮"))
+        );
         assert_eq!(rows[i].contains("~12 tokens · Esc stop"), width == 80);
         assert!(rows[i + 1].trim_matches([' ', '│']).is_empty());
         assert!(rows[i + 2].contains("│   ▸ draft"));

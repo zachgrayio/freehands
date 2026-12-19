@@ -196,7 +196,7 @@ impl Ui {
             if lines.is_empty() {
                 lines.push(Line::default());
             }
-            let label = if self.plan { "next step" } else { "steer" };
+            let label = if self.http { "next step" } else { "steer" };
             lines.push(Line::from(vec![
                 "   ↳ ".fg(p.accent),
                 super::feed::clean(&q).fg(p.text),

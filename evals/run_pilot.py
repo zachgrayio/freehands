@@ -57,6 +57,8 @@ def preflight(args):
             raise SystemExit(f'Wrong Codex distribution: {name}')
     if not os.access(args.worker, os.X_OK) or not args.worker.is_file():
         raise SystemExit('Build the Harbor worker first')
+    if args.self_continuation:
+        checks['self_continuation'] = True
     if args.tool == 'ocaml':
         checks['tool'] = args.tool
         for binary in binaries(args.worker.resolve()):
@@ -92,6 +94,8 @@ async def launch(args, key, bridge, task, arm):
             'OPENAI_API_KEY': meter.token,
             'OPENAI_BASE_URL': f'http://{host}:{port}/v1',
         }
+        if arm == 'self' and args.self_continuation:
+            env['FREEHANDS_SELF_CONTINUATION'] = '1'
         agent = (
             ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
             if arm == 'self'
@@ -197,6 +201,7 @@ def main():
         '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
     )
     parser.add_argument('--tool', choices=('bash', 'ocaml'), default='bash')
+    parser.add_argument('--self-continuation', action='store_true', help='Enable WebSocket deltas for SELF')
     parser.add_argument('--worker', type=Path, default=REPO / 'target/debug/examples/harbor')
     parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
     parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')
