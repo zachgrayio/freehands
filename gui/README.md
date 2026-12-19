@@ -21,10 +21,10 @@ Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/m
 ## Navigation
 
 - **Workspaces** groups all saved sessions by full working directory, including folders with the same name. The list also includes the launch directory and configured project roots. Click a folder to collapse or expand it. **Show more** reveals the rest of that folder’s sessions.
-- **New session** starts an agent in the folder above it. Selecting a saved session resumes it or focuses its existing agent. Switching leaves other agents and drafts running in this window. Only the selected session receives chat input.
+- **New session** starts an agent in the folder above it. Selecting a saved session resumes it or focuses its existing agent. Switching leaves other agents and drafts running in this window. A colored stripe marks the selected session, independent of hover or agent activity. Only the selected session receives chat input.
 - **New worktree** creates a managed Git checkout from the workspace’s HEAD and starts a session there. Enter a new branch name or leave it blank to generate one. The checkout has its own path in the sidebar. Stopping an agent does not remove its worktree.
-- **Right-click a session** for **Start agent** or **Stop agent**. Stop cancels the active turn and releases the session. Saved history remains; unsent drafts do not survive stopping. Closing the window stops all agents it owns.
-- **Activity** appears beside each workspace, even when collapsed. **Idle**, **Working** and **Stopping** describe this window’s agents. **Elsewhere** means a peer advertises that session outside this window; stop it where it was started.
+- **Right-click a session** for **Rename session…**, **Start session** or **End session**. You can also use `/rename New title` in chat. If the agent is busy, a sidebar rename waits until it is idle. Ending a session cancels the active turn and releases the session. Saved history remains; unsent drafts do not survive stopping. Closing the window stops all agents it owns.
+- **Start session** resumes a saved chat and waits for your next message. A green dot marks each open session in this window, whether idle or working. **Workspaces** shows the total active count. Each folder with active sessions shows its own count, even when collapsed. **Elsewhere** means a peer advertises that session outside this window; stop it where it was started.
 - Click **Elsewhere** to retry a session whose previous owner may have exited. A peer listing is a hint. An active session lock prevents a second writer.
 - **Find in chat** sends F4. Press F6 in the TUI to open context settings. The sidebar toggle is at the left of the toolbar. Click the chat to return keyboard focus.
 - The appearance menu and `/theme NAME` share the existing saved `theme` setting. New profiles default to **Phosphor**. Choose `light`, `dark`, `midnight`, `dracula`, `phosphor`, `slate`, `paper` or `grove`. The sidebar uses proportional Geist. Palette colors correspond, but GUI effects and native controls are not part of terminal output.
@@ -33,7 +33,7 @@ Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/m
 
 ## Session tabs
 
-**Chat** is the regular Ratatui session. Live changes preview up to three files; **Show more files** reveals the rest. The end-of-turn report lists all changed files. In both the terminal and GUI, press ↑ on the first line of the draft to select the latest message. Use ↑/↓ to move between messages, Enter to copy, or Esc to return to the draft. Alt+↑ recalls queued input into an empty prompt.
+**Chat** is the regular Ratatui session. Change lists show the first three files, or all files if there are fewer. **Show N more** reveals the rest. **Show fewer files** returns to the three-file preview. In both the terminal and GUI, press ↑ on the first line of the draft to select the latest message. Use ↑/↓ to move between messages, Enter to copy, or Esc to return to the draft. Alt+↑ recalls queued input into an empty prompt.
 
  **Peers** counts other agents, not you. The page shows your session separately alongside the public status, reservations and latest message of each peer. Reading a roster does not register another agent.
 
@@ -50,7 +50,9 @@ The same views open in the terminal with `/peers` (or `/outbox`), `/context`, `/
 
 Click a row or use ↑/↓. Use the wheel or PgUp/PgDn for details. F5 reloads a page. Esc returns to chat.
 
-**Subprocesses** at the bottom of the sidebar groups current tool jobs in this app and saved command events across the profile by agent. Select a command for runtime, status, CPU and memory, then **Open session** to focus or resume the owner. Resource percentages are samples of total machine capacity. Windows job members also show executable, PID, average CPU relative to one core and sampled working set. Sampling can miss short-lived children. Old commands and jobs that finish before a sample show `—` rather than invented measurements. A completed cell does not imply the notebook interpreter exited.
+**Subprocesses** (the sidebar cog or `/subprocesses`) shows a full-width tree of sessions, tool commands and sampled job members. Live jobs come from this app instance. **All** adds saved jobs across the profile. **Active** hides finished jobs and inactive sessions. Click the arrows or use **←**, **→** and **Space** to fold branches. **Enter** opens the owning session. **Ctrl+C** copies the selected command or path.
+
+Running entries stay first. Click **Recent**, **CPU** or **RAM** to rank siblings, or use **R**, **C** or **M**. Session rows show the highest CPU and RAM samples among their running jobs, or among saved jobs if idle. Command percentages are shares of total system capacity. Windows job members also show executable, PID, average CPU relative to one core and sampled working set. Sampling can miss short-lived children. Old commands and jobs that finish before a sample show `—` rather than invented measurements. A completed cell does not imply the notebook interpreter exited.
 
 ## Development
 

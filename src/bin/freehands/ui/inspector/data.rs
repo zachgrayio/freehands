@@ -1,10 +1,11 @@
 //! Build inspector pages off the window and agent loops. Only use session
 //! directories from the catalog. Never open paths supplied by telemetry.
-use super::Tab;
 use super::{Link, Page, Row};
+use super::{Tab, processes::Node};
 use anyhow::Result;
 use freehands::session::{Meta, journal};
 use serde_json::Value;
+use std::sync::Arc;
 use std::{
     fs::File,
     io::{BufRead, BufReader},
@@ -211,66 +212,16 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
     Ok(page)
 }
 
-fn percent(v: &Value) -> String {
-    v.as_f64()
-        .map_or_else(|| "—".into(), |n| format!("{n:.2}%"))
-}
-fn job(rows: &mut Vec<Row>, id: &str, call: &Value, stats: &Value, live: bool) {
-    let status = if live {
-        "● running".into()
-    } else {
-        format!("exit {}", call["exit_code"])
-    };
-    let command = text(call, "command");
-    let duration = call["duration_s"].as_f64().unwrap_or_default();
-    let meter = format!(
-        "CPU {}   RAM {}",
-        percent(&stats["cpu"]),
-        percent(&stats["ram"])
-    );
-    let mut detail = format!(
-        "{status}   {duration:.2}s\n{meter} of system · {}\n\n{command}",
-        if live { "latest sample" } else { "last sample" }
-    );
-    if let Some(members) = stats["members"].as_array() {
-        for member in members {
-            let name = text(member, "image");
-            let pid = &member["pid"];
-            let state = if live && member["running"] == true {
-                "active"
-            } else {
-                "last seen"
-            };
-            detail.push_str(&format!("\n\n  └ {name}  ·  PID {pid}  ·  {state}\n     {:.2}s   {} of one core (avg)   {:.1} MiB",member["duration_s"].as_f64().unwrap_or_default(),percent(&member["cpu"]),member["bytes"].as_f64().unwrap_or_default()/1048576.));
-        }
-    }
-    let mut row = Row::new(
-        format!("  └ {status}  {duration:.1}s  {}", short(command)),
-        detail,
-    )
-    .code(
-        command,
-        super::transcript::language(text(call, "tool"), command),
-    );
-    row.key = format!("{id}/{}", text(call, "output_file"));
-    if text(call, "output_file").is_empty() {
-        row.key.push_str(&row.label);
-    }
-    row.live = live;
-    row.link = Link::Session(id.into());
-    rows.push(row);
-}
-
 // Share immutable detail text across ticks. Re-read only histories whose
 // file changed; dropping the global page releases the cache.
 struct Saved {
     stamp: (u64, Option<std::time::SystemTime>),
-    rows: Vec<Row>,
+    rows: Vec<Arc<Node>>,
 }
 #[derive(Default, Clone)]
 pub(super) struct Cache(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Saved>>>);
 impl Cache {
-    fn rows(&self, dir: &Path, id: &str) -> Result<Vec<Row>> {
+    fn rows(&self, dir: &Path, id: &str) -> Result<Vec<Arc<Node>>> {
         let path = dir.join("events.jsonl");
         if !path.try_exists()? {
             return Ok(Vec::new());
@@ -294,7 +245,7 @@ impl Cache {
             }
             let data = v["data"].take();
             match text(&v, "kind") {
-                "tool_call" => calls.push(data),
+                "tool_call" => calls.push((v["ts"].as_u64().unwrap_or_default(), data)),
                 "resources" => {
                     stats.insert(text(&data, "output_file").to_owned(), data);
                 }
@@ -302,9 +253,9 @@ impl Cache {
             }
         })?;
         let mut rows = Vec::with_capacity(calls.len());
-        for call in calls.iter().rev() {
+        for (index, (ts, call)) in calls.iter().enumerate().rev() {
             let sample = stats.get(text(call, "output_file")).unwrap_or(&Value::Null);
-            job(&mut rows, id, call, sample, false);
+            rows.push(Node::job(id, call, sample, Some((*ts, index))));
         }
         cache.insert(
             id.into(),
@@ -319,7 +270,7 @@ impl Cache {
 pub(super) fn processes(home: &Path, cache: &Cache) -> Result<Page> {
     let mut page = Page::new("Processes".into());
     let active = freehands::shell::active_processes();
-    let mut sessions = freehands::session::all(home)?;
+    let sessions = freehands::session::all(home)?;
     let running = |id: &str| {
         let id = id.to_owned();
         active.iter().filter(move |r| {
@@ -330,34 +281,26 @@ pub(super) fn processes(home: &Path, cache: &Cache) -> Result<Page> {
                 .is_some_and(|n| n == id.as_str())
         })
     };
-    sessions.sort_by_key(|m| running(&m.id).next().is_none());
     for m in sessions {
         let dir = home.join("sessions").join(&m.id);
-        let mut rows = vec![];
-        for current in running(&m.id) {
-            job(&mut rows, &m.id, current, current, true);
-        }
+        let mut rows: Vec<_> = running(&m.id)
+            .map(|current| Node::job(&m.id, current, current, None))
+            .collect();
+        let live = rows.len();
         match cache.rows(&dir, &m.id) {
-            Ok(history) => rows.extend(history),
-            Err(e) => rows.push(Row::new("  History unavailable", e.to_string())),
+            Ok(history) => {
+                for saved in history {
+                    if !rows[..live].iter().any(|job| job.key == saved.key) {
+                        rows.push(saved);
+                    }
+                }
+            }
+            Err(e) => rows.push(Node::unavailable(&m.id, &e.to_string())),
         }
-        if rows.is_empty() {
-            continue;
+        if !rows.is_empty() {
+            page.roots
+                .push(Node::session(&m.id, &m.title, &m.cwd, rows));
         }
-        let mut row = Row::new(
-            format!("{}  {}", &m.id[..8], m.title),
-            format!(
-                "{}\n{}\n{}\n\n{} commands",
-                m.title,
-                m.cwd.display(),
-                m.id,
-                rows.len()
-            ),
-        );
-        row.key = m.id.clone();
-        row.link = Link::Session(m.id);
-        page.rows.push(row);
-        page.rows.extend(rows);
     }
     Ok(page)
 }

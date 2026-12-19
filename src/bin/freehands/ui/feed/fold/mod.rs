@@ -227,19 +227,21 @@ impl Fold {
         };
         Some((diff.action(row, x, width)?, diff.inline))
     }
-    // Return the header to keep in sight, relative to the top of the fold.
     pub(super) fn request_git(
         &mut self,
         id: usize,
         row: usize,
         loads: &mut tokio::task::JoinSet<(usize, usize, anyhow::Result<Arc<String>>)>,
     ) {
-        if let Content::Diff(diff) = &mut self.content
+        // Bound concurrent snapshot reads when scrolling through a long history.
+        if loads.len() < 2
+            && let Content::Diff(diff) = &mut self.content
             && let Some((update, dir)) = diff.pending_git()
         {
             loads.spawn(async move { (id, row, update.patch(&dir).await) });
         }
     }
+    // Return the header to keep in sight, relative to the top of the fold.
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
         match &mut self.content {
             Content::Diff(diff) => return diff.toggle(offset, x, width),

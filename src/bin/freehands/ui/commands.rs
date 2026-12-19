@@ -136,6 +136,8 @@ impl Ui {
             }
             Slash::Rename => {
                 a.session.rename(arg)?;
+                #[cfg(feature = "gui")]
+                term.listen(a);
                 self.feed.line(format!("Renamed: {arg}"));
             }
             Slash::Export => {

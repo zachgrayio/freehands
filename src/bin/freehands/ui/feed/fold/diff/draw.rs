@@ -11,8 +11,8 @@ impl Diff {
         width: u16,
         p: Palette,
     ) -> Line<'static> {
-        if self.git && self.collapsed() {
-            return Line::from(vec![" ▸".fg(p.good), format!(" {title}").fg(p.text).bold()]);
+        if self.git && stats.spans.is_empty() {
+            return Line::from(format!(" {title}").fg(p.text).bold());
         }
         let notices = self.notices;
         if notices > 0 {
@@ -29,7 +29,13 @@ impl Diff {
         if self.rejected > 0 {
             stats.push_span(format!(" · {} rejected", self.rejected).fg(p.muted));
         }
-        let arrow = if self.collapsed() { " ▸" } else { " ▾" };
+        let arrow = if !self.has_preview() {
+            ""
+        } else if self.list_open {
+            " ▾"
+        } else {
+            " ▸"
+        };
         let mut line = Line::from(arrow.fg(p.accent));
         if !self.inline {
             let label = format!(" {title} ·").fg(p.text).bold();
@@ -54,8 +60,7 @@ impl Diff {
         };
         let bottom = last.row + last.height();
         let files = self.file_count();
-        let counted =
-            files > 0 && (self.grouped() || self.files.iter().any(|f| f.counts.is_some()));
+        let counted = files > 0 && self.files.iter().any(|f| f.counts.is_some());
         for (i, row) in (cut..).zip(rect.rows()) {
             frame.render_widget(" │".fg(p.edge), row);
             if row.width < 10 {
@@ -81,9 +86,9 @@ impl Diff {
             } else {
                 p.warn
             };
-            if self.inline || peer || self.collapsed() {
+            if self.inline || peer {
                 frame.render_widget("┃".fg(border), edge);
-                if !self.inline && !self.collapsed() {
+                if !self.inline {
                     frame.render_widget("│".fg(border), at(w - 1, 1));
                 }
             } else if i == 0 || i == bottom + 1 {
@@ -109,7 +114,7 @@ impl Diff {
                 };
                 let noun = if n == 1 { "file" } else { "files" };
                 let mut stats = Line::default();
-                if files > 0 {
+                if counted {
                     stats.push_span(format!(" {n} {noun} · ").fg(p.muted));
                     self.total.append(&mut stats, p);
                 }

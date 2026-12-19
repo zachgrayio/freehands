@@ -170,6 +170,9 @@ async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyho
     ui.feed.checkpoints(changes.actions);
     let files = snapshot(&mut ui, 88, 36);
     assert!(files.contains("8 files · +8 −0"));
+    assert_eq!(files.matches("Undo").count(), 3);
+    click(&mut ui, &files, "Show 5 more");
+    let files = snapshot(&mut ui, 88, 36);
     assert_eq!(files.matches("Undo").count(), 8);
     let (y, row) = files
         .lines()

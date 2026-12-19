@@ -179,7 +179,6 @@ impl Feed {
             };
         }
         if let Some(anchor) = fold.toggle(offset, x, view.area.width) {
-            fold.request_git(id, index, &mut self.git_loads);
             view.pin();
             view.reveal = Some((index..index + 1, anchor));
             view.invalidate(index);
@@ -274,6 +273,8 @@ impl Feed {
             }
             let rect = Rect::new(area.x, y, area.width, height);
             if let Kind::Fold(id) = row.kind {
+                // Only load Git patches that enter the viewport, not the entire journal.
+                self.folds[id].request_git(id, index, &mut self.git_loads);
                 self.folds[id].draw(f, rect, cut, p);
                 continue;
             }

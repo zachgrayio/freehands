@@ -5,6 +5,7 @@ mod editor;
 use super::feed::fold::ocaml::Cell as Syntax;
 mod data;
 mod notebook;
+mod processes;
 mod transcript;
 use super::{clean, theme::Palette};
 use crossterm::event::{Event, KeyCode as Key, KeyModifiers, MouseButton, MouseEventKind as Mouse};
@@ -31,7 +32,6 @@ enum Link {
         revision: [u8; 32],
         paired: bool,
     },
-    Session(String),
     Turn(usize),
 }
 #[derive(Clone)]
@@ -132,6 +132,7 @@ impl Row {
 struct Page {
     title: String,
     rows: Vec<Row>,
+    roots: Vec<Arc<processes::Node>>,
 }
 impl Page {
     fn new(title: String) -> Self {
@@ -187,6 +188,7 @@ pub(super) enum Intent {
 pub(super) struct Inspector {
     pub tab: Tab,
     processes: data::Cache,
+    tree: processes::Tree,
     page: Page,
     feeds: activity::Feeds,
     loading: JoinSet<anyhow::Result<Page>>,
@@ -292,16 +294,17 @@ impl Inspector {
                     self.selected = last;
                     self.scroll = 0;
                     self.tail = false;
-                } else if self.tab == Tab::Processes
-                    && let Some(old) = self.page.rows.get(self.selected)
-                    && let Some(i) = page.rows.iter().position(|r| r.key == old.key)
-                {
-                    self.selected = i;
                 }
                 self.selected = self.selected.min(last);
+                if self.tab == Tab::Processes {
+                    self.tree.rebuild(&page.roots);
+                }
                 self.page = page;
             }
-            Err(e) => self.page = Page::new(clean(&format!("Cannot load: {e:#}"))),
+            Err(e) => {
+                self.tree.rebuild(&[]);
+                self.page = Page::new(clean(&format!("Cannot load: {e:#}")));
+            }
         }
     }
     pub fn complete(&mut self, result: anyhow::Result<String>, eval: bool) {
@@ -344,7 +347,6 @@ impl Inspector {
                 self.confirm = true;
                 None
             }
-            Link::Session(id) => Some(Intent::Resume(id)),
             Link::Turn(n) => Some(Intent::Send(Command::Jump(n))),
             _ if self.ocaml => {
                 let code = self.field.lines().join("\n");
@@ -374,6 +376,9 @@ impl Inspector {
         };
         self.interaction
             .pane_drag(&event, &panes, &mut self.selection);
+        if self.tab == Tab::Processes {
+            return self.process_input(event);
+        }
         if !live
             && !self.confirm
             && let Event::Key(k) = &event
@@ -512,6 +517,10 @@ impl Inspector {
         if self.ocaml && !self.book.history {
             return self.draw_repl(buf, p);
         }
+        if self.tab == Tab::Processes {
+            self.draw_processes(&mut buf, p);
+            return buf;
+        }
         let [head, main, foot] = Layout::vertical([
             Constraint::Length(if self.ocaml { 2 } else { 1 }),
             Constraint::Min(1),
@@ -623,7 +632,6 @@ impl Inspector {
             Link::Remove { .. } if self.confirm => " Confirm delete (Y) ",
             Link::Remove { .. } => " Delete item… ",
             Link::Turn(_) => " Show turn in chat ",
-            Link::Session(_) => " Open session ",
             _ => "",
         };
         let [notice, actions] =
@@ -1072,7 +1080,7 @@ mod tests {
         )?;
         s.save().await?;
         let cache = data::Cache::default();
-        assert!(data::processes(tmp.path(), &cache)?.rows.is_empty());
+        assert!(data::processes(tmp.path(), &cache)?.roots.is_empty());
         s.journal("user", "first").await?;
         s.journal("assistant", "reply").await?;
         s.journal("user", "second").await?;
@@ -1094,9 +1102,11 @@ mod tests {
         .await?;
         s.log("tool_call",serde_json::json!({"output_file":"a","command":"echo hello","duration_s":1.2,"exit_code":0})).await?;
         let page = data::processes(tmp.path(), &cache)?;
-        assert_eq!(page.rows.len(), 2);
-        assert!(matches!(&page.rows[1].link,Link::Session(id) if id==&s.meta.id));
-        assert!(page.rows[1].body.contains("2.40%") && page.rows[1].body.contains("echo hello"));
+        assert_eq!(page.roots.len(), 1);
+        let job = &page.roots[0].children[0];
+        assert_eq!(job.session, s.meta.id);
+        assert_eq!(job.cpu, Some(2.4));
+        assert_eq!(job.label, "echo hello");
         assert_eq!(
             data::session(&s.dir, &s.meta, Tab::Trace, String::new())?
                 .rows

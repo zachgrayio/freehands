@@ -37,6 +37,8 @@ enum Action {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Rename a closed session by ID or unique prefix.
+    Rename { id: String, title: String },
     /// Permanently delete a session by ID or unique prefix.
     Rm {
         id: String,
@@ -129,6 +131,11 @@ pub fn run(home: &Path, cwd: &Path, args: Args) -> Result<()> {
                 }
                 writeln!(out)?;
             }
+        }
+        Action::Rename { id, title } => {
+            let m = session::resolve(home, &id)?;
+            session::rename(home, &m.id, &title)?;
+            writeln!(out, "Renamed {}: {}", m.id, single(title.trim()))?;
         }
         Action::Rm { id, yes } => {
             let m = session::resolve(home, &id)?;

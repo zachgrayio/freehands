@@ -121,7 +121,7 @@ pub(super) struct Tracker {
 /// Read-only, immutable private snapshot range. Never resolve a live branch on replay.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GitUpdate {
-    /// Branch and abbreviated project commit IDs, for the collapsed header.
+    /// Branch and abbreviated project commit IDs, for the Git change header.
     pub title: String,
     before: String,
     after: String,
@@ -369,7 +369,7 @@ fn previously_ignored(
 }
 
 impl GitUpdate {
-    /// Load the saved patch only when its disclosure is opened. The journal
+    /// Load the saved patch when its report becomes visible. The journal
     /// contains IDs, not workspace paths or a copy of the incoming tree.
     pub async fn patch(&self, session: &Path) -> Result<std::sync::Arc<String>> {
         let meta: crate::session::Meta =

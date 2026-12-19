@@ -255,7 +255,7 @@ async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() 
 }
 
 #[tokio::test]
-async fn git_update_replays_collapsed_without_counts_and_expands_read_only() -> anyhow::Result<()> {
+async fn git_update_loads_on_first_visible_frame_and_expands_read_only() -> anyhow::Result<()> {
     use crate::ui::history;
     use freehands::session::{Mode, Session, undo::Snapshots};
     let home = tempfile::tempdir()?;
@@ -299,14 +299,8 @@ async fn git_update_replays_collapsed_without_counts_and_expands_read_only() -> 
     commit("later\n")?;
     let mut ui = Ui::default();
     history::replay(&mut ui.feed, &session.dir, &Default::default())?;
-    let closed = snapshot(&mut ui, 100, 30);
-    assert!(
-        closed.contains("▸ External Git update")
-            && !closed.contains("1 file")
-            && !closed.contains("pulled.md"),
-        "{closed}"
-    );
-    click(&mut ui, &closed, "External Git update");
+    let loading = snapshot(&mut ui, 100, 30);
+    assert!(loading.contains("External Git update"));
     tokio::time::timeout(std::time::Duration::from_secs(10), ui.feed.git_loaded()).await?;
     let list = snapshot(&mut ui, 100, 30);
     assert!(

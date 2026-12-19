@@ -182,30 +182,27 @@ fn many_files(count: usize) -> String {
 }
 
 #[test]
-fn large_turn_diff_starts_open_and_preserves_review_state_when_hidden() {
+fn large_turn_diff_keeps_three_files_and_preserves_review_state() {
     let mut ui = Ui::default();
     ui.feed.diff("Turn changes", many_files(12).into(), false);
-    let files = snapshot(&mut ui, 82, 42);
-    assert!(files.contains("▾ Turn changes · 12 files · +24 −12"));
-    click(&mut ui, &files, "Hide files");
     let summary = snapshot(&mut ui, 82, 42);
     assert!(summary.contains("▸ Turn changes · 12 files · +24 −12"));
-    assert!(!summary.contains("src/file-") && !summary.contains("Hide files"));
+    assert_eq!(summary.matches("src/file-").count(), 3);
+    assert!(summary.contains("Show 9 more"));
     let narrow = snapshot(&mut ui, 36, 42);
-    assert!(narrow.contains("▸ 12 files · +24 −12"));
-    click(&mut ui, &narrow, "12 files");
-    assert_eq!(snapshot(&mut ui, 82, 42), files);
+    assert!(narrow.contains("Show 9 more"));
+    click(&mut ui, &narrow, "Show 9 more");
+    let files = snapshot(&mut ui, 82, 42);
     assert!(files.contains("▾ Turn changes") && files.contains("src/file-11.rs"));
     assert!(!files.contains("+new-"));
     click(&mut ui, &files, "file-2.rs");
     let reviewed = snapshot(&mut ui, 82, 42);
-    assert!(reviewed.contains("+new-2") && !reviewed.contains("+new-3"));
-    click(&mut ui, &reviewed, "Hide files");
-    assert_eq!(snapshot(&mut ui, 82, 42), summary);
-    click(&mut ui, &summary, "Turn changes");
+    click(&mut ui, &reviewed, "Show fewer files");
+    let preview = snapshot(&mut ui, 82, 42);
+    assert!(preview.contains("+new-2") && preview.contains("Show 9 more"));
+    assert_eq!(preview.matches("src/file-").count(), 3);
+    click(&mut ui, &preview, "Turn changes");
     assert_eq!(snapshot(&mut ui, 82, 42), reviewed);
-    click(&mut ui, &reviewed, "Turn changes");
-    assert_eq!(snapshot(&mut ui, 82, 42), summary);
 }
 
 #[test]
@@ -218,14 +215,16 @@ fn live_diff_previews_three_files_and_keeps_the_choice_across_updates() {
         ui.feed.inline_diff(many_files(count).into());
         let preview = snapshot(&mut ui, 80, 36);
         assert_eq!(preview.matches("src/file-").count(), 3, "{preview}");
-        assert!(preview.contains("file-2.rs") && preview.contains("Show more files"));
+        assert!(
+            preview.contains("file-2.rs") && preview.contains(&format!("Show {} more", count - 3))
+        );
         assert!(preview.contains(&format!("{count} files · +{} −{count}", count * 2)));
     }
     let preview = snapshot(&mut ui, 80, 36);
     click(&mut ui, &preview, "file-1.rs");
     let reviewed = snapshot(&mut ui, 80, 36);
     assert!(reviewed.contains("+new-1"));
-    click(&mut ui, &reviewed, "Show more files");
+    click(&mut ui, &reviewed, "Show 59 more");
     ui.feed.inline_diff(many_files(64).into());
     assert!(snapshot(&mut ui, 80, 24).contains("file-0.rs"));
     ui.feed.scroll(crate::ui::feed::Scroll::Latest);
@@ -233,7 +232,7 @@ fn live_diff_previews_three_files_and_keeps_the_choice_across_updates() {
     assert!(end.contains("file-63.rs"));
     click(&mut ui, &end, "Show fewer files");
     let short = snapshot(&mut ui, 80, 36);
-    assert!(short.contains("+new-1") && short.contains("Show more files"));
+    assert!(short.contains("+new-1") && short.contains("Show 61 more"));
     assert_eq!(short.matches("src/file-").count(), 3);
 }
 
@@ -247,6 +246,7 @@ fn grouped_diff_reports_notices_separately_from_file_totals() {
     ui.feed.diff("Changes", patch.into(), true);
     let summary = snapshot(&mut ui, 90, 36);
     assert!(summary.contains("▸ Changes · 6 files · +12 −6 · 2 notices"));
+    assert!(summary.contains("Show 3 more"));
     click(&mut ui, &summary, "6 files");
     let expanded = snapshot(&mut ui, 90, 36);
     assert!(
@@ -295,7 +295,7 @@ fn peer_turns_have_green_outlines_during_and_between_turns() {
                 }
             }
         }
-        assert_eq!(corners, 4);
+        assert_eq!(corners, 6);
     }
     click(&mut ui, &screen, "foo.md");
     let opened = snapshot(&mut ui, 94, 40);

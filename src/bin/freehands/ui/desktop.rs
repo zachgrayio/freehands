@@ -30,15 +30,22 @@ type Feed = Option<watch::Receiver<PeerView>>;
 enum Update {
     Session(Box<Meta>, Feed, String, freehands::shell::NotebookView),
     Done(Tab, bool, Result<String>),
+    RenameFailed(anyhow::Error),
     View(Tab),
     Working(bool),
     Theme(Theme),
 }
 
-pub(super) struct Request {
-    session: String,
-    tab: Tab,
-    command: Command,
+pub(super) enum Request {
+    Inspector {
+        session: String,
+        tab: Tab,
+        command: Command,
+    },
+    Rename {
+        session: String,
+        title: String,
+    },
 }
 pub(super) struct Panel {
     requests: mpsc::Receiver<Request>,
@@ -89,17 +96,35 @@ impl Panel {
         }
     }
     pub async fn handle(&self, r: Request, a: &mut Agent, feed: &mut super::Feed) {
-        self.working(true);
-        let eval = matches!(r.command, Command::Eval(_));
-        let result = async {
+        let check = |session: &str| -> Result<()> {
             ensure!(
-                r.session == a.session.meta.id && !self.cancel.is_cancelled(),
+                session == a.session.meta.id && !self.cancel.is_cancelled(),
                 "Session changed"
             );
-            r.command.run(a, feed, self.cancel.clone()).await
+            Ok(())
+        };
+        let (tab, command, checked) = match r {
+            Request::Rename { session, title } => {
+                match check(&session).and_then(|()| a.session.rename(&title)) {
+                    Ok(()) => self.listen(a),
+                    Err(e) => self.send(Update::RenameFailed(e)),
+                }
+                return;
+            }
+            Request::Inspector {
+                session,
+                tab,
+                command,
+            } => (tab, command, check(&session)),
+        };
+        self.working(true);
+        let eval = matches!(command, Command::Eval(_));
+        let result = async {
+            checked?;
+            command.run(a, feed, self.cancel.clone()).await
         }
         .await;
-        self.send(Update::Done(r.tab, eval, result));
+        self.send(Update::Done(tab, eval, result));
         self.working(false);
     }
 }
@@ -115,6 +140,7 @@ struct Worker {
     keys: Option<mpsc::UnboundedSender<Event>>,
     frame: watch::Receiver<Frame>,
     session: Option<Box<Meta>>,
+    opening: Option<String>,
     feed: Feed,
     state: AgentState,
 }
@@ -180,6 +206,7 @@ impl Desktop {
             self.model.clone(),
             self.effort.clone(),
         );
+        let opening = options.resume.clone().flatten();
         let job = self.jobs.spawn_local(async move {
             ensure!(
                 options.resume.is_some() || (cwd.is_absolute() && cwd.is_dir()),
@@ -227,6 +254,7 @@ impl Desktop {
                 keys: Some(keys),
                 frame: frames,
                 session: None,
+                opening,
                 feed: None,
                 state: AgentState::Idle,
             },
@@ -267,6 +295,18 @@ impl Desktop {
                     && let Some(worker) = self.workers.get_mut(&id)
                 {
                     worker.stop();
+                }
+            }
+            Action::Rename(session, title) => {
+                if let Some(id) = self.find(&session) {
+                    // The worker owns the session lock. If busy it will rename when idle.
+                    self.workers[&id]
+                        .requests
+                        .try_send(Request::Rename { session, title })
+                        .map_err(|_| anyhow::anyhow!("Session busy; retry rename when idle"))?;
+                } else {
+                    freehands::session::rename(&self.settings.home, &session, &title)
+                        .context("Cannot rename session")?;
                 }
             }
             Action::Delete(session) => {
@@ -316,6 +356,9 @@ impl Desktop {
         };
         match update {
             Update::View(tab) if self.selected == Some(id) => self.view(tab),
+            Update::RenameFailed(e) => {
+                self.error = super::clean(&format!("Cannot rename session: {e:#}"))
+            }
             Update::Done(tab, eval, result) => {
                 if tab == Tab::Notebook {
                     worker.evaluating = false;
@@ -343,6 +386,7 @@ impl Desktop {
                 }
                 worker.prefix = prefix;
                 self.external.remove(&meta.id);
+                worker.opening = None;
                 worker.session = Some(meta);
                 worker.feed = feed;
                 if self.selected == Some(id) && self.inspector.tab != Tab::Processes {
@@ -388,9 +432,18 @@ impl Desktop {
         let home = self.settings.home.clone();
         let launch = self.launch.clone();
         let ready = active.is_none() || meta.is_some();
-        let (groups, heading) =
+        let (mut groups, heading) =
             tokio::task::spawn_blocking(move || host::catalog(&home, launch, meta, &live))
                 .await??;
+        // A saved session is selected even while the worker is replaying its history.
+        if let Some(opening) = active.and_then(|w| w.opening.as_ref()) {
+            for row in groups.iter_mut().flat_map(|g| &mut g.sessions) {
+                row.active = row.id == *opening;
+                if row.active {
+                    row.state = AgentState::Starting;
+                }
+            }
+        }
         let heading =
             if !self.error.is_empty() && (heading.is_some() || self.inspector.tab != Tab::Chat) {
                 Some(self.error.clone())
@@ -460,7 +513,7 @@ impl Desktop {
                 let jump = matches!(command, Command::Jump(_));
                 worker
                     .requests
-                    .try_send(Request {
+                    .try_send(Request::Inspector {
                         session,
                         tab: self.inspector.tab,
                         command,

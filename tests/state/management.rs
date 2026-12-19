@@ -108,6 +108,27 @@ async fn lists_by_folder_and_exports_journal_including_tool_output_and_patches()
 }
 
 #[tokio::test]
+async fn rename_by_prefix_preserves_history_and_respects_the_session_lock() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let mut s = Session::open(home, home, Mode::Local, "model".into(), "low".into(), None)?;
+    s.rename("Mine")?;
+    s.save().await?;
+    let id = s.meta.id.clone();
+    let path = s.dir.join("transcript.json");
+    let before = fs::read(&path)?;
+    let args = ["rename", &id[..8], "New title"];
+    assert!(!cli(home, home, &args).status.success());
+    drop(s);
+    assert!(!cli(home, home, &["rename", &id, "  "]).status.success());
+    assert_eq!(session::resolve(home, &id)?.title, "Mine");
+    success(cli(home, home, &args));
+    assert_eq!(session::resolve(home, &id)?.title, "New title");
+    assert_eq!(fs::read(path)?, before);
+    Ok(())
+}
+
+#[tokio::test]
 async fn removal_requires_unique_id_exclusive_access_and_confirmation() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();

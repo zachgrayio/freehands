@@ -32,19 +32,30 @@ pub struct Workspace {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AgentState {
     Stopped,
+    Starting,
     Elsewhere,
     Idle,
     Working,
     Stopping,
 }
 
+impl Workspace {
+    fn active_count(&self) -> usize {
+        self.sessions.iter().filter(|s| s.state.running()).count()
+    }
+}
+
 impl AgentState {
+    fn running(self) -> bool {
+        matches!(self, Self::Idle | Self::Working)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Stopped => "",
+            Self::Starting => "Starting…",
             Self::Elsewhere => "Elsewhere",
-            Self::Idle => "Idle",
-            Self::Working => "Working",
+            Self::Idle | Self::Working => "●",
             Self::Stopping => "Stopping",
         }
     }
@@ -57,6 +68,7 @@ pub enum Action {
     Worktree(PathBuf, String),
     Stop(String),
     Delete(String),
+    Rename(String, String),
     NewIn(PathBuf),
     Resume(String),
     Theme(&'static str),
@@ -127,6 +139,9 @@ pub(super) struct Navigation {
     folded: RwSignal<HashSet<PathBuf>>,
     confirm: RwSignal<bool, LocalStorage>,
     deletion: RwSignal<Option<SessionEntry>>,
+    renaming: RwSignal<bool, LocalStorage>,
+    rename_id: RwSignal<String>,
+    title: RwSignal<String, LocalStorage>,
     actions: RwSignal<mpsc::Sender<Action>>,
 
     focus: NodeRef,
@@ -143,6 +158,9 @@ impl Navigation {
             folded: RwSignal::new(HashSet::new()),
             confirm: RwSignal::new_local(false),
             deletion: RwSignal::new(None),
+            renaming: RwSignal::new_local(false),
+            rename_id: RwSignal::new(String::new()),
+            title: RwSignal::new_local(String::new()),
             face: RwSignal::new(Face::initial()),
             theme: RwSignal::new_local(theme),
             scheme: RwSignal::new_local(scheme),
@@ -185,10 +203,10 @@ impl Navigation {
 
 // Filled paths in the same 24-unit view box as the ZGUI icon set.
 const CHAT: IconData = IconData::new("chat", 24., "M2 3H22V18H9L2 23ZM4 5V19L8 16H20V5Z");
-const PEERS: IconData = IconData::new(
-    "agents",
+const COG: IconData = IconData::new(
+    "processes",
     24.,
-    "M8 3A4 4 0 1 0 8 11A4 4 0 1 0 8 3 M17 5A3 3 0 1 0 17 11A3 3 0 1 0 17 5 M1 20Q1 13 8 13Q15 13 15 20Z M17 20Q17 15 14 13Q23 12 23 20Z",
+    "M10 1H14L14.6 4L16 4.6L18.6 3L21 5.4L19.4 8L20 9.4L23 10V14L20 14.6L19.4 16L21 18.6L18.6 21L16 19.4L14.6 20L14 23H10L9.4 20L8 19.4L5.4 21L3 18.6L4.6 16L4 14.6L1 14V10L4 9.4L4.6 8L3 5.4L5.4 3L8 4.6L9.4 4ZM12 8A4 4 0 1 0 12 16A4 4 0 1 0 12 8Z",
 );
 const SWATCH: IconData = IconData::new(
     "theme",
@@ -288,7 +306,14 @@ pub(super) fn sidebar(nav: Navigation) -> impl IntoView {
             SidebarSeparator()
             SidebarContent {
                 SidebarGroup {
-                    SidebarGroupLabel {"Workspaces"}
+                    SidebarGroupLabel {
+                        text {"Workspaces"}
+                        spacer()
+                        text(class="active-count") {{move || nav.state.with(|s| {
+                            let n = s.workspaces.iter().map(Workspace::active_count).sum::<usize>();
+                            format!("{n} active")
+                        })}}
+                    }
                     SidebarGroupContent {SidebarMenu {
                         for group in move || nav.state.with(|s|s.workspaces.iter().map(|g|g.path.clone()).collect::<Vec<_>>()), key=|path:&PathBuf|path.clone() {
                             {workspace_group(nav, group,query)}
@@ -300,7 +325,7 @@ pub(super) fn sidebar(nav: Navigation) -> impl IntoView {
             SidebarFooter {
                 SidebarMenu { SidebarMenuItem {
                     SidebarMenuButton(disabled=Signal::derive_local(move ||nav.disabled()),active=Signal::derive_local(move ||nav.selected(Tab::Processes)),on:click=move |_|nav.request(Action::View(Tab::Processes))) {
-                        Icon(icon=PEERS) "Subprocesses"
+                        Icon(icon=COG) "Subprocesses"
                     }
                 }}
             }
@@ -349,24 +374,15 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
         .into_owned();
     const SHOWN: usize = 5;
     let extra = move || sessions.with(|rows| rows.len().saturating_sub(SHOWN));
-    let counts = Memo::new(move |_| {
-        sessions.with(|rows| {
-            let working = rows
+    let count_path = path.clone();
+    let count = Memo::new(move |_| {
+        nav.state.with(|s| {
+            s.workspaces
                 .iter()
-                .filter(|s| s.state == AgentState::Working)
-                .count();
-            let live = rows
-                .iter()
-                .filter(|s| s.state != AgentState::Stopped)
-                .count();
-            (working, live, rows.len())
+                .find(|g| g.path == count_path)
+                .map_or(0, Workspace::active_count)
         })
     });
-    let count = move || match counts.get() {
-        (0, 0, n) => n.to_string(),
-        (0, n, _) => format!("{n} live"),
-        (n, _, _) => format!("{n} working"),
-    };
     let repo = path.clone();
     let target = RwSignal::new(path.clone());
     let key = path.clone();
@@ -417,7 +433,7 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
                     Icon(icon=Signal::derive_local(move || if folded.get(){CHEVRON_RIGHT}else{CHEVRON_DOWN}),size=IconSize::Sm)
                     text(class="recent selected") {{name}}
                     spacer()
-                    text(class="phase",class:live=move ||counts.get().1>0,class:working=move ||counts.get().0>0) {{count}}
+                    text(class="active-count",class:hidden=move ||count.get()==0) {{move ||format!("{} active",count.get())}}
                 }}
                 }
                 DropdownMenu {
@@ -457,21 +473,31 @@ fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -
     let entry = Memo::new(move |_| sessions.with(|rows| rows.iter().find(|s| s.id == id).cloned()));
     let state = move || entry.with(|row| row.as_ref().map_or(AgentState::Stopping, |s| s.state));
     let disabled = Signal::derive_local(move || nav.disabled() || state() == AgentState::Stopping);
-    let local = move || matches!(state(), AgentState::Idle | AgentState::Working);
+    let active = Signal::derive_local(move || entry.with(|r| r.as_ref().is_some_and(|s| s.active)));
+    let local = move || state().running();
     view! {
         SidebarMenuItem {
             ContextMenu {
                 ContextMenuTrigger(class="session-target") {
-                    SidebarMenuButton(disabled=disabled,active=Signal::derive_local(move ||entry.with(|r|r.as_ref().is_some_and(|s|s.active))),on:click=move |_| {
+                    column(class="session-row",class:current=move ||active.get()) {
+                    SidebarMenuButton(disabled=disabled,active=active,on:click=move |_| {
                         if let Some(row)=entry.get_untracked() {nav.request(Action::Resume(row.id));}
                     }) {
                         Icon(icon=CHAT,size=IconSize::Sm)
                         text(class="recent") {{move ||entry.with(|row|row.as_ref().map(|s|s.title.clone()).unwrap_or_default())}}
                         spacer()
-                        text(class="live",class:working=move ||state()==AgentState::Working,class:hidden=move ||state()==AgentState::Stopped) {{move ||state().label()}}
+                        text(class="phase",class:running=local,class:hidden=move ||state()==AgentState::Stopped) {{move ||state().label()}}
+                    }
                     }
                 }
                 ContextMenuContent {
+                    MenuItem(disabled=Signal::derive_local(move ||disabled.get() || state()==AgentState::Elsewhere),on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row)=entry.get_untracked() {
+                            nav.rename_id.set(row.id);
+                            nav.title.set(row.title);
+                            nav.renaming.set(true);
+                        }
+                    })) {"Rename session…"}
                     MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
                         if let Some(row)=entry.get_untracked() {
                             nav.request(if local(){Action::Stop(row.id)}else{Action::Resume(row.id)});
@@ -479,6 +505,7 @@ fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -
                     })) {{move ||match state() {
                         AgentState::Elsewhere => "Try to open here",
                         AgentState::Stopped => "Start session",
+                        AgentState::Starting => "Starting session…",
                         AgentState::Stopping => "Ending session…",
                         _ => "End session",
                     }}}
@@ -518,6 +545,40 @@ pub(super) fn confirm_delete(nav: Navigation) -> impl IntoView {
     }
 }
 
+pub(super) fn rename_dialog(nav: Navigation) -> impl IntoView {
+    let disabled =
+        Signal::derive_local(move || nav.disabled() || nav.title.with(|s| s.trim().is_empty()));
+    let rename = move || {
+        if !disabled.get_untracked() {
+            nav.request(Action::Rename(
+                nav.rename_id.get_untracked(),
+                nav.title.get_untracked().trim().to_string(),
+            ));
+            nav.renaming.set(false);
+        }
+    };
+    view! {
+        Dialog(open=nav.renaming) {
+            DialogContent {
+                DialogHeader {
+                    DialogTitle {"Rename session"}
+                    DialogDescription {"Change the title shown in the sidebar and session list."}
+                }
+                Input(value=nav.title,label="Session title",on_change=UnsyncCallback::new(move |s:String|nav.title.set(s)),on:key_down=move |ev| {
+                    if matches!(ev.key,Key::Named(NamedKey::Enter)) {
+                        ev.prevent_default();
+                        rename();
+                    }
+                })
+                DialogFooter {
+                    DialogClose(variant=ButtonVariant::Outline) {"Cancel"}
+                    Button(disabled=disabled,on:click=move |_|rename()) {"Rename"}
+                }
+            }
+        }
+    }
+}
+
 fn worktree_dialog(
     nav: Navigation,
     path: RwSignal<PathBuf>,
@@ -547,6 +608,31 @@ fn worktree_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_local_open_sessions_have_dots_and_count_as_active() {
+        let mut group = Workspace {
+            path: "project".into(),
+            sessions: vec![],
+        };
+        for state in [
+            AgentState::Stopped,
+            AgentState::Starting,
+            AgentState::Idle,
+            AgentState::Working,
+            AgentState::Stopping,
+            AgentState::Elsewhere,
+        ] {
+            assert_eq!(state.label() == "●", state.running());
+            group.sessions.push(SessionEntry {
+                state,
+                id: format!("{state:?}"),
+                title: String::new(),
+                active: false,
+            });
+        }
+        assert_eq!(group.active_count(), 2);
+    }
+
     #[test]
     fn filter_matches_path_or_title_without_losing_selection() {
         let group = Workspace {

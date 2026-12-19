@@ -7,8 +7,7 @@ use ratatui::prelude::*;
 use std::{ops::Range, sync::Arc};
 
 // Notices occupy a row too, but must not inflate the local file count.
-const GROUP_ROWS: usize = 8;
-const INLINE_ROWS: usize = 3;
+const PREVIEW_FILES: usize = 3;
 
 pub(super) struct Diff {
     pub(super) inline: bool,
@@ -131,15 +130,13 @@ impl Diff {
             pos += line.len();
         }
         // Even /diff should first reveal a list, not every body in a large patch.
-        if open && files.len() < GROUP_ROWS {
+        if open && files.len() <= PREVIEW_FILES {
             for file in &mut files {
                 file.open = file.notice.is_none();
             }
         }
         Self {
-            // Turn reports start with every filename visible. Explicit /diff
-            // requests (open bodies) retain the existing large-patch guard.
-            list_open: !inline && !open,
+            list_open: false,
             git: false,
             pending: None,
             peer: !files.is_empty() && files.iter().all(|f| f.notice == Some(Notice::Peer)),
@@ -154,34 +151,35 @@ impl Diff {
     pub(super) fn peer(patch: Arc<String>) -> Self {
         Self {
             peer: true,
-            list_open: false,
             ..Self::new(patch, false, false)
         }
     }
     pub(super) fn git(update: freehands::session::undo::GitUpdate, dir: &std::path::Path) -> Self {
         Self {
-            git: true,
             pending: Some(Box::new((update, dir.to_owned()))),
-            ..Self::peer(String::from("Loading Git changes…").into())
+            ..Self::git_message("Loading Git changes…")
         }
+    }
+    fn git_message(message: &str) -> Self {
+        let mut diff = Self::peer(message.to_owned().into());
+        diff.git = true;
+        diff.files[0].notice = Some(Notice::Peer);
+        diff.files[0].name = 0..message.len();
+        diff.notices = 1;
+        diff
     }
     pub(super) fn pending_git(
         &mut self,
     ) -> Option<(freehands::session::undo::GitUpdate, std::path::PathBuf)> {
-        if !self.list_open {
-            return None;
-        }
         self.pending.take().map(|request| *request)
     }
     pub(super) fn loaded(&mut self, patch: anyhow::Result<Arc<String>>) {
-        let patch = patch
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| String::from("Saved Git changes unavailable").into());
-        *self = Self {
-            git: true,
-            list_open: self.list_open,
-            ..Self::peer(super::super::plain_patch(patch))
+        *self = match patch {
+            Ok(patch) if !patch.is_empty() => Self {
+                git: true,
+                ..Self::peer(super::super::plain_patch(patch))
+            },
+            _ => Self::git_message("Saved Git changes unavailable"),
         };
     }
     pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
@@ -269,23 +267,32 @@ impl Diff {
         *self = next;
     }
     fn grouped(&self) -> bool {
-        self.git || (!self.inline && self.files.len() >= GROUP_ROWS)
+        self.git || (!self.inline && self.files.len() > PREVIEW_FILES)
+    }
+    fn hidden_count(&self) -> usize {
+        // A notice isn't a file. Don't let it displace a filename from the preview.
+        let count = self.file_count();
+        (if count == 0 { self.notices } else { count }).saturating_sub(PREVIEW_FILES)
     }
     fn has_preview(&self) -> bool {
-        self.inline && self.files.len() > INLINE_ROWS
+        self.hidden_count() > 0
     }
     fn visible_len(&self) -> usize {
-        if self.has_preview() && !self.list_open {
-            INLINE_ROWS
-        } else {
-            self.files.len()
+        if self.list_open || !self.has_preview() {
+            return self.files.len();
         }
+        if self.notices == 0 || self.file_count() == 0 {
+            return PREVIEW_FILES;
+        }
+        self.files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.notice.is_none())
+            .nth(PREVIEW_FILES)
+            .map_or(self.files.len(), |(i, _)| i)
     }
     fn visible(&self) -> &[File] {
         &self.files[..self.visible_len()]
-    }
-    fn collapsed(&self) -> bool {
-        self.grouped() && !self.list_open
     }
     fn header_row(&self) -> usize {
         usize::from(self.inline)
@@ -294,9 +301,6 @@ impl Diff {
         self.files.len() - self.notices
     }
     pub(super) fn layout(&mut self, width: u16) -> usize {
-        if self.collapsed() {
-            return 1;
-        }
         let preview = self.inline && self.file_count() == 1;
         let mut row = 2; // gap + inline totals, or top border + padding
         let visible = self.visible_len();
@@ -336,46 +340,45 @@ impl Diff {
         row + if self.inline { 1 } else { 2 }
     }
     fn file_at(&self, row: usize) -> Option<usize> {
-        if self.collapsed() {
-            return None;
-        }
         self.visible()
             .partition_point(|f| f.row <= row)
             .checked_sub(1)
     }
-    fn collapse_button(&self, inner: Rect) -> Option<(Rect, &'static str)> {
+    fn collapse_button(&self, inner: Rect) -> Option<(Rect, String)> {
         let label = if self.has_preview() {
-            match (self.list_open, inner.width) {
-                (true, 19..) => "▴ Show fewer files",
-                (false, 18..) => "▸ Show more files",
-                (true, 13..) => "▴ Show fewer",
-                (false, 12..) => "▸ Show more",
-                (true, _) => "▴ Less",
-                (false, _) => "▸ More",
+            if self.list_open {
+                if inner.width > 18 {
+                    "▴ Show fewer files".into()
+                } else {
+                    "▴ Less".into()
+                }
+            } else {
+                let n = self.hidden_count();
+                let full = format!("▸ Show {n} more");
+                if Span::raw(full.as_str()).width() < usize::from(inner.width) {
+                    full
+                } else {
+                    format!("+{n}")
+                }
             }
-        } else if self.grouped() {
-            "▴ Hide files"
         } else if !self.inline && self.file_count() > 1 && self.files.iter().any(|f| f.open) {
-            "▴ Collapse all"
+            "▴ Collapse all".into()
         } else {
             return None;
         };
-        let width = Span::raw(label).width() as u16;
+        let width = Span::raw(label.as_str()).width() as u16;
         (inner.width > width).then(|| (Rect::new(inner.x + 1, inner.y, width, 1), label))
     }
     pub(super) fn toggle(&mut self, row: usize, x: u16, width: u16) -> Option<usize> {
-        if self.grouped() && row == self.header_row() {
+        if self.grouped() && self.has_preview() && row == self.header_row() {
             self.list_open = !self.list_open;
             return Some(0);
-        }
-        if self.collapsed() {
-            return None;
         }
         let last = self.visible().last()?;
         if row == last.row + last.height() {
             let inner = Rect::new(6, 0, width.saturating_sub(8), 1);
             if self.collapse_button(inner)?.0.contains(Position::new(x, 0)) {
-                if self.grouped() || self.has_preview() {
+                if self.has_preview() {
                     self.list_open = !self.list_open;
                 } else {
                     for file in &mut self.files {

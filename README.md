@@ -22,11 +22,14 @@ freehands --tool bash              # Use Bash instead for this launch
 freehands -c                       # Continue the latest session in this folder
 freehands --resume                 # Browse saved sessions
 freehands sessions --all           # List recent sessions across folders
+freehands sessions rename ID "New title"  # Rename a closed session by ID or unique prefix
 freehands sessions export ID       # Print Markdown using a session ID or unique prefix
 
 freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
+
+To rename the current session, type `/rename New title` in chat. In the GUI, right-click a session and choose **Rename session…**.
 
 ChatGPT login defaults to WebSockets for live steering. If the provider rejects a steer, Freehands queues it for the next step. If the WebSocket upgrade is unavailable, Freehands can fall back to HTTP/2 before submitting a request. It never retries over HTTP after sending a WebSocket request.
 
@@ -46,7 +49,9 @@ For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the def
 - `/undo` — Review and restore files changed in the last turn.
 - `/worktree` — Move this session to a Git worktree or start an isolated one. Before your first message, `--resume` lists the session under its branch name.
 
-Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/processes`. Drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
+Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
+
+In `/subprocesses`, expand a session or command with **→** and collapse it with **←**. **A** toggles Active/All. Sort by **R**ecent, **C**PU, or **M**emory. Running jobs always come first. Live samples cover this app instance; history comes from the profile.
 
 Drag across text in either pane to copy it on release. In record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
 
