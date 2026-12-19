@@ -46,8 +46,7 @@ use super::markdown::FlatMarkdown;
 #[derive(Clone, Copy)]
 enum Kind {
     Body,
-    Muted,
-    Heading,
+    Banner(usize),
     Help,
     Resume,
     Fold(usize),
@@ -113,7 +112,7 @@ impl Feed {
     }
     pub fn banner(&mut self, model: super::ModelLabel, path: &str, trusted: bool) {
         self.push(
-            Kind::Heading,
+            Kind::Banner(0),
             Line::from(vec![
                 "Freehands  ".bold(),
                 concat!("v", env!("CARGO_PKG_VERSION"))
@@ -122,10 +121,10 @@ impl Feed {
             ]),
         );
         self.push(
-            Kind::Muted,
+            Kind::Banner(1),
             Line::from(vec![model.name.into(), " ".into(), model.effort.white()]),
         );
-        self.push(Kind::Muted, clean(path));
+        self.push(Kind::Banner(2), clean(path));
         if !trusted {
             self.push(
                 Kind::Body,
