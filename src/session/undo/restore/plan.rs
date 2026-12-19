@@ -163,7 +163,7 @@ impl Snapshots {
         let mut paths = BTreeSet::new();
         for e in range {
             let end = e.end.as_ref().context("Missing turn end commit")?;
-            valid_id(&e.commit)?;
+            valid_id(e.baseline())?;
             valid_id(end)?;
             for name in self
                 .git(&[
@@ -173,7 +173,7 @@ impl Snapshots {
                     "--no-renames",
                     "--name-only",
                     "-z",
-                    &e.commit,
+                    e.baseline(),
                     end,
                     "--",
                 ])
@@ -201,7 +201,7 @@ impl Snapshots {
         let mut trees = HashMap::new();
         let mut ids = vec![&now];
         for e in range {
-            ids.push(&e.commit);
+            ids.push(e.baseline());
             ids.push(e.end.as_ref().context("Missing turn end commit")?);
         }
         for id in ids {
@@ -218,7 +218,7 @@ impl Snapshots {
             let mut kept = false;
             for e in range.iter().rev() {
                 let end = e.end.as_ref().context("Missing turn end commit")?;
-                let (before, after) = (get(&e.commit), get(end));
+                let (before, after) = (get(e.baseline()), get(end));
                 if e.evidence.as_ref().is_some_and(|v| !v.eligible(path)) && before != after {
                     anyhow::bail!("Cannot undo across a peer or unverified change to {path}");
                 }
@@ -227,7 +227,7 @@ impl Snapshots {
                 }
                 if &result == after {
                     result = before.clone();
-                    source = &e.commit;
+                    source = e.baseline();
                     continue;
                 }
                 if let Some(merged) = self.merged(&result, after, before).await? {
@@ -236,8 +236,8 @@ impl Snapshots {
                     continue;
                 }
                 conflict = true;
-                source = start;
-                result = get(start).clone();
+                source = range[0].baseline();
+                result = get(source).clone();
                 break;
             }
             if &result == current

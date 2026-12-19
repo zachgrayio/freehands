@@ -172,3 +172,55 @@ fn last_writer_releases_session_even_if_an_unrelated_descriptor_survives() -> an
     assert!(crate::storage::try_lock(&path)?.is_some());
     Ok(())
 }
+
+#[tokio::test]
+async fn notebook_tool_change_preserves_self_edits_and_corrects_rollback_prefix() -> Result<()> {
+    use crate::shell::ToolMode::{Bash, Ocaml};
+    let dir = tempfile::tempdir()?;
+    let mut s = local(dir.path());
+    let original = "<context>\n<environment>cwd: old\nos: linux\nshell: bash -lc</environment>\n<skills>saved</skills>\n</context>";
+    let current = original.replace("shell: bash -lc", "tool: OCaml notebook");
+    s.begin_turn(original, Bash);
+    s.save().await?;
+    atomic(
+        &s.dir.join("transcript.json"),
+        &json!([
+            {"type":"message", "role":"developer", "content":original.replace("saved", "edited")},
+            message("user", original)
+        ]),
+    )?;
+    assert!(s.edits().await?.is_some());
+    s.begin_turn(&current, Ocaml);
+    assert_eq!(s.items()[0]["content"], current.replace("saved", "edited"));
+    assert_eq!(s.items()[1], message("user", original));
+    assert!(s.rollback());
+    assert_eq!(s.items(), &[message("developer", current)]);
+    Ok(())
+}
+
+#[test]
+fn notebook_legacy_api_corrects_missing_tool_and_retries_after_interrupt() -> Result<()> {
+    use crate::shell::ToolMode::Ocaml;
+    let dir = tempfile::tempdir()?;
+    let mut s = Session::open(
+        dir.path(),
+        dir.path(),
+        Mode::Api,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    s.accept("legacy", vec![], true);
+    let context = "<context>\n<environment>tool: OCaml notebook</environment>\n</context>";
+    s.begin_turn(context, Ocaml);
+    assert_eq!(s.items().len(), 1);
+    s.accept("partial", vec![], false);
+    s.interrupt();
+    s.begin_turn(context, Ocaml);
+    assert_eq!(s.items().len(), 1);
+    assert_eq!(s.input()["previous_response_id"], "legacy");
+    s.accept("done", vec![], true);
+    s.begin_turn(context, Ocaml);
+    assert!(s.items().is_empty());
+    Ok(())
+}

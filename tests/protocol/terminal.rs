@@ -269,9 +269,18 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
         "printf changed >keep.txt; printf new >added.txt",
     )
     .await;
-    sleep(Duration::from_millis(300)).await;
+    // The local transcript publishes the pending tool before waiting for
+    // the snapshot. Make sure the request arrived while the lock is held.
+    let sessions = freehands::session::browse(home.path(), None)?;
+    assert_eq!(sessions.len(), 1);
+    let session = home.path().join("sessions").join(&sessions[0].id);
+    wait_for_file(&session.join("pending.json")).await?;
+    assert_eq!(fs::read_to_string(&keep)?, "original");
     assert!(!added.exists());
     drop(lock);
+    // Do not charge repository initialization and Bash startup to the
+    // WebSocket receive deadline, especially on Windows runners.
+    wait_for_file(&added).await?;
     recv(&mut ws).await;
     send(&mut ws, done("changed", say("Finished edits"))).await;
     term.until("Worked for").await;
@@ -301,12 +310,7 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     term.type_keys("/undo\r");
     term.until("Put back your").await;
     term.type_keys("\x1b[B\r");
-    timeout(Duration::from_secs(8), async {
-        while fs::read_to_string(&keep).as_deref().ok() != Some("mine") {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
+    term.until("Put back 1 file.").await;
     assert_eq!(fs::read_to_string(&keep)?, "mine");
     assert!(!added.exists());
     term.type_keys("what now?\r");

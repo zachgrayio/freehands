@@ -50,6 +50,12 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
     });
     let changes = async {
         let mut diff = turn?.finish().await?;
+        for update in &diff.git_updates {
+            agent
+                .session
+                .journal("git_update", &serde_json::to_string(update)?)
+                .await?;
+        }
         if !diff.text.is_empty() {
             diff.actions = journal::record_diff(
                 "diff",
@@ -196,6 +202,7 @@ impl Ui {
             } = loop {
                 tokio::select! {
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
+                    ()=self.feed.git_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     r = &mut job => break r??,
                     Some(event) = events.recv(), if !scheduled => {
                         // Leave subsequent deltas in the bounded channel for
@@ -267,12 +274,16 @@ impl Ui {
                 self.prompt.files = files;
             }
             match changes {
-                Ok(diff) if !diff.text.is_empty() => {
-                    self.peer_turns.displayed(&diff);
-                    self.feed.diff("Turn changes", diff.text, false);
-                    self.feed.checkpoints(diff.actions);
+                Ok(diff) => {
+                    for update in diff.git_updates.iter() {
+                        self.feed.git_update(update.clone(), &a.session.dir);
+                    }
+                    if !diff.text.is_empty() {
+                        self.peer_turns.displayed(&diff);
+                        self.feed.diff("Turn changes", diff.text, false);
+                        self.feed.checkpoints(diff.actions);
+                    }
                 }
-                Ok(_) => (),
                 Err(e) => self
                     .interaction
                     .notify(format!("Snapshots: {}", clean(&e.to_string()))),

@@ -24,7 +24,11 @@ freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
 
-To use Bash by default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
+## OCaml mode
+
+By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.
+
+For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 
 ## Upgrading from the Rust `freehand` CLI
 

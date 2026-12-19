@@ -2,6 +2,7 @@
 pub mod compaction;
 mod discovery;
 mod document;
+mod environment;
 mod events;
 mod input;
 pub mod journal;
@@ -183,6 +184,7 @@ pub struct Session {
     snapshot_timeouts: Arc<std::sync::atomic::AtomicU8>,
     transcript: Transcript,
     previous: Option<String>,
+    tool: Option<crate::shell::ToolMode>,
 }
 impl Session {
     /// Append a raw Responses item to the in-memory transcript.
@@ -222,6 +224,7 @@ impl Session {
             if finished {
                 self.meta.clean = self.previous.clone();
                 self.meta.clean_context = Some(self.meta.context);
+                self.meta.clean_tool = self.tool;
             }
             self.transcript = Transcript::default();
         } else {

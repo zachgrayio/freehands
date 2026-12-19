@@ -60,7 +60,7 @@ pub struct Agent<R = shell::Local> {
     transport: Transport,
     // Detect rotations performed by another process without retaining the bearer.
     plan_digest: Option<[u8; 32]>,
-    /// Initial workspace context block injected into new sessions.
+    /// Current workspace context, including tool-specific execution guidance.
     pub context: String,
     /// Harness notes delivered with the next user message, after SELF edits.
     pub notes: Vec<String>,
@@ -225,7 +225,7 @@ impl<R: shell::Runner> Agent<R> {
     }
     async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
         self.edits(c).await?;
-        self.session.begin(&self.context);
+        self.session.begin_turn(&self.context, self.settings.tool);
         let (text, images) = self.session.record_user(text, images).await?;
         for note in self.notes.drain(..) {
             self.session.push(message("developer", note));
