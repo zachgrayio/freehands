@@ -1,9 +1,20 @@
 """Keep the OCaml runtime and all its subprocesses inside a Harbor task."""
 
 import json
+import os
 import shlex
+import subprocess
 from pathlib import Path
 from uuid import uuid4
+
+
+def cargo_worker(profile='debug'):
+    if worker := os.getenv('FREEHANDS_WORKER'):
+        return Path(worker)
+    root = Path(__file__).resolve().parents[1]
+    target = Path(os.getenv('CARGO_TARGET_DIR', root / 'target'))
+    host = subprocess.check_output(['rustc', '--print', 'host-tuple'], cwd=root, text=True).strip()
+    return target / host / profile / 'examples/harbor'
 
 
 def binaries(worker: Path):

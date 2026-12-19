@@ -2,12 +2,11 @@
 
 import asyncio
 import os
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
 
 from evals.harbor_agent import REMOTE
-from evals.notebook import Notebook
+from evals.notebook import Notebook, cargo_worker
 
 
 async def docker(*args):
@@ -46,7 +45,7 @@ class NotebookTests(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(docker, 'rm', '-f', self.container)
         await self.exec(f'mkdir -p {REMOTE}/outputs')
         notebook = Notebook(REMOTE)
-        worker = Path(os.getenv('FREEHANDS_WORKER', 'target/release/examples/harbor'))
+        worker = cargo_worker('release')
         await notebook.start(self, worker, '/tmp')
         self.addAsyncCleanup(notebook.stop, self)
 

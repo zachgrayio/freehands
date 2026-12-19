@@ -130,11 +130,11 @@ Use the same Linux host, pinned Codex, tasks and Harbor venv as above. Build all
 
 ```bash
 cargo build --locked --release --target-dir target --bin freehands --example harbor --example harbor_notebook
-export FREEHANDS_WORKER="$PWD/target/release/examples/harbor"
+export FREEHANDS_WORKER="$PWD/target/$(rustc --print host-tuple)/release/examples/harbor"
 # No provider calls: exercise persistence, stack, pop and timeout/reset on a local image.
 FREEHANDS_TEST_IMAGE=ubuntu:24.04 python -m unittest evals.test_notebook
 # Scripted local Responses server, real Harbor task, no grader or API key.
-python evals/check_self_edit.py --tool ocaml "$TASKS/t7"
+python -m evals.check_self_edit --tool ocaml "$TASKS/t7"
 
 pilot=(python -m evals.run_pilot --tool ocaml --worker "$FREEHANDS_WORKER" \
        --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")

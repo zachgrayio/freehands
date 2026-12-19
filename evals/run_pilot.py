@@ -18,7 +18,7 @@ from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
 from .export_pilot import ARMS, extract
-from .notebook import binaries
+from .notebook import binaries, cargo_worker
 from .pilot_meter import EFFORT, MODEL, Meter, spent
 from .pinned_codex import FILES
 
@@ -204,7 +204,7 @@ def main():
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',
     )
-    parser.add_argument('--worker', type=Path, default=REPO / 'target/debug/examples/harbor')
+    parser.add_argument('--worker', type=Path)
     parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
     parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')
     parser.add_argument(
@@ -213,6 +213,7 @@ def main():
     args = parser.parse_args()
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         parser.error('--run requires a finite positive --budget')
+    args.worker = args.worker or cargo_worker()
     checks, bridge = preflight(args)
     if args.run:
         key = os.getenv('OPENAI_API_KEY') or dotenv_values(REPO / '.env').get('OPENAI_API_KEY')
