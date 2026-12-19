@@ -176,3 +176,139 @@ async fn mixed_fast_forward_keeps_independent_edits_and_withholds_ambiguous_over
     assert!(!p.path("earlier").exists() && !p.path("separate").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn staged_merge_survives_checks_and_only_rebases_incoming_changes() -> Result<()> {
+    let p = fixture(31).await?;
+    let dir = &p.repo.root;
+    let turn = p.repo.clone().checkpoint_for("merge", true).await?;
+    let before = turn.boundary().await?;
+    project_git(dir, &["merge", "--no-ff", "--no-commit", "incoming"]).await?;
+    let (inline, obs) = turn.verified(&before, true, Some(&[])).await?;
+    assert_eq!(obs.observed.len(), 31);
+    assert!(inline.text.is_empty() && obs.edited.is_empty());
+    assert!(command_paths(&p.session.dir, &obs.before, &obs.after)?.is_empty());
+    let check = turn.boundary().await?;
+    turn.verified(&check, true, Some(&[])).await?;
+    let edit = turn.boundary().await?;
+    p.write("local", "independent\n");
+    project_git(dir, &["add", "local"]).await?;
+    turn.verified(&edit, true, Some(&["local".into()])).await?;
+    let commit = turn.boundary().await?;
+    project_git(dir, &["commit", "-qm", "merge"]).await?;
+    turn.verified(&commit, true, Some(&[])).await?;
+    let summary = turn.finish().await?;
+    assert_eq!(summary.git_updates.len(), 1);
+    let patch = summary.git_updates[0].patch(&p.session.dir).await?;
+    assert_eq!(patch.matches("@@ -").count(), 31);
+    assert!(!patch.contains("independent"));
+    assert!(!summary.text.contains("Unknown:") && summary.text.contains("independent"));
+    assert_eq!(summary.actions.len(), 1);
+    p.undo().await?;
+    assert_eq!(p.read("tracked"), "incoming\n");
+    assert!(!p.path("local").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn staged_merge_recognizes_auto_merged_content_from_both_parents() -> Result<()> {
+    let p = fixture(3).await?;
+    let dir = &p.repo.root;
+    commit_file(dir, "old\n2\n3\n4\n5\n6\nours\n").await?;
+    // Diverge from a common multiline file, so the result matches neither parent.
+    project_git(dir, &["checkout", "-qb", "other"]).await?;
+    commit_file(dir, "theirs\n2\n3\n4\n5\n6\nours\n").await?;
+    project_git(dir, &["checkout", "-q", "base"]).await?;
+    commit_file(dir, "old\n2\n3\n4\n5\n6\nnew bottom\n").await?;
+    let turn = p.repo.clone().checkpoint_for("divergent", true).await?;
+    let before = turn.boundary().await?;
+    project_git(dir, &["merge", "--no-commit", "other"]).await?;
+    let (_, obs) = turn.verified(&before, true, None).await?;
+    assert!(obs.edited.is_empty());
+    assert_eq!(p.read("tracked"), "theirs\n2\n3\n4\n5\n6\nnew bottom\n");
+    project_git(dir, &["commit", "-qm", "merge"]).await?;
+    let summary = turn.finish().await?;
+    assert_eq!(summary.git_updates.len(), 1);
+    assert!(summary.text.is_empty() && summary.actions.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn staged_merge_does_not_claim_conflict_resolution_or_modified_incoming_file() -> Result<()> {
+    let p = fixture(4).await?;
+    let dir = &p.repo.root;
+    commit_file(dir, "ours\n").await?;
+    let turn = p.repo.clone().checkpoint_for("resolve", true).await?;
+    let before = turn.boundary().await?;
+    assert!(
+        project_git(dir, &["merge", "--no-commit", "incoming"])
+            .await
+            .is_err()
+    );
+    assert!(dir.join(".git/MERGE_HEAD").exists());
+    let (_, obs) = turn.verified(&before, true, Some(&[])).await?;
+    assert!(obs.edited.is_empty());
+    let resolve = turn.boundary().await?;
+    p.write("tracked", "resolved\n");
+    p.write("added-1", "revised\n");
+    project_git(dir, &["add", "tracked", "added-1"]).await?;
+    turn.verified(&resolve, true, Some(&["tracked".into(), "added-1".into()]))
+        .await?;
+    let commit = turn.boundary().await?;
+    project_git(dir, &["commit", "-qm", "resolve"]).await?;
+    turn.verified(&commit, true, Some(&[])).await?;
+    let summary = turn.finish().await?;
+    assert_eq!(summary.git_updates.len(), 1);
+    let patch = summary.git_updates[0].patch(&p.session.dir).await?;
+    assert!(!patch.contains("tracked") && !patch.contains("added-1"));
+    assert!(patch.contains("added-2") && patch.contains("added-3"));
+    assert!(
+        summary.text.contains("resolved") && summary.text.contains("revised"),
+        "{}",
+        summary.text
+    );
+    assert!(summary.actions.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn aborted_merge_leaves_no_git_update_or_stale_claims() -> Result<()> {
+    let p = fixture(4).await?;
+    let dir = &p.repo.root;
+    let turn = p.repo.clone().checkpoint_for("abort", true).await?;
+    let before = turn.boundary().await?;
+    project_git(dir, &["merge", "--no-ff", "--no-commit", "incoming"]).await?;
+    turn.verified(&before, true, Some(&[])).await?;
+    let abort = turn.boundary().await?;
+    project_git(dir, &["merge", "--abort"]).await?;
+    let (inline, obs) = turn.verified(&abort, true, None).await?;
+    assert!(inline.text.is_empty() && obs.edited.is_empty());
+    let edit = turn.boundary().await?;
+    p.write("tracked", "mine\n");
+    turn.verified(&edit, true, Some(&["tracked".into()]))
+        .await?;
+    let summary = turn.finish().await?;
+    assert!(summary.git_updates.is_empty());
+    assert_eq!(summary.actions.len(), 1);
+    p.undo().await?;
+    assert_eq!(p.read("tracked"), "old\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn quitting_a_merge_and_committing_as_one_parent_is_not_a_git_update() -> Result<()> {
+    let p = fixture(3).await?;
+    let dir = &p.repo.root;
+    let turn = p.repo.clone().checkpoint_for("quit", true).await?;
+    let before = turn.boundary().await?;
+    project_git(dir, &["merge", "--no-ff", "--no-commit", "incoming"]).await?;
+    turn.verified(&before, true, Some(&[])).await?;
+    let commit = turn.boundary().await?;
+    project_git(dir, &["merge", "--quit"]).await?;
+    project_git(dir, &["commit", "-qm", "ordinary commit"]).await?;
+    turn.verified(&commit, true, Some(&[])).await?;
+    let summary = turn.finish().await?;
+    assert!(summary.git_updates.is_empty() && summary.actions.is_empty());
+    assert!(summary.text.contains("tracked"));
+    Ok(())
+}
