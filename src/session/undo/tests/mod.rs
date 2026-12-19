@@ -11,6 +11,7 @@ mod nested_repositories;
 mod repository;
 mod restore;
 mod safety;
+mod transitions;
 
 struct Project {
     _tmp: tempfile::TempDir,

@@ -2,9 +2,9 @@
 
 ## Current issues
 
-- [ ] **Git changes and Undo:** Treat verified incoming Git changes as a new baseline, not session edits. Compare repository and workspace state, not command strings. Cover pulls first, then switches, merges and stash operations.
-  - A clean pull by the user (idle or mid-turn) or by Freehands must not produce a file list, changes card, file/line totals, peer edit notification, ACP edit diff or Undo action for upstream changes. Collapsing the list is not enough. Keep normal command output and surface conflicts.
-  - Test a 5,000-file fast-forward from both sources, including during a running command. A subsequent one-file edit should show only that edit, even on a pulled path. Undo must preserve upstream content and pre-existing local work; withhold Undo when attribution is uncertain.
+- [x] **Git updates during turns:** Match changes against the old and new HEAD trees. Show verified incoming changes in a collapsed green, read-only card, separate from authored edits. Expand for paths, counts and patches. Keep incoming files out of Undo, peer edit reports and ACP tool diffs.
+  - Regression cases: 48- and 45-file fast-forwards, a checkout changing 77 files and revealing five ignored IDE files, and an opt-in 5,000-file test for both command and external updates. Undo after an edit on a pulled path restores the incoming version.
+- [ ] **Further Git attribution:** Handle stash and index-only changes, conflict resolution and mixed edits on the same path within one command. Keep uncertain changes read-only. Idle Git updates remain part of the next baseline.
 
 ## CI and Nextest
 

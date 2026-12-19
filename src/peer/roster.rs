@@ -19,7 +19,13 @@ use std::{
 };
 
 pub(super) type Ipc = ipc_threadsafe::Service;
-type Board = PortFactory<Ipc, u8>;
+type Factory = PortFactory<Ipc, u8>;
+#[cfg(not(windows))]
+type Board = Factory;
+#[cfg(windows)]
+mod lifecycle_lock;
+#[cfg(windows)]
+use lifecycle_lock::Board;
 
 #[cfg(test)]
 fn node(home: &FsPath) -> Result<Node<Ipc>> {
@@ -162,8 +168,12 @@ fn open(node: &Node<Ipc>, name: &ServiceName) -> Result<Board> {
 
 fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Result<Board> {
     let start = Instant::now();
+    #[cfg(windows)]
+    let lock = lifecycle_lock::path(node, name);
     let mut open_only = false;
-    loop {
+    let factory = loop {
+        #[cfg(windows)]
+        let guard = lifecycle_lock::acquire(&lock, start)?;
         match node
             .service_builder(name)
             .blackboard_opener::<u8>()
@@ -171,7 +181,7 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             .max_nodes(24)
             .open()
         {
-            Ok(board) => return Ok(board),
+            Ok(board) => break board,
             // A concurrent creator may not have finished opening all backing
             // stores yet. Once we see an incomplete service, only retry open:
             // never replace a potentially live roster, even if it disappears.
@@ -197,7 +207,7 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
                     )
                     .create()
                 {
-                    Ok(board) => return Ok(board),
+                    Ok(board) => break board,
                     Err(
                         BlackboardCreateError::AlreadyExists
                         | BlackboardCreateError::IsBeingCreatedByAnotherInstance,
@@ -218,11 +228,17 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             Err(BlackboardOpenError::IsMarkedForDestruction) => (),
             Err(e) => return Err(e.into()),
         }
+        #[cfg(windows)]
+        drop(guard);
         ensure!(start.elapsed() < JOIN_TIMEOUT, "Roster opening timed out");
         thread::sleep(
             (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
         );
-    }
+    };
+    #[cfg(windows)]
+    return Ok(Board::new(factory, lock));
+    #[cfg(not(windows))]
+    Ok(factory)
 }
 
 #[cfg(test)]

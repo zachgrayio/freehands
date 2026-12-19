@@ -253,3 +253,71 @@ async fn resumed_file_actions_default_to_no_and_restore_the_selected_boundary() 
     assert_eq!(ui.prompt.area.lines(), ["still here"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn git_update_replays_collapsed_without_counts_and_expands_read_only() -> anyhow::Result<()> {
+    use crate::ui::history;
+    use freehands::session::{Mode, Session, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut session = Session::open(
+        home.path(),
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    session.save().await?;
+    let db = git2::Repository::init(dir.path())?;
+    let commit = |contents: &str| -> anyhow::Result<()> {
+        let who = git2::Signature::now("test", "test@example.com")?;
+        let parent = db.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let mut tree = db.treebuilder(None)?;
+        tree.insert("pulled.md", db.blob(contents.as_bytes())?, 0o100644)?;
+        db.commit(
+            Some("HEAD"),
+            &who,
+            &who,
+            "update",
+            &db.find_tree(tree.write()?)?,
+            &parent.iter().collect::<Vec<_>>(),
+        )?;
+        std::fs::write(dir.path().join("pulled.md"), contents)?;
+        Ok(())
+    };
+    commit("old\n")?;
+    let turn = Snapshots::new(&session)?
+        .checkpoint_for("pull", true)
+        .await?;
+    commit("incoming\n")?;
+    let diff = turn.finish().await?;
+    assert!(diff.text.is_empty());
+    session
+        .journal("git_update", &serde_json::to_string(&diff.git_updates[0])?)
+        .await?;
+    commit("later\n")?;
+    let mut ui = Ui::default();
+    history::replay(&mut ui.feed, &session.dir, &Default::default())?;
+    let closed = snapshot(&mut ui, 100, 30);
+    assert!(
+        closed.contains("▸ External Git update")
+            && !closed.contains("1 file")
+            && !closed.contains("pulled.md"),
+        "{closed}"
+    );
+    click(&mut ui, &closed, "External Git update");
+    tokio::time::timeout(std::time::Duration::from_secs(10), ui.feed.git_loaded()).await?;
+    let list = snapshot(&mut ui, 100, 30);
+    assert!(
+        list.contains("M pulled.md") && list.contains("+1 −1"),
+        "{list}"
+    );
+    click(&mut ui, &list, "pulled.md");
+    let open = snapshot(&mut ui, 100, 30);
+    assert!(
+        open.contains("+incoming") && !open.contains("+later") && !open.contains("Undo"),
+        "{open}"
+    );
+    Ok(())
+}

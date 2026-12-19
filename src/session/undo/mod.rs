@@ -8,8 +8,10 @@ mod ignored;
 pub(crate) use ignored::IgnoredTargets;
 mod migration;
 mod peers;
+mod transition;
 pub(crate) use evidence::{Observation, command_paths};
 pub use peers::PeerTurns;
+pub use transition::GitUpdate;
 
 mod git;
 mod restore;
@@ -61,6 +63,14 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end_time: Option<f64>,
 }
+impl Entry {
+    fn baseline(&self) -> &String {
+        self.evidence
+            .as_ref()
+            .and_then(|ev| ev.git_base.as_ref())
+            .unwrap_or(&self.commit)
+    }
+}
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -104,6 +114,7 @@ fn entries(session: &Path) -> Result<Vec<Entry>> {
 
 /// Active turn checkpoint handle for recording per-command and end-of-turn diffs.
 pub struct Turn {
+    git: std::sync::Mutex<transition::Tracker>,
     repo: Snapshots,
     /// Commit hash recorded before the turn began.
     pub start: String,
@@ -114,6 +125,8 @@ pub type Checkpoints = HashMap<String, Restore>;
 #[non_exhaustive]
 #[derive(Debug, Default)]
 pub struct Diff {
+    /// Read-only project updates, separate from authored changes.
+    pub git_updates: Vec<GitUpdate>,
     /// Formatted unified diff text for display.
     pub text: Arc<String>,
     /// Undoable per-file actions keyed by diff header line.
@@ -269,7 +282,11 @@ impl Snapshots {
             end_time: None,
         });
         self.save(&list)?;
-        Ok(Turn { repo: self, start })
+        Ok(Turn {
+            git: std::sync::Mutex::new(transition::Tracker::new(&self, &start)),
+            repo: self,
+            start,
+        })
     }
     /// Render the diff from either the first or latest turn checkpoint to the current worktree.
     pub async fn changes(&self, all: bool, path: &str) -> Result<String> {
@@ -278,14 +295,15 @@ impl Snapshots {
         let entry = if all { list.first() } else { list.last() }
             .context("Nothing to compare yet. Send a message first.")?;
         let end = self.commit("now").await?;
-        let mut diff = self.diff(&entry.commit, &end, None, path).await?;
+        let base = entry.baseline();
+        let mut diff = self.diff(base, &end, None, path).await?;
         if let Some(mut ev) = entry.evidence.clone() {
             if all {
                 for e in list.iter().skip(1) {
                     ev.extend(e);
                 }
             }
-            ev.finish(self, &entry.commit, &end, entry.time, &mut diff, false)
+            ev.finish(self, base, &end, entry.time, &mut diff, false)
                 .await?;
         }
         Ok(Arc::unwrap_or_clone(diff.text))
@@ -411,7 +429,14 @@ impl Turn {
     /// Capture a pre-command snapshot boundary for inline diff tracking.
     pub async fn boundary(&self) -> Result<String> {
         let (_lock, before) = self.repo.command_tree(Boundary::Before).await?;
+        self.advance_git(&before, true)?;
         Ok(before)
+    }
+    fn advance_git(&self, end: &str, external: bool) -> Result<transition::Movement> {
+        self.git
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Git tracker unavailable"))?
+            .advance(&self.repo, end, external)
     }
     /// Diff the workspace since `from`, either as an uncommitted preview or a committed boundary.
     pub async fn command(&self, from: &str, preview: bool) -> Result<Diff> {
@@ -438,17 +463,28 @@ impl Turn {
             .iter_mut()
             .find(|e| e.commit == self.start)
             .context("Missing turn checkpoint")?;
+        self.advance_git(&end, true)?;
+        let (base, updates) = {
+            let git = self
+                .git
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Git tracker unavailable"))?;
+            (git.base.clone(), git.updates.clone())
+        };
+        if base != self.start {
+            e.evidence
+                .get_or_insert_with(evidence::Evidence::new)
+                .git_base = Some(base.clone());
+        }
         e.end = Some(end.clone());
         e.end_time = Some(now());
-        let mut diff = self
-            .repo
-            .diff(&self.start, &end, Some(&self.start), "")
-            .await?;
+        let mut diff = self.repo.diff(&base, &end, Some(&self.start), "").await?;
         if let Some(evidence) = &mut e.evidence {
             evidence
-                .finish(&self.repo, &self.start, &end, e.time, &mut diff, false)
+                .finish(&self.repo, &base, &end, e.time, &mut diff, false)
                 .await?;
         }
+        diff.git_updates = updates;
         for name in &e.ignored {
             diff.ignored_notice(name);
         }
