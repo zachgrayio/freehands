@@ -39,12 +39,6 @@ By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mo
 
 For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 
-## Upgrading from the Rust `freehand` CLI
-
-Close old sessions before starting `freehands`. On first use, Freehands copies Rust sessions and their Undo history from `~/.freehand` into `~/.freehands`. Run `freehands --resume` to pick up where you left off. Busy checkouts retry on the next launch.
-
-Python sessions, credentials and folder trust stay in the old profile. Sign in again if needed. A custom `--home` or `FREEHANDS_HOME` skips automatic import.
-
 ## In a session
 
 - `/help` — See all commands and keyboard shortcuts.
