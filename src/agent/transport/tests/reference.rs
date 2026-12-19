@@ -86,7 +86,7 @@ async fn exercise(incremental: bool) -> Result<Vec<Value>> {
 }
 
 #[tokio::test]
-async fn opt_in_delta_chain_matches_default_full_requests() -> Result<()> {
+async fn default_delta_chain_matches_full_history_opt_out() -> Result<()> {
     timeout(Duration::from_secs(15), async {
         let baseline = exercise(false).await?;
         assert_eq!(exercise(true).await?, baseline);

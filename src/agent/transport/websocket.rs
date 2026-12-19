@@ -34,10 +34,16 @@ impl Transport {
             ensure!(!self.pending(), "Cannot switch WebSocket route mid-steer");
             self.socket = None;
             self.route = Some(route);
+            self.http_fallback = false;
         }
         Ok(())
     }
-    async fn connect(&mut self, url: &str, session: &str, token: &str) -> Result<Socket> {
+    pub(super) async fn connect(
+        &mut self,
+        url: &str,
+        session: &str,
+        token: &str,
+    ) -> Result<Socket> {
         // A long command can outlive an idle socket. Replace it *before* sending
         // anything, never replay an ambiguous request. A pending steer, however,
         // is bound to its parent on this exact connection.
@@ -48,7 +54,7 @@ impl Transport {
             return Ok(ws);
         }
         ensure!(!self.pending(), "Lost pending steer connection");
-        // The idle deadline can pass during encoding. Nothing was sent.
+        // The idle deadline can pass after selecting the delta. Nothing was sent.
         if self.incremental {
             self.cache_miss = true;
             bail!("Continuation socket expired before submission");
@@ -61,27 +67,39 @@ impl Transport {
         let config = WebSocketConfig::default()
             .max_message_size(Some(16 << 20))
             .max_frame_size(Some(16 << 20));
-        Ok(timeout(
+        match timeout(
             Duration::from_secs(20),
             connect_async_with_config(req, Some(config), true),
         )
-        .await??
-        .0)
+        .await?
+        {
+            Ok((ws, _)) => Ok(ws),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                // Preserve auth rejection for token refresh; a failed upgrade
+                // says nothing about transcript validity.
+                let status = response.status().as_u16();
+                self.status = Some(status);
+                if status == 401 {
+                    self.refresh_reason = crate::auth::refresh_reason(status, "");
+                    self.rejected = true;
+                }
+                bail!("WebSocket upgrade failed: HTTP {status}")
+            }
+            Err(e) => Err(e.into()),
+        }
     }
     pub(super) async fn websocket(
         &mut self,
+        mut ws: Socket,
         request: Submission<'_>,
         c: &Control,
     ) -> Result<Vec<Segment>> {
         let Submission {
-            url,
-            token,
-            session,
             parent,
             body,
             start,
+            ..
         } = request;
-        let mut ws = self.connect(&url, &session, token).await?;
         ensure!(!c.cancel.is_cancelled(), "Interrupted");
         timeout(WRITE, ws.send(Message::text(body)))
             .await
@@ -203,12 +221,11 @@ impl Transport {
                     }
                 }
                 Some("error" | "response.failed") => {
-                    // Validate lane, parent and response identity before authorizing
-                    // recovery. Never replay a delta or a failure after progress.
+                    // A structured, pre-generation context overflow can compact
+                    // local history even for a delta. Never replay after progress.
                     self.rejected = initial
-                        && !self.incremental
                         && super::no_generation(&e)
-                        && (id.is_none() || super::input_overflow(&e));
+                        && (super::input_overflow(&e) || (!self.incremental && id.is_none()));
                     self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
                     bail!("Response failed: {}", failure(&e))
                 }

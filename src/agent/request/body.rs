@@ -103,7 +103,8 @@ impl Request {
             h.update(part.as_bytes());
         }
         serde_json::to_writer(&mut h, &self.history.developer_prefix()).expect("SELF prefix");
-        h.update([u8::from(std::ptr::eq(self.tools, &TOOLS_ADVISORY[..]))]);
+        // Both tool modes have distinct base and workspace schemas.
+        serde_json::to_writer(&mut h, &self.tools).expect("SELF tools");
         h.finalize().into()
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {

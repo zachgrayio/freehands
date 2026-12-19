@@ -120,7 +120,7 @@ echo "$OUT"
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
 
-The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input, with an 8,192-token output ceiling per response. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
+The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input. Both arms now have a 32,768-token output ceiling per response, including reasoning. Lower requested limits are preserved. Each new `usage.jsonl` entry records the meter ceiling as `output_cap`; earlier runs used 8,192. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
 
 To resume **between** trials, reuse the same `--run` path, selection and worker. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
 
@@ -145,6 +145,8 @@ OUT=$(mktemp -d "$RUNS/ocaml-high-XXXXXX")
 "${pilot[@]}" --run "$OUT" --budget 100 &&
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
+
+Freehands uses connection-local SELF deltas by default. Add `--no-self-continuation` to the pilot command for a full-history comparison. Use a fresh run directory. The plan records this setting; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
 
 Each Freehands checkpoint starts a fresh notebook. Cells run serially and share state within that checkpoint. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
 

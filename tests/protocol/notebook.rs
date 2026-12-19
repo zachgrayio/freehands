@@ -95,11 +95,8 @@ async fn submit(ws: &mut Socket, id: &str, args: Value) -> Result<String> {
     let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":id, "arguments":args.to_string()}]);
     send(ws, done(id, calls)).await;
     let next = recv(ws).await;
-    if matches!(id, "timeout" | "reset") {
-        assert_eq!(resets(&next), 1);
-    } else if id == "double" {
-        assert_eq!(resets(&next), 0);
-    }
+    assert_eq!(next["previous_response_id"], id);
+    assert_eq!(resets(&next), usize::from(id == "timeout"));
     let reply = next["input"]
         .as_array()
         .context("No model input")?
@@ -341,10 +338,8 @@ async fn notebook_resume_notifies_once_in_self_and_api_but_not_bash() -> Result<
             assert_eq!(resets(&body), usize::from(tool == ToolMode::Ocaml));
             send(&mut ws, done("resume", say("second"))).await;
             let body = recv(&mut ws).await;
-            assert_eq!(
-                resets(&body),
-                usize::from(tool == ToolMode::Ocaml && mode == Mode::Local)
-            );
+            assert_eq!(body["previous_response_id"], "resume");
+            assert_eq!(resets(&body), 0);
             send(&mut ws, done("again", say("third"))).await;
             Ok::<_, anyhow::Error>(())
         });
@@ -428,14 +423,13 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
             assert!(!input.contains("new guidance"));
             if mode == Mode::Local {
                 assert!(input.contains("saved guidance") && input.contains("original answer"));
-                assert_eq!(next["input"][0], body["input"][0]);
-                assert_eq!(self_history(&next)[0], self_history(&body)[0]);
+                assert!(body.get("previous_response_id").is_none());
             } else {
                 assert_eq!(body["previous_response_id"], "original");
-                assert_eq!(next["previous_response_id"], "switched");
                 assert!(!input.contains("saved guidance") && !input.contains("original answer"));
-                assert!(!next["input"].to_string().contains("<environment>"));
             }
+            assert_eq!(next["previous_response_id"], "switched");
+            assert!(!next["input"].to_string().contains("<environment>"));
         }
     }
     Ok(())

@@ -18,17 +18,14 @@ pub(super) enum Cache {
 }
 
 impl Transport {
-    pub(super) fn select_input(
-        &mut self,
-        settings: &Settings,
-        plan: bool,
-        body: &mut Request,
-    ) -> bool {
+    pub(super) fn select_input(&mut self, settings: &Settings, body: &mut Request) -> bool {
         // Every submission, even a summary or a steer, consumes the old parent.
         let previous = std::mem::take(&mut self.continuation);
-        if plan
-            || !settings.self_continuation
-            || settings.base != BASE
+        if !settings.self_continuation
+            // Harbor meters requests through a loopback WebSocket proxy.
+            || !(settings.base == BASE || reqwest::Url::parse(&settings.base).is_ok_and(|url| {
+                matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            }))
             || self.pending()
             || !body.history.can_resume()
         {
@@ -54,11 +51,19 @@ impl Transport {
             && body.history.resume(anchor, through, id)
     }
 
-    pub(in crate::agent) fn reproducible(&self, output: &[serde_json::Value]) -> bool {
+    pub(in crate::agent) fn reproducible(
+        &self,
+        output: &[serde_json::Value],
+        tool: crate::shell::ToolMode,
+    ) -> bool {
+        let name = match tool {
+            crate::shell::ToolMode::Bash => "bash",
+            crate::shell::ToolMode::Ocaml => "ocaml",
+        };
         matches!(self.continuation, Cache::Submitted(_))
             && output.iter().all(|v| match v["type"].as_str() {
                 Some("message") => v["role"] == "assistant" && v["content"].is_array(),
-                Some("function_call") => v["name"] == "bash" && v["arguments"].is_string(),
+                Some("function_call") => v["name"] == name && v["arguments"].is_string(),
                 Some("reasoning") => v["encrypted_content"]
                     .as_str()
                     .is_some_and(|s| !s.is_empty()),

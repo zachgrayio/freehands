@@ -1,6 +1,6 @@
 # Model settings
 
-No configuration file is required. Freehands bundles [model defaults](../src/session/models.json) in the binary. Normal SELF and API turns request low text verbosity on most supported models, leave reasoning context to the provider, and do not request reasoning summaries. These settings do not change reasoning effort, encrypted reasoning replay or separate compaction requests.
+No configuration file is required. Freehands bundles [model defaults](../src/session/models.json) in the binary. Normal SELF and API turns request low text verbosity on most supported models and do not request reasoning summaries. `gpt-6.3-astra` requests `all_turns` reasoning context by default. Other models leave reasoning context to the provider. These settings do not change reasoning effort, encrypted reasoning replay or separate compaction requests.
 
 To customize, merge these optional fields into `~/.freehands/config.json` (or `$FREEHANDS_HOME/config.json`) and open or resume a session:
 

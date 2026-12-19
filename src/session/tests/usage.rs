@@ -190,11 +190,14 @@ fn astra_63_shows_cost_feedback_and_prices_cache_writes_once() -> Result<()> {
 
 #[test]
 fn model_defaults_allow_provider_opt_out_and_reject_invalid_options() -> Result<()> {
-    use async_openai::types::responses::Verbosity;
+    use async_openai::types::responses::{ReasoningContext, Verbosity};
     let dir = tempfile::tempdir()?;
     let mut s = local(dir.path());
+    s.meta.model = "gpt-6.3-astra".into();
+    assert_eq!(s.meta.verbosity(), Some(Verbosity::Low));
+    assert_eq!(s.meta.reasoning_context(), Some(ReasoningContext::AllTurns));
     for id in [
-        "gpt-6.3-astra",
+        "gpt-6.2-astra",
         "gpt-6.2-sol",
         "gpt-6-astra",
         "gpt-5.6-luna",

@@ -21,6 +21,9 @@ async fn notebook_config_selects_one_tool_and_records_real_editor_diffs() -> Res
     let args = json!({"action":"eval","code":code,"description":"Calculate answer","editing":["result.txt"]});
     send(&mut ws, json!({"type":"response.completed","response":{"id":"resp","output":[{"type":"function_call","name":"ocaml","call_id":"write","arguments":args.to_string()}]}})).await;
     let next = request(&mut ws).await;
+    assert_eq!(next["previous_response_id"], "resp");
+    assert_eq!(next["store"], false);
+    assert_eq!(next["input"][0]["call_id"], "write");
     let reply = next["input"]
         .as_array()
         .context("input")?

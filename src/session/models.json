@@ -106,7 +106,7 @@
     "context_window": 1050000,
     "max_input_tokens": 922000,
     "verbosity": "low",
-    "reasoning_context": "auto",
+    "reasoning_context": "all_turns",
     "pricing_per_million": {"input": 8.0, "cached_input": 0.4, "cache_write": 10.0, "output": 40.0},
     "long_context": {"above_input_tokens": 272000, "pricing_per_million": {"input": 16.0, "cached_input": 0.8, "cache_write": 20.0, "output": 60.0}}
   },

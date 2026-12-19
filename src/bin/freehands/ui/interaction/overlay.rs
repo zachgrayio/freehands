@@ -76,7 +76,7 @@ impl Ui {
         input: Rect,
         p: Palette,
     ) -> Rect {
-        let protocol = if self.plan { "http2" } else { "ws" };
+        let protocol = if self.http { "http2" } else { "ws" };
         let stats = &self.connection;
         let dot = if stats.first.is_some() && !stats.interrupted {
             p.good
@@ -131,7 +131,7 @@ impl Ui {
                 let stats = &self.connection;
                 let mut lines = vec![Line::from(self.host.as_str().fg(p.accent).bold())];
                 if let Some(first) = stats.first {
-                    let label = if self.plan {
+                    let label = if self.http {
                         "HTTP headers"
                     } else {
                         "First WS event"
