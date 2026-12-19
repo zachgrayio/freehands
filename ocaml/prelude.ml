@@ -15,6 +15,17 @@ let read_lines ~start ~count path =
         | _ when line < start -> loop (line + 1) left
         | s -> Buffer.add_string buf s; Buffer.add_char buf '\n'; loop (line + 1) (left - 1)
     in loop 1 count; Buffer.contents buf)
+let count_matches text ~pattern =
+  if pattern = "" then invalid_arg "count_matches: empty pattern";
+  List.length (Base.String.substr_index_all text ~pattern ~may_overlap:false)
+let replace_once text ~pattern ~with_ =
+  if pattern = "" then invalid_arg "replace_once: empty pattern";
+  match Base.String.substr_index text ~pattern with
+  | None -> invalid_arg "replace_once: no match"
+  | Some i ->
+    if Base.String.substr_index text ~pos:(i + 1) ~pattern <> None then
+      invalid_arg "replace_once: multiple matches";
+    Base.String.substr_replace_first text ~pattern ~with_
 let read_many paths =
   List.iter (fun path ->
     Printf.printf "--- %s ---\n" path;
@@ -30,15 +41,36 @@ let search ?(limit=80) pattern paths =
   let args = `List [`Int limit; `String pattern; `List (List.map (fun p -> `String p) paths)] in
   flush stdout;
   if not (ripgrep (Json.to_string args)) then failwith "search failed"
-let cmd program args = Sh.run program args
+(* No PATH changes or executable extraction. Use the same binary and pass
+   argv through literally, including in pipelines and managed jobs. *)
+let installed program =
+  match Sh.eval (Sh.find_executable program) with
+  | None -> false
+  | Some path ->
+    (* Shexp checks existence, not executability. *)
+    try Unix.access path [Unix.X_OK]; Sys.is_regular_file path
+    with Unix.Unix_error _ | Sys_error _ -> false
+let resolve_command program args =
+  if program = "rg" && not (installed program) then
+    Sys.getenv "FREEHANDS_EXE", program :: args
+  else match Filename.basename program, args with
+    | ("bash" | "bash.exe"), (("-c" | "-lc" | "-cl") as flag) :: script :: rest ->
+      program, flag :: (rg_bash_init ^ script) :: rest
+    | _ -> program, args
+let cmd program args =
+  let program, args = resolve_command program args in
+  Sh.run program args
 let ( |- ) a b = Sh.pipe a b
-let run program args = Sh.eval (Sh.run_exit_code program args)
+let run program args =
+  let program, args = resolve_command program args in
+  Sh.eval (Sh.run_exit_code program args)
 let capture pipeline = Sh.eval (Sh.capture_unit [Sh.Std_io.Stdout] pipeline)
 (* Keep each command's output together, even when a search has no matches. *)
 let parallel_capture commands =
   let job = function
     | [] -> invalid_arg "parallel: empty command"
     | prog :: args ->
+      let prog, args = resolve_command prog args in
       Sh.bind (Sh.find_executable prog) ~f:(function
         | None -> Sh.return (127, prog ^ ": command not found\n")
         | Some _ -> Sh.capture Sh.Std_io.[Stdout; Stderr] (Sh.run_exit_code prog args))
@@ -49,4 +81,24 @@ let parallel commands =
   parallel_capture commands |> List.iteri (fun i (code, text) ->
     Printf.printf "[%d: exit %d]\n%s" (i + 1) code text;
     if text <> "" && not (String.ends_with ~suffix:"\n" text) then print_newline ())
+(* The runner owns the process groups and their output, not the cell. *)
+let job_request request =
+  let reply = Json.from_string (notebook_rpc (Json.to_string request)) in
+  match reply with
+  | `Assoc ["error", `String message] -> failwith message
+  | _ -> reply
+let spawn ?(timeout_s=120) program args =
+  let program, args = resolve_command program args in
+  job_request (`Assoc ["op", `String "spawn"; "program", `String program;
+    "args", `List (List.map (fun s -> `String s) args); "timeout_s", `Int timeout_s])
+  |> Json.Util.to_int
+let poll id =
+  job_request (`Assoc ["op", `String "poll"; "id", `Int id]) |> Json.Util.to_bool
+let await id =
+  let reply = job_request (`Assoc ["op", `String "await"; "id", `Int id]) in
+  let open Json.Util in
+  print_string (member "output" reply |> to_string);
+  member "code" reply |> to_int
+let cancel id =
+  ignore (job_request (`Assoc ["op", `String "cancel"; "id", `Int id]))
 let library_path = Filename.concat (Sys.getenv "FREEHANDS_SESSION") "session.ml"

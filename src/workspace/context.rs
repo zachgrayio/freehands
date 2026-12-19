@@ -25,13 +25,12 @@ impl Context {
         };
         let path = crate::shell::notebook_path();
         let (found, missing): (Vec<_>, Vec<_>) = [
-            "git", "rg", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm",
-            "go",
+            "git", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm", "go",
         ]
         .into_iter()
         .partition(|name| which::which_in(name, path.as_ref(), cwd).is_ok());
         format!(
-            "tool: OCaml notebook\n.git in cwd or ancestors: {git}\nOn PATH: {}\nNot on PATH: {}",
+            "tool: OCaml notebook\nAvailable via helpers: rg\n.git in cwd or ancestors: {git}\nOn PATH: {}\nNot on PATH: {}",
             found.join(", "),
             missing.join(", ")
         )

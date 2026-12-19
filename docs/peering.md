@@ -16,7 +16,7 @@ With the field disabled, peering still coordinates commands using a workspace-wi
 
 ## Write intent starts with the model
 
-Freehands exposes one tool: [`bash`](../src/agent/request/body.rs). The model supplies `command` and `description`, with optional `timeout_s`.
+Freehands exposes one [tool](../src/agent/request/body.rs): `bash` takes `command`, or `ocaml` takes `action` and, for evaluation, `code`. Both support optional `description` and `timeout_s`.
 Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field:
 
 ```json

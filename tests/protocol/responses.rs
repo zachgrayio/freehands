@@ -35,7 +35,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(spec["name"], "bash");
         let parameters = &spec["parameters"];
         assert_eq!(parameters["additionalProperties"], false);
-        assert_eq!(parameters["required"], json!(["command", "description"]));
+        assert_eq!(parameters["required"], json!(["command"]));
         assert_eq!(parameters["properties"]["description"]["type"], "string");
         assert!(parameters["properties"].get("editing").is_none());
         let timeout = &parameters["properties"]["timeout_s"];

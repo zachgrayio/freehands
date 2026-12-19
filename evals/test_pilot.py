@@ -69,6 +69,44 @@ class PilotTests(IsolatedAsyncioTestCase):
                 meter.account(COMPLETED)
                 self.assertEqual(json.loads(meter.ledger.read_text())['output_cap'], 32_768)
 
+    def test_incomplete_response_records_only_bounded_tool_tail(self):
+        for kind, field in [('function_call', 'arguments'), ('custom_tool_call', 'input')]:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                meter = Meter(Path(tmp), 'v0-self', 'fake-key', 1)
+                meter.prepare(REQUEST)
+                text = 'private prefix' + 'λ' * 500
+                response = {
+                    'usage': {'input_tokens': 100, 'output_tokens': 32768,
+                              'output_tokens_details': {'reasoning_tokens': 123}},
+                    'incomplete_details': {'reason': 'max_output_tokens'},
+                    'output': [
+                        {'type': kind, 'status': 'incomplete', field: text},
+                        {'type': kind, 'status': 'completed', field: 'private completed call'},
+                        {'type': 'reasoning', 'encrypted_content': 'private reasoning'},
+                    ],
+                }
+                self.assertTrue(meter.account({'type': 'response.incomplete', 'response': response}))
+                row = json.loads(meter.ledger.read_text())
+                self.assertEqual(row['reasoning_tokens'], 123)
+                self.assertEqual(row['incomplete_reason'], 'max_output_tokens')
+                self.assertEqual(row['partial_tool_chars'], len(text))
+                self.assertEqual(row['partial_tool_tail'], 'λ' * 500)
+                self.assertNotIn('private', meter.ledger.read_text())
+                self.assertFalse(meter.pending.exists())
+                self.assertAlmostEqual(spent(Path(tmp)), 1.31152)
+
+    def test_no_partial_tool_content_for_success(self):
+        self.meter.prepare(REQUEST)
+        response = COMPLETED['response'] | {
+            'output': [{'type': 'function_call', 'arguments': 'private'}]
+        }
+        self.meter.account(COMPLETED | {'response': response})
+        row = json.loads(self.meter.ledger.read_text())
+        self.assertIsNone(row['reasoning_tokens'])
+        self.assertNotIn('incomplete_reason', row)
+        self.assertNotIn('partial_tool_tail', row)
+        self.assertNotIn('private', self.meter.ledger.read_text())
+
     def test_partial_is_not_a_complete_export(self):
         checks = Path(__file__).with_name('pilot-extended-controls.json')
         (self.root / 'extended-checks.json').write_bytes(checks.read_bytes())

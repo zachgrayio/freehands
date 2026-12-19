@@ -20,6 +20,7 @@ use std::path::PathBuf;
 #[command(
     version,
     subcommand_precedence_over_arg = true,
+    after_help = "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Run ripgrep; see 'freehands rg --help'",
     about = "Freehands · coding assistant with unsandboxed OCaml or Bash"
 )]
 struct Cli {
@@ -140,12 +141,20 @@ enum Action {
     },
 }
 
-fn main() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some("--internal-ocaml".as_ref()) {
-        notebook::start();
-        return Ok(());
+fn main() -> Result<std::process::ExitCode> {
+    // Multicall convention: `freehands <tool> [args...]`. Dispatch on argv[1]
+    // before Clap, Tokio or dotenv so each tool owns all subsequent arguments
+    // (including --help, --version and non-UTF-8 file names) and its exit code.
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|s| s.to_str())
+    {
+        Some("rg") => return Ok(ripgrep::run(std::env::args_os().skip(2))),
+        Some("--internal-ocaml") => notebook::start(),
+        _ => freehands::run(start())?,
     }
-    freehands::run(start())
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 async fn start() -> Result<()> {

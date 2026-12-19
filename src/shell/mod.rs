@@ -52,9 +52,13 @@ pub struct Args {
     pub command: String,
     #[serde(skip)]
     pub(crate) action: Option<cell::Action>,
-    /// Human-readable description. Required by the schema; older calls may omit it.
+    /// Optional human-readable description.
     #[serde(default)]
-    #[schemars(!default, description = include_str!("description.txt").trim_end())]
+    #[schemars(
+        default,
+        skip_serializing_if = "String::is_empty",
+        description = include_str!("description.txt").trim_end()
+    )]
     pub description: String,
     /// Relative workspace paths this command intends to create, modify, rename, or delete.
     /// Name individual files for deliberate writes even if Git ignores them.
@@ -264,9 +268,19 @@ impl Local {
         let file = tokio::fs::File::create(path).await?.into_std().await;
         let err = file.try_clone()?;
         let mut cmd = executable.command();
-        cmd.command_mut()
-            .arg(if cfg!(windows) { "-c" } else { "-lc" })
-            .arg(&args.command)
+        let shell = cmd.command_mut();
+        shell.arg(if cfg!(windows) { "-c" } else { "-lc" });
+        // Check for rg after login files set PATH. Failure to locate our own
+        // executable should never prevent an unrelated Bash command running.
+        if let Ok(exe) = std::env::current_exe() {
+            let init = include_str!("../../ocaml/rg.bash");
+            shell
+                .env("FREEHANDS_EXE", exe)
+                .arg(format!("{init}{}", args.command));
+        } else {
+            shell.arg(&args.command);
+        }
+        shell
             .current_dir(cwd)
             .env("FREEHANDS_SESSION", dir)
             .env("FREEHAND_SESSION", dir) // Commands in imported transcripts.

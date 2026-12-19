@@ -77,7 +77,10 @@ OCaml may cost more tokens than Bash. The agent chooses how much to combine.
 The [prelude](../ocaml/prelude.ml) is already open. Its helpers are ordinary
 OCaml functions, not additional model tools.
 
-- `read`, `read_lines` and `write` handle files.
+- `read`, `read_lines` and `write` handle files. `count_matches text ~pattern` counts
+  non-overlapping literal matches. `replace_once text ~pattern ~with_` returns a new
+  string, rejecting missing or ambiguous matches (including overlaps). Neither
+  accepts an empty pattern.
 - `run` streams program output and returns the exit code. `cmd`, `|-` and
   `capture` compose Shexp pipelines and collect stdout.
 - `Base`, `Re` and `Json` (Yojson.Safe) support collections, regular expressions
@@ -90,19 +93,34 @@ model submits several in one response.
 
 ### Batch file discovery
 
-Use one live cell to search implementation and tests and read small files:
+Use the standard `rg` CLI to locate files, then read the relevant ones:
 
 ```ocaml
-search ~limit:20 "Retry|Backoff" ["src"; "tests"]; read_many ["Cargo.toml"; "src/lib.rs"];;
+run "rg" ["-n"; "-g"; "*.rs"; "RetryPolicy"; "src"; "tests"];;
+read_many ["Cargo.toml"; "src/lib.rs"];;
 ```
 
-`search` runs [ripgrep](https://github.com/BurntSushi/ripgrep)'s `grep-regex`,
+`run`, `cmd`, `parallel`, `parallel_capture` and `spawn` prefer an installed
+`rg`. If it's missing, they run `freehands rg` using the current
+executable and the original arguments. That mode enters the linked
+[ripgrep 16.0.0 CLI](https://github.com/zachgrayio/ripgrep/tree/1f73c48954304cbf09ccfddc145affa03bc81b40/crates/core) before agent startup.
+It returns 0 for matches, 1 for no match and 2 for errors. No download,
+executable extraction, symlink or PATH change is needed.
+
+Bash mode and notebook helpers invoking `bash -c` or `bash -lc` define an
+`rg` function if Bash can't find `rg` after startup. This works with quoting,
+pipelines and redirection. It does not install a program for arbitrary scripts,
+`command rg`, `xargs rg` or raw `Shexp_process.run` calls. Those still require
+an executable on PATH. Like other commands, the fallback requires permission
+to start the executable and read the files.
+
+The older `search` helper remains available for saved cells. It runs [ripgrep](https://github.com/BurntSushi/ripgrep)'s `grep-regex`,
 `grep-searcher` and `ignore` libraries inside the notebook. It uses Rust regex
 syntax (not PCRE), printing `path:line:text` for up to 80 matching lines by
 default across all paths. Up to eight threads search files, so file order can
 vary. It honors ignore files even in source archives without `.git`, skips
 hidden entries, symlinks, `target`, `node_modules` and `__pycache__` when
-descending, and stops at binary data. No `rg` executable is needed or installed.
+descending, and stops at binary data. This helper does not invoke the CLI.
 `read_many` prints files in order with path headings. Both report missing paths
 and continue. Neither needs external programs.
 
@@ -143,6 +161,32 @@ Sh.eval (Sh.fork (stdout (cmd "git" ["--version"]))
 Resuming a session restores the conversation, not the live notebook. Freehands
 does not replay old cells. The agent can save reusable source at `library_path`
 and call `load_library ();;` to load it as `Session`.
+
+### Managed jobs
+
+In unpeered sessions (including `freehands exec` by default), a build or test
+can overlap later notebook cells and model responses:
+
+```ocaml
+let tests = spawn "cargo" ["test"; "--lib"];;
+search "struct Worker" ["src"];;
+await tests;;
+```
+
+`spawn` runs a program directly from the workspace with the startup toolchain
+and null stdin. `poll tests` is true when finished. `await tests` prints a
+bounded preview of combined stdout and stderr and returns the exit code
+(124 on timeout). `cancel tests` stops the process group. Both consume the
+handle. Collect or cancel all jobs before finishing. Up to eight handles can
+be outstanding. The optional `spawn ~timeout_s:120` deadline runs even between
+cells; a cell waiting in `await` still has its own timeout.
+
+Use only for commands without deliberate workspace edits. `spawn` is disabled
+in `inspect`, in cells declaring edits and under peer reservations: no command
+may continue writing after a reservation ends. Use `run` there. This is not a
+sandbox. The runner owns each job separately from the worker, stops it on
+cancellation or notebook reset, and does not restore it on resume. Popping a
+binding does not cancel a job. Unmanaged subprocesses must finish in the cell.
 
 ## Try it
 

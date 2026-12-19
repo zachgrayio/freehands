@@ -78,7 +78,13 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    for file in ["pack.ml", "notebook.ml", "prelude.ml", "redirect.c"] {
+    for file in [
+        "pack.ml",
+        "notebook.ml",
+        "prelude.ml",
+        "rg.bash",
+        "redirect.c",
+    ] {
         fs::copy(format!("ocaml/{file}"), out.join(file)).expect("copy notebook source");
     }
     let stdlib = run(Command::new("ocamlc").arg("-where"));

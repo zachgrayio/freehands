@@ -183,7 +183,7 @@ impl Request {
 mod schema_tests {
     use super::*;
     #[test]
-    fn workspace_schema_adds_editing_and_both_schemas_require_descriptions() {
+    fn workspace_schema_adds_editing_and_descriptions_are_optional() {
         let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
@@ -198,9 +198,10 @@ mod schema_tests {
             description["description"],
             include_str!("../../shell/description.txt").trim_end()
         );
+        assert_eq!(parameters["required"], serde_json::json!(["command"]));
         assert_eq!(
-            parameters["required"],
-            serde_json::json!(["command", "description"])
+            OCAML_SCHEMA[0]["parameters"]["required"],
+            serde_json::json!(["action"])
         );
         assert_eq!(advisory, *TOOL_SCHEMA);
         let properties = TOOL_SCHEMA[0]["parameters"]["properties"]

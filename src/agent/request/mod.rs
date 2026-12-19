@@ -12,13 +12,20 @@ pub(super) use body::Request;
 const NOTEBOOK: &str = include_str!("ocaml.txt");
 
 impl<R: shell::Runner> Agent<R> {
+    fn notebook_instructions(&self) -> &'static str {
+        if self.peer.is_some() {
+            NOTEBOOK
+        } else {
+            concat!(include_str!("ocaml.txt"), "\n", include_str!("jobs.txt"))
+        }
+    }
     // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
     pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
             tool = match self.settings.tool {
-                shell::ToolMode::Bash => "Tool: bash.",
-                shell::ToolMode::Ocaml => concat!(include_str!("ocaml.txt"), "\n## Context"),
+                shell::ToolMode::Bash => "Tool: bash.".into(),
+                shell::ToolMode::Ocaml => format!("{}\n## Context", self.notebook_instructions()),
             },
             transcript_path = self.runner.transcript(&self.session.dir).display(),
             image_part = "an input_image part",
@@ -43,7 +50,8 @@ impl<R: shell::Runner> Agent<R> {
             // Stored sessions have no editable file.
             Mode::Api if self.settings.tool == shell::ToolMode::Ocaml => (
                 format!(
-                    "You are a coding assistant. When done, answer without a tool call.\n\n{NOTEBOOK}{runner}"
+                    "You are a coding assistant. When done, answer without a tool call.\n\n{}{runner}",
+                    self.notebook_instructions()
                 ),
                 "",
             ),

@@ -1,12 +1,16 @@
 ## OCaml notebook
 
-Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and a short description. Top-level bindings stay in the live notebook. `stack` lists cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist. A restart or interrupted live cell resets the notebook. Never rely on a background process continuing after a cell.
+Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and an optional short description. Top-level bindings stay in the live notebook. `stack` lists cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist. A restart or interrupted live cell resets the notebook. Do not leave unmanaged subprocesses running.
 
-Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Define helpers and use them in the same phrase when practical.
+Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Don't spend a cell just defining helpers or constants. One phrase can contain multiple top-level `let` definitions. Use them immediately with `let () = ...` and put `;;` only at the end:
 ```ocaml
-search "Retry|Backoff" ["src"; "tests"]; read_many ["Cargo.toml"; "src/lib.rs"];;
+let src name = "src/" ^ name ^ ".rs"
+let inspect_files names = read_many (List.map src names)
+let () = ignore (run "rg" ["-n"; "RetryPolicy"; "src"; "tests"]); inspect_files ["lib"; "client"];;
 ```
-Prefer `search` for code: it runs embedded ripgrep (Rust regex, recursive, respects ignore files, default `~limit:80`) even without `rg` on PATH. `read_many` prints labeled files.
+Use `rg` (ripgrep, available through the command helpers) or `git grep` to locate relevant files. Search for a distinctive name rather than enumerating regex variants. Read reasonably sized files in full with `read_many`, which prints labeled files.
+
+For literal strings, `count_matches text ~pattern:"old"` counts non-overlapping matches. `replace_once text ~pattern:"old" ~with_:"new"` returns the edited string or raises unless there is exactly one match.
 
 For independent commands prefer `parallel [["ls"; "-a"]; ["find"; "tests"; "-name"; "*.rs"]];;` over sequential calls.
 `parallel` prints exit codes and combined output in input order (up to eight commands at once). `parallel_capture` takes the same argument lists and returns `(exit_code, output)` pairs instead. Both can use live bindings.

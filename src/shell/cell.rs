@@ -24,6 +24,8 @@ pub struct Cell {
     #[schemars(default, skip_serializing_if = "String::is_empty")]
     code: String,
     /// Briefly describe the purpose of this cell in the user's language.
+    #[serde(default)]
+    #[schemars(default, skip_serializing_if = "String::is_empty")]
     description: String,
     /// Relative workspace paths deliberately edited by this cell. Omit for reads.
     #[serde(default)]
@@ -43,7 +45,6 @@ impl Cell {
     /// Validate a notebook call, keeping it distinct from shell commands.
     pub fn decode(json: &str) -> Result<Args> {
         let cell: Self = serde_json::from_str(json)?;
-        ensure!(!cell.description.trim().is_empty(), "Provide a description");
         let command = match cell.action {
             Action::Eval | Action::Inspect => {
                 ensure!(

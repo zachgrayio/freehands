@@ -43,6 +43,13 @@ pub(crate) async fn track<T>(groups: Vec<Writers>, work: impl Future<Output = T>
     ACTIVE.scope(all, work).await
 }
 
+/// A managed background command must not outlive a peer reservation.
+pub(super) fn reserved() -> bool {
+    ACTIVE
+        .try_with(|groups| !groups.is_empty())
+        .unwrap_or(false)
+}
+
 pub(super) fn attach(cmd: &mut CommandWrap) {
     let _ = ACTIVE.try_with(|groups| os::attach(cmd, groups));
 }

@@ -25,11 +25,14 @@ freehands sessions --all           # List recent sessions across folders
 freehands sessions rename ID "New title"  # Rename a closed session by ID or unique prefix
 freehands sessions export ID       # Print Markdown using a session ID or unique prefix
 
+freehands rg -n 'TODO' src         # Run the linked ripgrep CLI without starting an agent
 freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 freehands exec "Run the unit tests and summarize failures"
 freehands exec --json - < task.txt # One task on stdin, one JSON result on stdout
 ```
+
+Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --help` goes directly to ripgrep, without login or agent initialization. Both Bash mode and the OCaml command helpers [use it automatically](docs/ocaml_mode.md#batch-file-discovery) when `rg` is missing.
 
 `exec` runs **unsandboxed** in the current directory. It uses the normal local tools and saves a fresh session. It runs solo unless you pass `--peer`. By default it prints the final answer; `--json` includes session ID, usage and tool counts. Errors exit nonzero. Use `freehands exec --help` for limits and options.
 

@@ -122,6 +122,18 @@ let redirect file dest =
   let fd = Unix.openfile file [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
   dup2 fd dest; Unix.close fd
 
+(* A synchronous subrequest on the existing private pipes. Ordinary stdout
+   and stdin remain redirected, including in jobs and Shexp subprocesses. *)
+let notebook_rpc input reply =
+  let lock = Mutex.create () in
+  fun (request : string) -> Mutex.protect lock (fun () ->
+    if String.length request > 1_000_000 then invalid_arg "Job request too large";
+    output_byte reply 3;
+    output_binary_int reply (String.length request);
+    output_string reply request;
+    flush reply;
+    input_line input)
+
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
   let reply = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
@@ -129,6 +141,11 @@ let serve () =
   dup2 null Unix.stdin; Unix.close null;
   let cwd = Sys.getcwd () in
   initialize ();
+  (* Publish a typed binding before compiling the prelude. Like pop, install
+     its actual runtime value in the toplevel's table, not in user source. *)
+  if not (execute ~show:false "let notebook_rpc : string -> string = fun _ -> failwith \"No runner\";;")
+    then failwith "Cannot initialize notebook RPC";
+  Toploop.setvalue "notebook_rpc" (Obj.repr (notebook_rpc input reply));
   if not (execute ~show:false (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
   let initial = Env.summary !Toploop.toplevel_env in
   output_byte reply 2; flush reply;

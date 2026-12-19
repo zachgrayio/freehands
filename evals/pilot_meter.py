@@ -72,7 +72,8 @@ class Meter:
             'response.failed',
         ):
             return False
-        u = (event.get('response') or {}).get('usage')
+        response = event.get('response') or {}
+        u = response.get('usage')
         # Codex can probe the socket with generate=false before its first turn.
         if (
             warmup
@@ -94,6 +95,21 @@ class Meter:
         ) / 1e6
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
         row['output_cap'] = OUTPUT_CAP
+        row['reasoning_tokens'] = (u.get('output_tokens_details') or {}).get('reasoning_tokens')
+        if event['type'] != 'response.completed':
+            row['incomplete_reason'] = (response.get('incomplete_details') or {}).get('reason')
+            # Only the last unfinished tool call, never messages or reasoning content.
+            for item in reversed(response.get('output') or []):
+                if not isinstance(item, dict) or item.get('status') == 'completed':
+                    continue
+                field = {'function_call': 'arguments', 'custom_tool_call': 'input'}.get(
+                    item.get('type')
+                )
+                text = item.get(field) if field else None
+                if isinstance(text, str):
+                    row['partial_tool_chars'] = len(text)
+                    row['partial_tool_tail'] = text[-500:]
+                    break
         with self.ledger.open('a') as f:
             print(json.dumps(row), file=f, flush=True)
             os.fsync(f.fileno())

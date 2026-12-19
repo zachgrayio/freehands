@@ -1,4 +1,5 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
+mod jobs;
 pub(super) mod login;
 use super::{Args, command, monitor, preview};
 use anyhow::{Context, Result, ensure};
@@ -74,6 +75,7 @@ struct State {
 struct Worker {
     view: NotebookView,
     child: Box<dyn ChildWrapper>,
+    jobs: jobs::Jobs,
     ready: bool,
     #[cfg(windows)]
     initial_members: u32,
@@ -91,9 +93,11 @@ impl Drop for Worker {
 impl Worker {
     async fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
         login::prepare_notebook().await;
-        let mut cmd = command(std::env::current_exe()?);
+        let exe = std::env::current_exe()?;
+        let mut cmd = command(&exe);
         cmd.command_mut()
             .arg("--internal-ocaml")
+            .env("FREEHANDS_EXE", &exe)
             .envs(login::vars().iter().map(|(k, v)| (k, v)))
             .current_dir(cwd)
             .env("FREEHANDS_SESSION", session)
@@ -106,6 +110,7 @@ impl Worker {
             view,
             child,
             ready: false,
+            jobs: jobs::Jobs::new(cwd, session, exe),
             #[cfg(windows)]
             initial_members: 0,
         })
@@ -114,6 +119,7 @@ impl Worker {
     async fn submit(
         &mut self,
         request: &[u8],
+        allow_spawn: Option<&CancellationToken>,
     ) -> Result<(i32, usize, Vec<(String, String, String)>)> {
         if !self.ready {
             let ready = self
@@ -138,12 +144,36 @@ impl Worker {
             .as_mut()
             .context("Missing notebook input")?;
         input.write_all(request).await?;
-        let reply = self
-            .child
-            .stdout()
-            .as_mut()
-            .context("Missing notebook output")?;
-        let status = reply.read_u8().await?;
+        // Status 3 is an in-cell job request, not a completed cell. Keep the
+        // same cancellation, timeout and output monitoring around the full exchange.
+        let (reply, status) = loop {
+            let reply = self
+                .child
+                .stdout()
+                .as_mut()
+                .context("Missing notebook output")?;
+            let status = reply.read_u8().await?;
+            if status != 3 {
+                break (reply, status);
+            }
+            let size = reply.read_u32().await? as usize;
+            ensure!(size <= 1_000_000, "Oversized notebook job request");
+            let mut data = vec![0; size];
+            reply.read_exact(&mut data).await?;
+            let result = self
+                .jobs
+                .handle(&data, allow_spawn)
+                .await
+                .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}));
+            let mut response = serde_json::to_vec(&result)?;
+            response.push(b'\n');
+            self.child
+                .stdin()
+                .as_mut()
+                .context("Missing notebook input")?
+                .write_all(&response)
+                .await?;
+        };
         ensure!(status <= 1, "Invalid notebook reply");
         let depth = reply.read_u32().await? as usize;
         let size = reply.read_u32().await? as usize;
@@ -239,8 +269,14 @@ impl Notebook {
         env: &[(&str, &OsStr)],
     ) -> Result<(String, i32)> {
         let inspect = matches!(args.action, Some(super::cell::Action::Inspect));
+        // Keep code-derived titles local: peer status only gets explicit descriptions.
+        let title = if args.description.trim().is_empty() {
+            crate::session::journal::tool_title(&args.command).collect::<String>()
+        } else {
+            args.description.clone()
+        };
         let mut request = serde_json::to_vec(&serde_json::json!({
-            "action": args.action, "description": args.description, "code": args.command,
+            "action": args.action, "description": title, "code": args.command,
             "output": path.to_str().context("Non-UTF8 notebook output path")?,
             "env": env.iter().map(|(key,value)| (*key, value.to_string_lossy())).collect::<Vec<_>>()
         }))?;
@@ -271,16 +307,20 @@ impl Notebook {
         };
         let started = Instant::now();
         if let Ok(mut view) = view.0.write() {
-            view.running = Some((args.description.clone(), started));
+            view.running = Some((title.clone(), started));
         }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
+        let allow_spawn = (matches!(args.action, Some(super::cell::Action::Eval))
+            && args.editing.is_empty()
+            && !super::writers::reserved())
+        .then_some(cancel);
         let status = {
             let observe = monitor::observe(monitor, path, &args.command, &*worker.child, fresh);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(anyhow::anyhow!("Interrupted")),
                 _ = tokio::time::sleep(duration) => Err(anyhow::anyhow!("Timeout")),
-                result = worker.submit(&request) => result,
+                result = worker.submit(&request, allow_spawn) => result,
                 never = observe => match never {},
             }
         };
@@ -304,7 +344,7 @@ impl Notebook {
                                     user: path
                                         .file_name()
                                         .is_some_and(|s| s.to_string_lossy().starts_with("user-")),
-                                    title: args.description.chars().take(256).collect(),
+                                    title: title.chars().take(256).collect(),
                                     code: args.command.chars().take(40_000).collect(),
                                     output: text.as_ref().ok().cloned().unwrap_or_default(),
                                     failed: code != 0,
