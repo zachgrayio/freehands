@@ -8,9 +8,9 @@ use crate::{
     shell,
 };
 use agent_client_protocol_schema::v1::{
-    ContentBlock, ContentChunk, Diff, Error, ImageContent, SessionId, SessionNotification,
+    ContentBlock, ContentChunk, Cost, Diff, Error, ImageContent, SessionId, SessionNotification,
     SessionUpdate, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
 use serde_json::json;
 use std::{path::Path, time::Duration};
@@ -40,7 +40,13 @@ pub(super) struct Updates {
     sid: SessionId,
     pub(super) snapshots: Option<Snapshots>,
 }
-impl crate::agent::Observer for Updates {
+
+struct TurnUpdates {
+    updates: Updates,
+    window: u64,
+}
+
+impl crate::agent::Observer for TurnUpdates {
     fn completed<'a>(
         &'a self,
         output: &'a Path,
@@ -51,7 +57,7 @@ impl crate::agent::Observer for Updates {
     ) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
             let report = Report::new(
-                self.snapshots.clone(),
+                self.updates.snapshots.clone(),
                 text.to_owned(),
                 exit,
                 edits.cloned(),
@@ -63,9 +69,11 @@ impl crate::agent::Observer for Updates {
                 .content(report.content)
                 .locations(report.locations)
                 .raw_output(json!({"exitCode":exit}));
-            let done =
-                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(self.tool_id(output), fields));
-            if self.deliver(done, report.size).await.is_err() {
+            let done = SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                self.updates.tool_id(output),
+                fields,
+            ));
+            if self.updates.deliver(done, report.size).await.is_err() {
                 cancel.cancel();
             }
         })
@@ -76,7 +84,7 @@ impl crate::agent::Observer for Updates {
         cancel: &'a CancellationToken,
     ) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
-            if self.event(event).await.is_err() {
+            if self.updates.event(event, self.window).await.is_err() {
                 cancel.cancel();
             }
         })
@@ -209,8 +217,19 @@ impl Updates {
             _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
         }
     }
-    async fn event(&self, event: Event) -> Result<(), Error> {
+    pub(super) fn observer(&self, window: u64) -> impl crate::agent::Observer + use<> {
+        TurnUpdates {
+            updates: self.clone(),
+            window,
+        }
+    }
+    async fn event(&self, event: Event, window: u64) -> Result<(), Error> {
         let size = match &event {
+            Event::Usage { context, cost } => {
+                let usage = UsageUpdate::new(*context, window)
+                    .cost(cost.map(|amount| Cost::new(amount, "USD")));
+                return self.deliver(SessionUpdate::UsageUpdate(usage), 0).await;
+            }
             Event::Text(s) | Event::UnstreamedText(s) | Event::Thinking(s) | Event::Retry(s) => {
                 s.len()
             }

@@ -275,3 +275,19 @@ fn context_marker_opens_editor_without_changing_the_full_scale_or_draft() {
     click(&mut ui, &screen, "API-managed");
     assert!(snapshot(&mut ui, 80, 20).contains("API handles compaction"));
 }
+
+#[test]
+fn banner_mark_aligns_with_the_three_launch_lines() {
+    let mut ui = sample();
+    let wide = snapshot(&mut ui, 80, 26);
+    for line in [
+        "⣼⣿⠿⠿⢿⣿⡟⢠⣿⡟  Freehands",
+        "⣼⣿⣷⡖⢠⣿⣿⣶⣿⡟   gpt-6.3-astra",
+        "⣼⣿⠃ ⢠⣿⡟⢠⣿⡟    ~/projects/freehands",
+    ] {
+        assert!(wide.contains(line));
+    }
+    let narrow = snapshot(&mut ui, 36, 26);
+    assert!(narrow.contains("Freehands"));
+    assert!(!narrow.contains("⣼⣿"));
+}
