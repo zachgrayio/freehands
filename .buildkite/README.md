@@ -66,7 +66,7 @@ versioned Docker image and hosted volume, not a duplicate Files archive.
 `toolchain-macos` (`macos-medium`, Apple Silicon) and `toolchain-windows`
 (`windows-medium`, x64 MSVC) run independently of Linux. The generator uses
 Buildkite's inline `if_changed` lists, not a diff plugin. Both jobs watch the
-Rust pin, `build.rs`, the shared installer and all four inputs to the opam
+Rust pin, the shared installer and all four inputs to the opam
 stamp (including `windows.patch` on both platforms). Only Windows watches the
 PowerShell launcher. A normal application or docs change does not request a
 native toolchain. Since the upload diff spans a whole PR, the generator omits

@@ -143,6 +143,9 @@ fn main() {
         out.join(obj).display()
     );
     if cfg!(windows) {
+        // The terminal polls worktree futures on the main thread. MSVC's 1 MiB
+        // default overflows in debug builds. Reserve 8 MiB, committed on demand.
+        println!("cargo:rustc-link-arg-bin=freehands=/STACK:8388608");
         println!("cargo:rustc-link-arg-bin=freehands=/ENTRY:mainCRTStartup");
         println!("cargo:rustc-link-arg-bin=freehands={stdlib}/flexdll/flexdll_msvc64.obj");
     }

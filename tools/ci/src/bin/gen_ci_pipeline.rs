@@ -11,8 +11,8 @@ fn main() -> Result<()> {
 
 // Buildkite compares the entire PR to its base. Do not schedule a producer
 // again if the exact inputs listed in its if_changed filter are already pinned.
-const MAC_INPUTS: &str = "43cee53cd615347b25aafa68a320020afcb3180fe9173483d3af9b7599f34ddb";
-const WINDOWS_INPUTS: &str = "dfa27575ea35907538c871e6a99c47f78d8b33e81ebbece8440dafacffb5935b";
+const MAC_INPUTS: &str = "f6bcc3d45ad250f1e03bf733f72a4b3b22da9e29275fe82b125194faba1bb8a9";
+const WINDOWS_INPUTS: &str = "e30206f155b12c9eef456001aa6344b41ba44c99e890a9c6c5d39e724df33813";
 
 fn fingerprint(job: &serde_yaml::Value) -> Result<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -83,7 +83,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 timeout_in_minutes: 90,
-                if_changed: ["rust-toolchain.toml", "build.rs", "ocaml/bootstrap.sh",
+                if_changed: ["rust-toolchain.toml", "ocaml/bootstrap.sh",
                              "ocaml/freehands.opam", "ocaml/freehands.opam.locked",
                              "ocaml/windows.patch", "tools/ci/native-toolchain.sh"],
                 commands: [cmd!("bash tools/ci/native-toolchain.sh")],
@@ -95,7 +95,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "windows-medium" },
                 no_default_plugins: true,
                 timeout_in_minutes: 120,
-                if_changed: ["rust-toolchain.toml", "build.rs", "ocaml/bootstrap.sh",
+                if_changed: ["rust-toolchain.toml", "ocaml/bootstrap.sh",
                              "ocaml/freehands.opam", "ocaml/freehands.opam.locked",
                              "ocaml/windows.patch", "tools/ci/native-toolchain.sh",
                              "tools/ci/native-windows.ps1"],
@@ -329,7 +329,6 @@ mod tests {
             );
             let mut expected = vec![
                 "rust-toolchain.toml",
-                "build.rs",
                 "ocaml/bootstrap.sh",
                 "ocaml/freehands.opam",
                 "ocaml/freehands.opam.locked",
