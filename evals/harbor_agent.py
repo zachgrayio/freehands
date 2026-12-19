@@ -174,7 +174,9 @@ class RustAgent(BaseAgent):
             try:
                 if self.tool == 'ocaml':
                     self.notebook = Notebook(REMOTE)
-                    await self.notebook.start(environment, Path(os.environ['FREEHANDS_WORKER']), self.cwd)
+                    await self.notebook.start(
+                        environment, Path(os.environ['FREEHANDS_WORKER']), self.cwd
+                    )
                 try:
                     await self._serve(proc, environment, home, init, context)
                 finally:
@@ -220,7 +222,13 @@ class RustAgent(BaseAgent):
         context.n_cache_tokens = m['cached']
         context.n_output_tokens = m['output']
         context.cost_usd = None if m.get('cost_unknown') else m['cost']
-        context.metadata = dict(harness='rust', tool=self.tool, turns=m['calls'], tool_calls=self.tools,
-            transcript_edits=self.edits, sync_ms_total=round(1000 * self.sync_seconds, 2))
+        context.metadata = {
+            'harness': 'rust',
+            'tool': self.tool,
+            'turns': m['calls'],
+            'tool_calls': self.tools,
+            'transcript_edits': self.edits,
+            'sync_ms_total': round(1000 * self.sync_seconds, 2),
+        }
         if await proc.wait():
             raise RuntimeError('Rust worker failed at shutdown')

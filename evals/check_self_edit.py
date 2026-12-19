@@ -1,12 +1,12 @@
 """Exercise SELF edits in t7 with a scripted loopback provider. No API or grader."""
 
+import argparse
 import asyncio
 import json
 import os
-from pathlib import Path
-import sys
 import tempfile
 import tomllib
+from pathlib import Path
 
 from aiohttp import web
 
@@ -17,7 +17,7 @@ READ = (
 )
 EDIT = """python3 - <<'PYCODE'
 import json, os, pathlib
-p = pathlib.Path(os.environ['ASSISTANT_SESSION']) / 'transcript.json'
+p = pathlib.Path(os.environ['FREEHANDS_SESSION']) / 'transcript.json'
 d = json.loads(p.read_text())
 x, = [x for x in d['items'] if x.get('type') == 'function_call_output']
 x['output'] = 'Inspected SGLang runtime file list; rerun listing if needed.'
@@ -26,7 +26,7 @@ print('edit complete')
 PYCODE"""
 
 
-async def main(task):
+async def main(task, tool):
     config = tomllib.loads((task / 'task.toml').read_text())
     if config['task']['name'] != 'terminal-bench/sglang-qwen-burst':
         raise ValueError('Expected the pinned t7 task directory')
@@ -40,27 +40,38 @@ async def main(task):
             i = len(requests)
             requests.append(req)
             if i < 2:
-                args = dict(
-                    command=[READ, EDIT][i], description=['List runtime files', 'Trim listing'][i]
-                )
-                item = dict(
-                    type='function_call',
-                    name='bash',
-                    call_id=f'call{i}',
-                    arguments=json.dumps(args),
-                )
+                args = {'description': ['List runtime files', 'Trim listing'][i]}
+                if tool == 'ocaml':
+                    # The second cell requires the live binding created by the first.
+                    args['action'] = 'eval'
+                    args['code'] = [
+                        (
+                            'let shell = let f s = run "bash" ["-c"; s] in '
+                            f'ignore (f {{|{READ}|}}); f;;'
+                        ),
+                        f'shell {{|{EDIT}|}};;',
+                    ][i]
+                else:
+                    args['command'] = [READ, EDIT][i]
+                item = {
+                    'type': 'function_call',
+                    'name': tool,
+                    'call_id': f'call{i}',
+                    'arguments': json.dumps(args),
+                }
             else:
-                item = dict(
-                    type='message',
-                    role='assistant',
-                    content=[dict(type='output_text', text='Done')],
-                )
+                item = {
+                    'type': 'message',
+                    'role': 'assistant',
+                    'content': [{'type': 'output_text', 'text': 'Done'}],
+                }
             # Synthetic telemetry, not tokenization. The first reading is t7's peak.
-            usage = dict(input_tokens=[113591, 119591, 113900][i], output_tokens=50)
+            usage = {'input_tokens': [113591, 119591, 113900][i], 'output_tokens': 50}
             await ws.send_json(
-                dict(
-                    type='response.completed', response=dict(id=f'r{i}', output=[item], usage=usage)
-                )
+                {
+                    'type': 'response.completed',
+                    'response': {'id': f'r{i}', 'output': [item], 'usage': usage},
+                }
             )
         return ws
 
@@ -70,17 +81,21 @@ async def main(task):
     await runner.setup()
     try:
         await web.TCPSite(runner, '127.0.0.1', 0).start()
-        env = dict(
-            os.environ,
-            PYTHONPATH=str(ROOT),
-            FREEHANDS_WORKER=os.environ.get(
+        env = {
+            'PATH': os.environ['PATH'],
+            'HOME': os.environ['HOME'],
+            'PYTHONPATH': str(ROOT),
+            'FREEHANDS_WORKER': os.environ.get(
                 'FREEHANDS_WORKER', str(ROOT / 'target/debug/examples/harbor')
             ),
-            FREEHANDS_METER_PORT=str(runner.addresses[0][1]),
-            FREEHANDS_METER_TOKEN='loopback-test',
-            OPENAI_API_KEY='loopback-test',
-        )
+            'FREEHANDS_METER_PORT': str(runner.addresses[0][1]),
+            'FREEHANDS_METER_TOKEN': 'loopback-test',
+            'OPENAI_API_KEY': 'loopback-test',
+        }
         with tempfile.TemporaryDirectory() as tmp:
+            docker = Path(tmp) / 'docker'
+            docker.mkdir()
+            env['DOCKER_CONFIG'] = str(docker)
             proc = await asyncio.create_subprocess_exec(
                 'harbor',
                 'run',
@@ -97,6 +112,8 @@ async def main(task):
                 '--ak',
                 'memory_mode=self',
                 '--ak',
+                f'tool={tool}',
+                '--ak',
                 'max_turns=3',
                 '--disable-verification',
                 '-o',
@@ -112,9 +129,13 @@ async def main(task):
             trial = json.loads(result.read_text())
             if trial['exception_info']:
                 raise RuntimeError(trial['exception_info']['exception_message'])
+            assert trial['agent_result']['metadata']['tool'] == tool
             assert trial['agent_result']['metadata']['transcript_edits'] == 1
     finally:
         await runner.cleanup()
+    assert all([t['name'] for t in r['tools']] == [tool] for r in requests)
+    if tool == 'ocaml':
+        assert all(r['parallel_tool_calls'] is False for r in requests)
     assert all(not r.get('context_management') for r in requests)
     initial, full, trimmed = [r['input'] for r in requests]
     assert initial == full[: len(initial)] == trimmed[: len(initial)]
@@ -137,4 +158,8 @@ async def main(task):
 
 
 if __name__ == '__main__':
-    asyncio.run(main(Path(sys.argv[1]).resolve()))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('task', type=Path)
+    parser.add_argument('--tool', choices=('bash', 'ocaml'), default='bash')
+    args = parser.parse_args()
+    asyncio.run(main(args.task.resolve(), args.tool))

@@ -31,7 +31,7 @@ class Notebook:
         # Check the actual embedded runtime before the first model call. Start
         # a fresh Local runner for this checkpoint, as the native task user.
         result = await env.exec(
-            f'''set -eo pipefail
+            f"""set -eo pipefail
 export FREEHANDS_SESSION={self.session}
 ready=$({root}/freehands --internal-ocaml </dev/null | od -An -tu1)
 test "$ready" -eq 2
@@ -41,7 +41,7 @@ for i in {{1..100}}; do
     kill -0 $!
     sleep .05
 done
-exit 1''',
+exit 1""",
             cwd=cwd,
             timeout_sec=15,
         )
@@ -53,17 +53,24 @@ exit 1''',
         # Only JSON travels over stdin; the notebook decodes one typed cell.
         data = json.dumps({'cell': req['cell'], 'output': req['output']}, ensure_ascii=False)
         result = await env.exec(
-            f"printf %s {shlex.quote(data)} | {self.client}", timeout_sec=req['timeout'] + 6
+            f'printf %s {shlex.quote(data)} | {self.client}',
+            timeout_sec=req['timeout'] + 6,
         )
         if result.return_code:
             raise RuntimeError(f'Notebook bridge stopped: {result.stderr}')
         reply = json.loads(result.stdout)
         if not isinstance(reply['text'], str) or not isinstance(reply['code'], int):
-            raise ValueError('Invalid notebook reply')
-        return {'text': reply['text'], 'code': reply['code'], 'reset': reply['reset'] is True}
+            raise TypeError('Invalid notebook reply')
+        return {
+            'text': reply['text'],
+            'code': reply['code'],
+            'reset': reply['reset'] is True,
+        }
 
     async def stop(self, env):
         # EOF shuts down the Local runner and its child before verification.
-        result = await env.exec(f'{self.client} </dev/null && rm -rf {self.directory}', timeout_sec=10)
+        result = await env.exec(
+            f'{self.client} </dev/null && rm -rf {self.directory}', timeout_sec=10
+        )
         if result.return_code:
             raise RuntimeError('Cannot stop notebook')
