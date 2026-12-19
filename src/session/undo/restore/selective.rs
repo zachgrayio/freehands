@@ -32,17 +32,22 @@ impl Restore {
         valid_id(&self.before)?;
         valid_id(&self.after)?;
         ensure!(valid(&self.path), "Invalid workspace path");
-        if self.before != entry.commit || &self.after != end {
+        let baseline = entry.baseline().clone();
+        let summary = self.before == baseline;
+        if !summary || &self.after != end {
             for (a, b) in [
                 (&entry.commit, &self.before),
                 (&self.before, &self.after),
                 (&self.after, end),
             ] {
+                if summary && b != end {
+                    continue;
+                }
                 repo.git(&["merge-base", "--is-ancestor", a, b])
                     .await
                     .context("Command is outside its turn")?;
             }
-            if self.before == entry.commit {
+            if summary {
                 // Another file's undo advances the turn end too. Only a change
                 // to this path invalidates the displayed summary action.
                 repo.bytes(&[
@@ -62,6 +67,9 @@ impl Restore {
         }
         let mut range = entry.clone();
         range.commit = self.before.clone();
+        if let Some(ev) = &mut range.evidence {
+            ev.git_base = None;
+        }
         range.end = Some(self.after.clone());
         let plan = repo
             .plan(&[range], std::slice::from_ref(&self.path))
@@ -79,9 +87,9 @@ impl Restore {
             command: None,
             remaining: None,
         };
-        if self.before != self.turn {
+        if !summary {
             let diff = repo
-                .diff(&self.turn, &revised, Some(&self.turn), &self.path)
+                .diff(&baseline, &revised, Some(&self.turn), &self.path)
                 .await?;
             if !diff.text.is_empty() {
                 event.command = Some(self.before.clone());

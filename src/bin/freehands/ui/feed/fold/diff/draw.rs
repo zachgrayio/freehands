@@ -11,6 +11,9 @@ impl Diff {
         width: u16,
         p: Palette,
     ) -> Line<'static> {
+        if self.git && self.collapsed() {
+            return Line::from(vec![" ▸".fg(p.good), format!(" {title}").fg(p.text).bold()]);
+        }
         let notices = self.notices;
         if notices > 0 {
             if !stats.spans.is_empty() {

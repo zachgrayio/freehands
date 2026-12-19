@@ -12,6 +12,8 @@ const GROUP_ROWS: usize = 8;
 pub(super) struct Diff {
     pub(super) inline: bool,
     peer: bool,
+    git: bool,
+    pending: Option<Box<(freehands::session::undo::GitUpdate, std::path::PathBuf)>>,
     turn: Option<String>,
     files: Vec<File>,
     total: Counts,
@@ -135,6 +137,8 @@ impl Diff {
         }
         Self {
             list_open: false,
+            git: false,
+            pending: None,
             peer: !files.is_empty() && files.iter().all(|f| f.notice == Some(Notice::Peer)),
             notices: files.iter().filter(|f| f.notice.is_some()).count(),
             total: Counts::sum(&files),
@@ -149,6 +153,32 @@ impl Diff {
             peer: true,
             ..Self::new(patch, false, false)
         }
+    }
+    pub(super) fn git(update: freehands::session::undo::GitUpdate, dir: &std::path::Path) -> Self {
+        Self {
+            git: true,
+            pending: Some(Box::new((update, dir.to_owned()))),
+            ..Self::peer(String::from("Loading Git changes…").into())
+        }
+    }
+    pub(super) fn pending_git(
+        &mut self,
+    ) -> Option<(freehands::session::undo::GitUpdate, std::path::PathBuf)> {
+        if !self.list_open {
+            return None;
+        }
+        self.pending.take().map(|request| *request)
+    }
+    pub(super) fn loaded(&mut self, patch: anyhow::Result<Arc<String>>) {
+        let patch = patch
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| String::from("Saved Git changes unavailable").into());
+        *self = Self {
+            git: true,
+            list_open: self.list_open,
+            ..Self::peer(super::super::plain_patch(patch))
+        };
     }
     pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
         if self.peer {
@@ -236,7 +266,7 @@ impl Diff {
         *self = next;
     }
     fn grouped(&self) -> bool {
-        self.files.len() >= GROUP_ROWS
+        self.git || self.files.len() >= GROUP_ROWS
     }
     fn collapsed(&self) -> bool {
         self.grouped() && !self.list_open
