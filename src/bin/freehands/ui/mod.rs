@@ -306,7 +306,7 @@ impl Ui {
                             break;
                         }
                     }
-                    Err(s) => match self.command(&mut a, &s, keys, term).await {
+                    Err(s) => match Box::pin(self.command(&mut a, &s, keys, term)).await {
                         Ok(true) => break,
                         Ok(false) => self.status(&a).await?,
                         Err(_) if self.quitting => break,

@@ -276,7 +276,10 @@ async fn overflow_repairs_only_public_state_without_blocking_local_server() -> R
         assert_eq!(sender.notes, expected);
         assert_eq!(sender.markdown, "keep codec_core");
         assert_eq!(seen.history.plans().count(), 1);
-        assert_eq!(seen.history.plans().next().unwrap().text, "keep codec_core");
+        assert_eq!(
+            seen.history.plans().next().context("missing plan")?.text,
+            "keep codec_core"
+        );
     }
     c.leave().await?;
     b.leave().await?;

@@ -2,9 +2,15 @@ use super::{Color, DOT, Frame, Line, Palette, QUIT_HINT, Rect, Stylize, Ui};
 use crate::ui::feed::clean;
 use unicode_width::UnicodeWidthStr;
 
+// Track lengths exclude labels, percentages and cost.
+const MAX_TRACK: usize = 20;
+const RESOURCE_TEXT: usize = 10;
+const MIN_PAIR: usize = 2 * (RESOURCE_TEXT + 3) + 2;
+
 impl Ui {
     pub(super) fn footer(&mut self, f: &mut Frame, area: Rect, project: Rect, p: Palette) {
         self.context.area = Rect::default();
+        self.context.label = Rect::default();
         if let Some(search) = &self.feed.search {
             let count = match search.count() {
                 0 => "No matches".to_string(),
@@ -53,13 +59,24 @@ impl Ui {
         } else {
             ["self-managed context 🧠", "self 🧠"]
         };
-        // Use the label itself as the meter width. Reserve three digits so
-        // neither the bar nor its neighbours move at 10% and 100%.
+        let keys = "F4 search";
         let suffix = cost.width() + 5;
-        let context = labels[0]
-            .width()
-            .min(width.saturating_sub(17))
+        // Grow the context track without displacing the model or the last
+        // three cells of each resource meter on compact terminals.
+        let reserve = keys.len()
+            + 2
+            + left.width()
+            + 2
+            + if self.running.is_some() {
+                MIN_PAIR + 2
+            } else {
+                0
+            };
+        let context = width
+            .saturating_sub(reserve)
+            .max(labels[0].width().min(width.saturating_sub(17)))
             .max(suffix + 6)
+            .min(suffix + MAX_TRACK)
             .min(width);
         let right = width - context;
         let room = right.saturating_sub(2);
@@ -78,7 +95,6 @@ impl Ui {
                 ..row
             })
         };
-        let keys = "F4 search";
         let start = if room >= keys.len() + 2 + left.width() {
             let [top, bottom] = column(0, keys.len());
             f.render_widget(keys.fg(p.muted), top);
@@ -94,55 +110,63 @@ impl Ui {
         } else {
             0
         };
-        // Shrink the path and the two bars together. Below three bar cells
-        // per resource, hide the process as a unit and return room to the path.
-        let available = room - start;
-        let min_process = 2 * 13 + 2;
-        let name = if available >= left.width() + 2 + min_process {
-            let spare = available - left.width() - 2 - min_process;
-            self.project
-                .width()
-                .clamp(left.width(), left.width() + spare / 2)
+        let x = start + left.width() + 2;
+        f.render_widget(left, column(start, room - start)[0]);
+        let middle = room.saturating_sub(x);
+        if let Some(run) = &self.running
+            && middle >= MIN_PAIR
+        {
+            let size = ((middle - 2) / 2).min(MAX_TRACK + RESOURCE_TEXT);
+            for (offset, label, pct, color) in [
+                (0, "CPU", run.cpu, p.warn),
+                (size + 2, "RAM", run.ram, p.good),
+            ] {
+                let color = if run.finished { p.muted } else { color };
+                f.render_widget(
+                    resource(label, pct, size, color, p.edge),
+                    column(x + offset, size)[0],
+                );
+            }
+        }
+
+        // The lower row ends at the label, not at the (wider) context bar.
+        let label = labels
+            .into_iter()
+            .find(|s| s.width() <= context)
+            .unwrap_or_default();
+        let label_x = width - label.width();
+        let bottom = column(label_x, label.width())[1];
+        f.render_widget(label.fg(p.muted), bottom);
+        self.context.label = bottom;
+        let available = label_x.saturating_sub(start + 2);
+        let path = if self.running.is_some() && available >= 20 {
+            self.project.width().min((available / 2).max(12))
         } else {
             available
         };
-        let [top, bottom] = column(start, name);
-        f.render_widget(left, top);
-        self.project_row(f, bottom, p);
-        let x = start + name + 2;
-        let middle = room.saturating_sub(x);
+        self.project_row(f, column(start, path)[1], p);
+        let space = available.saturating_sub(path + 2);
         if let Some(run) = &self.running
-            && middle >= min_process
+            && space >= 6
         {
-            let cpu = (middle - 2) / 2;
-            let ram = middle - 2 - cpu;
             let yellow = if run.finished { p.muted } else { p.warn };
-            let green = if run.finished { p.muted } else { p.good };
-            f.render_widget(
-                resource("CPU", run.cpu, cpu, yellow, p.edge),
-                column(x, cpu)[0],
-            );
-            f.render_widget(
-                resource("RAM", run.ram, ram, green, p.edge),
-                column(x + cpu + 2, ram)[0],
-            );
-            let [_, mut label] = column(x, middle);
+            let mut command = column(start + path + 2, space)[1];
             let line = Line::from(format!("{DOT} {}", clean(&run.command))).fg(yellow);
-            if line.width() > middle {
-                label.width -= 1;
+            if line.width() > space {
+                command.width -= 1;
                 f.render_widget(
                     "…".fg(yellow),
                     Rect {
-                        x: label.right(),
+                        x: command.right(),
                         width: 1,
-                        ..label
+                        ..command
                     },
                 );
             }
-            f.render_widget(line, label);
+            f.render_widget(line, command);
         }
-        let [top, bottom] = column(right, context);
-        self.context.area = top.union(bottom);
+        let top = column(right, context)[0];
+        self.context.area = top;
         let at = if self.api_context {
             self.context.limits.auto
         } else {
@@ -182,9 +206,6 @@ impl Ui {
         meter.push_span(format!("{pct:>3}%").bold().fg(color));
         meter.push_span(cost.fg(p.good));
         f.render_widget(meter.right_aligned(), top);
-        if let Some(label) = labels.into_iter().find(|s| s.width() <= context) {
-            f.render_widget(Line::from(label.fg(p.muted)).right_aligned(), bottom);
-        }
     }
 
     fn project_row(&self, f: &mut Frame, mut area: Rect, p: Palette) {
@@ -214,7 +235,13 @@ fn resource(
     edge: Color,
 ) -> Line<'static> {
     let mut line = Line::from(vec![label.fg(color), " ".into()]);
-    bar(&mut line, width - 10, pct.unwrap_or(0.0), color, edge);
+    bar(
+        &mut line,
+        width - RESOURCE_TEXT,
+        pct.unwrap_or(0.0),
+        color,
+        edge,
+    );
     let text = match pct {
         None => "—".into(),
         Some(p) if p > 0.0 && p < 0.05 => "<0.1%".into(),

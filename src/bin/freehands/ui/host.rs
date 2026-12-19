@@ -199,7 +199,8 @@ mod tests {
             std::fs::create_dir_all(path)?;
         }
         freehands::configure(home, |v| {
-            v["projects"][empty.to_str().unwrap()] = serde_json::json!("untrusted")
+            v["projects"][empty.to_str().expect("UTF-8 workspace path")] =
+                serde_json::json!("untrusted")
         })?;
         let open = |path: &std::path::Path| {
             Session::open(
@@ -224,7 +225,12 @@ mod tests {
         let (groups, heading) = catalog(home, launch.clone(), None, &Default::default())?;
         assert!(heading.is_none());
         assert_eq!(
-            groups.iter().find(|g| g.path == a).unwrap().sessions.len(),
+            groups
+                .iter()
+                .find(|g| g.path == a)
+                .expect("saved workspace")
+                .sessions
+                .len(),
             12
         );
         for path in [&empty, &launch] {
@@ -247,7 +253,11 @@ mod tests {
         };
         let mut original = order(&groups);
         original.insert(1, (b.clone(), vec![active.meta.id.clone()]));
-        let titles = &groups.iter().find(|g| g.path == a).unwrap().sessions;
+        let titles = &groups
+            .iter()
+            .find(|g| g.path == a)
+            .expect("saved workspace")
+            .sessions;
         assert!(
             titles
                 .windows(2)
@@ -258,10 +268,10 @@ mod tests {
         let last = groups
             .iter()
             .find(|g| g.path == a)
-            .unwrap()
+            .expect("saved workspace")
             .sessions
             .last()
-            .unwrap()
+            .expect("last session")
             .id
             .clone();
         let live = std::collections::HashMap::from([
@@ -275,10 +285,13 @@ mod tests {
             }
             let (groups, heading) =
                 catalog(home, launch.clone(), Some(active.meta.clone()), &live)?;
-            let heading = heading.unwrap();
-            assert!(heading.contains(b.to_str().unwrap()));
+            let heading = heading.expect("active session heading");
+            assert!(heading.contains(b.to_str().expect("UTF-8 workspace path")));
             assert!(heading.contains(&active.meta.id[..8]));
-            let selected = groups.iter().find(|g| g.path == b).unwrap();
+            let selected = groups
+                .iter()
+                .find(|g| g.path == b)
+                .expect("selected workspace");
             assert_eq!(selected.sessions.len(), 1);
             assert!(selected.sessions[0].active);
             assert_eq!(selected.sessions[0].id, active.meta.id);
@@ -286,10 +299,10 @@ mod tests {
             let background = groups
                 .iter()
                 .find(|g| g.path == a)
-                .unwrap()
+                .expect("background workspace")
                 .sessions
                 .last()
-                .unwrap();
+                .expect("last session");
             assert_eq!(order(&groups), original);
             assert_eq!(background.id, last);
             assert_eq!(background.state, AgentState::Working);
@@ -297,7 +310,11 @@ mod tests {
         }
         let saved = freehands::session::all(home)?;
         for id in [&last, &active.meta.id, &last] {
-            let selected = saved.iter().find(|m| m.id == *id).unwrap().clone();
+            let selected = saved
+                .iter()
+                .find(|m| m.id == *id)
+                .expect("saved session")
+                .clone();
             let (groups, _) = catalog(home, launch.clone(), Some(selected), &live)?;
             let marked: Vec<_> = groups
                 .iter()

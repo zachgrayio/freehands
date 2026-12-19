@@ -13,26 +13,25 @@ use ratatui::{
 };
 use std::ops::Range;
 
+#[path = "../../../../../../icons/mark.rs"]
+mod mark;
+
 fn banner_mark(row: usize, p: Palette, width: u16) -> Line<'static> {
     if width < 48 {
         return Line::default();
     }
-    const FH: [&str; 3] = ["  ⣼⣿⠿⠿⢿⣿⡟⢠⣿⡟", " ⣼⣿⣷⡖⢠⣿⣿⣶⣿⡟ ", "⣼⣿⠃ ⢠⣿⡟⢠⣿⡟  "];
-    // Python FreeHand's sunset spectrum, reversed and sampled at 12 columns.
+    // Python FreeHand's sunset spectrum, reversed and sampled at 12 columns, plus the exponent.
     let colors = if p == crate::ui::Theme::Paper.palette() || p == crate::ui::Theme::Light.palette()
     {
         [
             0x0fa3d6, 0x237fe7, 0x3f5ff1, 0x6643f2, 0x9a38d6, 0xca33b2, 0xe43988, 0xec3a5e,
-            0xec3f37, 0xe95d19, 0xe17908, 0xd49400,
+            0xec3f37, 0xe95d19, 0xe17908, 0xd49400, 0xce8a00, 0xca8100, 0xc67c00, 0xbf7200,
         ]
     } else {
-        [
-            0x22c3f3, 0x3193fb, 0x4b6cff, 0x7451ff, 0xab44e5, 0xdc40c4, 0xf74a99, 0xff4c6f,
-            0xff5047, 0xff7933, 0xff9f2b, 0xffc42e,
-        ]
+        mark::SUNSET
     };
     let mut mark = Line::default();
-    for (cell, color) in FH[row].chars().zip(colors) {
+    for (cell, color) in mark::FH[row].chars().zip(colors) {
         mark.push_span(cell.to_string().fg(Color::from_u32(color)));
     }
     mark.push_span("  ");

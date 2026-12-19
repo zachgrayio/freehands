@@ -21,10 +21,7 @@ pub(super) fn context(dir: &Path, m: &Meta, prefix: String) -> Result<Page> {
             m.context
         )));
     }
-    let mut page = Page::new(format!(
-        "Saved context · {} tokens at last response · transcript.json",
-        m.context
-    ));
+    let mut page = Page::new("Context".into());
     page.rows.push(Row::new("Instructions · read only", prefix));
     let file = dir.join("transcript.json");
     if !file.try_exists()? {
@@ -60,8 +57,41 @@ pub(super) fn context(dir: &Path, m: &Meta, prefix: String) -> Result<Page> {
                 .unwrap_or_default()
                 .into()
         };
-        let label = format!("{:>3}  {kind}  {}", i + 1, short(&content));
-        let mut row = Row::new(label, format!("{content}\n\nRaw item\n{}", pretty(v)));
+        let name = text(v, "name");
+        let args = v["arguments"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let command = args
+            .as_ref()
+            .and_then(|a| a["code"].as_str().or_else(|| a["command"].as_str()));
+        let preview = args
+            .as_ref()
+            .and_then(|a| a["description"].as_str())
+            .or(command)
+            .unwrap_or(&content);
+        let label = format!(
+            "{:>3}  {}  {}",
+            i + 1,
+            if name.is_empty() { kind } else { name },
+            short(preview)
+        );
+        let mut row = if let (Some(command), Some(arguments)) = (command, args.as_ref()) {
+            let desc = text(arguments, "description");
+            let body = if desc.is_empty() {
+                command.into()
+            } else {
+                format!("{desc}\n\n{command}")
+            };
+            Row::new(label, body).code(command, language(name, command))
+        } else if let Some(value) = args
+            .or_else(|| serde_json::from_str::<Value>(&content).ok())
+            .filter(|v| v.is_array() || v.is_object())
+        {
+            Row::json(label, pretty(&value))
+        } else {
+            Row::new(label, content)
+        };
+        row.record(v);
         row.link = Link::Remove {
             index: i,
             revision,
@@ -70,4 +100,12 @@ pub(super) fn context(dir: &Path, m: &Meta, prefix: String) -> Result<Page> {
         page.rows.push(row);
     }
     Ok(page)
+}
+
+pub(super) fn language(name: &str, command: &str) -> &'static str {
+    if name == "ocaml" || command.trim_end().ends_with(";;") {
+        "ml"
+    } else {
+        "sh"
+    }
 }

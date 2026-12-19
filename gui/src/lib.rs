@@ -10,9 +10,9 @@ pub use navigation::{Action, AgentState, SessionEntry, Workspace};
 use navigation::{Chrome, Navigation};
 
 use crossterm::event::{Event, MouseButton::Left, MouseEventKind as Mouse};
+pub use model::{Member, Tab};
 use ratatui::buffer::Buffer;
 use roster::Binding;
-pub use model::{Member, Tab};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use zgui::{prelude::*, surface::SurfaceRenderCx};
@@ -84,11 +84,13 @@ struct Pane {
     input: Input,
     painter: Option<grid::Painter>,
     face: watch::Sender<grid::Face>,
+    zoom: watch::Sender<grid::Zoom>,
 }
 impl SurfaceRenderer for Pane {
     fn render(&mut self, cx: &mut SurfaceRenderCx<'_>) {
-        let cols = ((cx.size.width as f32 / (grid::CELL * cx.scale)) as u16).max(1);
-        let rows = ((cx.size.height as f32 / (grid::LINE * cx.scale)) as u16).max(1);
+        let scale = cx.scale * self.zoom.borrow().factor();
+        let cols = ((cx.size.width as f32 / (grid::CELL * scale)) as u16).max(1);
+        let rows = ((cx.size.height as f32 / (grid::LINE * scale)) as u16).max(1);
         if self.size.send_replace((cols, rows)) != (cols, rows) {
             let _ = self.input.send(Some(Event::Resize(cols, rows)));
         }
@@ -96,7 +98,7 @@ impl SurfaceRenderer for Pane {
         if let Some(frame) = frame {
             self.painter
                 .get_or_insert_with(|| grid::Painter::new(cx))
-                .draw(cx, &frame, *self.face.borrow());
+                .draw(cx, &frame, *self.face.borrow(), scale);
         }
     }
 }
@@ -111,6 +113,8 @@ fn workspace(
     let clipboard = use_clipboard();
     let input = pane.input.clone();
     let face = pane.face.clone();
+    let zoom = RwSignal::new(grid::Zoom::default());
+    let surface_zoom = pane.zoom.clone();
     let surface = zgui::elements::surface()
         .class("grid")
         .renderer_with_invalidator(pane, &invalidate);
@@ -118,7 +122,9 @@ fn workspace(
     let nav = Navigation::new(actions, state, focus);
     let change_font = RenderEffect::new(move |_| {
         let next = nav.face.get();
-        if face.send_replace(next) != next {
+        let size = zoom.get();
+        let changed = surface_zoom.send_replace(size) != size;
+        if face.send_replace(next) != next || changed {
             invalidate.invalidate();
         }
     });
@@ -155,7 +161,13 @@ fn workspace(
                     column(class="pane",node_ref=focus,tabindex=Focus::Sequential,a11y:role=Role::Group,a11y:label="Freehands session",
                     on:key_down=move |ev| {
                         let key=if ev.modifiers.primary() {&ev.key_without_modifiers} else {&ev.key};
-                        if ev.modifiers.primary() && key.inserted_text()==Some("v") {
+                        if ev.modifiers.primary() && !ev.modifiers.alt()
+                            && let Some(next) = [ev.key.inserted_text(), key.inserted_text()].into_iter().flatten()
+                                .find_map(|s|zoom.get_untracked().shortcut(s)) {
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                            zoom.set(next);
+                        } else if ev.modifiers.primary() && key.inserted_text()==Some("v") {
                             ev.prevent_default();
                             let tx=input.clone();
                             clipboard.read_text(ClipboardKind::Standard,move |text| {
@@ -172,23 +184,23 @@ fn workspace(
                             focus.focus();
                             ev.capture_pointer();
                             dragging.set(true);
-                            if let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,Mouse::Down(Left)) {let _=down.send(Some(e));}
+                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Down(Left)) {let _=down.send(Some(e));}
                         },
                         on:pointer_move=move |ev| {
-                            if dragging.get_untracked() && let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,Mouse::Drag(Left)) {let _=drag.send(Some(e));}
+                            if dragging.get_untracked() && let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Drag(Left)) {let _=drag.send(Some(e));}
                         },
                         on:pointer_up=move |ev| {
                             if !dragging.get_untracked() {return;}
                             dragging.set(false);
                             ev.release_pointer();
-                            if let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,Mouse::Up(Left)) {let _=up.send(Some(e));}
+                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Up(Left)) {let _=up.send(Some(e));}
                         },
                         on:pointer_cancel=move |ev| {dragging.set(false);ev.release_pointer();},
                         on:wheel=move |ev| {
-                            let delta=ev.delta.to_pixels(zgui::geom::CssPx(grid::LINE)).height.0;
+                            let delta=ev.delta.to_pixels(zgui::geom::CssPx(grid::LINE * zoom.get_untracked().factor())).height.0;
                             if delta==0. {return;}
                             let kind=if delta>0. {Mouse::ScrollDown} else {Mouse::ScrollUp};
-                            if let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,kind) {let _=wheel.send(Some(e));}
+                            if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,kind) {let _=wheel.send(Some(e));}
                             ev.prevent_default();
                         }
                     ) {
@@ -234,6 +246,7 @@ pub fn run<T: Clone + Send + Sync + 'static>(
                 frame: frame_rx.clone(),
                 painter: None,
                 face: watch::channel(grid::Face::initial()).0,
+                zoom: watch::channel(grid::Zoom::default()).0,
             };
             workspace(
                 pane,
@@ -258,15 +271,15 @@ const STYLE: &str = css!("
     font-family:var(--zui-type-family-sans); font-size:14px;
 }
 .workspace .zui-sidebar {--zui-sidebar-width:268px;}
-.brand {gap:10px; align-items:center; padding:12px 8px 18px; font-size:17px; font-weight:600;}
-.monogram {background-color:var(--zui-color-primary);color:var(--zui-color-primary-foreground);padding:6px;border-radius:7px;font-size:13px;}
+.brand {padding:12px 8px 18px;}
+.brand-icon {width:96px;height:48px;border-radius:7px;}
 .hidden {display:none;}
 .theme-entry {align-items:center;flex:1;gap:24px;}
 .selected {font-weight:600;}
-.tabs {padding:0 12px;align-items:center;border-bottom:1px solid var(--zui-color-border);}
+.tabs {padding:0 12px 2px;align-items:center;border-bottom:1px solid var(--zui-color-border);}
 .tabs.hidden {display:none;}
-.tab {border-bottom:2px solid transparent;}
-.tab.current {border-color:var(--zui-color-primary);}
+.tab {border-bottom:3px solid transparent;}
+.tab.current {border-bottom:3px solid var(--zui-color-primary);font-weight:600;}
 .online {color:#21b66a;font-size:12px;}
 .phase {color:var(--zui-color-muted-foreground);font-size:12px;}
 .claims {color:var(--zui-color-muted-foreground);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;}
@@ -288,6 +301,12 @@ const STYLE: &str = css!("
 .pane {flex:1;min-width:0;min-height:0;padding:8px;background-color:var(--zui-color-background);}
 .grid {flex:1;width:100%;min-height:0;overflow:hidden;}");
 
+const ICON: &[u8] = include_bytes!("../../icons/freehands.png");
+// Keep the registered URL alive while ZGUI decodes the sidebar asynchronously.
+static BRAND: std::sync::LazyLock<zgui_image::ImageBytes> = std::sync::LazyLock::new(|| {
+    zgui_image::ImageBytes::new(include_bytes!("../../icons/sidebar.png").as_slice())
+});
+
 fn launch<V: IntoView>(root: impl FnMut() -> V + 'static) -> Result<(), zgui::Error> {
     let fonts = Fonts::system();
     for face in [
@@ -298,7 +317,16 @@ fn launch<V: IntoView>(root: impl FnMut() -> V + 'static) -> Result<(), zgui::Er
             .register(Arc::new(face), Some("Geist"))
             .expect("embedded Geist font");
     }
+    let icon = zgui_image::decode_scaled(ICON, 256, Default::default()).expect("embedded icon");
+    let icon = WindowIcon::from_rgba(
+        Arc::unwrap_or_clone(icon.texels),
+        icon.size.width,
+        icon.size.height,
+    )
+    .expect("RGBA icon");
     app()
+        .with_application_id("io.github.zachgrayio.Freehands")
+        .with_icon(icon)
         .with_fonts(fonts)
         .with_title("Freehands")
         .with_size(1220., 760.)

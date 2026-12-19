@@ -10,6 +10,7 @@ use ratatui::{
 #[derive(Default)]
 pub(super) struct Context {
     pub area: Rect,
+    pub label: Rect,
     pub used: u64,
     pub limits: ContextLimits,
     pub dialog: Option<Dialog>,

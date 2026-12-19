@@ -66,6 +66,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
     // Re-enter only this build script under opam, never Cargo itself.
     if env::args_os().nth(1).is_none() {
+        #[cfg(windows)]
+        {
+            println!("cargo:rerun-if-changed=icons/freehands.rc");
+            println!("cargo:rerun-if-changed=icons/freehands.ico");
+            embed_resource::compile("icons/freehands.rc", embed_resource::NONE)
+                .manifest_required()
+                .expect("embed Freehands icon");
+        }
         bootstrap();
         return;
     }

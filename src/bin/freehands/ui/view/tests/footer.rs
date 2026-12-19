@@ -89,7 +89,14 @@ fn context_mode_ends_at_the_right_edge_independent_of_transport() {
             assert!(!bottom.contains("ws 45ms"));
             if width >= 80 {
                 assert!(bottom.contains(label));
-                assert_eq!(bar % w, bottom.find(label).expect("context mode label"));
+                assert!(bar % w < bottom.find(label).expect("context mode label"));
+                assert_eq!(
+                    cells[bar..]
+                        .iter()
+                        .take_while(|c| c.symbol() == "━")
+                        .count(),
+                    20
+                );
             } else {
                 assert!(bottom.contains(if api { "API" } else { "self" }));
             }
@@ -98,7 +105,7 @@ fn context_mode_ends_at_the_right_edge_independent_of_transport() {
 }
 
 #[test]
-fn footer_aligns_resource_bars_over_the_yellow_command() {
+fn footer_caps_resource_bars_above_the_yellow_command() {
     let mut ui = sample();
     let idle = snapshot(&mut ui, 144, 24);
     assert!(
@@ -140,10 +147,9 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
         .iter()
         .position(|c| c.symbol() == "•")
         .expect("running indicator");
-    assert_eq!(cpu, dot);
-    assert_eq!(ram, cpu + 41);
+    assert_eq!(ram, cpu + 32);
     let p = ui.theme.palette();
-    for (start, used, color) in [(cpu, 7, p.warn), (ram, 4, p.good)] {
+    for (start, used, color) in [(cpu, 5, p.warn), (ram, 3, p.good)] {
         assert!(
             upper[start + 4..start + 4 + used]
                 .iter()
@@ -176,7 +182,7 @@ fn footer_aligns_resource_bars_over_the_yellow_command() {
             .zip(&after.content)
             .all(|(a, b)| a.symbol() == b.symbol())
     );
-    for x in [cpu, cpu + 4, ram, ram + 4, ram + 38] {
+    for x in [cpu, cpu + 4, ram, ram + 4, ram + 29] {
         assert_eq!(after[(x as u16, 21)].fg, p.muted);
     }
     for x in [dot, dot + 2] {
@@ -194,29 +200,51 @@ fn footer_fits_command_and_usage_on_smaller_terminals() {
         Some(12.5),
         false,
     ));
-    for width in [60, 80, 90, 100, 120, 144] {
+    let mut previous = 0;
+    for width in [60, 80, 90, 100, 110, 120, 144, 220] {
         let frame = snapshot(&mut ui, width, 24);
         let top = frame.lines().nth_back(2).expect("upper footer row");
         let bottom = frame.lines().nth_back(1).expect("lower footer row");
         assert!(
-            top.contains("F4 search") && bottom.contains("? keys") && top.contains("42%  $0.023")
+            top.contains("F4 search") && bottom.contains("? keys") && top.contains("42%  $0.023"),
+            "{frame}"
         );
         if width < 90 {
-            assert!(!top.contains("CPU") && !top.contains("RAM") && !bottom.contains("• cargo"));
-            continue;
+            assert!(!top.contains("CPU") && !top.contains("RAM"));
+        } else {
+            let tracks: Vec<_> = top
+                .split(|c| c != '━')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().count())
+                .collect();
+            assert_eq!(tracks.len(), 3, "{top}");
+            assert_eq!(tracks[0], tracks[1]);
+            assert!(tracks[0] >= previous && tracks[0] <= 20);
+            assert!(tracks[2] <= 20);
+            if width >= 144 {
+                assert_eq!(tracks, [20, 20, 20]);
+            }
+            previous = tracks[0];
         }
-        assert!(top.contains("CPU ━") && top.contains("RAM ━"));
-        let (path, command) = bottom.split_once('•').expect("running indicator separator");
-        assert_eq!(path.contains('…'), width < 120);
-        assert_eq!(command.contains('…'), width < 120);
-        assert!(
-            bottom.contains("freehands  • cargo") && bottom.contains("self-managed context 🧠")
-        );
-        assert_eq!(
-            unicode_width::UnicodeWidthStr::width(top.split_once("CPU").expect("CPU label").0),
-            unicode_width::UnicodeWidthStr::width(path)
-        );
+        if width >= 80 {
+            assert!(bottom.contains("freehands  • cargo"), "{bottom}");
+            assert!(bottom.contains("self-managed context 🧠"));
+            if width < 120 {
+                assert!(bottom.contains("…  self-managed context"), "{bottom}");
+            } else {
+                assert!(bottom.contains("--all-targets"), "{bottom}");
+            }
+        }
     }
+    ui.running.as_mut().expect("running command").command = "x".repeat(300);
+    let screen = snapshot(&mut ui, 220, 24);
+    let bottom = screen.lines().nth_back(1).expect("lower footer row");
+    assert!(bottom.contains("xxx…  self-managed context"));
+    let x = ui.context.area.x;
+    let y = ui.context.label.y;
+    mouse(&mut ui, MouseEventKind::Down(Left), x, y);
+    mouse(&mut ui, MouseEventKind::Up(Left), x, y);
+    assert!(ui.context.dialog.is_none());
 }
 
 #[test]
@@ -281,9 +309,9 @@ fn banner_mark_aligns_with_the_three_launch_lines() {
     let mut ui = sample();
     let wide = snapshot(&mut ui, 80, 26);
     for line in [
-        "⣼⣿⠿⠿⢿⣿⡟⢠⣿⡟  Freehands",
-        "⣼⣿⣷⡖⢠⣿⣿⣶⣿⡟   gpt-6.3-astra",
-        "⣼⣿⠃ ⢠⣿⡟⢠⣿⡟    ~/projects/freehands",
+        "⣼⣿⠿⠿⢿⣿⡟⢠⣿⡟ ⣉⣉⣿  Freehands",
+        "⣼⣿⣷⡖⢠⣿⣿⣶⣿⡟  ⣿⣉⣉  gpt-6.3-astra",
+        "⣼⣿⠃ ⢠⣿⡟⢠⣿⡟        ~/projects/freehands",
     ] {
         assert!(wide.contains(line));
     }

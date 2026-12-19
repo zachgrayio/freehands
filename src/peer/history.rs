@@ -166,7 +166,11 @@ mod tests {
         }
         assert_eq!(v.history.plans.len(), SOURCES);
         assert!(v.history.plans.contains_key("me") && v.history.plans.contains_key("quiet"));
-        assert!(!serde_json::to_string(&v).unwrap().contains("prior plan"));
+        assert!(
+            !serde_json::to_string(&v)
+                .expect("serialize peer view")
+                .contains("prior plan")
+        );
     }
     #[test]
     fn only_messages_consume_outbox_numbers() {
@@ -190,8 +194,11 @@ mod tests {
         assert_eq!(h.plans().count(), 1001);
         assert_eq!(h.revision(), 1003);
         assert_eq!(snapshot.plans().count(), 1);
-        assert_eq!(h.plans["a"].front().unwrap().text, "2");
-        assert!(h.plans["a"].back().unwrap().text.is_empty());
-        assert_eq!(h.plans["b"].back().unwrap().text, "keep");
+        assert_eq!(
+            h.plans["a"].front().expect("oldest retained plan").text,
+            "2"
+        );
+        assert!(h.plans["a"].back().expect("clear event").text.is_empty());
+        assert_eq!(h.plans["b"].back().expect("other peer's plan").text, "keep");
     }
 }

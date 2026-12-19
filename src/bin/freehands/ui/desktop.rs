@@ -28,8 +28,8 @@ use tokio_util::sync::CancellationToken;
 type Frame = Option<Arc<Buffer>>;
 type Feed = Option<watch::Receiver<PeerView>>;
 enum Update {
-    Session(Box<Meta>, Feed, String),
-    Done(Tab, Result<String>),
+    Session(Box<Meta>, Feed, String, freehands::shell::NotebookView),
+    Done(Tab, bool, Result<String>),
     View(Tab),
     Working(bool),
     Theme(Theme),
@@ -63,6 +63,7 @@ impl Panel {
             Box::new(agent.session.meta.clone()),
             agent.peer_view(),
             agent.context_prefix(),
+            agent.notebook_view(),
         ));
     }
     pub fn show(&self, tab: Tab) {
@@ -74,6 +75,12 @@ impl Panel {
     pub fn set_theme(&self, theme: Theme) {
         self.send(Update::Theme(theme));
     }
+    pub fn pending_theme(&mut self) -> Option<Theme> {
+        self.theme
+            .has_changed()
+            .unwrap_or(false)
+            .then(|| *self.theme.borrow_and_update())
+    }
     pub async fn idle_signal(&mut self) -> host::Signal {
         tokio::select! {
             Ok(())=self.theme.changed()=>host::Signal::Theme(*self.theme.borrow_and_update()),
@@ -83,6 +90,7 @@ impl Panel {
     }
     pub async fn handle(&self, r: Request, a: &mut Agent, feed: &mut super::Feed) {
         self.working(true);
+        let eval = matches!(r.command, Command::Eval(_));
         let result = async {
             ensure!(
                 r.session == a.session.meta.id && !self.cancel.is_cancelled(),
@@ -91,7 +99,7 @@ impl Panel {
             r.command.run(a, feed, self.cancel.clone()).await
         }
         .await;
-        self.send(Update::Done(r.tab, result));
+        self.send(Update::Done(r.tab, eval, result));
         self.working(false);
     }
 }
@@ -99,6 +107,7 @@ impl Panel {
 struct Worker {
     draft: ratatui_textarea::TextArea<'static>,
     evaluating: bool,
+    notebook: freehands::shell::NotebookView,
     trash_on_exit: Option<String>,
     requests: mpsc::Sender<Request>,
     cancel: CancellationToken,
@@ -210,6 +219,7 @@ impl Desktop {
             Worker {
                 draft: Default::default(),
                 evaluating: false,
+                notebook: Default::default(),
                 trash_on_exit: None,
                 requests,
                 cancel,
@@ -306,19 +316,20 @@ impl Desktop {
         };
         match update {
             Update::View(tab) if self.selected == Some(id) => self.view(tab),
-            Update::Done(tab, result) => {
+            Update::Done(tab, eval, result) => {
                 if tab == Tab::Notebook {
                     worker.evaluating = false;
-                    if result.is_ok() {
+                    if eval && result.is_ok() {
                         worker.draft = Default::default();
                     }
                 }
                 if self.selected == Some(id) && self.inspector.tab == tab {
-                    self.inspector.complete(result);
+                    self.inspector.complete(result, eval);
                     self.reload();
                 }
             }
-            Update::Session(meta, feed, prefix) => {
+            Update::Session(meta, feed, prefix, notebook) => {
+                worker.notebook = notebook;
                 let switched = worker
                     .session
                     .as_ref()
@@ -421,6 +432,11 @@ impl Desktop {
         let peers = worker
             .and_then(|w| w.feed.as_ref())
             .map(|rx| rx.borrow().clone());
+        if let Some(worker) = worker
+            && self.inspector.tab == Tab::Notebook
+        {
+            self.inspector.attach(worker.notebook.clone());
+        }
         self.inspector
             .load(self.settings.home.clone(), meta, prefix, peers.as_ref());
     }
@@ -557,6 +573,7 @@ impl Desktop {
         }
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut notebook_tick = tokio::time::interval(std::time::Duration::from_millis(200));
         let mut poll = tokio::time::interval(std::time::Duration::from_secs(5));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh().await?;
@@ -569,6 +586,10 @@ impl Desktop {
                     let before = self.selected;
                     if !self.route(event) { break; }
                     if self.selected == before { continue; }
+                }
+                _ = notebook_tick.tick(), if self.inspector.tab == Tab::Notebook && selected.as_ref().is_some_and(|w| w.state == AgentState::Working) => {
+                    self.paint();
+                    continue;
                 }
                 _ = tick.tick(), if watching => {
                     self.reload();
@@ -667,4 +688,39 @@ pub(super) async fn run(
             outcome
         })
         .await
+}
+
+#[test]
+fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
+    let (theme, changes) = watch::channel(Theme::Phosphor);
+    let (frame, frames) = watch::channel(None);
+    let panel = Panel {
+        requests: mpsc::channel(1).1,
+        cancel: CancellationToken::new(),
+        size: watch::channel((80, 32)).1,
+        frame,
+        updates: mpsc::unbounded_channel().0,
+        theme: changes,
+    };
+    let mut term = Terminal::Native {
+        panel,
+        terminal: None,
+    };
+    let mut ui = super::Ui::default();
+    let (control, _events) = freehands::agent::Control::new();
+    let start = std::time::Instant::now();
+    for next in [
+        Theme::Midnight,
+        Theme::Dracula,
+        Theme::Light,
+        Theme::Phosphor,
+    ] {
+        theme.send_replace(next);
+        ui.draw(&mut term, Some((&control, start)))?;
+        assert_eq!(
+            frames.borrow().as_ref().expect("desktop frame")[(0, 0)].bg,
+            next.palette().base
+        );
+    }
+    Ok(())
 }

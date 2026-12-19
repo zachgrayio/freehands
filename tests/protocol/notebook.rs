@@ -2,6 +2,95 @@
 use super::*;
 use anyhow::{Context, Result, ensure};
 
+#[test]
+fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir()?;
+    for (source, valid) in [
+        (r#"let () = close_out (open_out "not-run");;"#, true),
+        ("let x = ;;", false),
+        ("let π =", false),
+        ("1;; 2;;", false),
+        ("let x = 3", false),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
+            .arg("--internal-ocaml")
+            .env("FREEHANDS_PARSE_DRAFT", "1")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        writeln!(
+            child.stdin.take().context("parser input")?,
+            "{}",
+            json!(source)
+        )?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success());
+        let result: Option<(usize, usize, String)> = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(result.is_none(), valid, "{source}: {result:?}");
+        if let Some((start, end, message)) = result {
+            assert!(
+                start <= end && end <= source.len() && !message.is_empty(),
+                "{source}: {start} {end} {message}"
+            );
+            if source == "let x = ;;" {
+                assert_eq!(start, 8);
+            }
+        }
+        assert!(!dir.path().join("not-run").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir()?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .arg("--internal-ocaml")
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().context("worker input")?;
+    let output = child.stdout.as_mut().context("worker output")?;
+    let mut greeting = [0];
+    output.read_exact(&mut greeting)?;
+    assert_eq!(greeting, [2]);
+    for (action, code, status, depth, expected) in [
+        ("eval", "let x = 21;;", 0, 1, "int = 21"),
+        ("eval", "let x n = n * 2;;", 0, 2, "int -> int"),
+        ("stack", "", 0, 2, "int -> int"),
+        ("eval", "x true;;", 1, 2, "int -> int"),
+        ("pop", "", 0, 1, "int = 21"),
+    ] {
+        let request = json!({"action":action,"code":code,"description":"test","env":[],"output":dir.path().join("output")});
+        writeln!(input, "{request}")?;
+        let mut header = [0; 9];
+        output.read_exact(&mut header)?;
+        assert_eq!(header[0], status);
+        assert_eq!(u32::from_be_bytes(header[1..5].try_into()?), depth);
+        let size = u32::from_be_bytes(header[5..9].try_into()?) as usize;
+        ensure!(size < 4096);
+        let mut data = vec![0; size];
+        output.read_exact(&mut data)?;
+        let bindings: Vec<(String, String, String)> = serde_json::from_slice(&data)?;
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].1, "x");
+        assert_eq!(bindings[0].2, expected);
+    }
+    drop(input);
+    ensure!(child.wait()?.success());
+    Ok(())
+}
+
 async fn submit(ws: &mut Socket, id: &str, args: Value) -> Result<String> {
     let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":id, "arguments":args.to_string()}]);
     send(ws, done(id, calls)).await;

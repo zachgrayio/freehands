@@ -188,11 +188,12 @@ async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let (_server, mut term) = launch(dir.path(), home.path()).await?;
     for (command, marker) in [
-        ("context", "Saved context"),
-        ("ocaml", "recorded cells"),
-        ("edits", "Recorded file changes"),
+        ("context", "Instructions · read only"),
+        ("ocaml", "OCaml history"),
+        ("edits", "Edits"),
         ("trace", "requests"),
-        ("processes", "Subprocesses"),
+        ("processes", "Processes"),
+        ("subprocesses", "Processes"),
         ("peers", "Locks & edits"),
         ("outbox", "All participants"),
     ] {
@@ -201,6 +202,25 @@ async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
         term.type_keys("\x1b");
         term.until("Ask anything").await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_inspector_completes_and_checks_drafts_in_the_tui() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("/ocaml\r");
+    term.until("Run cell").await;
+    term.type_keys("List.ma");
+    term.until("List.map").await;
+    term.type_keys("\t");
+    term.until("Incomplete phrase").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
     Ok(())
 }
 

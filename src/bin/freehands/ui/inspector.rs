@@ -1,16 +1,19 @@
 //! Session tools paint into the existing grid. Input is exclusive: while a
 //! page is visible, no keystrokes or clicks reach the chat behind it.
 mod activity;
+mod editor;
+use super::feed::fold::ocaml::Cell as Syntax;
 mod data;
+mod notebook;
 mod transcript;
-use super::{clean, feed::fold::ocaml::Cell, theme::Palette};
+use super::{clean, theme::Palette};
 use crossterm::event::{Event, KeyCode as Key, KeyModifiers, MouseButton, MouseEventKind as Mouse};
 use ratatui::{
     prelude::*,
     widgets::{Block, Paragraph, Wrap},
 };
 use ratatui_textarea::TextArea;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tokio::task::JoinSet;
 use {
     super::host::Tab,
@@ -35,23 +38,94 @@ enum Link {
 struct Row {
     label: String,
     body: Arc<str>,
+    code: Option<(std::ops::Range<usize>, &'static str)>,
+    raw: Option<Arc<str>>,
+    raw_syntax: Arc<std::sync::OnceLock<Syntax>>,
+    syntax: Arc<std::sync::OnceLock<Syntax>>,
     key: String,
     link: Link,
     live: bool,
-    code: Option<String>,
-    cell: Arc<OnceLock<Cell>>,
 }
 impl Row {
     fn new(label: impl AsRef<str>, body: String) -> Self {
         Self {
             label: clean(label.as_ref()).replace(['\n', '\t'], " "),
             body: clean(&body).into(),
+            code: None,
+            raw: None,
+            raw_syntax: Default::default(),
+            syntax: Default::default(),
             key: String::new(),
             link: Link::None,
             live: false,
-            code: None,
-            cell: Default::default(),
         }
+    }
+    fn code(mut self, source: &str, ext: &'static str) -> Self {
+        let source = clean(source);
+        if !source.is_empty()
+            && let Some((start, _)) = self.body.match_indices(&source).find(|(start, _)| {
+                (*start == 0 || self.body[..*start].ends_with('\n')) && {
+                    let tail = &self.body[*start + source.len()..];
+                    tail.is_empty() || tail.starts_with('\n')
+                }
+            })
+        {
+            self.code = Some((start..start + source.len(), ext));
+        }
+        self
+    }
+    fn json(label: String, body: String) -> Self {
+        let mut row = Self::new(label, body);
+        row.code = Some((0..row.body.len(), "json"));
+        row
+    }
+    fn record(&mut self, value: &serde_json::Value) {
+        let raw = transcript::pretty(value);
+        if self.body.trim().is_empty() {
+            self.body = raw.into();
+            self.code = Some((0..self.body.len(), "json"));
+        } else {
+            self.raw = Some(raw.into());
+        }
+    }
+    fn lines(&self, p: Palette, raw: bool) -> Vec<Line<'_>> {
+        if raw && let Some(json) = &self.raw {
+            return self
+                .raw_syntax
+                .get_or_init(|| Syntax::syntax(json.to_string(), "json"))
+                .lines(p);
+        }
+        if let Some((range, ext)) = &self.code {
+            let syntax = self.syntax.get_or_init(|| {
+                let s = &self.body[range.clone()];
+                if *ext == "ml" {
+                    Syntax::new(s)
+                } else {
+                    Syntax::syntax(s.into(), ext)
+                }
+            });
+            let mut lines: Vec<_> = self.body[..range.start].lines().map(Line::raw).collect();
+            lines.extend(syntax.lines(p));
+            let rest = &self.body[range.end..];
+            lines.extend(
+                rest.strip_prefix('\n')
+                    .unwrap_or(rest)
+                    .lines()
+                    .map(Line::raw),
+            );
+            return lines;
+        }
+        if !matches!(self.link, Link::Turn(_)) && self.body.contains("```") {
+            return super::markdown::outbox(&self.body, p).lines;
+        }
+        self.body
+            .lines()
+            .map(|s| match s.chars().next() {
+                Some('+') if matches!(self.link, Link::Turn(_)) => Line::raw(s).fg(p.good),
+                Some('-') if matches!(self.link, Link::Turn(_)) => Line::raw(s).fg(p.error),
+                _ => Line::raw(s),
+            })
+            .collect()
     }
 }
 #[derive(Default)]
@@ -71,6 +145,7 @@ impl Page {
 pub(super) enum Command {
     Delete(usize, [u8; 32]),
     Eval(String),
+    Pop,
     Jump(usize),
 }
 impl Command {
@@ -87,7 +162,12 @@ impl Command {
             }
             Command::Eval(code) => {
                 let exit = a.user_cell(&code, cancel).await?;
-                Ok(format!("Cell finished · exit {exit}"))
+                anyhow::ensure!(exit == 0, "Evaluation failed · draft retained");
+                Ok(String::new())
+            }
+            Command::Pop => {
+                anyhow::ensure!(a.pop_cell(cancel).await? == 0, "Could not pop cell");
+                Ok("Bindings restored · file and process effects remain".into())
             }
             Command::Jump(turn) => {
                 feed.jump_turn(turn);
@@ -121,13 +201,17 @@ pub(super) struct Inspector {
     info: Rect,
     body: Rect,
     action: Rect,
-    notebook: bool,
+    book: notebook::Book,
     confirm: bool,
     ocaml: bool,
     field: TextArea<'static>,
     pub notice: String,
     pub pending: bool,
     tail: bool,
+    raw: bool,
+    interaction: super::interaction::Interaction,
+    selection: Rect,
+    notice_area: Rect,
 }
 impl Inspector {
     // Keep the editor, not a second copy of the session journal, when
@@ -139,19 +223,19 @@ impl Inspector {
         self.field = field;
         self.pending = pending;
         self.field.set_wrap_mode(WrapMode::WordOrGlyph);
-        self.field.set_placeholder_text(
-            "OCaml phrase ending in ;;  ·  Ctrl+Enter to run in the live notebook",
-        );
+        self.field
+            .set_placeholder_text("Evaluate an OCaml phrase ending in ;;");
     }
     pub fn open(&mut self, tab: Tab, ocaml: bool) {
+        let clipboard = std::mem::take(&mut self.interaction.clipboard);
         *self = Self {
             tab,
             split: self.split,
-            notebook: tab == Tab::Notebook,
             ocaml: ocaml && tab == Tab::Notebook,
             tail: matches!(tab, Tab::Notebook | Tab::Trace),
             ..Default::default()
         };
+        self.interaction.clipboard = clipboard;
     }
     pub fn load(
         &mut self,
@@ -166,6 +250,7 @@ impl Inspector {
         let tab = self.tab;
         match tab {
             Tab::Chat => return,
+            Tab::Notebook if self.ocaml && !self.book.history => return,
             Tab::Outbox => {
                 let next = self.feeds.load(peers);
                 let previous = self.page.rows.get(self.selected);
@@ -190,7 +275,11 @@ impl Inspector {
         });
     }
     pub async fn loaded(&mut self) {
-        let Some(job) = self.loading.join_next().await else {
+        let job = tokio::select! {
+            _=self.book.draft.ready()=>return,
+            job=self.loading.join_next(), if !self.loading.is_empty()=>job,
+        };
+        let Some(job) = job else {
             return std::future::pending().await;
         };
         if self.confirm {
@@ -215,10 +304,13 @@ impl Inspector {
             Err(e) => self.page = Page::new(clean(&format!("Cannot load: {e:#}"))),
         }
     }
-    pub fn complete(&mut self, result: anyhow::Result<String>) {
+    pub fn complete(&mut self, result: anyhow::Result<String>, eval: bool) {
         self.pending = false;
         self.loading = JoinSet::new();
-        if result.is_ok() && self.tab == Tab::Notebook {
+        if self.ocaml {
+            self.book.offset = 0;
+        }
+        if result.is_ok() && eval {
             self.field.select_all();
             self.field.cut();
             self.tail = true;
@@ -265,6 +357,7 @@ impl Inspector {
         }
     }
     fn select(&mut self, n: usize) {
+        self.raw = false;
         self.selected = n.min(self.page.rows.len().saturating_sub(1));
         self.scroll = 0;
         self.notice.clear();
@@ -273,10 +366,55 @@ impl Inspector {
         if matches!(&event, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Release) {
             return None;
         }
+        let live = self.ocaml && !self.book.history;
+        let panes = if live {
+            [self.body, self.book.env, self.book.editor]
+        } else {
+            [self.list, self.info, self.body]
+        };
+        self.interaction
+            .pane_drag(&event, &panes, &mut self.selection);
+        if !live
+            && !self.confirm
+            && let Event::Key(k) = &event
+            && let Some(row) = self.page.rows.get(self.selected)
+        {
+            if k.code == Key::F(2) && row.raw.is_some() {
+                self.raw = !self.raw;
+                self.scroll = 0;
+                return None;
+            }
+            if matches!(k.code, Key::Char('c' | 'C'))
+                && k.modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
+            {
+                let source = if self.tab == Tab::Outbox && !self.feeds.participants_focused() {
+                    self.feeds.focused_text()?
+                } else if self.raw {
+                    row.raw.as_deref().unwrap_or(&row.body)
+                } else if let Some((range, _)) = &row.code {
+                    &row.body[range.clone()]
+                } else {
+                    &row.body
+                };
+                self.notice = self.interaction.copy_notice(source);
+                return None;
+            }
+        }
         if self.tab == Tab::Outbox && self.feeds.input(&event, self.list.union(self.info)) {
             return None;
         }
-        let repl = self.ocaml;
+        if self.tab == Tab::Notebook && self.ocaml {
+            if !self.book.history {
+                return self.repl_input(event);
+            }
+            if matches!(&event, Event::Key(k) if matches!(k.code,Key::Esc|Key::F(6)))
+                || matches!(&event,Event::Mouse(m) if m.kind==Mouse::Down(MouseButton::Left) && self.book.history_button.contains(Position::new(m.column,m.row)))
+            {
+                self.book.history = false;
+                return None;
+            }
+        }
         if self.confirm {
             match event {
                 Event::Key(k) if k.code == Key::Char('y') => return self.activate(),
@@ -337,41 +475,46 @@ impl Inspector {
                         .scroll
                         .saturating_sub(self.body.height.saturating_sub(1))
                 }
-                Key::Up if !repl || !k.modifiers.contains(KeyModifiers::SHIFT) => {
-                    self.select(self.selected.saturating_sub(1))
-                }
-                Key::Down if !repl || !k.modifiers.contains(KeyModifiers::SHIFT) => {
-                    self.select(self.selected + 1)
-                }
-                Key::Home if !repl => self.select(0),
-                Key::End if !repl => self.select(usize::MAX),
-                Key::Enter if !repl || k.modifiers.contains(KeyModifiers::CONTROL) => {
+                Key::Up => self.select(self.selected.saturating_sub(1)),
+                Key::Down => self.select(self.selected + 1),
+                Key::Home => self.select(0),
+                Key::End => self.select(usize::MAX),
+                Key::Enter if !self.ocaml => {
                     return self.activate();
                 }
                 Key::Delete if matches!(self.link(), Link::Remove { .. }) => {
                     return self.activate();
                 }
-                _ if repl && !self.pending => {
-                    self.field.input(k);
-                }
                 _ => (),
             },
-            Event::Paste(s) if repl && !self.pending => {
-                self.field.insert_str(s);
-            }
             _ => (),
         }
         None
     }
     pub fn draw(&mut self, (w, h): (u16, u16), p: Palette) -> Buffer {
+        let mut buf = self.frame(w, h, p);
+        if let Some(note) = self
+            .interaction
+            .paint_selection(&mut buf, p, self.selection)
+        {
+            self.notice = note;
+            Block::new().bg(p.base).render(self.notice_area, &mut buf);
+            Line::raw(&self.notice)
+                .fg(p.good)
+                .render(self.notice_area, &mut buf);
+        }
+        buf
+    }
+    fn frame(&mut self, w: u16, h: u16, p: Palette) -> Buffer {
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
         let area = buf.area;
         Block::new().bg(p.base).fg(p.text).render(area, &mut buf);
-        let repl = self.ocaml;
-        let [head, main, editor, foot] = Layout::vertical([
-            Constraint::Length(2),
+        if self.ocaml && !self.book.history {
+            return self.draw_repl(buf, p);
+        }
+        let [head, main, foot] = Layout::vertical([
+            Constraint::Length(if self.ocaml { 2 } else { 1 }),
             Constraint::Min(1),
-            Constraint::Length(if repl { 5 } else { 0 }),
             Constraint::Length(2),
         ])
         .areas(area);
@@ -417,6 +560,13 @@ impl Inspector {
             .fg(p.accent)
             .bold()
             .render(head, &mut buf);
+        if self.ocaml {
+            self.book.history_button = Rect::new(0, head.y + 1, 16, 1).intersection(head);
+            Line::raw("Back to live  F6")
+                .fg(p.accent)
+                .underlined()
+                .render(self.book.history_button, &mut buf);
+        }
         let count = usize::from(list.height).max(1);
         self.top = self
             .top
@@ -457,24 +607,7 @@ impl Inspector {
                 text.scroll((self.scroll, 0)).render(info, &mut buf);
             }
         } else if let Some(row) = self.page.rows.get(self.selected) {
-            let mut lines = Vec::new();
-            if let Some(code) = &row.code {
-                let cell = row.cell.get_or_init(|| Cell::new(code));
-                let mut offset = 0;
-                for part in cell.text.split('\n') {
-                    let mut line = Line::default();
-                    cell.draw(&mut line, offset, part.len(), p);
-                    lines.push(line);
-                    offset += part.len() + 1;
-                }
-                lines.push(Line::default());
-            }
-            lines.extend(row.body.lines().map(|s| match s.chars().next() {
-                Some('+') if matches!(row.link, Link::Turn(_)) => Line::raw(s).fg(p.good),
-                Some('-') if matches!(row.link, Link::Turn(_)) => Line::raw(s).fg(p.error),
-                _ => Line::raw(s),
-            }));
-            let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+            let text = Paragraph::new(row.lines(p, self.raw)).wrap(Wrap { trim: false });
             self.limit = text
                 .line_count(body.width)
                 .saturating_sub(body.height.into())
@@ -486,22 +619,11 @@ impl Inspector {
                 .fg(p.muted)
                 .render(body, &mut buf);
         }
-        if repl {
-            self.field.set_style(Style::new().bg(p.panel).fg(p.text));
-            self.field.set_cursor_line_style(Style::new());
-            self.field.set_block(
-                Block::bordered()
-                    .border_style(Style::new().fg(p.edge))
-                    .title(" Live REPL · files and bindings can change "),
-            );
-            (&self.field).render(editor, &mut buf);
-        }
         let button = match self.link() {
             Link::Remove { .. } if self.confirm => " Confirm delete (Y) ",
             Link::Remove { .. } => " Delete item… ",
             Link::Turn(_) => " Show turn in chat ",
             Link::Session(_) => " Open session ",
-            _ if repl => " Run cell ",
             _ => "",
         };
         let [notice, actions] =
@@ -510,6 +632,7 @@ impl Inspector {
             Layout::horizontal([Constraint::Length(button.len() as u16), Constraint::Min(0)])
                 .areas(actions);
         self.action = action;
+        self.notice_area = notice;
         let note = if self.confirm {
             if matches!(self.link(), Link::Remove { paired: true, .. }) {
                 "Delete call AND output from transcript.json? Esc cancels. Chat history stays."
@@ -518,7 +641,7 @@ impl Inspector {
             }
         } else if self.pending {
             "Waiting for the agent…"
-        } else if self.notebook && !self.ocaml {
+        } else if self.tab == Tab::Notebook && !self.ocaml && self.notice.is_empty() {
             "Read only · start with --tool ocaml to use the REPL"
         } else {
             &self.notice
@@ -531,12 +654,24 @@ impl Inspector {
             .render(action, &mut buf);
         let hint = if self.tab == Tab::Outbox {
             "Tab pane · ↑↓ item · PgUp/Dn read"
-        } else if repl {
-            "↑↓ cells · Ctrl+Enter run"
+        } else if self.ocaml {
+            "↑↓ history · Ctrl+C copy"
+        } else if self
+            .page
+            .rows
+            .get(self.selected)
+            .is_some_and(|r| r.raw.is_some())
+        {
+            if self.raw {
+                "F2 detail · Ctrl+C copy"
+            } else {
+                "F2 JSON · Ctrl+C copy"
+            }
         } else {
             "↑↓ select · PgUp/Dn read"
         };
-        Line::raw(format!("  {hint} · Drag ↔ · F5 refresh · Esc chat"))
+        let back = if self.ocaml { "live" } else { "chat" };
+        Line::raw(format!("  {hint} · Drag ↔ · F5 refresh · Esc {back}"))
             .fg(p.muted)
             .render(help, &mut buf);
         buf
@@ -559,6 +694,7 @@ impl super::Ui {
         let mut browser = Inspector::default();
         browser.open(tab, a.settings.tool == freehands::shell::ToolMode::Ocaml);
         if browser.ocaml {
+            browser.attach(a.notebook_view());
             browser.enter_notebook(std::mem::take(&mut self.notebook_draft), false);
         }
         let peers = a.peer_view();
@@ -566,6 +702,7 @@ impl super::Ui {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         tick.reset();
         let mut refresh = true;
+        browser.interaction.clipboard = std::mem::take(&mut self.interaction.clipboard);
         let draw = |browser: &mut Inspector, term: &mut super::Terminal| {
             term.draw(|f| {
                 let size = f.area();
@@ -599,7 +736,7 @@ impl super::Ui {
                     if browser.ocaml {
                         self.notebook_draft = browser.leave_notebook();
                     }
-                    return Ok(false);
+                    break;
                 }
                 Some(Intent::Refresh) => refresh = true,
                 Some(Intent::Resume(id)) => {
@@ -607,19 +744,21 @@ impl super::Ui {
                         self.switch_session(a, super::prompt::Slash::Resume, &id, keys, term)
                             .await?;
                     }
-                    return Ok(false);
+                    break;
                 }
                 Some(Intent::Send(command)) => {
+                    let eval = matches!(command, Command::Eval(_));
                     let jump = matches!(command, Command::Jump(_));
                     browser.pending = true;
                     draw(&mut browser, term)?;
                     let cancel = tokio_util::sync::CancellationToken::new();
-                    let run = command.run(a, &mut self.feed, cancel.clone());
-                    tokio::pin!(run);
+                    // Keep the large evaluation future off the terminal's stack.
+                    let mut run = Box::pin(command.run(a, &mut self.feed, cancel.clone()));
                     // Let the runner release workspace claims and finish logging on cancellation.
                     let result = loop {
                         tokio::select! {
                             result = &mut run => break result,
+                            _ = tick.tick(), if browser.ocaml => draw(&mut browser,term)?,
                             event = super::next_event(keys) => match event.transpose()? {
                                 None => { cancel.cancel(); run.await.ok(); return Ok(true); }
                                 Some(Event::Key(k)) if k.code == Key::Esc => cancel.cancel(),
@@ -629,14 +768,17 @@ impl super::Ui {
                         }
                     };
                     if jump {
-                        return Ok(false);
+                        break;
                     }
-                    browser.complete(result);
+                    browser.complete(result, eval);
                     refresh = true;
                 }
                 None => (),
             }
         }
+        // Keep ownership after returning to chat on X11.
+        self.interaction.clipboard = browser.interaction.clipboard;
+        Ok(false)
     }
 }
 
@@ -645,11 +787,132 @@ mod tests {
     use super::*;
     use freehands::session::{Mode, Session};
     #[test]
+    fn panes_copy_only_their_own_text_and_f2_switches_to_json() {
+        use crossterm::event::{KeyEvent, MouseEvent};
+        let mut view = Inspector::default();
+        view.open(Tab::Trace, false);
+        let mut row = Row::new("Label", "let a = 1;;\n界b".into()).code("let a = 1;;", "ml");
+        row.record(&serde_json::json!({"command":"let a = 1;;","result":"界b"}));
+        view.page.rows.push(row);
+        let p = super::super::Theme::Light.palette();
+        let draw = |view: &mut Inspector| view.draw((80, 16), p);
+        draw(&mut view);
+        let (x, y) = (view.body.x, view.body.y);
+        let mouse = |kind, column, row| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let left = MouseButton::Left;
+        view.input(mouse(Mouse::Down(left), x, y));
+        view.input(mouse(Mouse::Drag(left), x + 2, y + 1));
+        let buf = draw(&mut view);
+        assert_eq!(buf[(x, y)].bg, p.accent);
+        assert_ne!(buf[(x - 1, y)].bg, p.accent);
+        view.input(mouse(Mouse::Up(left), x + 2, y + 1));
+        draw(&mut view);
+        assert_eq!(view.interaction.clipboard, "let a = 1;;\n界b");
+        view.input(mouse(Mouse::Down(left), 0, y));
+        view.input(mouse(Mouse::Up(left), x + 5, y));
+        draw(&mut view);
+        assert_eq!(view.interaction.clipboard, "Label");
+        let copy = Event::Key(KeyEvent::new(Key::Char('c'), KeyModifiers::CONTROL));
+        view.input(copy.clone());
+        assert_eq!(view.interaction.clipboard, "let a = 1;;");
+        view.input(Event::Key(Key::F(2).into()));
+        assert_eq!(draw(&mut view)[(x, y)].symbol(), "{");
+        view.input(copy);
+        assert!(view.interaction.clipboard.contains("command"));
+    }
+    #[test]
+    fn repl_edits_multiline_input_and_retains_failed_drafts() {
+        let mut view = Inspector::default();
+        view.open(Tab::Notebook, true);
+        view.enter_notebook(Default::default(), false);
+        let p = super::super::Theme::Light.palette();
+        for size in [(1, 1), (20, 5), (100, 28)] {
+            view.draw(size, p);
+        }
+        view.input(Event::Paste("let n =".into()));
+        view.input(Event::Key(Key::Enter.into()));
+        view.input(Event::Paste("42;;".into()));
+        view.input(Event::Key(Key::Up.into()));
+        assert_eq!(view.field.cursor().0, 0);
+        let buf = view.draw((100, 28), p);
+        let cell = buf
+            .content
+            .iter()
+            .find(|c| c.symbol() == "╭")
+            .expect("composer border");
+        assert_eq!(cell.fg, p.edge);
+        let run = Event::Key(crossterm::event::KeyEvent::new(
+            Key::Enter,
+            KeyModifiers::CONTROL,
+        ));
+        assert!(
+            matches!(view.input(run),Some(Intent::Send(Command::Eval(code))) if code=="let n =\n42;;")
+        );
+        view.complete(Err(anyhow::anyhow!("error")), true);
+        view.complete(Ok("Popped".into()), false);
+        assert_eq!(view.field.lines(), &["let n =", "42;;"]);
+        view.complete(Ok(String::new()), true);
+        assert_eq!(view.field.lines(), &[""]);
+    }
+
+    #[test]
+    fn history_tracks_stack_operations_and_restarts() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let session = Session::open(
+            tmp.path(),
+            tmp.path(),
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            None,
+        )?;
+        let rows = [
+            ("let x=1;;", "[new notebook 0]"),
+            ("stack", "[cell 0]"),
+            ("x true;;", "[cell 1]"),
+            ("pop", "[cell 0]"),
+            ("2;;", "[cell 0]"),
+            ("3;;", "[new notebook 0]"),
+        ];
+        let log = rows.map(|(cmd,status)|serde_json::json!({"role":"tool","tool":"ocaml","command":cmd,"text":"test","output":format!("result\n{status}")}).to_string()).join("\n");
+        std::fs::create_dir_all(&session.dir)?;
+        std::fs::write(session.dir.join("journal.jsonl"), log)?;
+        let page = data::session(&session.dir, &session.meta, Tab::Notebook, String::new())?;
+        let expected = [
+            "R1  [1]",
+            "R1  Stack",
+            "R1  Error",
+            "R1  Pop [1]",
+            "R1  [1]",
+            "R2  [1]",
+        ];
+        assert_eq!(page.rows.len(), expected.len());
+        for (row, prefix) in page.rows.iter().zip(expected) {
+            assert!(row.label.starts_with(prefix), "{}", row.label);
+            assert!(row.body.ends_with("result"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn split_drag_and_single_step_navigation_preserve_repl_draft() {
         use crossterm::event::{KeyEvent, KeyEventKind, MouseEvent};
         let mut view = Inspector::default();
         view.open(Tab::Notebook, true);
         view.enter_notebook(Default::default(), false);
+        view.input(Event::Paste("let n = 1;;".into()));
+        assert!(matches!(
+            view.input(Event::Key(Key::F(6).into())),
+            Some(Intent::Refresh)
+        ));
+        assert!(view.book.history);
         view.page.rows = (0..8)
             .map(|i| Row::new(i.to_string(), "line\n".repeat(50)))
             .collect();
@@ -663,7 +926,7 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             })
         };
-        view.input(Event::Paste("let n = 1;;".into()));
+        view.input(Event::Paste("ignored while in History".into()));
         view.input(mouse(Mouse::ScrollDown, 2));
         assert_eq!(view.selected, 1);
         view.input(Event::Key(Key::Down.into()));
@@ -714,7 +977,7 @@ mod tests {
         browser.open(Tab::Outbox, true);
         browser.load(PathBuf::new(), None, String::new(), Some(&feed));
         browser.draw((100, 24), super::super::Theme::default().palette());
-        assert!(!browser.ocaml && !browser.notebook && browser.action.is_empty());
+        assert!(!browser.ocaml && browser.action.is_empty());
         for event in [
             Event::Paste("replace".into()),
             Event::Key(Key::Char('x').into()),

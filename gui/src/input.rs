@@ -40,14 +40,17 @@ pub fn key(key: &Key, mods: Modifiers) -> Option<Event> {
 /// Map a position in logical window coordinates to the same cell as the renderer.
 pub fn mouse(
     node: zgui::prelude::NodeRef,
+    zoom: crate::grid::Zoom,
     x: f32,
     y: f32,
     kind: crossterm::event::MouseEventKind,
 ) -> Option<Event> {
     let origin = node.window_bounds()?.origin;
+    let dpi = node.scale();
+    let (column, row) = zoom.hit(x * dpi - origin.x.0, y * dpi - origin.y.0, dpi);
     Some(Event::Mouse(crossterm::event::MouseEvent {
-        column: ((x - origin.x.0 / node.scale()) / crate::grid::CELL) as u16,
-        row: ((y - origin.y.0 / node.scale()) / crate::grid::LINE) as u16,
+        column,
+        row,
         kind,
         modifiers: Mods::empty(),
     }))

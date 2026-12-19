@@ -276,7 +276,7 @@ pub(super) fn sidebar(nav: Navigation) -> impl IntoView {
     view! {
         Sidebar(label="Workspace") {
             SidebarHeader {
-                row(class="brand") {label(class="monogram") {"FH"} label {"Freehands"}}
+                row(class="brand") {image(class="brand-icon",src=Some(crate::BRAND.url()),a11y:label="Freehands")}
                 SidebarInput(value=filter,placeholder="Filter sessions",a11y:label="Filter sessions",on:key_down=move |ev| {
                     if matches!(ev.key,Key::Named(NamedKey::Escape)) {
                         filter.set(String::new());

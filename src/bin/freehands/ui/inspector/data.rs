@@ -2,7 +2,6 @@
 //! directories from the catalog. Never open paths supplied by telemetry.
 use super::Tab;
 use super::{Link, Page, Row};
-use crate::ui::clean;
 use anyhow::Result;
 use freehands::session::{Meta, journal};
 use serde_json::Value;
@@ -43,17 +42,16 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
         return context(dir, m, prefix);
     }
     let mut page = Page::new(match tab {
-        Tab::Notebook => {
-            "OCaml · recorded cells · bindings restart when you reopen a session".into()
-        }
-        Tab::Edits => "Recorded file changes · select a turn to inspect its patch".into(),
+        Tab::Notebook => "OCaml history".into(),
+        Tab::Edits => "Edits".into(),
         _ => format!(
             "{} requests · {} input · {} cached · {} output · ${:.4}",
             m.calls, m.input, m.cached, m.output, m.cost
         ),
     });
     let mut turn = 0;
-    let mut cell = 0;
+    let mut runtime = 0;
+    let mut depth = 0usize;
     let mut timeline = Vec::new();
     records(dir, "journal.jsonl", |v| {
         let role = text(&v, "role");
@@ -62,14 +60,59 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
             turn += 1;
         }
         match tab {
-            Tab::Notebook if role == "tool" && v["tool"] == "ocaml" => {
-                cell += 1;
-                let mut row = Row::new(
-                    format!("#{cell}  {}", short(message)),
-                    format!("{message}\n\nResult\n{}", text(&v, "output")),
+            Tab::Notebook if role == "tool" => {
+                let output = text(&v, "output");
+                let last = output.lines().last().unwrap_or_default();
+                let tagged = matches!(
+                    last,
+                    "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]"
                 );
-                row.code = Some(clean(text(&v, "command")));
-                page.rows.push(row);
+                if v["tool"] != "ocaml" && !(v["tool"].is_null() && tagged) {
+                    return;
+                }
+                if last.starts_with("[new notebook ") || runtime == 0 {
+                    runtime += 1;
+                    depth = 0;
+                }
+                let code = text(&v, "command");
+                let reset = last.contains("notebook reset, effects may persist");
+                let label = if reset {
+                    "Reset".into()
+                } else if v["exit"].as_i64().unwrap_or_default() != 0 || last.ends_with(" 1]") {
+                    "Error".into()
+                } else {
+                    match code {
+                        "stack" => "Stack".into(),
+                        "pop" => {
+                            let label = format!("Pop [{depth}]");
+                            depth = depth.saturating_sub(1);
+                            label
+                        }
+                        _ => {
+                            depth += 1;
+                            format!("[{depth}]")
+                        }
+                    }
+                };
+                let result = if tagged {
+                    output
+                        .trim_end()
+                        .strip_suffix(last)
+                        .unwrap_or(output)
+                        .trim_end()
+                } else {
+                    output
+                };
+                let title = message
+                    .split_once(" · exit ")
+                    .map_or(message, |(title, _)| title);
+                page.rows.push(
+                    Row::new(
+                        format!("R{runtime}  {label}  {}", short(title)),
+                        format!("{message}\n\n{code}\n\n{result}"),
+                    )
+                    .code(code, "ml"),
+                );
             }
             Tab::Edits => {
                 let (title, body) = match role {
@@ -116,6 +159,10 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     _ => return,
                 };
                 let mut row = Row::new(format!("T{turn}  {title}"), body);
+                if role == "tool" {
+                    let cmd = text(&v, "command");
+                    row = row.code(cmd, super::transcript::language(text(&v, "tool"), cmd));
+                }
                 if turn > 0 {
                     row.link = Link::Turn(turn);
                 }
@@ -123,17 +170,18 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
             }
             Tab::Trace => {
                 let label = format!("{}  {role}  {}", time(&v), short(message));
-                let detail = if role == "tool" {
-                    format!(
-                        "{}\n\n{message}\n\n{}\n\n{}",
-                        text(&v, "command"),
-                        text(&v, "output"),
-                        pretty(&v)
+                let mut row = if role == "tool" {
+                    let command = text(&v, "command");
+                    let output = text(&v, "output");
+                    Row::new(label, format!("{message}\n\n{command}\n\n{output}")).code(
+                        command,
+                        super::transcript::language(text(&v, "tool"), command),
                     )
                 } else {
-                    format!("{message}\n\n{}", pretty(&v))
+                    Row::new(label, message.into())
                 };
-                timeline.push((v["ts"].as_u64(), Row::new(label, detail)));
+                row.record(&v);
+                timeline.push((v["ts"].as_u64(), row));
             }
             _ => (),
         }
@@ -149,7 +197,13 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
             if let Some(tokens) = data["usage"]["total_tokens"].as_u64() {
                 label.push_str(&format!("  {tokens} tok"));
             }
-            timeline.push((v["ts"].as_u64(), Row::new(label, pretty(&v))));
+            let command = text(data, "command");
+            let mut row = Row::new(label, command.into()).code(
+                command,
+                super::transcript::language(text(data, "tool"), command),
+            );
+            row.record(&v);
+            timeline.push((v["ts"].as_u64(), row));
         })?;
         timeline.sort_by_key(|(ts, _)| *ts);
         page.rows.extend(timeline.into_iter().map(|(_, row)| row));
@@ -193,6 +247,10 @@ fn job(rows: &mut Vec<Row>, id: &str, call: &Value, stats: &Value, live: bool) {
     let mut row = Row::new(
         format!("  └ {status}  {duration:.1}s  {}", short(command)),
         detail,
+    )
+    .code(
+        command,
+        super::transcript::language(text(call, "tool"), command),
     );
     row.key = format!("{id}/{}", text(call, "output_file"));
     if text(call, "output_file").is_empty() {
@@ -259,8 +317,7 @@ impl Cache {
     }
 }
 pub(super) fn processes(home: &Path, cache: &Cache) -> Result<Page> {
-    let mut page =
-        Page::new("Subprocesses · live in this app + saved commands · — means no sample".into());
+    let mut page = Page::new("Processes".into());
     let active = freehands::shell::active_processes();
     let mut sessions = freehands::session::all(home)?;
     let running = |id: &str| {

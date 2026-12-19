@@ -14,6 +14,46 @@ use zgui::surface::{SurfaceRenderCx, wgpu};
 
 pub const CELL: f32 = 9.;
 pub const LINE: f32 = 21.;
+const BASE_FONT: u8 = 15;
+
+// Shape once at the base size. Apply the zoom alongside the display's DPI
+// scale so the glyphs, cell fills and column boundaries all move together.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Zoom(u8);
+impl Default for Zoom {
+    fn default() -> Self {
+        Self(BASE_FONT)
+    }
+}
+impl Zoom {
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / f32::from(BASE_FONT)
+    }
+    // The renderer rounds each boundary to a physical pixel, including at
+    // fractional DPI. Check the estimated cell against those same edges.
+    pub fn hit(self, px: f32, py: f32, dpi: f32) -> (u16, u16) {
+        let scale = dpi * self.factor();
+        let cell = |pos: f32, step: f32, edge: fn(usize, f32) -> f32| {
+            let i = (pos / (step * scale)) as u16;
+            if pos < edge(usize::from(i), scale) {
+                i.saturating_sub(1)
+            } else if pos >= edge(usize::from(i) + 1, scale) {
+                i.saturating_add(1)
+            } else {
+                i
+            }
+        };
+        (cell(px, CELL, x), cell(py, LINE, y))
+    }
+    pub fn shortcut(self, key: &str) -> Option<Self> {
+        match key {
+            "+" | "=" => Some(Self((self.0 + 1).min(36))),
+            "-" | "/" => Some(Self((self.0 - 1).max(8))),
+            "0" => Some(Self::default()),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -98,6 +138,26 @@ fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
             }
             start = end;
         }
+        // Underlines are cell decorations, not part of the shaped glyph. Keep
+        // spaces in the run and draw over any selection background.
+        let ink =
+            |c: &ratatui::buffer::Cell| c.modifier.contains(Modifier::UNDERLINED).then_some(c.fg);
+        let mut start = 0;
+        for cells in row.chunk_by(|a, b| ink(a) == ink(b)) {
+            let end = start + cells.len();
+            if let Some(color) = ink(&cells[0]) {
+                fills.push(CustomGlyph {
+                    left: x(start),
+                    top: y(line + 1) - (3. * scale).round(),
+                    width: x(end) - x(start),
+                    height: scale.round().max(1.),
+                    color: Some(foreground(color)),
+                    snap_to_physical_pixel: true,
+                    ..Default::default()
+                });
+            }
+            start = end;
+        }
     }
     fills
 }
@@ -136,7 +196,7 @@ fn foreground(ink: Ink) -> Color {
 }
 
 fn shape(fonts: &mut FontSystem, face: Face, symbol: &str, bold: bool) -> Buffer {
-    let mut text = Buffer::new_empty(Metrics::new(15., LINE));
+    let mut text = Buffer::new_empty(Metrics::new(f32::from(BASE_FONT), LINE));
     text.set_wrap(Wrap::None);
     let mut attrs = Attrs::new().family(match face {
         Face::System => Family::Monospace,
@@ -171,12 +231,12 @@ impl Painter {
             viewport,
             atlas,
             renderer,
-            empty: Buffer::new_empty(Metrics::new(15., LINE)),
+            empty: Buffer::new_empty(Metrics::new(f32::from(BASE_FONT), LINE)),
             symbols: Default::default(),
         }
     }
 
-    pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, grid: &Grid, face: Face) {
+    pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, grid: &Grid, face: Face, scale: f32) {
         if self.device != *cx.device {
             *self = Self::new(cx);
         }
@@ -190,8 +250,8 @@ impl Painter {
         }
         self.face = face;
         let base = grid.content.first().map_or(Ink::Reset, |cell| cell.bg);
-        let fills = backgrounds(grid, cx.scale, base);
-        for (_, cell) in symbols(grid, cx.scale) {
+        let fills = backgrounds(grid, scale, base);
+        for (_, cell) in symbols(grid, scale) {
             let bold = cell.modifier.contains(Modifier::BOLD);
             let cache = &mut self.symbols[bold as usize];
             if !cache.contains_key(cell.symbol()) {
@@ -214,13 +274,13 @@ impl Painter {
             default_color: Color::rgb(92, 255, 138),
             custom_glyphs: &fills,
         };
-        let text = symbols(grid, cx.scale).map(|(bounds, cell)| {
+        let text = symbols(grid, scale).map(|(bounds, cell)| {
             let bold = cell.modifier.contains(Modifier::BOLD);
             TextArea {
                 buffer: &self.symbols[bold as usize][cell.symbol()],
                 left: bounds.left as f32,
                 top: bounds.top as f32,
-                scale: cx.scale,
+                scale,
                 bounds,
                 default_color: foreground(cell.fg),
                 custom_glyphs: &[],
@@ -273,6 +333,10 @@ impl Painter {
 }
 
 #[cfg(test)]
+#[path = "../../icons/capture.rs"]
+mod capture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -292,6 +356,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terminal_zoom_shortcuts_are_bounded_and_reversible() {
+        let base = Zoom::default();
+        assert_eq!(base.factor(), 1.);
+        assert_eq!(base.shortcut("+"), base.shortcut("="));
+        let larger = base.shortcut("+").unwrap();
+        assert!(larger.factor() > 1.);
+        assert_eq!(larger.shortcut("/"), Some(base));
+        assert_eq!(larger.shortcut("-"), Some(base));
+        assert_eq!(larger.shortcut("0"), Some(base));
+        assert_eq!(base.shortcut("v"), None);
+        for (key, limit) in [("+", 36), ("-", 8)] {
+            let mut size = base;
+            for _ in 0..80 {
+                size = size.shortcut(key).unwrap();
+            }
+            assert_eq!(size, Zoom(limit));
+        }
+    }
+    #[test]
+    fn pointer_tracks_zoomed_glyph_boundaries() {
+        for zoom in [Zoom(8), Zoom(15), Zoom(19), Zoom(36)] {
+            for dpi in [1., 1.25, 1.5, 2.] {
+                let scale = dpi * zoom.factor();
+                for i in 1..100 {
+                    let (px, py) = (x(i, scale), y(i, scale));
+                    let n = i as u16;
+                    assert_eq!(zoom.hit(px, py, dpi), (n, n));
+                    assert_eq!(zoom.hit(px - 1., py - 1., dpi), (n - 1, n - 1));
+                }
+            }
+        }
+    }
+    #[test]
+    fn underlined_actions_keep_their_ink_and_span_at_fractional_dpi() {
+        let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 12, 1));
+        let style = ratatui::style::Style::default()
+            .fg(Ink::Rgb(30, 200, 70))
+            .underlined();
+        grid.set_string(1, 0, "Undo all", style);
+        grid.set_string(9, 0, "!", style.fg(Ink::Rgb(220, 20, 10)));
+        for scale in [0.6, 1., 1.25, 2.] {
+            let fills = backgrounds(&grid, scale, Ink::Reset);
+            assert_eq!(fills.len(), 2);
+            assert_eq!(fills[0].color, Some(Color::rgb(30, 200, 70)));
+            assert_eq!(fills[0].left, x(1, scale));
+            assert_eq!(fills[0].left + fills[0].width, x(9, scale));
+            assert!(fills[0].height >= 1. && fills[0].top + fills[0].height <= y(1, scale));
+        }
+    }
     #[test]
     fn selection_is_one_pixel_aligned_run_at_fractional_dpi() {
         let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 6, 1));

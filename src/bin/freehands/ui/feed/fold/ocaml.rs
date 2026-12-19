@@ -17,9 +17,11 @@ pub(in crate::ui) struct Cell {
 
 impl Cell {
     pub fn new(source: &str) -> Self {
-        let text = format_cell(source);
+        Self::syntax(format_cell(source), "ml")
+    }
+    pub fn syntax(text: String, extension: &str) -> Self {
         let syntax = SYNTAX
-            .find_syntax_by_extension("ml")
+            .find_syntax_by_extension(extension)
             .unwrap_or_else(|| SYNTAX.find_syntax_plain_text());
         let mut lexer = HighlightLines::new(syntax, &THEMES.themes["base16-ocean.dark"]);
         let mut tokens = Vec::new();
@@ -41,6 +43,27 @@ impl Cell {
         Self { text, tokens }
     }
 
+    pub fn foreground(&self, byte: usize, p: Palette) -> Color {
+        let i = self.tokens.partition_point(|&(end, _)| end <= byte);
+        self.tokens.get(i).map_or(p.text, |&(_, c)| color(c, p))
+    }
+    pub fn lines(&self, p: Palette) -> Vec<Line<'static>> {
+        let mut start = 0;
+        self.text
+            .split('\n')
+            .map(|s| {
+                let mut line = Line::default();
+                self.draw(&mut line, start, s.len(), p);
+                start += s.len() + 1;
+                Line::from(
+                    line.spans
+                        .into_iter()
+                        .map(|span| Span::styled(span.content.into_owned(), span.style))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect()
+    }
     pub fn draw<'a>(&'a self, line: &mut Line<'a>, mut start: usize, len: usize, p: Palette) {
         let end = start + len;
         let first = self.tokens.partition_point(|&(at, _)| at <= start);

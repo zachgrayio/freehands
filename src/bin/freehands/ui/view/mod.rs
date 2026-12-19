@@ -63,12 +63,43 @@ pub(super) fn trust(f: &mut Frame, p: Palette, path: &str, armed: bool) {
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
+pub(super) fn composer_border(p: Palette) -> Block<'static> {
+    Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(p.edge)
+}
+
+pub(super) fn style_composer(
+    field: &mut ratatui_textarea::TextArea<'_>,
+    p: Palette,
+    picking: bool,
+) {
+    field.set_cursor_line_style(Style::default());
+    field.set_style(Style::new().fg(p.text));
+    field.set_selection_style(Style::new().bg(p.accent).fg(p.base));
+    field.set_placeholder_style(Style::new().fg(p.muted));
+    field.set_cursor_style(if picking {
+        Style::default()
+    } else {
+        Style::new().bg(p.accent).fg(p.base)
+    });
+}
+
 impl Ui {
     pub fn draw(
         &mut self,
         terminal: &mut super::Terminal,
         busy: Option<(&Control, Instant)>,
     ) -> anyhow::Result<()> {
+        // Busy workers repaint on a timer but never poll idle_signal. Apply
+        // appearance changes without accepting idle-only agent requests.
+        #[cfg(feature = "gui")]
+        if let super::Terminal::Native { panel, .. } = terminal
+            && let Some(theme) = panel.pending_theme()
+        {
+            self.theme = theme;
+        }
         terminal.draw(|f| self.render(f, busy))?;
         self.draw_rate.0.push_back(Instant::now());
         Ok(())
@@ -118,10 +149,7 @@ impl Ui {
         let body = self.drawer.draw(f, body, p);
         self.feed.draw(f, body, p);
         f.render_widget(Paragraph::new(queued), queue);
-        let border = Block::new()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(p.edge);
+        let border = composer_border(p);
         let inner = border.inner(input).inner(Margin::new(padding, inset));
         f.render_widget(border, input);
         let left = self.connection_badge(f, input, p);
@@ -136,14 +164,7 @@ impl Ui {
             None => ("▸", &mut self.prompt.area),
         };
         f.render_widget(marker.fg(p.accent).bold(), caret);
-        field.set_style(Style::new().fg(p.text));
-        field.set_selection_style(Style::new().bg(p.accent).fg(p.base));
-        field.set_placeholder_style(Style::new().fg(p.muted));
-        field.set_cursor_style(if picking {
-            Style::default()
-        } else {
-            Style::new().bg(p.accent).fg(p.base)
-        });
+        style_composer(field, p, picking);
         f.render_widget(&*field, editor);
         f.render_widget(Paragraph::new(options), menu);
         let inset = Margin::new(1, 0);

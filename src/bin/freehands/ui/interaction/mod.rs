@@ -14,7 +14,7 @@ mod overlay;
 pub(super) struct Interaction {
     // X11 clipboard ownership must outlive set_text.
     #[cfg(not(test))]
-    clipboard: Option<arboard::Clipboard>,
+    pub(super) clipboard: Option<arboard::Clipboard>,
     #[cfg(test)]
     pub(super) clipboard: String,
     drag: Option<Drag>,
@@ -70,6 +70,42 @@ impl Interaction {
     fn write_clipboard(&mut self, text: &str) -> Result<(), arboard::Error> {
         self.clipboard = text.to_owned();
         Ok(())
+    }
+    pub(super) fn copy_notice(&mut self, text: &str) -> String {
+        match self.write_clipboard(text) {
+            Ok(()) => "Copied to clipboard".into(),
+            Err(e) => format!("Clipboard unavailable: {}", clean(&e.to_string())),
+        }
+    }
+    pub(super) fn pane_drag(&mut self, event: &Event, areas: &[Rect], area: &mut Rect) {
+        if let Event::Mouse(m) = event {
+            let pos = Position::new(m.column, m.row);
+            match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.drag = areas.iter().find(|a| a.contains(pos)).map(|a| {
+                        *area = *a;
+                        Drag {
+                            start: pos,
+                            end: pos,
+                            released: false,
+                        }
+                    });
+                }
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {
+                    if let Some(drag) = &mut self.drag {
+                        drag.end = pos;
+                        drag.released = matches!(m.kind, MouseEventKind::Up(_));
+                        if drag.released && drag.start == pos {
+                            self.drag = None;
+                        }
+                    }
+                }
+                MouseEventKind::Moved => (),
+                _ => self.drag = None,
+            }
+        } else {
+            self.drag = None;
+        }
     }
     fn copy(&mut self, text: &str) -> bool {
         match self.write_clipboard(text) {
@@ -148,7 +184,9 @@ impl Ui {
                                 drag.end = pos;
                                 drag.released = true;
                                 ui.drag = Some(drag);
-                            } else if self.context.area.contains(pos) {
+                            } else if self.context.area.contains(pos)
+                                || self.context.label.contains(pos)
+                            {
                                 ui.toast = None;
                                 self.context.open(self.api_context);
                             } else if ui.badge.contains(pos) {

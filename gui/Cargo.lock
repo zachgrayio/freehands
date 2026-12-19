@@ -1322,6 +1322,7 @@ dependencies = [
  "tokio",
  "unicode-width",
  "zgui",
+ "zgui-image",
  "zgui-ui",
  "zgui-ui-icons",
  "zgui-ui-tokens",

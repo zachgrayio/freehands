@@ -49,7 +49,11 @@ Python sessions, credentials and folder trust stay in the old profile. Sign in a
 
 Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/processes`. Drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
 
-In `/ocaml`, **Ctrl+Enter** or **Run cell** evaluates your draft in the session's live notebook.
+Drag across text in either pane to copy it on release. In record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
+
+In `/ocaml`, **Tab** accepts the first matching live binding, keyword or common function. The local parser underlines syntax errors after a short pause. It does not run or upload drafts. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
+
+With the desktop terminal focused, hold **Ctrl** (**Cmd** on macOS) and press `+` or `=` to zoom in, `-` or `/` to zoom out, or `0` to reset. The sidebar and tabs stay the same size.
 
 In the desktop sidebar, **Filter sessions** matches a workspace path or session title without opening the session. Use **+** beside a workspace to start a session or create a worktree. Right-click a running session to **End session** and keep its history. **Delete session…** asks for confirmation, then ends the session and moves its history to the session trash. It does not delete workspace files.
 

@@ -9,29 +9,25 @@ use tokio::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 impl Drag {
-    fn selection(&self, buf: &mut Buffer, p: Palette) -> String {
+    fn selection(&self, buf: &mut Buffer, p: Palette, area: Rect) -> String {
         let point = |pos: Position| {
             (
-                pos.y.min(buf.area.bottom() - 1),
-                pos.x.min(buf.area.right() - 1),
+                pos.y.clamp(area.y, area.bottom() - 1),
+                pos.x.clamp(area.x, area.right() - 1),
             )
         };
         let (a, b) = (point(self.start), point(self.end));
         let ((top, left), (bottom, right)) = (a.min(b), a.max(b));
         let mut text = String::new();
         for y in top..=bottom {
-            let start = if y == top { left } else { buf.area.x };
-            let end = if y == bottom {
-                right + 1
-            } else {
-                buf.area.right()
-            };
+            let start = if y == top { left } else { area.x };
+            let end = if y == bottom { right + 1 } else { area.right() };
             if self.released {
                 if y > top {
                     text.push('\n')
                 }
                 // Skip continuation cells of wide terminal glyphs.
-                let mut x = buf.area.x;
+                let mut x = area.x;
                 while x < end {
                     let symbol = buf[(x, y)].symbol();
                     x = x.saturating_add(symbol.width().max(1) as u16);
@@ -48,6 +44,27 @@ impl Drag {
             }
         }
         text
+    }
+}
+
+impl super::Interaction {
+    pub(in crate::ui) fn paint_selection(
+        &mut self,
+        buf: &mut Buffer,
+        p: Palette,
+        area: Rect,
+    ) -> Option<String> {
+        let drag = self.drag.as_ref()?;
+        let area = area.intersection(buf.area);
+        if area.is_empty() || drag.start == drag.end {
+            return None;
+        }
+        let text = drag.selection(buf, p, area);
+        if !drag.released {
+            return None;
+        }
+        self.drag = None;
+        (!text.is_empty()).then(|| self.copy_notice(&text))
     }
 }
 
@@ -97,17 +114,9 @@ impl Ui {
             dialog.draw(f, p);
             return;
         }
-        if let Some(drag) = &ui.drag
-            && drag.start != drag.end
-            && !f.area().is_empty()
-        {
-            let text = drag.selection(f.buffer_mut(), p);
-            if drag.released {
-                ui.drag = None;
-                if !text.is_empty() {
-                    ui.copy(&text);
-                }
-            }
+        let area = f.area();
+        if let Some(note) = ui.paint_selection(f.buffer_mut(), p, area) {
+            ui.notify(note);
         }
         let Some((notice, until)) = &ui.toast else {
             return;

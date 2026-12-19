@@ -71,6 +71,11 @@ impl Agent {
         self.runner.watch_process()
     }
 
+    /// Observe only this session's live local OCaml worker.
+    pub fn notebook_view(&self) -> shell::NotebookView {
+        self.runner.notebook.view.clone()
+    }
+
     /// Read-only prompt prefix for the local transcript inspector.
     pub fn context_prefix(&self) -> String {
         self.local_instructions()
@@ -83,13 +88,30 @@ impl Agent {
         code: &str,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<i32> {
+        self.user_notebook(Some(code), cancel).await
+    }
+
+    /// Restore the top binding checkpoint without replaying any code.
+    pub async fn pop_cell(&mut self, cancel: tokio_util::sync::CancellationToken) -> Result<i32> {
+        self.user_notebook(None, cancel).await
+    }
+
+    async fn user_notebook(
+        &mut self,
+        phrase: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<i32> {
         use shell::Runner;
         ensure!(
             !self.needs_join && self.settings.tool == shell::ToolMode::Ocaml,
             "Open an OCaml session to run a cell"
         );
+        let code = phrase.unwrap_or("pop");
         let request = serde_json::json!({
-            "action": "eval", "code": code, "description": "User REPL", "timeout_s": 120
+            "action": if phrase.is_some() { "eval" } else { "pop" },
+            "code": phrase.unwrap_or_default(),
+            "description": "User REPL",
+            "timeout_s": 120
         });
         let args = shell::Cell::decode(&request.to_string())?;
         let path = self

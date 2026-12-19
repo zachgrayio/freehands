@@ -45,6 +45,10 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     t.draw(|f| ui.render(f, None))?;
     for (y, row) in screen.lines().enumerate() {
         let cell = |x| &t.backend().buffer()[(x, y as u16)];
+        if let Some((left, _)) = row.split_once("Undo") {
+            let start = left.chars().count() as u16;
+            assert!((start..start + 4).all(|x| cell(x).modifier.contains(Modifier::UNDERLINED)));
+        }
         if let Some((left, _)) = row.split_once("Rejected") {
             assert!(row.contains("a.txt"));
             assert_eq!(cell(6).fg, p.muted);

@@ -621,8 +621,8 @@ async fn session_picker_paginates_equal_timestamps_and_filters_before_paging() -
 
 #[tokio::test]
 async fn usage_reports_latest_context_and_cumulative_cost_when_known() {
-    let root = tempfile::tempdir().unwrap();
-    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = tempfile::tempdir().expect("temporary project");
+    let server = TcpListener::bind("127.0.0.1:0").await.expect("test server");
     let mut peer = Peer::launch(
         root.path(),
         &root.path().join("home"),

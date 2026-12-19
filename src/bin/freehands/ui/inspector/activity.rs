@@ -159,10 +159,7 @@ impl Feeds {
             *self = Self::default();
             return Page::new("Outbox · peering is off for this session".into());
         };
-        let mut page = Page::new(format!(
-            "Peers · {} connected   /   Outbox & activity · newest first",
-            view.peers.len()
-        ));
+        let mut page = Page::new(format!("Peers · {} connected", view.peers.len()));
         let members = crate::ui::host::roster(view);
         let name = |m: &crate::ui::host::Member| {
             if m.local {
@@ -225,6 +222,10 @@ impl Feeds {
             }
             self.refresh();
         }
+    }
+    pub fn focused_text(&self) -> Option<&str> {
+        let t = self.timelines.get(self.focus.checked_sub(1)?)?;
+        Some(&t.items.get(t.index)?.text)
     }
     pub fn participants_focused(&self) -> bool {
         self.focus == 0

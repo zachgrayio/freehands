@@ -2,7 +2,13 @@
 use super::{Args, command, monitor, preview};
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::ChildWrapper;
-use std::{ffi::OsStr, path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::Mutex,
@@ -10,7 +16,53 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(crate) struct Notebook(Mutex<State>);
+pub(crate) struct Notebook {
+    state: Mutex<State>,
+    pub(crate) view: NotebookView,
+}
+
+/// Read-only view of this runner, never reconstructed from recorded sessions.
+#[derive(Clone, Default)]
+pub struct NotebookView(Arc<RwLock<NotebookState>>);
+
+/// Current runtime only. Failed evaluations are visible but consume no slot.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct NotebookState {
+    /// Number of successful evaluations still on the interpreter stack.
+    pub depth: usize,
+    /// Current cells and the most recent failed evaluation.
+    pub cells: Vec<Arc<NotebookCell>>,
+    /// Category, identifier and type or short scalar preview.
+    pub bindings: Vec<(String, String, String)>,
+    /// Operation being evaluated, with its start time.
+    pub running: Option<(String, Instant)>,
+    /// The interpreter has successfully replied at least once.
+    pub live: bool,
+}
+
+/// A bounded preview, held in memory only while this worker owns the cell.
+#[non_exhaustive]
+pub struct NotebookCell {
+    /// Submitted by the local REPL rather than the model.
+    pub user: bool,
+    /// Description supplied at submission.
+    pub title: String,
+    /// Source as submitted.
+    pub code: String,
+    /// Raw result without protocol status.
+    pub output: String,
+    /// Whether the interpreter rejected the phrase.
+    pub failed: bool,
+    /// Elapsed time for the worker reply and output preview.
+    pub elapsed: Duration,
+}
+impl NotebookView {
+    /// Inspect without acquiring the execution lock or evaluating a phrase.
+    pub fn snapshot(&self) -> NotebookState {
+        self.0.read().map(|state| state.clone()).unwrap_or_default()
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -19,6 +71,7 @@ struct State {
 }
 
 struct Worker {
+    view: NotebookView,
     child: Box<dyn ChildWrapper>,
     ready: bool,
     #[cfg(windows)]
@@ -27,12 +80,15 @@ struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        if let Ok(mut view) = self.view.0.write() {
+            *view = NotebookState::default();
+        }
         let _ = self.child.start_kill();
     }
 }
 
 impl Worker {
-    fn spawn(cwd: &Path, session: &Path) -> Result<Self> {
+    fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
         let mut cmd = command(std::env::current_exe()?);
         cmd.command_mut()
             .arg("--internal-ocaml")
@@ -41,6 +97,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         Ok(Self {
+            view,
             child: cmd.spawn()?,
             ready: false,
             #[cfg(windows)]
@@ -48,7 +105,10 @@ impl Worker {
         })
     }
 
-    async fn submit(&mut self, request: &[u8]) -> Result<i32> {
+    async fn submit(
+        &mut self,
+        request: &[u8],
+    ) -> Result<(i32, usize, Vec<(String, String, String)>)> {
         if !self.ready {
             let ready = self
                 .child
@@ -72,18 +132,23 @@ impl Worker {
             .as_mut()
             .context("Missing notebook input")?;
         input.write_all(request).await?;
-        let status = self
+        let reply = self
             .child
             .stdout()
             .as_mut()
-            .context("Missing notebook output")?
-            .read_u8()
-            .await?;
+            .context("Missing notebook output")?;
+        let status = reply.read_u8().await?;
         ensure!(status <= 1, "Invalid notebook reply");
+        let depth = reply.read_u32().await? as usize;
+        let size = reply.read_u32().await? as usize;
+        ensure!(size <= 2_000_000, "Oversized notebook snapshot");
+        let mut data = vec![0; size];
+        reply.read_exact(&mut data).await?;
+        let bindings = serde_json::from_slice(&data).unwrap_or_default();
         // A surviving subprocess must not write beyond this reservation. Stop
         // the entire notebook rather than silently leaving a background writer.
         ensure!(self.alone().await?, "Notebook left a subprocess running");
-        Ok(status.into())
+        Ok((status.into(), depth, bindings))
     }
 
     #[cfg(windows)]
@@ -134,7 +199,7 @@ impl Notebook {
     pub(super) fn take_reset(&self) -> bool {
         // No call is in flight between tool batches. A worker can also die
         // while idle, before the agent has tried to submit another cell.
-        let Ok(mut state) = self.0.try_lock() else {
+        let Ok(mut state) = self.state.try_lock() else {
             return false;
         };
         if let Some(worker) = &mut state.worker
@@ -147,7 +212,7 @@ impl Notebook {
     }
 
     pub(crate) async fn reset(&mut self) -> Result<()> {
-        let state = self.0.get_mut();
+        let state = self.state.get_mut();
         if let Some(mut worker) = state.worker.take() {
             state.reset = true;
             worker.child.start_kill()?;
@@ -173,7 +238,7 @@ impl Notebook {
             "env": env.iter().map(|(key,value)| (*key, value.to_string_lossy())).collect::<Vec<_>>()
         }))?;
         request.push(b'\n');
-        let mut slot = self.0.lock().await;
+        let mut slot = self.state.lock().await;
         ensure!(!cancel.is_cancelled(), "Interrupted");
         let fresh = slot.worker.is_none();
         // Taking ownership loses the worker on cancellation, including if
@@ -186,8 +251,12 @@ impl Notebook {
                 super::writers::reuse(worker.child.id().context("Notebook exited")?)?;
                 worker
             }
-            None => Worker::spawn(cwd, session)?,
+            None => Worker::spawn(cwd, session, self.view.clone())?,
         };
+        let started = Instant::now();
+        if let Ok(mut view) = self.view.0.write() {
+            view.running = Some((args.description.clone(), started));
+        }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
         let status = {
             let observe = monitor::observe(monitor, path, &args.command, &*worker.child, fresh);
@@ -199,21 +268,52 @@ impl Notebook {
                 never = observe => match never {},
             }
         };
-        let (code, label) = match status {
-            Ok(code) => {
+        let (code, label, text) = match status {
+            Ok((code, depth, bindings)) => {
+                let text = preview(path, 40_000).await;
+                if let Ok(mut view) = self.view.0.write() {
+                    view.running = None;
+                    view.live = true;
+                    view.depth = depth;
+                    view.bindings = bindings;
+                    if !matches!(args.action, Some(super::cell::Action::Stack)) {
+                        view.cells.retain(|cell| !cell.failed);
+                        match args.action {
+                            Some(super::cell::Action::Eval) => {
+                                view.cells.push(Arc::new(NotebookCell {
+                                    // Only Agent::user_notebook allocates outputs/user-*.txt.
+                                    user: path
+                                        .file_name()
+                                        .is_some_and(|s| s.to_string_lossy().starts_with("user-")),
+                                    title: args.description.chars().take(256).collect(),
+                                    code: args.command.chars().take(40_000).collect(),
+                                    output: text.as_ref().ok().cloned().unwrap_or_default(),
+                                    failed: code != 0,
+                                    elapsed: started.elapsed(),
+                                }))
+                            }
+                            _ => view.cells.truncate(depth),
+                        }
+                    }
+                }
+
                 slot.worker = Some(worker);
                 slot.reset = pending_reset;
-                (code, if fresh { "new notebook" } else { "cell" }.to_owned())
+                (
+                    code,
+                    if fresh { "new notebook" } else { "cell" }.to_owned(),
+                    text?,
+                )
             }
             Err(error) => {
                 let _ = worker.child.start_kill();
                 tokio::time::timeout(Duration::from_secs(5), worker.child.wait()).await??;
-                (124, format!("{error}; notebook reset, effects may persist"))
+                (
+                    124,
+                    format!("{error}; notebook reset, effects may persist"),
+                    preview(path, 40_000).await.unwrap_or_default(),
+                )
             }
-        };
-        let text = match preview(path, 40_000).await {
-            Err(_) if code == 124 => String::new(),
-            result => result?,
         };
         Ok((format!("{text}\n[{label} {code}]"), code))
     }

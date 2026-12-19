@@ -9,8 +9,8 @@ pub use cli::live_sessions;
 pub use cli::{Command, run};
 pub(crate) mod paths;
 
-mod state;
 mod history;
+mod state;
 pub use history::{Activity, ActivityKind, History};
 mod view;
 pub use view::{Peer, PeerView};
