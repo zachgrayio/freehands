@@ -160,6 +160,8 @@ impl Ui {
         if cwd != a.session.meta.cwd {
             let dest = &a.session.meta.cwd;
             self.attach_peers(a);
+            #[cfg(feature = "gui")]
+            term.listen(a).await;
             self.recovery = None;
             self.prompt.set("");
             self.prompt.commands.clear();

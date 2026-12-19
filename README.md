@@ -4,6 +4,10 @@ A terminal coding assistant for the OpenAI Responses API.
 
 **Tools run as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
 
+## Native workspace (experimental)
+
+Build with `cargo build --locked --features gui`, then run `target/debug/freehands --gui` (on Windows, `target\debug\freehands.exe --gui`). The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. GUI builds also need Python 3 for Stylo. See [the native workspace guide](gui/README.md) for setup and current limits.
+
 ## Start on macOS or Linux
 
 You need [stable Rust](https://rustup.rs/), Git, Bash and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](ocaml/README.md#build-once) on the first build. With `~/.cargo/bin` on your `PATH`, you can then run `freehands` from any project.

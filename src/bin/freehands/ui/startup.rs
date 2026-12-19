@@ -28,7 +28,28 @@ pub(crate) async fn start(
     model: String,
     effort: String,
 ) -> Result<()> {
-    let mut term = ratatui::init();
+    #[cfg(feature = "gui")]
+    if options.gui {
+        let runtime = tokio::runtime::Handle::current();
+        return freehands_gui::run(super::host::roster, move |display, input| {
+            let keys = super::events::EventStream::new(futures_util::stream::unfold(
+                input,
+                |mut rx| async move { rx.recv().await.flatten().map(|event| (Ok(event), rx)) },
+            ));
+            // The window owns the main thread. This worker uses the existing Tokio runtime.
+            runtime.block_on(drive(
+                settings,
+                cwd,
+                options,
+                model,
+                effort,
+                Terminal::native(display),
+                keys,
+            ))?;
+            Ok(())
+        });
+    }
+    let term = Terminal::Console(ratatui::init());
     let guard = TerminalGuard;
     #[cfg(windows)]
     let mouse = crossterm::event::EnableMouseCapture;
@@ -37,12 +58,38 @@ pub(crate) async fn start(
     #[cfg(not(windows))]
     let mouse = crossterm::style::Print("\x1b[?1002h\x1b[?1006h");
     crossterm::execute!(std::io::stdout(), EnableBracketedPaste, mouse)?;
-    let mut keys = super::events::read();
+    let agent = drive(
+        settings,
+        cwd,
+        options,
+        model,
+        effort,
+        term,
+        super::events::read(),
+    )
+    .await?;
+    drop(guard);
+    if let Some(hint) = agent.as_ref().and_then(resume_hint) {
+        eprintln!("{hint}");
+    }
+    Ok(())
+}
+
+async fn drive(
+    settings: Settings,
+    cwd: PathBuf,
+    options: crate::Options,
+    model: String,
+    effort: String,
+    mut term: Terminal,
+    mut keys: EventStream,
+) -> Result<Option<Agent>> {
     let home = &settings.home;
     let theme = freehands::config(home)?["theme"]
         .as_str()
         .and_then(|s| Theme::from_str(s, true).ok())
         .unwrap_or_default();
+    term.status(theme, false);
     let prefix = match options.resume {
         Some(None) => super::browser::pick(home, &cwd, None, theme, &mut keys, &mut term).await?,
         Some(id) => id,
@@ -74,7 +121,7 @@ pub(crate) async fn start(
     )
     .await?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let host = reqwest::Url::parse(&settings.base)?
         .host_str()
@@ -95,17 +142,11 @@ pub(crate) async fn start(
     ui.prompt.set("");
     if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, &mut term).await {
         if ui.quitting {
-            return Ok(());
+            return Ok(None);
         }
         return Err(e);
     }
-    let agent = ui.run(agent, &mut keys, &mut term).await?;
-    drop(keys);
-    drop(guard); // Print on the shell screen, not the discarded alternate screen.
-    if let Some(hint) = resume_hint(&agent) {
-        eprintln!("{hint}");
-    }
-    Ok(())
+    ui.run(agent, &mut keys, &mut term).await.map(Some)
 }
 
 fn resume_hint(agent: &Agent) -> Option<String> {
@@ -240,6 +281,8 @@ impl Ui {
             )
         }
         self.attach_peers(a);
+        #[cfg(feature = "gui")]
+        term.listen(a).await;
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

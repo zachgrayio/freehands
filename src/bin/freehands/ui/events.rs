@@ -14,7 +14,7 @@ pub(super) fn read() -> EventStream {
 }
 
 impl EventStream {
-    fn new(keys: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
+    pub(super) fn new(keys: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
         Self {
             keys: keys.map(normalize).boxed(),
             #[cfg(any(windows, test))]

@@ -3,10 +3,12 @@ use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
 };
+use glyphon::{ColorMode, ContentType, CustomGlyph, RasterizedCustomGlyph};
 use ratatui::{
     buffer::Buffer as Grid,
     style::{Color as Ink, Modifier},
 };
+use unicode_width::UnicodeWidthStr;
 use zgui::surface::{SurfaceRenderCx, wgpu};
 
 pub const CELL: f32 = 9.;
@@ -22,7 +24,35 @@ pub struct Painter {
     text: Buffer,
 }
 
-// The spike uses RGB foreground and bold on a single dark background.
+// Emit solid mask glyphs before text so the cursor, selections, dialogs and
+// color-coded diffs survive the trip through a transparent text renderer.
+fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
+    let mut fills = Vec::new();
+    let x = |i: usize| (i as f32 * CELL * scale).round();
+    let y = |i: usize| (i as f32 * LINE * scale).round();
+    for (line, row) in grid.content.chunks(grid.area.width as usize).enumerate() {
+        let mut start = 0;
+        for cells in row.chunk_by(|a, b| a.bg == b.bg) {
+            let end = start + cells.len();
+            if let Ink::Rgb(r, g, b) = cells[0].bg
+                && cells[0].bg != base
+            {
+                fills.push(CustomGlyph {
+                    left: x(start),
+                    top: y(line),
+                    width: x(end) - x(start),
+                    height: y(line + 1) - y(line),
+                    color: Some(Color::rgb(r, g, b)),
+                    snap_to_physical_pixel: true,
+                    ..Default::default()
+                });
+            }
+            start = end;
+        }
+    }
+    fills
+}
+
 fn spans(grid: &Grid) -> Vec<(String, Attrs<'static>)> {
     let mut spans = Vec::<(String, Attrs)>::new();
     for (index, row) in grid.content.chunks(grid.area.width as usize).enumerate() {
@@ -52,14 +82,18 @@ fn spans(grid: &Grid) -> Vec<(String, Attrs<'static>)> {
     spans
 }
 
-use unicode_width::UnicodeWidthStr;
-
 impl Painter {
     pub fn new(cx: &SurfaceRenderCx<'_>) -> Self {
         let device = cx.device;
         let cache = Cache::new(device);
         let viewport = Viewport::new(device, &cache);
-        let mut atlas = TextAtlas::new(device, cx.queue, &cache, cx.texture.format());
+        let mut atlas = TextAtlas::with_color_mode(
+            device,
+            cx.queue,
+            &cache,
+            cx.texture.format(),
+            ColorMode::Web,
+        );
         let renderer = TextRenderer::new(&mut atlas, device, Default::default(), None);
         let mut fonts = FontSystem::new();
         let mut text = Buffer::new(&mut fonts, Metrics::new(15., LINE));
@@ -93,6 +127,12 @@ impl Painter {
             None,
         );
         self.text.shape_until_scroll(&mut self.fonts, false);
+        let base = grid.content.first().map_or(Ink::Reset, |cell| cell.bg);
+        let fills = backgrounds(grid, cx.scale, base);
+        let (r, g, b) = match base {
+            Ink::Rgb(r, g, b) => (r, g, b),
+            _ => (2, 8, 3),
+        };
         let area = TextArea {
             buffer: &self.text,
             left: 0.,
@@ -100,9 +140,9 @@ impl Painter {
             scale: 1.,
             bounds: TextBounds::default(),
             default_color: Color::rgb(92, 255, 138),
-            custom_glyphs: &[],
+            custom_glyphs: &fills,
         };
-        if let Err(e) = self.renderer.prepare(
+        if let Err(e) = self.renderer.prepare_with_custom(
             cx.device,
             cx.queue,
             &mut self.fonts,
@@ -110,6 +150,12 @@ impl Painter {
             &self.viewport,
             [area],
             &mut self.cache,
+            |req| {
+                Some(RasterizedCustomGlyph {
+                    data: vec![255; usize::from(req.width) * usize::from(req.height)],
+                    content_type: ContentType::Mask,
+                })
+            },
         ) {
             eprintln!("Could not prepare grid: {e}");
             return;
@@ -123,9 +169,9 @@ impl Painter {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 2. / 255.,
-                            g: 8. / 255.,
-                            b: 3. / 255.,
+                            r: f64::from(r) / 255.,
+                            g: f64::from(g) / 255.,
+                            b: f64::from(b) / 255.,
                             a: 1.,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -145,6 +191,19 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_is_one_pixel_aligned_run_at_fractional_dpi() {
+        let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 6, 1));
+        grid.set_string(
+            1,
+            0,
+            "abc",
+            ratatui::style::Style::default().bg(Ink::Rgb(57, 255, 106)),
+        );
+        let fills = backgrounds(&grid, 1.25, Ink::Reset);
+        assert_eq!(fills.len(), 1);
+        assert_eq!((fills[0].left, fills[0].width), (11., 34.));
+    }
     #[test]
     fn wide_cells_do_not_shift_the_next_column() {
         let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 4, 2));

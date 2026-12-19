@@ -41,6 +41,9 @@ struct Cli {
 }
 #[derive(Args)]
 struct Options {
+    /// Open the native workspace (requires a build with --features gui).
+    #[arg(long, global = true)]
+    gui: bool,
     /// Launch in a new managed Git worktree.
     #[arg(long,global=true, conflicts_with_all=["latest","resume"],value_name="BRANCH")]
     worktree: Option<Option<String>>,
@@ -134,6 +137,16 @@ async fn start() -> Result<()> {
     let cli = Cli::parse();
     legacy::on_start(&cli)?;
     let mut o = cli.options;
+    if o.gui {
+        anyhow::ensure!(
+            matches!(cli.command, None | Some(Action::Tui)),
+            "--gui is only available for interactive sessions"
+        );
+        anyhow::ensure!(
+            cfg!(feature = "gui"),
+            "Rebuild Freehands with --features gui to use --gui"
+        );
+    }
     let home = match cli.home {
         Some(path) => std::path::absolute(path)?,
         None => std::env::home_dir()

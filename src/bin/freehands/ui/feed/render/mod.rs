@@ -19,7 +19,8 @@ fn banner_mark(row: usize, p: Palette, width: u16) -> Line<'static> {
     }
     const FH: [&str; 3] = ["  ⣼⣿⠿⠿⢿⣿⡟⢠⣿⡟", " ⣼⣿⣷⡖⢠⣿⣿⣶⣿⡟ ", "⣼⣿⠃ ⢠⣿⡟⢠⣿⡟  "];
     // Python FreeHand's sunset spectrum, reversed and sampled at 12 columns.
-    let colors = if p == crate::ui::Theme::Paper.palette() {
+    let colors = if p == crate::ui::Theme::Paper.palette() || p == crate::ui::Theme::Light.palette()
+    {
         [
             0x0fa3d6, 0x237fe7, 0x3f5ff1, 0x6643f2, 0x9a38d6, 0xca33b2, 0xe43988, 0xec3a5e,
             0xec3f37, 0xe95d19, 0xe17908, 0xd49400,

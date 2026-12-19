@@ -6,6 +6,7 @@ mod drawer;
 mod events;
 mod feed;
 mod history;
+mod host;
 mod interaction;
 mod markdown;
 mod prompt;
@@ -57,7 +58,7 @@ struct Ui {
     trusted: bool,
     quitting: bool,
 }
-type Terminal = ratatui::DefaultTerminal;
+use host::Terminal;
 // Crossterm also reports pointer motion when capture is enabled. Don't redraw
 // the entire terminal for a mouse move, or feed it into the text editor.
 async fn next_event(keys: &mut EventStream) -> Option<std::io::Result<Event>> {
@@ -183,7 +184,22 @@ impl Ui {
                 indexing = true;
             }
             self.draw(term, None)?;
+            term.status(self.theme, true);
             let event = tokio::select! {
+                cmd = term.command() => {
+                    term.status(self.theme,false);
+                    if !cmd.starts_with("/theme ") && self.prompt.area.lines().iter().any(|line| !line.is_empty()) {
+                        self.interaction.notify("Send or clear your draft before switching sessions");
+                        continue;
+                    }
+                    match self.command(&mut a,&cmd,keys,term).await {
+                        Ok(true) => break,
+                        Ok(false) => self.status(&a).await?,
+                        Err(_) if self.quitting=>break,
+                        Err(e)=>self.feed.line(format!("Error: {e:#}")),
+                    }
+                    continue;
+                }
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.git_loaded()=>continue,
                 (title, patch) = self.peer_turns.next() => {
@@ -223,7 +239,11 @@ impl Ui {
                 e = prompt_event(keys) => e,
             };
             let Some(event) = event else { break };
-            match self.input(event?) {
+            let input = self.input(event?);
+            if matches!(&input, Input::Submit(_) | Input::Quit | Input::Undo(_)) {
+                term.status(self.theme, false);
+            }
+            match input {
                 Input::SaveContext(working, auto) => {
                     match a.session.meta.save_context_limits(
                         &a.settings.home,

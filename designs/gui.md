@@ -1,6 +1,6 @@
 # Native workspace for Freehands
 
-Status: prototype on `gui`. Target command: `freehands --gui`. This is not yet a supported CLI flag.
+Status: experimental `freehands --gui` with Cargo feature `gui`. One live session per window. Split panes and a multi-session manager are design goals, not yet implemented.
 
 ## Product
 
@@ -45,8 +45,10 @@ Translate physical pixels and scale to whole columns and rows. Account for wide 
 3. Add session browser, session locking, independent live sessions, split layout and peer tests. Test closing a busy window, reopening saved work and failure recovery. Never silently take over another process's session.
 4. Validate Windows, macOS and Linux launch, font fallback, accessibility, keyboard-only navigation, idle power, device loss, packaging and visual regressions. Keep the ZGUI fork focused on framework fixes. Consider extracting the widget once the integration is stable.
 
-## First prototype
+## Implementation notes
 
-[Run the renderer lab](../gui/README.md). A real Ratatui `Frame` draws into an in-memory backend. Glyphon 0.12 shapes styled runs and renders directly to `SurfaceRenderCx.view` with ZGUI's wgpu 30 device and queue. This avoids a `ratatui-wgpu` fork. Panes request continuous refresh only while simulating a stream; edits invalidate a single surface. The lab uses ZGUI Gallery Phosphor for native controls and the corresponding terminal colors for the grid and CLI.
+The initial renderer spike (`6186fa4`) demonstrated two independent simulated streams on a shared device. The [live host](../gui/README.md) now uses a single real session and reuses the terminal startup and event loop. The console host alone owns stdout and terminal modes. A native session worker drives the same functions on the existing Tokio runtime. A watch channel keeps the latest frame; `SurfaceInvalidator` schedules painting. Glyphon shapes styled runs and draws text and background masks to `SurfaceRenderCx.view`, so we do not need a `ratatui-wgpu` fork. Theme changes go through the same command and config as the terminal.
 
-This is not yet a production terminal renderer. It rebuilds the test backend per draw, shares the GPU device but not font caches, and supports RGB foreground and bold, not arbitrary cell backgrounds or modifiers. Validate font alignment across fallback fonts, cursor and selection, real TUI input, and hidden-pane behavior before integrating. [zgui-terminal](https://github.com/zortax/zgui-terminal) is an existing ZGUI byte-stream terminal to evaluate if a PTY fallback is needed; it is not required for direct Ratatui frames.
+The host subscribes through the agent's `peer_view()` watch receiver. This is the public projection of the iceoryx2 bus, not another registered editor or an independent CLI poll. Replacing the active workspace replaces the channel. The native listener clears departed state and shows public title, activity, task, claims, generation and the last received note. It never issues transcript RPCs, grants reservations, or bypasses session locks. UI navigation uses a separate action channel and cannot inject arbitrary agent prompts.
+
+Before adding concurrent live panes, test host shutdown, editor focus, IME and accessibility, high-DPI alignment, and mixed-script font fallback on all platforms. Compare the CPU cost of the current in-memory backend with a backend that avoids the extra buffer copy. For optional human-operated shells, [zgui-terminal](https://github.com/zortax/zgui-terminal) is a byte-stream terminal; it is not needed to render a Ratatui frame.

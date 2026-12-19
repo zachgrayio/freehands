@@ -66,7 +66,7 @@ pub(super) fn trust(f: &mut Frame, p: Palette, path: &str, armed: bool) {
 impl Ui {
     pub fn draw(
         &mut self,
-        terminal: &mut ratatui::DefaultTerminal,
+        terminal: &mut super::Terminal,
         busy: Option<(&Control, Instant)>,
     ) -> anyhow::Result<()> {
         terminal.draw(|f| self.render(f, busy))?;

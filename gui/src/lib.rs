@@ -1,0 +1,288 @@
+//! Native host for the Freehands TUI. No PTY, subprocess, or second GPU device.
+#![recursion_limit = "512"]
+mod grid;
+use zgui::reactive::RenderEffect;
+mod input;
+mod navigation;
+mod roster;
+pub use navigation::{Action, Recent};
+use navigation::{Chrome, Navigation};
+
+use crossterm::event::{Event, MouseButton::Left, MouseEventKind as Mouse};
+use ratatui::buffer::Buffer;
+use roster::Binding;
+pub use roster::Member;
+use std::sync::Arc;
+use tokio::sync::{mpsc, watch};
+use zgui::{prelude::*, surface::SurfaceRenderCx};
+use zgui_ui::prelude::*;
+use zgui_ui_tokens::prelude::ThemeProviderProps;
+
+type Input = mpsc::UnboundedSender<Option<Event>>;
+
+/// Worker end of a pane. Only the most recent complete frame is retained.
+pub struct Display<T> {
+    size: watch::Receiver<(u16, u16)>,
+    frame: watch::Sender<Option<Arc<Buffer>>>,
+    invalidate: SurfaceInvalidator,
+    bindings: watch::Sender<Binding<T>>,
+    chrome: watch::Sender<Chrome>,
+    actions: mpsc::Receiver<Action>,
+}
+impl<T> Display<T> {
+    pub fn status(&mut self, theme: &'static str, ready: bool) {
+        self.chrome.send_if_modified(|state| {
+            if state.theme == theme && state.ready == ready {
+                return false;
+            }
+            state.theme = theme;
+            state.ready = ready;
+            true
+        });
+        if !ready {
+            while self.actions.try_recv().is_ok() {}
+        }
+    }
+    pub fn recent(&self, sessions: Vec<Recent>) {
+        self.chrome.send_modify(|state| state.recent = sessions);
+    }
+    pub async fn action(&mut self) -> Action {
+        match self.actions.recv().await {
+            Some(action) => action,
+            None => std::future::pending().await,
+        }
+    }
+    pub fn size(&self) -> (u16, u16) {
+        *self.size.borrow()
+    }
+    pub fn present(&self, frame: Buffer) {
+        self.frame.send_replace(Some(Arc::new(frame)));
+        self.invalidate.invalidate();
+    }
+    pub fn listen(&self, folder: String, feed: Option<watch::Receiver<T>>) {
+        self.bindings.send_replace(Binding { folder, feed });
+    }
+}
+
+struct Pane {
+    size: watch::Sender<(u16, u16)>,
+    frame: watch::Receiver<Option<Arc<Buffer>>>,
+    input: Input,
+    painter: Option<grid::Painter>,
+}
+impl SurfaceRenderer for Pane {
+    fn render(&mut self, cx: &mut SurfaceRenderCx<'_>) {
+        let cols = ((cx.size.width as f32 / (grid::CELL * cx.scale)) as u16).max(1);
+        let rows = ((cx.size.height as f32 / (grid::LINE * cx.scale)) as u16).max(1);
+        if self.size.send_replace((cols, rows)) != (cols, rows) {
+            let _ = self.input.send(Some(Event::Resize(cols, rows)));
+        }
+        let frame = self.frame.borrow_and_update().clone();
+        if let Some(frame) = frame {
+            self.painter
+                .get_or_insert_with(|| grid::Painter::new(cx))
+                .draw(cx, &frame);
+        }
+    }
+}
+
+fn workspace(
+    pane: Pane,
+    invalidate: SurfaceInvalidator,
+    roster: RwSignal<roster::Snapshot>,
+    state: watch::Receiver<Chrome>,
+    actions: mpsc::Sender<Action>,
+) -> impl IntoView {
+    let clipboard = use_clipboard();
+    let input = pane.input.clone();
+    let surface = zgui::elements::surface()
+        .class("grid")
+        .renderer_with_invalidator(pane, &invalidate);
+    let focus = NodeRef::new();
+    let nav = Navigation::new(actions, state, focus, input.clone());
+    let theme = nav.theme;
+    let scheme = nav.scheme;
+    let mounted = RenderEffect::new(move |_| {
+        if focus.get().is_some() {
+            focus.focus();
+        }
+    });
+    on_cleanup_local(move || drop(mounted));
+    let field = NodeRef::new();
+    let dragging = RwSignal::new(false);
+    let down = input.clone();
+    let up = input.clone();
+    let drag = input.clone();
+    let wheel = input.clone();
+    view! {
+        ThemeProvider(
+            light = theme, dark = theme, scheme = scheme
+        ) {
+            SidebarProvider(class="workspace",collapse=SidebarCollapse::Offcanvas,shortcut=false) {
+                {navigation::sidebar(nav,roster)}
+                SidebarInset(class="main") {
+                    row(class="toolbar") {
+                        SidebarTrigger()
+                        Separator(orientation=SeparatorOrientation::Vertical)
+                        text(class="heading") {{move || roster.with(|s|s.breadcrumb())}}
+                        spacer()
+                        row { {navigation::appearance(nav)} }
+                    }
+                    column(class="pane",node_ref=focus,tabindex=Focus::Sequential,a11y:role=Role::Group,a11y:label="Freehands session",
+                    on:key_down=move |ev| {
+                        let key=if ev.modifiers.primary() {&ev.key_without_modifiers} else {&ev.key};
+                        if ev.modifiers.primary() && key.inserted_text()==Some("v") {
+                            ev.prevent_default();
+                            let tx=input.clone();
+                            clipboard.read_text(ClipboardKind::Standard,move |text| {
+                                if let Some(text)=text {let _=tx.send(Some(Event::Paste(text)));}
+                            });
+                        } else if let Some(event)=input::key(key,ev.modifiers) {
+                            ev.prevent_default();
+                            let _=input.send(Some(event));
+                        }
+                    }) {
+                    column(class="grid",node_ref=field,
+                        on:pointer_down=move |ev| {
+                            if ev.button!=Some(PointerButton::Primary) {return;}
+                            focus.focus();
+                            ev.capture_pointer();
+                            dragging.set(true);
+                            if let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,Mouse::Down(Left)) {let _=down.send(Some(e));}
+                        },
+                        on:pointer_move=move |ev| {
+                            if dragging.get_untracked() && let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,Mouse::Drag(Left)) {let _=drag.send(Some(e));}
+                        },
+                        on:pointer_up=move |ev| {
+                            if !dragging.get_untracked() {return;}
+                            dragging.set(false);
+                            ev.release_pointer();
+                            if let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,Mouse::Up(Left)) {let _=up.send(Some(e));}
+                        },
+                        on:pointer_cancel=move |ev| {dragging.set(false);ev.release_pointer();},
+                        on:wheel=move |ev| {
+                            let delta=ev.delta.to_pixels(zgui::geom::CssPx(grid::LINE)).height.0;
+                            if delta==0. {return;}
+                            let kind=if delta>0. {Mouse::ScrollDown} else {Mouse::ScrollUp};
+                            if let Some(e)=input::mouse(field,ev.position.x.0,ev.position.y.0,kind) {let _=wheel.send(Some(e));}
+                            ev.prevent_default();
+                        }
+                    ) {
+                        {surface.into_view()}
+                    }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Run the window on the caller's main thread and join the session after input EOF.
+pub fn run<T: Clone + Send + Sync + 'static>(
+    project: fn(&T) -> Vec<Member>,
+    worker: impl FnOnce(Display<T>, mpsc::UnboundedReceiver<Option<Event>>) -> anyhow::Result<()> + Send,
+) -> anyhow::Result<()> {
+    let (input, rx) = mpsc::unbounded_channel();
+    let (size, size_rx) = watch::channel((100, 30));
+    let (frame, frame_rx) = watch::channel(None);
+    let (bindings, binding_rx) = watch::channel(Binding {
+        folder: String::new(),
+        feed: None,
+    });
+    let invalidate = SurfaceInvalidator::new();
+    let (chrome, state) = watch::channel(Chrome::default());
+    let (actions_tx, actions) = mpsc::channel(1);
+    let display = Display {
+        chrome,
+        actions,
+        size: size_rx,
+        frame,
+        bindings,
+        invalidate: invalidate.clone(),
+    };
+    let keys = input.clone();
+    std::thread::scope(|scope| {
+        let session = scope.spawn(move || worker(display, rx));
+        let window = launch(move || {
+            let pane = Pane {
+                input: keys.clone(),
+                size: size.clone(),
+                frame: frame_rx.clone(),
+                painter: None,
+            };
+            workspace(
+                pane,
+                invalidate.clone(),
+                roster::subscribe(binding_rx.clone(), project),
+                state.clone(),
+                actions_tx.clone(),
+            )
+        });
+        let _ = input.send(None);
+        session
+            .join()
+            .map_err(|_| anyhow::anyhow!("Session worker panicked"))??;
+        window.map_err(|e| anyhow::anyhow!("GUI: {e}"))
+    })
+}
+const PHOSPHOR: &str = include_str!("../assets/phosphor.css");
+const STYLE: &str = css!("
+.workspace {
+    height:100vh; width:100vw; overflow:hidden;
+    color:var(--zui-color-foreground); background-color:var(--zui-color-background);
+    font-family:var(--zui-type-family-sans); font-size:14px;
+}
+.workspace .zui-sidebar {--zui-sidebar-width:268px;}
+.brand {gap:10px; align-items:center; padding:12px 8px 18px; font-size:17px; font-weight:600;}
+.monogram {background-color:var(--zui-color-primary);color:var(--zui-color-primary-foreground);padding:6px;border-radius:7px;font-size:13px;}
+.empty {padding:4px 8px;font-size:12px;color:var(--zui-color-muted-foreground);}
+.hidden {display:none;}
+.theme-entry {align-items:center;flex:1;gap:24px;}
+.selected {font-weight:600;}
+.member {gap:3px;margin:3px 10px;padding:4px 10px;border-left:2px solid var(--zui-color-border);overflow-wrap:anywhere;}
+.member.editing {border-color:var(--zui-color-warning);}
+.member-name {align-items:center;gap:10px;font-weight:600;font-size:13px;}
+.phase {color:var(--zui-color-muted-foreground);font-size:12px;}
+.claims {color:var(--zui-color-muted-foreground);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;}
+.main {min-width:0;min-height:0;overflow:hidden;}
+.toolbar {height:56px;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--zui-color-border);}
+.toolbar .zui-separator {height:18px;}
+.heading,.recent {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;}
+.heading {font-size:14px;font-weight:600;}
+.pane {flex:1;min-width:0;min-height:0;padding:8px;background-color:var(--zui-color-background);}
+.grid {flex:1;width:100%;min-height:0;overflow:hidden;}");
+
+fn launch<V: IntoView>(root: impl FnMut() -> V + 'static) -> Result<(), zgui::Error> {
+    let fonts = Fonts::system();
+    for face in [
+        include_bytes!("../assets/Geist-400.ttf").as_slice(),
+        include_bytes!("../assets/Geist-600.ttf").as_slice(),
+    ] {
+        fonts
+            .register(Arc::new(face), Some("Geist"))
+            .expect("embedded Geist font");
+    }
+    app()
+        .with_fonts(fonts)
+        .with_title("Freehands")
+        .with_size(1220., 760.)
+        .with_stylesheet(STYLE)
+        .run(root)
+}
+
+#[test]
+fn gallery_tokens_match_the_pinned_zgui_schema() {
+    for css in [
+        PHOSPHOR,
+        include_str!("../assets/light.css"),
+        include_str!("../assets/dark.css"),
+        include_str!("../assets/dracula.css"),
+    ] {
+        let mut theme = zgui_ui_tokens::Theme::dark();
+        let unknown: Vec<_> = css
+            .lines()
+            .filter(|line| line.starts_with("--zui-") && theme.apply_css(line) == 0)
+            .collect();
+        assert!(unknown.is_empty(), "{unknown:?}");
+    }
+}
