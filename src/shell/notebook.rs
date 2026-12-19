@@ -1,4 +1,5 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
+pub(super) mod login;
 use super::{Args, command, monitor, preview};
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::ChildWrapper;
@@ -89,9 +90,11 @@ impl Drop for Worker {
 
 impl Worker {
     async fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
+        login::prepare_notebook().await;
         let mut cmd = command(std::env::current_exe()?);
         cmd.command_mut()
             .arg("--internal-ocaml")
+            .envs(login::vars().iter().map(|(k, v)| (k, v)))
             .current_dir(cwd)
             .env("FREEHANDS_SESSION", session)
             .stdin(Stdio::piped())

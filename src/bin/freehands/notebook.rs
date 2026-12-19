@@ -1,4 +1,6 @@
 //! Enter the embedded bytecode runtime only in a dedicated child, before Tokio.
+mod search;
+
 #[cfg(windows)]
 type Char = u16;
 #[cfg(not(windows))]

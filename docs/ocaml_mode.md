@@ -26,6 +26,19 @@ for native OCaml explicit:
 That's guidance, not a restriction. The agent can still invoke Bash. It doesn't
 need Bash to call Git, run a compiler or connect programs in a pipeline.
 
+The startup environment reports whether `.git` exists in the current directory
+or an ancestor and which of a fixed set of commands are on `PATH`. This is a
+snapshot, not a repository validity or tool version check. It runs no listed
+commands and sends no PATH values. Harbor runs the same startup **inside**
+the task container as the notebook user, not on the host.
+
+On Unix, Freehands checks the user's Bash login profile once per process in the
+home directory. Only `PATH`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`,
+`JAVA_HOME` and `GOPATH` are picked up for notebook workers. No profile output
+is added to the prompt. An existing virtualenv or Conda activation is preserved
+instead. Set `FREEHANDS_NOTEBOOK_LOGIN=0` to use only the inherited environment.
+Windows and failed or slow login probes also use the inherited environment.
+
 ## Keep the data, return the answer
 
 Suppose the agent wants to compare the number of Rust files in two parts of
@@ -75,9 +88,40 @@ The `ocaml` tool has four actions. `eval` runs one phrase ending in `;;`.
 file writes or process effects. These three actions run in order, including when the
 model submits several in one response.
 
+### Batch file discovery
+
+Use one live cell to search implementation and tests and read small files:
+
+```ocaml
+search ~limit:20 "Retry|Backoff" ["src"; "tests"]; read_many ["Cargo.toml"; "src/lib.rs"];;
+```
+
+`search` runs [ripgrep](https://github.com/BurntSushi/ripgrep)'s `grep-regex`,
+`grep-searcher` and `ignore` libraries inside the notebook. It uses Rust regex
+syntax (not PCRE), printing `path:line:text` for up to 80 matching lines by
+default across all paths. Up to eight threads search files, so file order can
+vary. It honors ignore files even in source archives without `.git`, skips
+hidden entries, symlinks, `target`, `node_modules` and `__pycache__` when
+descending, and stops at binary data. No `rg` executable is needed or installed.
+`read_many` prints files in order with path headings. Both report missing paths
+and continue. Neither needs external programs.
+
 ### Concurrent reads
 
-For separate searches, the model can submit consecutive `inspect` calls in
+For independent commands, batch argument lists in a single live `eval` cell:
+
+```ocaml
+let grep dir = ["git"; "grep"; "-n"; "Retry"; "--"; dir] in
+parallel [grep "src"; grep "tests"];;
+```
+
+`parallel` prints numbered exit codes and combined stdout/stderr in input order.
+`parallel_capture` takes the same lists and returns `(int * string) list` instead.
+These helpers use Shexp directly, not a shell. They wait for each group of up to
+eight commands before starting the next. A nonzero exit (including a search with
+no matches) does not discard other results. Keep dependent commands sequential.
+
+For separate OCaml phrases, the model can submit consecutive `inspect` calls in
 one response. Each gets a fresh interpreter with the prelude, not the live
 bindings. Its output returns in request order; it adds nothing to `stack`.
 A timeout affects only that inspection. The next live cell waits for the

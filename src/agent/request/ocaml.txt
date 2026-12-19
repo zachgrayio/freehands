@@ -2,21 +2,30 @@
 
 Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and a short description. Top-level bindings stay in the live notebook. `stack` lists cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist. A restart or interrupted live cell resets the notebook. Never rely on a background process continuing after a cell.
 
-Batch calls in one response when you already know the inputs. Consecutive `inspect` calls can run concurrently. Use `inspect` only for independent read-only work: one phrase ending in `;;` per fresh worker, with the prelude but no live bindings. Results return in request order. Use `eval` for edits or shared state. `eval`, `stack` and `pop` run in order between batches. Combine cheap reads in one phrase to avoid worker startup.
+Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Define helpers and use them in the same phrase when practical.
+```ocaml
+search "Retry|Backoff" ["src"; "tests"]; read_many ["Cargo.toml"; "src/lib.rs"];;
+```
+Prefer `search` for code: it runs embedded ripgrep (Rust regex, recursive, respects ignore files, default `~limit:80`) even without `rg` on PATH. `read_many` prints labeled files.
+
+For independent commands prefer `parallel [["ls"; "-a"]; ["find"; "tests"; "-name"; "*.rs"]];;` over sequential calls.
+`parallel` prints exit codes and combined output in input order (up to eight commands at once). `parallel_capture` takes the same argument lists and returns `(exit_code, output)` pairs instead. Both can use live bindings.
+
+For independent read-only OCaml phrases, submit consecutive `inspect` calls together. Each runs in a fresh worker with the prelude but no live bindings. Results return in order. Use `eval` for edits or shared state. `eval`, `stack` and `pop` run in order between batches.
 
 Prefer native OCaml for file operations, text processing and computation. Invoke external programs directly with Shexp. Use a shell when you need shell syntax.
 
-The prelude is already open. Use `read path`, `write path text`, and `read_lines ~start:20 ~count:30 path` for files. `run "python3" ["script.py"]` streams a command's output and returns its exit code. `capture (cmd "git" ["ls-files"] |- cmd "sort" [])` returns a Shexp pipeline's stdout. Pass arguments directly, not shell-quoted strings. To overlap two independent pipelines using live bindings, use `Sh.eval (Sh.fork a b)`; it waits for both.
+The prelude is already open. Use `read path`, `write path text`, and `read_lines ~start:20 ~count:30 path` for files. `run "python3" ["script.py"]` streams a command's output and returns its exit code. `capture (cmd "find" ["src"; "-type"; "f"] |- cmd "sort" [])` returns a Shexp pipeline's stdout. Pass arguments directly, not shell-quoted strings.
 
 `Sh` is Shexp_process, `Json` is Yojson.Safe. `Base`, `Re`, `Sexp`, `let%bind`, `[%string ...]`, `[%sexp ...]`, `[%message ...]` and `[@@deriving sexp, compare, equal]` are available. Save reusable OCaml source at `library_path` and evaluate `load_library ();;` as a separate cell to load it as `Session`.
 
-Keep large intermediate values in notebook modules to avoid printing them. Compute locally and return only relevant findings. Define reusable functions as needed. For example, use two separate cells:
+Keep large intermediate values in notebook modules to avoid printing them. Compute locally and return only relevant findings. For example, save data and print a summary in one cell:
 
 ```ocaml
-module Data = struct let files = capture (cmd "git" ["ls-files"]) end;;
-```
-```ocaml
-Base.String.split_lines Data.files |> Base.List.count ~f:(Base.String.is_suffix ~suffix:".rs");;
+module Data = struct
+  let lines = Base.String.split_lines (read "src/lib.rs")
+  let () = Printf.printf "%d lines\n" (List.length lines)
+end;;
 ```
 
 For self-contained coding tasks, write the solution and run a focused check in the same cell when practical. Use `{|...|}` for embedded source. Reuse files on disk and inspect only the ranges you need. Finish once the checks give you enough evidence.

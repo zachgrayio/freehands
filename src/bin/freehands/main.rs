@@ -1,6 +1,7 @@
 //! Freehands CLI and terminal user interface.
 
 mod dotenv;
+mod exec;
 mod legacy;
 mod notebook;
 mod sessions;
@@ -75,14 +76,14 @@ struct Options {
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
     chatgpt_websocket: bool,
-    /// Reuse the latest SELF response on a live WebSocket. Set to false for full history.
+    /// Reuse SELF responses on a live WebSocket. Explicitly opt in for custom providers.
     #[arg(
         long, env = "FREEHANDS_SELF_CONTINUATION", global = true,
-        action = clap::ArgAction::Set, default_value_t = true,
+        action = clap::ArgAction::Set,
         value_parser = clap::builder::BoolishValueParser::new(),
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
-    self_continuation: bool,
+    self_continuation: Option<bool>,
     /// Choose the single agent tool (default: ocaml).
     #[arg(
         long = "tool",
@@ -112,6 +113,8 @@ struct Options {
 enum Action {
     /// Start the interactive terminal (default).
     Tui,
+    /// Run one unsandboxed task in the current directory and print the final answer.
+    Exec(exec::Args),
     /// Serve Agent Client Protocol v1 over stdio (unsandboxed).
     Acp,
     /// Sign in with ChatGPT using the browser or revoke a saved login.
@@ -181,16 +184,23 @@ async fn start() -> Result<()> {
         return sessions::run(&home, &cwd, args);
     }
     let vars = dotenv::Dotenv::load(&home, &cwd)?;
-    let mut s = Settings::new(
+    let private_http = matches!(&cli.command, Some(Action::Exec(args)) if args.allow_private_http);
+    let mut s = Settings::with_private_http(
         home,
         cli.base_url,
         cli.auth,
-        std::env::var("OPENAI_API_KEY")
-            .ok()
-            .or_else(|| vars.get("OPENAI_API_KEY")),
+        std::env::var("OPENAI_API_KEY").ok().or_else(|| {
+            if private_http {
+                None
+            } else {
+                vars.get("OPENAI_API_KEY")
+            }
+        }),
+        private_http,
     )?;
     s.chatgpt_websocket = o.chatgpt_websocket;
-    s.self_continuation = o.self_continuation;
+    s.self_continuation = o.self_continuation.unwrap_or(true);
+    s.custom_continuation = o.self_continuation == Some(true);
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
         Action::Sessions(_) | Action::Worktree(_) => unreachable!(),
@@ -217,7 +227,7 @@ async fn start() -> Result<()> {
             Ok(())
         }
         Action::Mcp { command } => mcp::run(&s.home, command).await,
-        action @ (Action::Tui | Action::Acp) => {
+        action @ (Action::Tui | Action::Acp | Action::Exec(_)) => {
             let supervisor = s.clone();
             let cfg = config(&s.home)?;
             s.tool = match o.agent_tool {
@@ -226,6 +236,9 @@ async fn start() -> Result<()> {
                 None => serde_json::from_value(cfg["tool"].clone())
                     .context("Expected tool: bash or ocaml")?,
             };
+            if s.tool == freehands::shell::ToolMode::Ocaml {
+                freehands::shell::prepare_notebook().await;
+            }
             let model = o
                 .model
                 .take()
@@ -285,6 +298,15 @@ async fn start() -> Result<()> {
                 ),
                 None => None,
             };
+            if let Action::Exec(args) = action {
+                anyhow::ensure!(
+                    !o.latest && o.resume.is_none(),
+                    "exec starts a fresh session"
+                );
+                let result = exec::run(args, s, cwd, o.memory, model, effort).await;
+                supervisor.finish_rotations().await;
+                return result;
+            }
             if matches!(action, Action::Acp) {
                 anyhow::ensure!(
                     !o.latest && o.resume.is_none(),
@@ -322,14 +344,14 @@ mod options_tests {
     fn self_continuation_default_and_opt_out() {
         if std::env::var_os("FREEHANDS_SELF_CONTINUATION").is_none() {
             let cli = Cli::try_parse_from(["freehands"]).expect("defaults");
-            assert!(cli.options.self_continuation);
+            assert_eq!(cli.options.self_continuation, None);
         }
         let cli =
             Cli::try_parse_from(["freehands", "--self-continuation", "acp"]).expect("bare flag");
-        assert!(cli.options.self_continuation);
+        assert_eq!(cli.options.self_continuation, Some(true));
         let cli = Cli::try_parse_from(["freehands", "tui", "--self-continuation=false"])
             .expect("opt out");
-        assert!(!cli.options.self_continuation);
+        assert_eq!(cli.options.self_continuation, Some(false));
     }
     #[test]
     fn parallel_reads_limit() {

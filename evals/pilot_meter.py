@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import secrets
+import subprocess
 
 import aiohttp
 import zstandard
@@ -15,6 +16,13 @@ EFFORT = 'high'
 URL = 'https://api.openai.com/v1/responses'
 LIMIT = 32 << 20
 OUTPUT_CAP = 32_768
+
+
+def gateway():
+    return subprocess.check_output(
+        ['docker', 'network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}'],
+        text=True,
+    ).strip()
 
 
 def spent(root):

@@ -183,6 +183,8 @@ pub struct Session {
     lock: Arc<SessionLock>,
     snapshot_timeouts: Arc<std::sync::atomic::AtomicU8>,
     transcript: Transcript,
+    /// External transcript replacements accepted since the session was opened.
+    pub transcript_edits: u64,
     previous: Option<String>,
     tool: Option<crate::shell::ToolMode>,
 }

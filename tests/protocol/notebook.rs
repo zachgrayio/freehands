@@ -174,6 +174,13 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
 async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
+    let sample = dir.path().join("sample");
+    std::fs::create_dir(&sample)?;
+    std::fs::write(sample.join(".hidden"), "Retry hidden")?;
+    std::fs::write(sample.join("a"), b"\0Retry binary")?;
+    std::fs::write(sample.join("b"), "first\nRetry one\nBackoff two")?;
+    std::fs::write(sample.join(".gitignore"), "c\n")?;
+    std::fs::write(sample.join("c"), "Retry ignored")?;
     let (server, mut term) = pty::launch_terminal(dir.path(), home.path(), &[]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
@@ -199,12 +206,47 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     assert!(
         prompt.contains("OCaml notebook")
             && prompt.contains("Prefer native OCaml")
+            && prompt.contains("parallel [[")
+            && prompt.contains("parallel_capture")
+            && prompt.contains("embedded ripgrep")
+            && prompt.contains("read_many")
             && prompt.contains("module Data = struct")
             && prompt.contains("large intermediate values in notebook modules")
             && prompt.contains("transcript.json")
             && !prompt.contains("Tool: bash")
     );
+    let context = request["input"].to_string();
+    ensure!(context.contains(".git in cwd or ancestors:") && context.contains("On PATH: git"));
     check_batch(&mut ws).await?;
+    let text = eval(
+        &mut ws,
+        "discovery",
+        r#"search "(?i)^retry|^Backoff" ["sample"]; read_many ["missing"; "sample/c"];;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("b:2:Retry one")
+            && text.contains("b:3:Backoff two")
+            && !text.contains("c:1:Retry ignored")
+            && !text.contains("Retry hidden")
+            && !text.contains("Retry binary")
+            && text.contains("--- missing ---")
+            && text.contains("--- sample/c ---\nRetry ignored\n"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "limit",
+        r#"search ~limit:1 "Retry|Backoff" ["sample/b"; "sample/c"];;"#,
+    )
+    .await?;
+    ensure!(
+        text.lines().filter(|s| s.starts_with("sample")).count() == 1
+            && text.matches("[search limited to 1 matches]").count() == 1,
+        "{text}"
+    );
+    let text = eval(&mut ws, "regex", r#"search "(" ["sample"];;"#).await?;
+    ensure!(text.contains("regex parse error"), "{text}");
     let text = submit(
         &mut ws,
         "invalid-inspect",
@@ -299,6 +341,27 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     )
     .await?;
     ensure!(text.contains("git version"), "{text}");
+    let text = eval(
+        &mut ws,
+        "parallel",
+        r#"let git = ["git"; "--version"] in
+            let missing = ["freehands-no-such-command"] in
+            let results = parallel_capture (git :: missing :: ["git"; "--invalid"] :: List.init 6 (fun _ -> git)) in
+            (match results with
+             | (0, a) :: (127, _) :: (code, err) :: rest ->
+               assert (a <> "" && code <> 0 && err <> "");
+               assert (rest = List.init 6 (fun _ -> (0, a)))
+             | _ -> assert false);
+            assert (parallel_capture [] = []);
+            parallel [missing; git];;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains(
+            "[1: exit 127]\nfreehands-no-such-command: command not found\n[2: exit 0]\ngit version"
+        ),
+        "{text}"
+    );
     let text = eval(
         &mut ws,
         "save",
@@ -476,6 +539,7 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
             assert_eq!(input.matches("<environment>").count(), 1);
             assert_eq!(input.matches("<mcp_servers>").count(), 1);
             assert_eq!(input.contains("tool: OCaml notebook"), after == Ocaml);
+            assert_eq!(input.contains("On PATH:"), after == Ocaml);
             assert_eq!(input.contains("shell: "), after == Bash);
             assert_eq!(input.contains("via bash"), after == Bash);
             assert_eq!(input.contains("Use `run "), after == Ocaml);

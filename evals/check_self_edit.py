@@ -1,14 +1,18 @@
-"""Exercise SELF edits in t7 with a scripted loopback provider. No API or grader."""
+"""Exercise SELF edits in t7 with a scripted local provider. No API or grader."""
 
 import argparse
 import asyncio
 import json
 import os
+import secrets
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
 
 from aiohttp import web
+
+from .pilot_meter import gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 # Read the shipped checkout (not tests or solutions) and retain only a note.
@@ -31,8 +35,11 @@ async def main(task, tool):
     if config['task']['name'] != 'terminal-bench/sglang-qwen-burst':
         raise ValueError('Expected the pinned t7 task directory')
     requests = []
+    token = secrets.token_hex(32)
 
     async def respond(request):
+        if request.headers.get('Authorization') != 'Bearer ' + token:
+            raise web.HTTPUnauthorized()
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         async for msg in ws:
@@ -80,24 +87,21 @@ async def main(task, tool):
     runner = web.AppRunner(app)
     await runner.setup()
     try:
-        await web.TCPSite(runner, '127.0.0.1', 0).start()
-        env = {
-            'PATH': os.environ['PATH'],
-            'HOME': os.environ['HOME'],
-            'PYTHONPATH': str(ROOT),
-            'FREEHANDS_WORKER': os.environ.get(
-                'FREEHANDS_WORKER', str(ROOT / 'target/debug/examples/harbor')
-            ),
-            'FREEHANDS_METER_PORT': str(runner.addresses[0][1]),
-            'FREEHANDS_METER_TOKEN': 'loopback-test',
-            'OPENAI_API_KEY': 'loopback-test',
-        }
+        host = gateway()
         with tempfile.TemporaryDirectory() as tmp:
+            await web.TCPSite(runner, host, 0).start()
+            env = {
+                'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'PYTHONPATH': str(ROOT),
+                'FREEHANDS_BINARY': os.getenv('FREEHANDS_BINARY', str(ROOT / 'target/release/freehands')),
+                'FREEHANDS_METER_TOKEN': token,
+                'OPENAI_BASE_URL': f'http://{host}:{runner.addresses[0][1]}/v1',
+                'FREEHANDS_SELF_CONTINUATION': '1', 'OPENAI_API_KEY': token,
+            }
             docker = Path(tmp) / 'docker'
             docker.mkdir()
             env['DOCKER_CONFIG'] = str(docker)
             proc = await asyncio.create_subprocess_exec(
-                'harbor',
+                str(Path(sys.executable).with_name('harbor')),
                 'run',
                 '-p',
                 str(task),
@@ -128,27 +132,34 @@ async def main(task, tool):
             (result,) = Path(tmp).glob('edit/*/result.json')
             trial = json.loads(result.read_text())
             if trial['exception_info']:
+                for log in result.parent.rglob('worker.log'):
+                    print(log.read_text()[-1000:])
                 raise RuntimeError(trial['exception_info']['exception_message'])
-            assert trial['agent_result']['metadata']['tool'] == tool
-            assert trial['agent_result']['metadata']['transcript_edits'] == 1
+            meta = trial['agent_result']['metadata']
+            assert meta['tool'] == tool and meta['tool_calls'] == 2 and meta['turns'] == 3
+            session = result.parent / 'agent/rust/sessions' / meta['session_id']
+            assert (session / 'events.jsonl').is_file() and (session / 'transcript.json').is_file()
+            assert meta['transcript_edits'] == 1
     finally:
         await runner.cleanup()
     assert all([t['name'] for t in r['tools']] == [tool] for r in requests)
     assert all(r['parallel_tool_calls'] is True for r in requests)
     assert all(not r.get('context_management') for r in requests)
-    initial, full, trimmed = [r['input'] for r in requests]
-    assert initial == full[: len(initial)] == trimmed[: len(initial)]
+    initial, delta, trimmed = [r['input'] for r in requests]
+    assert requests[1].get('previous_response_id') == 'r0'
+    assert not requests[2].get('previous_response_id')
+    assert initial == trimmed[: len(initial)]
 
     def outputs(items):
         return [x['output'] for x in items if x.get('type') == 'function_call_output']
 
-    (listing,) = outputs(full)
+    (listing,) = outputs(delta)
     note, tail = outputs(trimmed)
     assert len(listing) > 20000 and 'python/sglang/srt/' in listing
     assert note.startswith('Inspected SGLang') and 'edit complete' in tail
     assert 'Loaded edited transcript' in json.dumps(trimmed)
     print('Listing characters before/after:', len(listing), len(note))
-    meter = full[-1]['content'][0]['text']
+    meter = delta[-1]['content'][0]['text']
     print(meter)
     assert (
         'context 113591 /' in meter

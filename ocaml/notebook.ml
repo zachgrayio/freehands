@@ -114,6 +114,8 @@ let report exn =
 
 (* Reserve the original pipes for control messages. Evaluated code and Shexp
    children see null stdin and the same per-call output file as a Bash call. *)
+(* Register the prelude's C primitive in the linked bytecode table. *)
+external ripgrep : string -> bool = "freehands_search"
 external dup2 : Unix.file_descr -> Unix.file_descr -> unit = "freehands_redirect"
 
 let redirect file dest =

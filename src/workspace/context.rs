@@ -15,6 +15,28 @@ pub struct Context {
     pub commands: BTreeMap<String, String>,
 }
 impl Context {
+    /// Startup hints from the notebook's workspace and PATH. Do not execute
+    /// tools, expose their paths or load project configuration to probe them.
+    pub fn notebook_environment(cwd: &Path) -> String {
+        let git = if super::root(cwd).join(".git").exists() {
+            "present"
+        } else {
+            "absent"
+        };
+        let path = crate::shell::notebook_path();
+        let (found, missing): (Vec<_>, Vec<_>) = [
+            "git", "rg", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm",
+            "go",
+        ]
+        .into_iter()
+        .partition(|name| which::which_in(name, path.as_ref(), cwd).is_ok());
+        format!(
+            "tool: OCaml notebook\n.git in cwd or ancestors: {git}\nOn PATH: {}\nNot on PATH: {}",
+            found.join(", "),
+            missing.join(", ")
+        )
+    }
+
     /// Discover workspace instructions, skills, and custom commands for `cwd`.
     pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
         Self::discover_for(home, cwd, trusted, ToolMode::Bash)
@@ -38,9 +60,9 @@ impl Project {
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
         let mut ctx = Context::default();
         let shell = match mode {
-            ToolMode::Bash if cfg!(windows) => "shell: Git Bash (bash -c)",
-            ToolMode::Bash => "shell: bash -lc",
-            ToolMode::Ocaml => "tool: OCaml notebook",
+            ToolMode::Bash if cfg!(windows) => "shell: Git Bash (bash -c)".into(),
+            ToolMode::Bash => "shell: bash -lc".into(),
+            ToolMode::Ocaml => Context::notebook_environment(cwd),
         };
         ctx.block = format!(
             "<context>\n<environment>cwd: {}\nos: {}\n{shell}</environment>\n",

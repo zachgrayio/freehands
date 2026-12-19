@@ -92,3 +92,25 @@ async fn auto_uses_api_key_without_login_and_anonymous_calls_explain_login() {
             .contains("freehands login")
     );
 }
+
+#[test]
+fn private_proxy_http_is_opt_in_and_api_only() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = "http://172.17.0.1:32123/v1";
+    let new = |url: &str, auth| {
+        Settings::with_private_http(dir.path().into(), url.into(), auth, None, true)
+    };
+    assert!(Settings::new(dir.path().into(), base.into(), Auth::Api, None).is_err());
+    assert!(new(base, Auth::Api).is_ok());
+    assert!(new(base, Auth::Auto).is_err());
+    assert!(new(base, Auth::Chatgpt).is_err());
+    for url in [
+        "http://proxy.local",
+        "http://172.32.0.1",
+        "http://169.254.169.254",
+        "http://192.168.0.1@example.org",
+    ] {
+        assert!(new(url, Auth::Api).is_err(), "{url}");
+    }
+    Ok(())
+}

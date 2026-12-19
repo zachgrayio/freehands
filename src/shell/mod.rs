@@ -8,6 +8,8 @@ use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
 pub use cell::Cell;
 mod notebook;
+pub(crate) use notebook::login::path as notebook_path;
+pub use notebook::login::prepare_notebook;
 pub use notebook::{NotebookCell, NotebookState, NotebookView};
 
 /// The model sees exactly one tool, selected at launch.

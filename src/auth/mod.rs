@@ -50,6 +50,8 @@ pub struct Settings {
     pub chatgpt_websocket: bool,
     /// Allow connection-local SELF continuation on OpenAI and loopback proxy endpoints.
     pub self_continuation: bool,
+    /// Explicitly permit continuation on other compatible providers.
+    pub custom_continuation: bool,
     /// Single tool exposed to the model. Library hosts default to Bash because
     /// only the Freehands executable embeds the notebook and can self-spawn it.
     pub tool: crate::shell::ToolMode,
@@ -120,6 +122,17 @@ impl Settings {
     }
     /// Create settings, ensure the home directory exists, and validate the endpoint URL.
     pub fn new(home: PathBuf, base: String, auth: Auth, key: Option<String>) -> Result<Self> {
+        Self::with_private_http(home, base, auth, key, false)
+    }
+    /// Opt into HTTP for API proxies at literal private IPv4 addresses only.
+    /// Use a scoped token, never a provider key, on such a network.
+    pub fn with_private_http(
+        home: PathBuf,
+        base: String,
+        auth: Auth,
+        key: Option<String>,
+        allow: bool,
+    ) -> Result<Self> {
         let mut directory = std::fs::DirBuilder::new();
         directory.recursive(true);
         #[cfg(unix)]
@@ -131,10 +144,17 @@ impl Settings {
         let http = crate::agent::http_builder().build()?;
         let base = base.trim_end_matches('/').to_owned();
         let url = Url::parse(&base)?;
+        let private = allow
+            && auth == Auth::Api
+            && url
+                .host_str()
+                .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
+                .is_some_and(|ip| ip.is_private());
         ensure!(
             url.scheme() == "https"
                 || (url.scheme() == "http"
-                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))),
+                    && (private
+                        || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
             "Use HTTPS outside loopback"
         );
         Ok(Self {
@@ -146,6 +166,7 @@ impl Settings {
             max_turns: std::num::NonZeroU64::new(1_000),
             chatgpt_websocket: true,
             self_continuation: true,
+            custom_continuation: false,
             max_parallel_reads: 1,
             peering: true,
             tool: crate::shell::ToolMode::Bash,

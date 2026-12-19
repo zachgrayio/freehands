@@ -160,6 +160,7 @@ impl Session {
             lock: Arc::new(super::SessionLock(guard)),
             snapshot_timeouts: Default::default(),
             transcript,
+            transcript_edits: 0,
         })
     }
     // Both JSONL files share the timestamp envelope. Only the blocking task
@@ -311,6 +312,7 @@ impl Session {
         {
             Ok(Some(v)) => {
                 t.adopt(v);
+                self.transcript_edits += 1;
                 Ok(Some("Loaded edited transcript"))
             }
             Ok(None) => Ok(None),

@@ -39,9 +39,9 @@ The Rust test is a **loopback positive and negative control**. It feeds the firs
 
 ## SELF integration test in the t7 container (no paid calls)
 
-This tests **voluntary transcript edits**, not the threshold-based summary control above. After downloading the pinned task and building the worker as below, run `python evals/check_self_edit.py "$OUT/t7"` from the Harbor venv with `aiohttp` installed. The test uses the real adapter, Rust worker and task image. It supplies a scripted local Responses server with dummy credentials and disables the task grader. No task solution is attempted.
+This tests **voluntary transcript edits**, not the threshold-based summary control above. After downloading the pinned task and building the CLI as below, run `python -m evals.check_self_edit "$OUT/t7"` from the Harbor venv with `aiohttp` installed. The test uses the real adapter, production CLI and task image. It supplies a scripted local Responses server with dummy credentials and disables the task grader. No task solution is attempted.
 
-The script requests a ~24k-character source file listing, then edits just that output in `$ASSISTANT_SESSION/transcript.json` from inside the task container. It checks the next request for the replacement note, unchanged initial messages and the editing tool's result. The usage counts are synthetic (the first is t7's recorded peak). The meter should distinguish that previous measurement from the roughly 6k new tokens. This checks the transport and telemetry, **not** whether a model would decide to edit, or whether editing improves cost or reward.
+The script requests a ~24k-character source file listing, then edits just that output in `$FREEHANDS_SESSION/transcript.json` from inside the task container. It checks the next request for the replacement note, unchanged initial messages and the editing tool's result. The usage counts are synthetic (the first is t7's recorded peak). The meter should distinguish that previous measurement from the roughly 6k new tokens. This checks the transport and telemetry, **not** whether a model would decide to edit, or whether editing improves cost or reward.
 
 The Python-compatible SELF prompt leaves transcript edits to the model. It does not force edits at any percentage. The original pilot predates the updated meter; keep those results separate from new runs.
 
@@ -56,11 +56,11 @@ umask 077
 OUT=$(mktemp -d "$HOME/freehands-context.XXXXXX")
 python3.12 -m venv "$OUT/venv"
 source "$OUT/venv/bin/activate"
-python -m pip install 'harbor==0.28.0' aiohttp
+python -m pip install 'harbor==0.28.0' aiohttp zstandard
 export PYTHONPATH="$PWD"
 export CARGO_TARGET_DIR="$OUT/target"
-export FREEHANDS_WORKER="$CARGO_TARGET_DIR/debug/examples/harbor"
-cargo build --locked --example harbor
+export FREEHANDS_BINARY="$CARGO_TARGET_DIR/release/freehands"
+cargo build --locked --release --no-default-features --bin freehands
 python -m unittest evals.test_harbor
 python - "$OUT" <<'PY'
 import json, pathlib, subprocess, sys
@@ -70,7 +70,7 @@ for t in json.load(open('evals/selection.json'))['suites']['t']['candidates']:
         subprocess.run(['harbor','tasks','download',t['task']+'@'+t['ref'],'-o',str(out/'tasks')],check=True)
         (out/t['id']).symlink_to(out/'tasks'/t['task'].split('/')[-1])
 PY
-python evals/check_self_edit.py "$OUT/t7"
+python -m evals.check_self_edit "$OUT/t7"
 # Stop here for the edit test alone. Change to t7 or t1 for the other cases.
 id=t6
 task=$(readlink -f "$OUT/$id")
@@ -79,21 +79,21 @@ for agent in oracle nop; do
 done
 ```
 
-Check `jobs/<id>-<agent>/*/result.json`: require no exception, valid reward, oracle 1 and nop 0. A zero exit code alone isn't enough. **The following commands spend API credits** via `OPENAI_API_KEY` or the ignored checkout `.env`. Set a separate budget before running. Direct Harbor does **not** include the private pilot's request meter, spending guard or output cap. It tests the same task and model, not an identical replay of provider behavior. Use distinct job names and never replace a recorded model score with a diagnostic result.
+Check `jobs/<id>-<agent>/*/result.json`: require no exception, valid reward, oracle 1 and nop 0. A zero exit code alone isn't enough. **The following commands spend API credits** via a separately configured Responses proxy. Export `OPENAI_BASE_URL` and `FREEHANDS_METER_TOKEN` (a scoped proxy token, **not** the provider key). Set a separate budget before running. Direct Harbor does **not** include the private pilot's request meter, spending guard or output cap. It tests the same task and model, not an identical replay of provider behavior. Use distinct job names and never replace a recorded model score with a diagnostic result.
 
 ```bash
 # Same shell; choose one of the two modes, or run both for an A/B check.
 self_trial() {
   local tag=$1; shift
   harbor run -p "$task" -a evals.harbor_agent:RustAgent -n 1 -r 0 \
-    -m openai/gpt-6.3-astra --ak reasoning_effort=medium --ak memory_mode=self \
+    -m openai/gpt-6.3-astra --ak reasoning_effort=medium --ak memory_mode=self --ak tool=bash \
     -o "$OUT/jobs" --job-name "$id-$tag" "$@"
 }
 self_trial baseline
 self_trial forced-threshold --ak compaction_threshold=64000
 ```
 
-The threshold is opt-in, not a forced summary. A fresh run might finish below the threshold or have no valid cut. The Harbor worker does not inherit the interactive CLI's home configuration. Inspect the summary lifecycle without printing prompts or commands:
+The threshold is opt-in, not a forced summary. A fresh run might finish below the threshold or have no valid cut. The in-container CLI does not inherit the interactive CLI's home configuration. Inspect the summary lifecycle without printing prompts or commands:
 
 ```bash
 for f in "$OUT/jobs/$id-"{baseline,forced-threshold}/*/agent/rust/sessions/*/events.jsonl; do

@@ -103,7 +103,7 @@ def extract(root, *, partial=False):
             agent = trial['agent_info']
             # Preserve the original raw version field in historical CSVs.
             version = agent['version']
-            if arm == 'codex' and 'worker_sha256' in checks and trial.get('step_results'):
+            if arm == 'codex' and ('worker_sha256' in checks or 'freehands_sha256' in checks) and trial.get('step_results'):
                 version = codex_version(path.parent, trial)
             meta = [(p['agent_result'].get('metadata') or {}) for p in parts]
             if arm == 'self' and any(
