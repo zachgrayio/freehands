@@ -57,6 +57,8 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     let prompt = request["instructions"].as_str().context("instructions")?;
     assert!(
         prompt.contains("OCaml notebook")
+            && prompt.contains("Prefer native OCaml")
+            && prompt.contains("module Data = struct")
             && prompt.contains("large intermediate values in notebook modules")
             && prompt.contains("transcript.json")
             && !prompt.contains("Tool: bash")
@@ -189,6 +191,8 @@ async fn notebook_api_schema_omits_transcript_and_rejects_bash_calls() -> Result
         let prompt = body["instructions"].as_str().context("instructions")?;
         assert!(
             prompt.contains("OCaml notebook")
+                && prompt.contains("Prefer native OCaml")
+                && prompt.contains("module Data = struct")
                 && prompt.contains("large intermediate values in notebook modules")
                 && !prompt.contains("transcript.json")
         );
@@ -267,6 +271,78 @@ async fn notebook_resume_notifies_once_in_self_and_api_but_not_bash() -> Result<
         resumed.turn("resume", &Control::new().0).await?;
         resumed.turn("again", &Control::new().0).await?;
         server.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history() -> Result<()> {
+    use freehands::{
+        shell::ToolMode::{Bash, Ocaml},
+        workspace::Project,
+    };
+    for mode in [Mode::Local, Mode::Api] {
+        for (before, after) in [(Bash, Ocaml), (Ocaml, Bash)] {
+            let (root, listener, mut agent) = setup(mode).await;
+            let settings = &mut agent.settings;
+            settings.tool = before;
+            let project = Project::new(root.path(), &json!({"mcp_servers":{"docs":{}}}));
+            std::fs::write(settings.home.join("AGENTS.md"), "saved guidance")?;
+            agent.context = project
+                .context_for(&settings.home, root.path(), before)?
+                .block;
+            let server = tokio::spawn(async move {
+                let mut ws = accept_async(listener.accept().await?.0).await?;
+                let first = recv(&mut ws).await;
+                assert_eq!(first["tools"][0]["name"], json!(before));
+                send(&mut ws, done("original", say("original answer"))).await;
+                let mut ws = accept_async(listener.accept().await?.0).await?;
+                let resumed = recv(&mut ws).await;
+                send(&mut ws, done("switched", say("second"))).await;
+                let next = recv(&mut ws).await;
+                send(&mut ws, done("again", say("third"))).await;
+                Ok::<_, anyhow::Error>((resumed, next))
+            });
+            agent.turn("first", &Control::new().0).await?;
+            let id = agent.session.meta.id.clone();
+            let mut settings = agent.settings.clone();
+            drop(agent);
+            settings.tool = after;
+            std::fs::write(settings.home.join("AGENTS.md"), "new guidance")?;
+            let session = Session::open(
+                &settings.home,
+                root.path(),
+                mode,
+                "model".into(),
+                "low".into(),
+                Some(&id),
+            )?;
+            let context = project
+                .context_for(&settings.home, root.path(), after)?
+                .block;
+            let mut resumed = Agent::new(settings, session, context);
+            resumed.turn("resume", &Control::new().0).await?;
+            resumed.turn("again", &Control::new().0).await?;
+            let (body, next) = server.await??;
+            assert_eq!(body["tools"][0]["name"], json!(after));
+            let input = body["input"].to_string();
+            assert_eq!(input.matches("<environment>").count(), 1);
+            assert_eq!(input.matches("<mcp_servers>").count(), 1);
+            assert_eq!(input.contains("tool: OCaml notebook"), after == Ocaml);
+            assert_eq!(input.contains("shell: "), after == Bash);
+            assert_eq!(input.contains("via bash"), after == Bash);
+            assert_eq!(input.contains("Use `run "), after == Ocaml);
+            assert!(!input.contains("new guidance"));
+            if mode == Mode::Local {
+                assert!(input.contains("saved guidance") && input.contains("original answer"));
+                assert_eq!(next["input"][0], body["input"][0]);
+            } else {
+                assert_eq!(body["previous_response_id"], "original");
+                assert_eq!(next["previous_response_id"], "switched");
+                assert!(!input.contains("saved guidance") && !input.contains("original answer"));
+                assert!(!next["input"].to_string().contains("<environment>"));
+            }
+        }
     }
     Ok(())
 }

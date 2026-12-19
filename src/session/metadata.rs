@@ -71,6 +71,8 @@ pub struct Meta {
     pub(super) clean: Option<String>,
     #[serde(default)]
     pub(super) clean_context: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) clean_tool: Option<crate::shell::ToolMode>,
 }
 impl Meta {
     /// Add one response's usage and return its cost when known.
