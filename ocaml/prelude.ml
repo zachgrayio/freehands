@@ -1,6 +1,8 @@
 module Sh = Shexp_process
 module Json = Yojson.Safe
+module Sexp = Sexplib0.Sexp
 open Sexplib0.Sexp_conv
+open Ppx_compare_lib.Builtin
 let read path = In_channel.with_open_bin path In_channel.input_all
 let write path text = Out_channel.with_open_bin path (fun out -> output_string out text)
 let read_lines ~start ~count path =

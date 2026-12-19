@@ -1,0 +1,61 @@
+opam-version: "2.0"
+name: "freehands"
+version: "dev"
+maintainer: "Freehands maintainers"
+authors: "Freehands contributors"
+homepage: "https://github.com/zachgrayio/freehands"
+bug-reports: "https://github.com/zachgrayio/freehands/issues"
+synopsis: "Build dependencies for the Freehands embedded notebook"
+depends: [
+  "arch-x86_64" {os = "win32" & = "1"}
+  "base" {= "v0.17.3"}
+  "base-bigarray" {= "base"}
+  "base-domains" {= "base"}
+  "base-effects" {= "base"}
+  "base-nnp" {= "base"}
+  "base-threads" {= "base"}
+  "base-unix" {= "base"}
+  "conf-msvc64" {os = "win32" & = "1"}
+  "csexp" {= "1.5.2"}
+  "dune" {= "3.25.0"}
+  "dune-configurator" {= "3.25.0"}
+  "flexdll" {os = "win32" & = "0.44"}
+  "host-arch-x86_64" {os = "win32" & = "1"}
+  "host-system-msvc" {os = "win32" & = "1"}
+  "msvs-detect" {os = "win32" & = "0.8.0"}
+  "ocaml" {= "5.3.0"}
+  "ocaml-base-compiler" {= "5.3.0"}
+  "ocaml-compiler" {= "5.3.0"}
+  "ocaml-compiler-libs" {= "v0.17.0"}
+  "ocaml-config" {= "3"}
+  "ocaml-env-msvc64" {os = "win32" & = "1"}
+  "ocaml-option-no-compression" {os = "win32" & = "1"}
+  "ocaml-options-vanilla" {= "1"}
+  "ocaml_intrinsics_kernel" {= "v0.17.3"}
+  "ocamlfind" {= "1.9.8"}
+  "posixat" {= "v0.17.0"}
+  "ppx_base" {= "v0.17.0"}
+  "ppx_cold" {= "v0.17.0"}
+  "ppx_compare" {= "v0.17.0"}
+  "ppx_derivers" {= "1.2.1"}
+  "ppx_enumerate" {= "v0.17.0"}
+  "ppx_globalize" {= "v0.17.2"}
+  "ppx_hash" {= "v0.17.0"}
+  "ppx_here" {= "v0.17.0"}
+  "ppx_let" {= "v0.17.1"}
+  "ppx_optcomp" {= "v0.17.1"}
+  "ppx_sexp_conv" {= "v0.17.1"}
+  "ppx_sexp_message" {= "v0.17.0"}
+  "ppx_sexp_value" {= "v0.17.0"}
+  "ppx_string" {= "v0.17.0"}
+  "ppxlib" {= "0.39.0"}
+  "ppxlib_jane" {= "v0.17.4"}
+  "re" {= "1.14.0"}
+  "sexplib0" {= "v0.17.0"}
+  "shexp" {= "dev"}
+  "spawn" {= "v0.17.0"}
+  "stdio" {= "v0.17.0"}
+  "system-msvc" {os = "win32" & = "1"}
+  "winpthreads" {os = "win32" & = "20240209-1"}
+  "yojson" {= "3.0.0"}
+]

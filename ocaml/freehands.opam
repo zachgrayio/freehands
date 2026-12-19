@@ -1,0 +1,20 @@
+opam-version: "2.0"
+maintainer: "Freehands maintainers"
+authors: "Freehands contributors"
+homepage: "https://github.com/zachgrayio/freehands"
+bug-reports: "https://github.com/zachgrayio/freehands/issues"
+synopsis: "Build dependencies for the Freehands embedded notebook"
+depends: [
+  "ocaml" {= "5.3.0"}
+  "ocamlfind"
+  "base"
+  "shexp" {= "dev"}
+  "yojson"
+  "re"
+  "ppx_let"
+  "ppx_string"
+  "ppx_sexp_conv"
+  "ppx_sexp_value"
+  "ppx_sexp_message"
+  "ppx_compare"
+]

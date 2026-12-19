@@ -57,6 +57,7 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     let prompt = request["instructions"].as_str().context("instructions")?;
     assert!(
         prompt.contains("OCaml notebook")
+            && prompt.contains("large intermediate values in notebook modules")
             && prompt.contains("transcript.json")
             && !prompt.contains("Tool: bash")
     );
@@ -98,6 +99,46 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     )
     .await?;
     ensure!(text.contains("sexp_of_sample"), "{text}");
+    let text = eval(
+        &mut ws,
+        "store",
+        r#"module Data = struct
+            let raw = String.make 65536 'x' ^ "marker 42"
+            let number = Re.Perl.compile_pat {|[0-9]+|}
+        end;;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("module Data") && !text.contains("xxxxxxxx"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "extract",
+        r#"let n = Re.Group.get (Re.exec Data.number Data.raw) 0 |> int_of_string in
+            assert ([%equal: int option] (Some n) (Some 42));
+            Sexp.to_string_hum [%sexp { answer = (n : int) }];;"#,
+    )
+    .await?;
+    ensure!(text.contains("(answer 42)"), "{text}");
+    let text = eval(
+        &mut ws,
+        "derive",
+        "type point = { x : int } [@@deriving compare, equal];;",
+    )
+    .await?;
+    ensure!(
+        text.contains("compare_point") && text.contains("equal_point"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "message",
+        r#"let order = compare_point {x=1} {x=2} in
+            Sexp.to_string_hum [%message "result" (order : int)];;"#,
+    )
+    .await?;
+    ensure!(text.contains("(result (order -1))"), "{text}");
     let text = eval(&mut ws, "git", r#"capture (cmd "git" ["--version"]);;"#).await?;
     ensure!(text.contains("git version"), "{text}");
     let text = eval(
@@ -146,7 +187,11 @@ async fn notebook_api_schema_omits_transcript_and_rejects_bash_calls() -> Result
         let mut ws = accept_async(listener.accept().await?.0).await?;
         let body = recv(&mut ws).await;
         let prompt = body["instructions"].as_str().context("instructions")?;
-        assert!(prompt.contains("OCaml notebook") && !prompt.contains("transcript.json"));
+        assert!(
+            prompt.contains("OCaml notebook")
+                && prompt.contains("large intermediate values in notebook modules")
+                && !prompt.contains("transcript.json")
+        );
         assert_eq!(body["tools"][0]["name"], "ocaml");
         assert!(body["tools"][0]["parameters"]["properties"]["editing"].is_null());
         send(&mut ws, done("rejected", tool())).await;

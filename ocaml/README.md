@@ -13,11 +13,13 @@ cargo install --path . --locked  # Or install once for use anywhere
 
 Build natively with Rust, Git, Bash, curl and a C/C++ toolchain. On Windows x64 use Git for Windows and Visual Studio C++ tools with Rust MSVC. PowerShell works directly. On Linux install `make`, `patch`, `unzip`, `bubblewrap` and `rsync`.
 
-If OCaml 5.3 and the libraries are already available, Cargo uses them. Otherwise `build.rs` invokes `bootstrap.sh` to download a checksum-verified opam binary, build the compiler and install notebook dependencies. The first build requires network access and may take several minutes. It caches tools under `~/fhopam` on Windows or `~/.cache/freehands/opam` on Unix, without changing shell startup files or selecting a global switch. Set `CARGO_NET_OFFLINE=true` to require an already prepared cache.
+Cargo prepares a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
 
-We pin [Shexp](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patch its Windows C buffers, pipe EOF and executable lookup. We also remove a GCC-only attribute in Base and add the missing Windows stub in Posixat. Opam's private Cygwin environment is build-time only.
+[freehands.opam](freehands.opam) declares the direct dependencies. [freehands.opam.locked](freehands.opam.locked) pins the dependency closure, with MSVC packages filtered to Windows. The [bootstrap](bootstrap.sh) verifies the opam binary and source archives for the pinned [Shexp snapshot](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patched Windows packages. The [Windows patch](windows.patch) fixes Shexp's pipe handling and executable lookup, a GCC-only attribute in Base and a missing Posixat stub. Opam's private Cygwin installation is build-time only.
 
-Cargo links the bytecode runtime and embeds the module interfaces. The executable needs no separate worker or OCaml installation. External programs the agent uses, such as Git, must still be installed.
+To update dependencies, regenerate the lock with `opam lock ./freehands.opam` in each updated switch, merge the Windows-only entries with `os = "win32"` filters and review the diff. Changes to the manifest, lock, bootstrap or patch invalidate the cached setup. These pins reproduce package versions, not byte-identical native binaries.
+
+Cargo links the bytecode runtime and embeds the module interfaces. The executable needs no separate worker or OCaml installation. External programs the agent uses, such as Git, must still be installed. Include the [third-party notices](NOTICES.md) when redistributing the executable.
 
 ## Select a tool
 
@@ -26,9 +28,15 @@ The CLI flag takes precedence over `FREEHANDS_TOOL`, then `"tool"` in `~/.freeha
 The model submits one `eval` phrase ending in `;;` per cell. Calls execute in order even with `--parallel-reads`. For example, two separate calls can share a binding:
 
 ```ocaml
-let files = capture (cmd "git" ["ls-files"] |- cmd "sort" []);;
-String.length files;;
+module Data = struct
+  let files = capture (cmd "git" ["ls-files"] |- cmd "sort" [])
+end;;
+let rust = Re.Perl.compile_pat {|\.rs$|} in
+let count = Base.List.count (Base.String.split_lines Data.files) ~f:(Re.execp rust) in
+Sexp.to_string_hum [%message "Rust files" (count : int)];;
 ```
+
+The first cell prints the module signature, not the file list. Cells support `Base`, `Re`, `Json` (Yojson.Safe), `Sexp` (Sexplib0.Sexp), `let%bind`, `[%string ...]`, `[%sexp ...]`, `[%message ...]`, `[%compare: ...]`, `[%equal: ...]` and `[@@deriving sexp, compare, equal]`.
 
 `stack` lists successful cells. `pop` restores earlier bindings, **not** file writes, mutations to existing objects or subprocess effects. Use `/undo` for workspace changes. A timeout, cancellation during evaluation, worker crash, workspace change or session restart discards the live notebook. Cells are never replayed. For explicit reuse, write OCaml source to `library_path` and submit `load_library ();;` in its own cell to define `Session`.
 

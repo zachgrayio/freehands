@@ -1,5 +1,5 @@
---- a/bigstring-io-lib/src/bigstring_io_stubs.c
-+++ b/bigstring-io-lib/src/bigstring_io_stubs.c
+--- a/shexp/bigstring-io-lib/src/bigstring_io_stubs.c
++++ b/shexp/bigstring-io-lib/src/bigstring_io_stubs.c
 @@ -44 +44 @@
 -  char* buf = get_buf(buf, ofs);
 +  char *ptr = get_buf(buf, ofs);
@@ -24,8 +24,8 @@
 +    if (! WriteFile(h, ptr, Long_val(len), &numwritten, NULL))
 @@ -95 +94,0 @@
 -  return Val_int(numwritten);
---- a/process-lib/src/env.ml
-+++ b/process-lib/src/env.ml
+--- a/shexp/process-lib/src/env.ml
++++ b/shexp/process-lib/src/env.ml
 @@ -145 +145 @@
 -    let is_sep c = c = ':' in
 +    let is_sep c = c = (if Sys.win32 then ';' else ':') in
@@ -35,3 +35,12 @@
 -      if Sys.file_exists fn then Some fn else loop rest
 +      if Sys.win32 && Sys.file_exists (fn ^ ".exe") then Some (fn ^ ".exe")
 +      else if Sys.file_exists fn then Some fn else loop rest
+--- a/base/src/obj_stubs.c
++++ b/base/src/obj_stubs.c
+@@ -5 +5 @@
+-CAMLprim value caml_dummy_obj_is_stack(__attribute__((unused)) value blk) {
++CAMLprim value caml_dummy_obj_is_stack(value blk) {
+--- a/posixat/src/posixat_stubs.c
++++ b/posixat/src/posixat_stubs.c
+@@ -7,0 +8 @@
++NA(readlinkat);

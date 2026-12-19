@@ -14,21 +14,6 @@ fn run(cmd: &mut Command) -> String {
     String::from_utf8(output.stdout).expect("OCaml tool output")
 }
 
-// An already provisioned environment (including opam exec) needs no setup.
-fn prepared() -> bool {
-    Command::new("ocamlc")
-        .arg("-version")
-        .output()
-        .is_ok_and(|out| out.stdout.starts_with(b"5.3."))
-        && Command::new("ocamlfind")
-            .args([
-                "query",
-                "shexp.process,base,yojson,ppx_let,ppx_string,ppx_sexp_conv",
-            ])
-            .output()
-            .is_ok_and(|out| out.status.success())
-}
-
 fn bootstrap() {
     let home = env::home_dir().expect("Home directory for cached OCaml build tools");
     // Keep Windows paths short for opam and its private Cygwin install.
@@ -78,10 +63,9 @@ fn main() {
         "Build Freehands on its native target with OCaml 5.3"
     );
     println!("cargo:rerun-if-changed=ocaml");
-    println!("cargo:rerun-if-env-changed=OPAM_SWITCH_PREFIX");
     println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
     // Re-enter only this build script under opam, never Cargo itself.
-    if env::args_os().nth(1).is_none() && !prepared() {
+    if env::args_os().nth(1).is_none() {
         bootstrap();
         return;
     }
@@ -91,7 +75,11 @@ fn main() {
     }
     let stdlib = run(Command::new("ocamlc").arg("-where"));
     let stdlib = stdlib.trim();
-    let runtime = "shexp.process,base,yojson,ppx_string.runtime,ppx_sexp_conv.runtime-lib";
+    let runtime = concat!(
+        "shexp.process,base,yojson,re,ppx_string.runtime,ppx_sexp_conv.runtime-lib,",
+        "ppx_compare.runtime-lib,ppx_here.runtime-lib"
+    );
+    let extensions = "ppx_let,ppx_string,ppx_sexp_conv,ppx_sexp_value,ppx_sexp_message,ppx_compare";
     let paths = run(Command::new("ocamlfind").args(["query", "-recursive", runtime]));
     // Marshal the public interfaces at build time, not the compiler or PPX internals.
     run(Command::new("ocamlc").current_dir(&out).args([
@@ -114,7 +102,7 @@ fn main() {
         "byte,mt,mt_posix,ppx_driver,custom_ppx",
         "-format",
         "%d|%a",
-        &format!("compiler-libs.toplevel,{runtime},ppx_let,ppx_string,ppx_sexp_conv"),
+        &format!("compiler-libs.toplevel,{runtime},{extensions}"),
     ]));
     let mut compiler = Command::new("ocamlc");
     compiler.current_dir(&out).arg("-thread");
