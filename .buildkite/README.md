@@ -11,7 +11,7 @@ its stdout. No Freehands build or opam installation is needed for this job.
   Buildx. Use trusted builds only. The bootstrap can read `GITHUB_LFS_TOKEN`
   for the private diff-base fetch. The repository does not require any LFS pull.
 - Grant `PACKAGES_TOKEN` push/pull access to the
-  `packages.buildkite.com/zachgray/freehands_ci` Docker registry. The host publishes the toolchain on
+  `packages.buildkite.com/zachgray/freehands-ci` Docker registry. The host publishes the toolchain on
   the first cache miss. Bump the image revision in the generator when editing
   [Dockerfile](../tools/ci/Dockerfile); existing tags are reused, not rebuilt.
 - The UI uses `bard-generator`, `/cache/bkcache/cargo-home` and

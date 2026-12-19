@@ -26,14 +26,14 @@ fn generate() -> Result<String> {
         default_plugins: [
             {
                 "docker-login#v3.1.0": {
-                    server: "packages.buildkite.com/zachgray/freehands_ci",
+                    server: "packages.buildkite.com/zachgray/freehands-ci",
                     username: "buildkite",
                     "password-env": "DOCKER_LOGIN_PASSWORD"
                 }
             },
             {
                 "docker#v5.14.0": {
-                    image: "packages.buildkite.com/zachgray/freehands_ci/toolchain:1.100.1-r1",
+                    image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1",
                     chown: true,
                     "mount-buildkite-agent": false,
                     // Peer workers isolate their umask with unshare(CLONE_FS).
@@ -59,9 +59,9 @@ fn generate() -> Result<String> {
                 no_default_plugins: true,
                 timeout_in_minutes: 60,
                 commands: [
-                    cmd!("buildkite-agent secret get PACKAGES_TOKEN | docker login packages.buildkite.com/zachgray/freehands_ci --username buildkite --password-stdin"),
-                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands_ci/toolchain:1.100.1-r1 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands_ci/toolchain:1.100.1-r1 --push tools/ci"),
-                    cmd!("docker logout packages.buildkite.com/zachgray/freehands_ci")
+                    cmd!("buildkite-agent secret get PACKAGES_TOKEN | docker login packages.buildkite.com/zachgray/freehands-ci --username buildkite --password-stdin"),
+                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1 --push tools/ci"),
+                    cmd!("docker logout packages.buildkite.com/zachgray/freehands-ci")
                 ]
             },
             command {
