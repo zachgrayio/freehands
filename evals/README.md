@@ -4,7 +4,7 @@
 
 `examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. Harbor defaults to Bash for historical comparisons. See [OCaml mode](#benchmark-the-embedded-ocaml-notebook) to select the notebook explicitly. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
 
-To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (default) or `FREEHANDS_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
+To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (Bash default) or `FREEHANDS_PARALLEL_READS=4` (OCaml default) before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Changing the limit does not change the selected tool schema or prompt.
 
 ## Review the recorded run (offline)
 
@@ -148,7 +148,7 @@ OUT=$(mktemp -d "$RUNS/ocaml-high-XXXXXX")
 
 Freehands uses connection-local SELF deltas by default. Add `--no-self-continuation` to the pilot command for a full-history comparison. Use a fresh run directory. The plan records this setting; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
 
-Each Freehands checkpoint starts a fresh notebook. Cells run serially and share state within that checkpoint. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
+Each Freehands checkpoint starts a fresh notebook. Live cells run in order and share state within that checkpoint. Consecutive `inspect` calls can overlap in disposable interpreters. Rebuild the host worker, bridge and CLI together before using this action. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
 
 ## Reproduce the measured deltas offline
 

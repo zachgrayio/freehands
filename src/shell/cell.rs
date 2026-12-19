@@ -1,4 +1,4 @@
-//! The notebook has one tool and three ordered operations. Never pass these to Bash.
+//! The notebook has one tool and a live stack plus independent inspections. Never pass these to Bash.
 use super::Args;
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 #[schemars(inline)]
 pub(crate) enum Action {
     Eval,
+    Inspect,
     Stack,
     Pop,
 }
@@ -18,7 +19,7 @@ pub(crate) enum Action {
 #[serde(deny_unknown_fields)]
 pub struct Cell {
     action: Action,
-    /// One OCaml phrase ending in ;; for eval. Omit for stack and pop.
+    /// One OCaml phrase ending in ;; for eval or inspect. Omit for stack and pop.
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "String::is_empty")]
     code: String,
@@ -28,7 +29,7 @@ pub struct Cell {
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "Vec::is_empty")]
     editing: Vec<String>,
-    /// Timeout in seconds. Default: 120. A timeout resets the notebook.
+    /// Timeout in seconds. Default: 120. An inspect timeout discards only that worker. Other timeouts reset the notebook.
     #[schemars(
         with = "u64",
         default,
@@ -44,7 +45,11 @@ impl Cell {
         let cell: Self = serde_json::from_str(json)?;
         ensure!(!cell.description.trim().is_empty(), "Provide a description");
         let command = match cell.action {
-            Action::Eval => {
+            Action::Eval | Action::Inspect => {
+                ensure!(
+                    !matches!(cell.action, Action::Inspect) || cell.editing.is_empty(),
+                    "Use eval for edits; inspect is read-only"
+                );
                 ensure!(
                     cell.code.trim_end().ends_with(";;"),
                     "Submit one phrase ending in ;;"
@@ -54,7 +59,7 @@ impl Cell {
             action => {
                 ensure!(
                     cell.code.is_empty() && cell.editing.is_empty(),
-                    "Only eval accepts code or edits"
+                    "Stack and pop accept neither code nor edits"
                 );
                 if matches!(action, Action::Stack) {
                     "stack"
@@ -80,7 +85,7 @@ impl Args {
         let action = self.action?;
         Some(Cell {
             action,
-            code: if matches!(action, Action::Eval) {
+            code: if matches!(action, Action::Eval | Action::Inspect) {
                 self.command.clone()
             } else {
                 String::new()

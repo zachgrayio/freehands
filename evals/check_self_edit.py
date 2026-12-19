@@ -134,8 +134,7 @@ async def main(task, tool):
     finally:
         await runner.cleanup()
     assert all([t['name'] for t in r['tools']] == [tool] for r in requests)
-    if tool == 'ocaml':
-        assert all(r['parallel_tool_calls'] is False for r in requests)
+    assert all(r['parallel_tool_calls'] is True for r in requests)
     assert all(not r.get('context_management') for r in requests)
     initial, full, trimmed = [r['input'] for r in requests]
     assert initial == full[: len(initial)] == trimmed[: len(initial)]

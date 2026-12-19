@@ -27,7 +27,7 @@ static OCAML_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
     let schema = shell::cell::Cell::json_schema(&mut schemars::SchemaGenerator::default());
     [Tool::Function(FunctionTool {
         name: "ocaml".into(),
-        description: Some("Evaluate one OCaml phrase in the live workspace notebook, list cells (stack), or restore previous bindings (pop). Files and process effects persist.".into()),
+        description: Some("Use eval in the live notebook, inspect for independent read-only phrases in fresh workers, stack to list cells, or pop to restore bindings. Batch independent inspections in one response.".into()),
         parameters: Some(schema.to_value()),
         strict: Some(false),
         ..Default::default()
@@ -145,7 +145,7 @@ impl Request {
                 shell::ToolMode::Ocaml => &*OCAML_BASE,
             },
             max_output_tokens: None,
-            parallel_tool_calls: mode == shell::ToolMode::Bash,
+            parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
                 [ContextManagement {
                     r#type: ContextManagementParamType::Compaction,

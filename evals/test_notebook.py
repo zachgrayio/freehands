@@ -50,7 +50,7 @@ class NotebookTests(IsolatedAsyncioTestCase):
         await notebook.start(self, worker, '/tmp')
         self.addAsyncCleanup(notebook.stop, self)
 
-        async def call(code='', action='eval', timeout=5):
+        async def call(code='', action='eval', timeout=5, output='test.txt'):
             cell = {
                 'action': action,
                 'description': 'test',
@@ -58,11 +58,20 @@ class NotebookTests(IsolatedAsyncioTestCase):
                 'timeout_s': timeout,
             }
             return await notebook.submit(
-                self, {'cell': cell, 'output': 'test.txt', 'timeout': timeout}
+                self, {'cell': cell, 'output': output, 'timeout': timeout}
             )
 
         first = await call('let x = 40;;')
         self.assertIn('new notebook 0', first['text'])
+        probe = (
+            'let t = Unix.gettimeofday () in Unix.sleepf 1.; '
+            'Printf.printf "%.6f %.6f\\n" t (Unix.gettimeofday ());;'
+        )
+        replies = await asyncio.gather(
+            *(call(probe, 'inspect', output=f'{i}.txt') for i in range(2))
+        )
+        intervals = [list(map(float, r['text'].splitlines()[0].split())) for r in replies]
+        self.assertLess(max(a for a, _ in intervals), min(b for _, b in intervals))
         self.assertIn('42', (await call('x + 2;;'))['text'])
         self.assertIn('2 cells', (await call(action='stack'))['text'])
         self.assertIn('Removed', (await call(action='pop'))['text'])

@@ -5,7 +5,7 @@ use freehands::{
     agent::{Agent, Control},
     auth::{Auth, BASE, Settings},
     session::{Mode, Session},
-    shell::{Args, Runner, ToolMode},
+    shell::{Args, Runner},
 };
 use serde_json::{Value, json};
 use std::{
@@ -202,7 +202,6 @@ async fn start() -> Result<()> {
         settings.tool = serde_json::from_value(tool.clone())?;
     }
     let tool = settings.tool;
-    let limit = if tool == ToolMode::Ocaml { 1 } else { limit };
     if let Some(limit) = init.get("max_turns") {
         settings.max_turns = Some(
             limit

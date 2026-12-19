@@ -9,17 +9,18 @@ fn main() {
 fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use freehands::shell::{Cell, Local, Runner};
+    use futures_util::{StreamExt, stream::FuturesUnordered};
     use serde_json::{Value, json};
     use std::{
-        env,
-        io::{self, Read, Write},
+        env, io,
         net::Shutdown,
-        os::unix::{
-            net::{UnixListener, UnixStream},
-            process::CommandExt,
-        },
+        os::unix::{net::UnixStream, process::CommandExt},
         path::Path,
         process::Command,
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
     };
     use tokio_util::sync::CancellationToken;
 
@@ -47,32 +48,44 @@ fn main() -> anyhow::Result<()> {
     }
     let cwd = env::current_dir()?;
     let session = dir.parent().context("Missing session directory")?;
-    let server = UnixListener::bind(socket)?;
     let runner = Local::default();
     let cancel = CancellationToken::new();
     freehands::run(async {
-        for conn in server.incoming() {
-            let mut stream = conn?;
-            let mut body = String::new();
-            Read::by_ref(&mut stream)
-                .take(4 << 20)
-                .read_to_string(&mut body)?;
-            if body.is_empty() {
-                break;
-            }
-            let req: Value = serde_json::from_str(&body)?;
-            let args = Cell::decode(&req["cell"].to_string())?;
-            let file = req["output"].as_str().context("Missing output")?;
-            ensure!(
-                Path::new(file).file_name() == Some(file.as_ref()),
-                "Invalid output"
-            );
-            let output = session.join("outputs").join(file);
-            let (text, code) = runner
-                .execute(&args, &cwd, session, &output, &cancel)
-                .await?;
-            let reply = json!({"text":text,"code":code,"reset":runner.take_notebook_reset()});
-            stream.write_all(reply.to_string().as_bytes())?;
+        // The host bounds read waves and waits for all replies before a live
+        // cell. Keep polling in-flight workers while accepting the next socket.
+        let server = UnixListener::bind(socket)?;
+        let mut requests = FuturesUnordered::new();
+        loop {
+            let mut stream = tokio::select! {
+                Some(result) = requests.next() => {
+                    if result? { break; }
+                    continue;
+                }
+                accepted = server.accept() => accepted?.0,
+            };
+            let (runner, cwd, cancel) = (&runner, &cwd, &cancel);
+            requests.push(async move {
+                let mut body = String::new();
+                (&mut stream)
+                    .take(4 << 20)
+                    .read_to_string(&mut body)
+                    .await?;
+                if body.is_empty() {
+                    return Ok::<_, anyhow::Error>(true);
+                }
+                let req: Value = serde_json::from_str(&body)?;
+                let args = Cell::decode(&req["cell"].to_string())?;
+                let file = req["output"].as_str().context("Missing output")?;
+                ensure!(
+                    Path::new(file).file_name() == Some(file.as_ref()),
+                    "Invalid output"
+                );
+                let output = session.join("outputs").join(file);
+                let (text, code) = runner.execute(&args, cwd, session, &output, cancel).await?;
+                let reply = json!({"text":text,"code":code,"reset":runner.take_notebook_reset()});
+                stream.write_all(reply.to_string().as_bytes()).await?;
+                Ok(false)
+            });
         }
         Ok(())
     })

@@ -93,6 +93,8 @@ let handle request =
   let open Yojson.Safe.Util in
   let field name = member name request |> to_string in
   match field "action" with
+  (* Disposable workers need neither pop history nor inspector snapshots. *)
+  | "inspect" -> execute ~show:true (field "code")
   | "eval" -> evaluate (field "description") (field "code")
   | "stack" ->
     List.iteri (fun i (title, _, _) -> Printf.printf "#%d %s\n" (i+1) title) (List.rev !stack);
@@ -143,7 +145,9 @@ let serve () =
     flush_all ();
     redirect Filename.null Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
-    let snapshot = try environment initial with _ -> "[]" in
+    let snapshot =
+      if Yojson.Safe.Util.member "action" request = `String "inspect" then "[]"
+      else try environment initial with _ -> "[]" in
     output_byte reply (if ok then 0 else 1);
     output_binary_int reply (List.length !stack);
     output_binary_int reply (String.length snapshot);

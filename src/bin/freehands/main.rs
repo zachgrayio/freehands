@@ -92,9 +92,9 @@ struct Options {
         value_name = "TOOL"
     )]
     agent_tool: Option<freehands::shell::ToolMode>,
-    /// Run up to N independent Bash reads at once (4 without N, otherwise serial by default).
-    #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4", default_value = "1")]
-    parallel_reads: std::num::NonZeroUsize,
+    /// Run up to N independent reads at once (default: OCaml 4, Bash 1; bare flag: 4).
+    #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4")]
+    parallel_reads: Option<std::num::NonZeroUsize>,
     /// Allow explicit peer requests for up to 8 KiB of recent conversation.
     #[arg(long, env = "FREEHANDS_PEER_SHARE", global = true)]
     peer_share: bool,
@@ -249,7 +249,13 @@ async fn start() -> Result<()> {
                         .and_then(|v| v.parse().ok())
                 })
                 .map(|v| v.max(1));
-            s.max_parallel_reads = o.parallel_reads.get();
+            s.max_parallel_reads = o.parallel_reads.map_or_else(
+                || match s.tool {
+                    freehands::shell::ToolMode::Ocaml => 4,
+                    _ => 1,
+                },
+                std::num::NonZeroUsize::get,
+            );
             s.peer_share = o.peer_share;
             s.advertise_editing = match o.advertise_editing {
                 Some(value) => value,
@@ -328,10 +334,10 @@ mod options_tests {
     #[test]
     fn parallel_reads_limit() {
         let cli = Cli::try_parse_from(["freehands", "--parallel-reads", "acp"]).expect("bare flag");
-        assert_eq!(cli.options.parallel_reads.get(), 4);
+        assert_eq!(cli.options.parallel_reads.expect("bare").get(), 4);
         let cli = Cli::try_parse_from(["freehands", "tui", "--parallel-reads", "2"])
             .expect("explicit limit");
-        assert_eq!(cli.options.parallel_reads.get(), 2);
+        assert_eq!(cli.options.parallel_reads.expect("explicit").get(), 2);
         assert!(Cli::try_parse_from(["freehands", "--parallel-reads", "0"]).is_err());
     }
 }

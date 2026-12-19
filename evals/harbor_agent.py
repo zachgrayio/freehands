@@ -57,7 +57,9 @@ class RustAgent(BaseAgent):
         self.sync_seconds = self.edits = self.tools = 0
         self.digest = None
         if max_parallel_reads is None:
-            max_parallel_reads = os.environ.get('FREEHANDS_PARALLEL_READS', '1')
+            max_parallel_reads = os.environ.get(
+                'FREEHANDS_PARALLEL_READS', '4' if tool == 'ocaml' else '1'
+            )
         self.max_parallel_reads = int(max_parallel_reads)
         if self.max_parallel_reads < 1:
             raise ValueError('max_parallel_reads must be positive')

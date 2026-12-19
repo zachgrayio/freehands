@@ -1,4 +1,4 @@
-//! One non-replaying worker per local runner. No interpreter state in the TUI.
+//! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
 use super::{Args, command, monitor, preview};
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::ChildWrapper;
@@ -88,7 +88,7 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
+    async fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
         let mut cmd = command(std::env::current_exe()?);
         cmd.command_mut()
             .arg("--internal-ocaml")
@@ -96,9 +96,12 @@ impl Worker {
             .env("FREEHANDS_SESSION", session)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
+        // Assemble the command under the reservation's task-local writer scope,
+        // but don't block polling the other jobs in this wave on process creation.
+        let child = tokio::task::spawn_blocking(move || cmd.spawn()).await??;
         Ok(Self {
             view,
-            child: cmd.spawn()?,
+            child,
             ready: false,
             #[cfg(windows)]
             initial_members: 0,
@@ -232,13 +235,23 @@ impl Notebook {
         cancel: &CancellationToken,
         env: &[(&str, &OsStr)],
     ) -> Result<(String, i32)> {
+        let inspect = matches!(args.action, Some(super::cell::Action::Inspect));
         let mut request = serde_json::to_vec(&serde_json::json!({
             "action": args.action, "description": args.description, "code": args.command,
             "output": path.to_str().context("Non-UTF8 notebook output path")?,
             "env": env.iter().map(|(key,value)| (*key, value.to_string_lossy())).collect::<Vec<_>>()
         }))?;
         request.push(b'\n');
-        let mut slot = self.state.lock().await;
+        // OCaml's toplevel, working directory and stdout are process-global.
+        // Never share them (or the live inspector/reset state) with another call.
+        let mut live;
+        let mut isolated = State::default();
+        let (slot, view) = if inspect {
+            (&mut isolated, NotebookView::default())
+        } else {
+            live = self.state.lock().await;
+            (&mut *live, self.view.clone())
+        };
         ensure!(!cancel.is_cancelled(), "Interrupted");
         let fresh = slot.worker.is_none();
         // Taking ownership loses the worker on cancellation, including if
@@ -251,10 +264,10 @@ impl Notebook {
                 super::writers::reuse(worker.child.id().context("Notebook exited")?)?;
                 worker
             }
-            None => Worker::spawn(cwd, session, self.view.clone())?,
+            None => Worker::spawn(cwd, session, view.clone()).await?,
         };
         let started = Instant::now();
-        if let Ok(mut view) = self.view.0.write() {
+        if let Ok(mut view) = view.0.write() {
             view.running = Some((args.description.clone(), started));
         }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
@@ -269,9 +282,12 @@ impl Notebook {
             }
         };
         let (code, label, text) = match status {
+            Ok((code, _, _)) if inspect => {
+                (code, "inspect".to_owned(), preview(path, 40_000).await?)
+            }
             Ok((code, depth, bindings)) => {
                 let text = preview(path, 40_000).await;
-                if let Ok(mut view) = self.view.0.write() {
+                if let Ok(mut view) = view.0.write() {
                     view.running = None;
                     view.live = true;
                     view.depth = depth;
@@ -310,7 +326,11 @@ impl Notebook {
                 tokio::time::timeout(Duration::from_secs(5), worker.child.wait()).await??;
                 (
                     124,
-                    format!("{error}; notebook reset, effects may persist"),
+                    if inspect {
+                        format!("{error}; inspect worker discarded")
+                    } else {
+                        format!("{error}; notebook reset, effects may persist")
+                    },
                     preview(path, 40_000).await.unwrap_or_default(),
                 )
             }

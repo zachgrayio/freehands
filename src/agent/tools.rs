@@ -59,10 +59,12 @@ impl<R: shell::Runner> Agent<R> {
             pending.push(match arguments(v, self.settings.tool) {
                 Err(text) => Err((id, text)),
                 Ok(args) => Ok(Job {
-                    read: args.action.is_none()
-                        && limit > 1
+                    read: limit > 1
                         && args.editing.is_empty()
-                        && shell::is_parallel_read_safe(&args.command),
+                        && match args.action {
+                            None => shell::is_parallel_read_safe(&args.command),
+                            Some(action) => matches!(action, shell::cell::Action::Inspect),
+                        },
                     path: self
                         .session
                         .dir

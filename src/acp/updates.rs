@@ -383,7 +383,9 @@ impl shell::Runner for Editor {
             .status(ToolCallStatus::InProgress)
             .raw_input(match args.action {
                 None => json!({"command":args.command}),
-                Some(shell::cell::Action::Eval) => json!({"action":"eval", "code":args.command}),
+                Some(action @ (shell::cell::Action::Eval | shell::cell::Action::Inspect)) => {
+                    json!({"action":action, "code":args.command})
+                }
                 Some(action) => json!({"action":action}),
             });
         self.updates

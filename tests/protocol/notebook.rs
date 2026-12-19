@@ -118,12 +118,63 @@ async fn eval(ws: &mut Socket, id: &str, code: &str) -> Result<String> {
     .await
 }
 
+async fn check_batch(ws: &mut Socket) -> Result<()> {
+    let call = |id: &str, action: &str, code: &str| {
+        let args = json!({"action":action,"description":id,"code":code});
+        json!({"type":"function_call","name":"ocaml","call_id":id,"arguments":args.to_string()})
+    };
+    let probe = r#"let x = let start = Unix.gettimeofday () in Unix.sleepf 0.7; Printf.printf "interval %.6f %.6f\n" start (Unix.gettimeofday ()); 99;;"#;
+    let calls = json!([
+        call("define", "eval", "let x = 21;;"),
+        call("a", "inspect", probe),
+        call("b", "inspect", probe),
+        call("isolated", "inspect", "x;;"),
+        call("after", "eval", "x + 1;;")
+    ]);
+    send(ws, done("batch", calls)).await;
+    let next = recv(ws).await;
+    assert_eq!(next["previous_response_id"], "batch");
+    let outputs: Vec<_> = next["input"]
+        .as_array()
+        .context("input")?
+        .iter()
+        .filter(|v| v["type"] == "function_call_output")
+        .collect();
+    assert_eq!(
+        outputs
+            .iter()
+            .map(|v| v["call_id"].as_str().expect("call id"))
+            .collect::<Vec<_>>(),
+        ["define", "a", "b", "isolated", "after"]
+    );
+    let text = |i: usize| outputs[i]["output"].as_str().expect("tool output");
+    assert!(text(0).contains("val x : int = 21"));
+    assert!(text(3).contains("Unbound value"), "{}", text(3));
+    assert!(text(4).contains("int = 22"));
+    let interval = |i| -> Result<(f64, f64)> {
+        let mut times = text(i)
+            .split_once("interval ")
+            .context(text(i).to_owned())?
+            .1
+            .split_whitespace();
+        Ok((
+            times.next().context("start")?.parse()?,
+            times.next().context("end")?.parse()?,
+        ))
+    };
+    let (a, b) = interval(1)?;
+    let (c, d) = interval(2)?;
+    let overlap = b.min(d) - a.max(c);
+    eprintln!("Two 700 ms inspections overlapped by {overlap:.3}s");
+    ensure!(overlap > 0.0, "inspections serialized");
+    Ok(())
+}
+
 #[tokio::test]
 async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (server, mut term) =
-        pty::launch_terminal(dir.path(), home.path(), &["--parallel-reads"]).await?;
+    let (server, mut term) = pty::launch_terminal(dir.path(), home.path(), &[]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -139,7 +190,7 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
         json!(["action", "description"])
     );
     assert!(tools[0]["parameters"]["properties"]["editing"].is_object());
-    assert_eq!(request["parallel_tool_calls"], false);
+    assert_eq!(request["parallel_tool_calls"], true);
     assert!(request.get("instructions").is_none());
     assert_eq!(request["input"][0]["role"], "developer");
     let prompt = request["input"][0]["content"][0]["text"]
@@ -153,8 +204,16 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
             && prompt.contains("transcript.json")
             && !prompt.contains("Tool: bash")
     );
-    let text = eval(&mut ws, "define", "let x = 21;;").await?;
-    ensure!(text.contains("val x : int = 21"), "{text}");
+    check_batch(&mut ws).await?;
+    let text = submit(
+        &mut ws,
+        "invalid-inspect",
+        json!({"action":"inspect", "description":"No edits", "editing":["proof"], "code":"();;"}),
+    )
+    .await?;
+    ensure!(text.contains("Use eval for edits"), "{text}");
+    let text = submit(&mut ws, "slow-inspect", json!({"action":"inspect", "description":"Timeout", "timeout_s":1, "code":"Unix.sleep 10;;"})).await?;
+    ensure!(text.contains("inspect worker discarded"), "{text}");
     let text = submit(&mut ws,"edit",json!({"action":"eval","description":"Shadow x", "code":r#"let x = write "proof" "persist"; 100;;"#, "editing":["proof"]})).await?;
     ensure!(text.contains("100"), "{text}");
     let text = submit(

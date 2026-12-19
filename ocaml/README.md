@@ -25,7 +25,7 @@ Cargo links the bytecode runtime and embeds the module interfaces. The executabl
 
 The CLI flag takes precedence over `FREEHANDS_TOOL`, then `"tool"` in `~/.freehands/config.json`, then the OCaml default. Selection applies to this launch, including resumed sessions. Set `FREEHANDS_TOOL=bash` or `"tool": "bash"` to opt out persistently. `--tool ocaml` overrides that setting. Experimental SELF continuation is not supported with OCaml.
 
-The model submits one `eval` phrase ending in `;;` per cell. Calls execute in order even with `--parallel-reads`. For example, two separate calls can share a binding:
+The model submits one `eval` phrase ending in `;;` per cell. Live cells execute in order. Independent read-only `inspect` calls can overlap in disposable workers (see [concurrent reads](../docs/ocaml_mode.md#concurrent-reads)). For example, two separate calls can share a binding:
 
 ```ocaml
 module Data = struct

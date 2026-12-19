@@ -70,9 +70,31 @@ OCaml functions, not additional model tools.
 - `Base`, `Re` and `Json` (Yojson.Safe) support collections, regular expressions
   and JSON. Syntax extensions include `[%string]`, `[%sexp]` and `[%message]`.
 
-The `ocaml` tool has three actions. `eval` runs one phrase ending in `;;`.
+The `ocaml` tool has four actions. `eval` runs one phrase ending in `;;`.
 `stack` lists cells. `pop` restores previous bindings without undoing mutations,
-file writes or process effects. Cells run in order, even with `--parallel-reads`.
+file writes or process effects. These three actions run in order, including when the
+model submits several in one response.
+
+### Concurrent reads
+
+For separate searches, the model can submit consecutive `inspect` calls in
+one response. Each gets a fresh interpreter with the prelude, not the live
+bindings. Its output returns in request order; it adds nothing to `stack`.
+A timeout affects only that inspection. The next live cell waits for the
+whole batch. The CLI defaults to four concurrent inspections; set
+`--parallel-reads 1` to serialize them or `--parallel-reads N` to change the cap.
+
+`inspect` rejects declared edits, but **read-only is a contract, not a sandbox**.
+Workers share the filesystem. Use `eval` for edits and dependent operations.
+Group small reads in one phrase to avoid process startup. For two independent
+commands that use existing bindings, a live cell can also run both pipelines
+and capture their output separately:
+
+```ocaml
+let stdout p = Sh.capture_unit [Sh.Std_io.Stdout] p in
+Sh.eval (Sh.fork (stdout (cmd "git" ["--version"]))
+                 (stdout (cmd "git" ["branch"; "--show-current"])));;
+```
 
 Resuming a session restores the conversation, not the live notebook. Freehands
 does not replay old cells. The agent can save reusable source at `library_path`
