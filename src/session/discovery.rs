@@ -94,6 +94,14 @@ pub fn list(home: &Path, cwd: &Path) -> Result<Vec<Meta>> {
     inventory(home, Some(cwd))
 }
 
+/// All saved sessions across workspaces, including untitled sessions.
+pub fn all(home: &Path) -> Result<Vec<Meta>> {
+    Ok(inventory(home, None)?
+        .into_iter()
+        .map(|m| m.with_title(home))
+        .collect())
+}
+
 // ACP includes empty sessions. Use IDs to break ties for stable pagination.
 pub(crate) fn inventory(home: &Path, cwd: Option<&Path>) -> Result<Vec<Meta>> {
     let mut rows: Vec<_> = matching(home, cwd, "")?.collect();

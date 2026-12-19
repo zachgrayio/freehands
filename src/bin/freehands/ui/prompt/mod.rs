@@ -41,7 +41,7 @@ impl Slash {
         match self {
             Self::Help => "Show commands and keys",
             Self::Usage => "Tokens, cache and cost",
-            Self::Context => "Find the transcript",
+            Self::Context => "Inspect model context",
             Self::Copy => "Copy a chat message",
             Self::Undo => "Restore last turn’s files",
             Self::Diff => "Changes · all, path, git",
@@ -247,7 +247,7 @@ impl Prompt {
             Key::PageDown => return Input::Scroll(Scroll::PageDown),
             Key::Home if k.modifiers.contains(Mod::CONTROL) => return Input::Scroll(Scroll::First),
             Key::End if k.modifiers.contains(Mod::CONTROL) => return Input::Scroll(Scroll::Latest),
-            Key::Up if empty => return Input::Recall,
+            Key::Up if empty && k.modifiers == Mod::ALT => return Input::Recall,
             Key::Down | Key::Up if menu => {
                 let n = self.menu.len();
                 self.index = (self.index + if k.code == Key::Up { n - 1 } else { 1 }) % n

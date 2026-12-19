@@ -78,13 +78,13 @@ async fn peer_drawer_distinguishes_task_from_published_note() {
     ui.drawer.attach(Some(rx));
     key(&mut ui, KeyCode::F(2));
     let task = snapshot(&mut ui, 100, 36);
-    assert!(task.contains("Task: Migrate consumers") && !task.contains("No shared.md"));
+    assert!(task.contains("Task: Migrate consumers") && !task.contains("Outbox empty"));
 
     tx.send_modify(|v| v.peers[0].markdown = "Keep binary compatibility".into());
     ui.drawer.changed().await;
     let note = snapshot(&mut ui, 100, 36);
     assert!(note.contains("Keep binary compatibility") && !note.contains("Migrate consumers"));
-    assert!(!note.contains("No shared.md"));
+    assert!(!note.contains("Outbox empty"));
 
     tx.send_modify(|v| v.peers[0].markdown.clear());
     ui.drawer.changed().await;
@@ -97,7 +97,7 @@ async fn peer_drawer_distinguishes_task_from_published_note() {
     tx.send_modify(|v| v.peers[0].task.clear());
     ui.drawer.changed().await;
     let empty = snapshot(&mut ui, 100, 36);
-    assert!(empty.contains("No shared.md") && !empty.contains("Migrate consumers"));
+    assert!(empty.contains("Outbox empty") && !empty.contains("Migrate consumers"));
 }
 
 #[tokio::test]
@@ -136,5 +136,5 @@ async fn self_drawer_tracks_claims_and_switches_back_to_solo_notes() {
     tx.send_modify(|v| v.peers.clear());
     ui.drawer.changed().await;
     let solo = snapshot(&mut ui, 110, 44);
-    assert!(solo.contains("Self · shared.md") && solo.contains("No live peers"));
+    assert!(solo.contains("Outbox · outbox.md") && solo.contains("No live peers"));
 }

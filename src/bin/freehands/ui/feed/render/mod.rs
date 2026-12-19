@@ -200,10 +200,29 @@ impl Feed {
         }
         None
     }
+    #[cfg(feature = "gui")]
+    pub fn jump_turn(&mut self, turn: usize) {
+        if let Some(i) = self
+            .messages
+            .iter()
+            .map(|m| m.rows.start)
+            .filter(|i| matches!(self.lines[*i].kind, Kind::User))
+            .nth(turn.saturating_sub(1))
+        {
+            self.search = None;
+            self.selected = None;
+            self.scroll(Scroll::Latest);
+            self.viewport.reveal = Some((i..i + 1, 0));
+        }
+    }
     pub fn select(&mut self, step: isize) {
         let Some(last) = self.messages.len().checked_sub(1) else {
             return;
         };
+        if step > 0 && self.selected == Some(last) {
+            self.deselect();
+            return;
+        }
         let i = self
             .selected
             .map_or(last, |i| i.saturating_add_signed(step).min(last));

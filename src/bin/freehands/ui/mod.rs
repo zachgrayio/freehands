@@ -2,11 +2,14 @@
 mod browser;
 mod commands;
 mod context;
+#[cfg(feature = "gui")]
+mod desktop;
 mod drawer;
 mod events;
 mod feed;
 mod history;
 mod host;
+mod inspector;
 mod interaction;
 mod markdown;
 mod prompt;
@@ -184,19 +187,16 @@ impl Ui {
                 indexing = true;
             }
             self.draw(term, None)?;
-            term.status(self.theme, true);
             let event = tokio::select! {
-                cmd = term.command() => {
-                    term.status(self.theme,false);
-                    if !cmd.starts_with("/theme ") && self.prompt.area.lines().iter().any(|line| !line.is_empty()) {
-                        self.interaction.notify("Send or clear your draft before switching sessions");
-                        continue;
-                    }
-                    match self.command(&mut a,&cmd,keys,term).await {
-                        Ok(true) => break,
-                        Ok(false) => self.status(&a).await?,
-                        Err(_) if self.quitting=>break,
-                        Err(e)=>self.feed.line(format!("Error: {e:#}")),
+                signal = term.idle_signal() => {
+                    match signal {
+                        host::Signal::Theme(theme)=> self.theme=theme,
+                        #[cfg(feature="gui")]
+                        host::Signal::Request(request)=>{
+                            if let Terminal::Native{panel,..}=term {
+                                panel.handle(request,&mut a,&mut self.feed).await;
+                            }
+                        }
                     }
                     continue;
                 }
@@ -240,9 +240,6 @@ impl Ui {
             };
             let Some(event) = event else { break };
             let input = self.input(event?);
-            if matches!(&input, Input::Submit(_) | Input::Quit | Input::Undo(_)) {
-                term.status(self.theme, false);
-            }
             match input {
                 Input::SaveContext(working, auto) => {
                     match a.session.meta.save_context_limits(
@@ -296,7 +293,14 @@ impl Ui {
                     Ok(text) => {
                         stop.token().cancel();
                         let quit;
+                        #[cfg(feature = "gui")]
+                        term.working(true);
                         (a, quit) = self.busy(a, keys, term, text).await?;
+                        #[cfg(feature = "gui")]
+                        if !quit {
+                            term.listen(&a);
+                            term.working(false);
+                        }
                         if quit {
                             break;
                         }

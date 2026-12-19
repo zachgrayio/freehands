@@ -39,7 +39,7 @@ impl Subscriptions {
                             if old.map_or("", |p|p.markdown.as_str()) != peer.markdown {
                                 let id = &peer.id[..8];
                                 let note = peer.markdown.trim();
-                                updates.notice(format!("Peer {id} updated shared.md"),
+                                updates.notice(format!("Peer {id} updated outbox.md"),
                                     if note.is_empty() {"Shared note cleared".into()} else {note.into()});
                             }
                         }

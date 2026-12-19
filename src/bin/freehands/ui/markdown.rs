@@ -40,3 +40,21 @@ pub(super) fn color(c: Color, p: Palette) -> Color {
         _ => p.text,
     }
 }
+
+/// Render only the public Markdown supplied by the agent bus.
+pub(super) fn outbox(source: &str, p: Palette) -> Text<'static> {
+    use super::feed::clean;
+    let raw = clean(source);
+    let md = tui_markdown::from_str_with_options(&raw, &tui_markdown::Options::new(FlatMarkdown));
+    let mut text = Text::default().fg(p.text);
+    for line in md.lines {
+        let mut row = Line::default().style(line.style);
+        for span in line.spans {
+            let mut style = span.style;
+            style.fg = style.fg.map(|c| color(c, p));
+            row.push_span(Span::styled(span.content.into_owned(), style));
+        }
+        text.lines.push(row);
+    }
+    text
+}

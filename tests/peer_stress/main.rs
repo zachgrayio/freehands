@@ -64,7 +64,7 @@ impl Group {
             None,
         )?;
         s.save().await?;
-        let note = s.dir.join("shared.md");
+        let note = s.dir.join("outbox.md");
         let session_id = s.meta.id.clone();
         let mut agent = Agent::new(settings.clone(), s, String::new());
         self.barrier("start").await?;
@@ -153,7 +153,7 @@ impl Group {
             let rows: Vec<serde_json::Value> = serde_json::from_str(&public)?;
             ensure!(
                 rows.len() == self.n
-                    && (0..self.n).all(|j| rows.iter().any(|r| r["shared_md"] == full(j)
+                    && (0..self.n).all(|j| rows.iter().any(|r| r["outbox_md"] == full(j)
                         && r["generation"] == 0
                         && r["excerpts"] == serde_json::json!([]))),
                 "incomplete public snapshot"

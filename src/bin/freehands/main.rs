@@ -39,7 +39,7 @@ struct Cli {
     )]
     auth: Auth,
 }
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct Options {
     /// Open the native workspace (requires a build with --features gui).
     #[arg(long, global = true)]

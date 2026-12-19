@@ -32,19 +32,8 @@ pub(crate) async fn start(
     if options.gui {
         let runtime = tokio::runtime::Handle::current();
         return freehands_gui::run(super::host::roster, move |display, input| {
-            let keys = super::events::EventStream::new(futures_util::stream::unfold(
-                input,
-                |mut rx| async move { rx.recv().await.flatten().map(|event| (Ok(event), rx)) },
-            ));
-            // The window owns the main thread. This worker uses the existing Tokio runtime.
-            runtime.block_on(drive(
-                settings,
-                cwd,
-                options,
-                model,
-                effort,
-                Terminal::native(display),
-                keys,
+            runtime.block_on(super::desktop::run(
+                settings, cwd, options, model, effort, display, input,
             ))?;
             Ok(())
         });
@@ -75,7 +64,7 @@ pub(crate) async fn start(
     Ok(())
 }
 
-async fn drive(
+pub(super) async fn drive(
     settings: Settings,
     cwd: PathBuf,
     options: crate::Options,
@@ -89,7 +78,6 @@ async fn drive(
         .as_str()
         .and_then(|s| Theme::from_str(s, true).ok())
         .unwrap_or_default();
-    term.status(theme, false);
     let prefix = match options.resume {
         Some(None) => super::browser::pick(home, &cwd, None, theme, &mut keys, &mut term).await?,
         Some(id) => id,
@@ -123,6 +111,11 @@ async fn drive(
     else {
         return Ok(None);
     };
+    #[cfg(feature = "gui")]
+    if options.gui && !resume && options.worktree.is_none() {
+        // Even an empty session can be stopped and started from the sidebar.
+        session.save().await?;
+    }
     let host = reqwest::Url::parse(&settings.base)?
         .host_str()
         .unwrap_or_default()
@@ -282,7 +275,7 @@ impl Ui {
         }
         self.attach_peers(a);
         #[cfg(feature = "gui")]
-        term.listen(a).await;
+        term.listen(a);
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

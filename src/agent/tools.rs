@@ -203,11 +203,15 @@ async fn run_wave(
                 .await;
             }
             let start = Instant::now();
+            #[cfg(feature = "gui")]
+            let tracking = shell::track(&job.path, &args.command);
             let (out, code) = runner
                 .execute(args, &s.meta.cwd, &s.dir, &job.path, &c.cancel)
                 .await
                 .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
             let duration_s = start.elapsed().as_secs_f32();
+            #[cfg(feature = "gui")]
+            tracking.finish(s).await;
             let summary = format!("{title} · exit {code} · {duration_s:.1}s");
             if c.has_display() {
                 c.emit(Event::ToolResult {

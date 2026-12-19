@@ -182,16 +182,19 @@ fn many_files(count: usize) -> String {
 }
 
 #[test]
-fn large_turn_diff_hides_the_list_but_keeps_counts_and_review_state() {
+fn large_turn_diff_starts_open_and_preserves_review_state_when_hidden() {
     let mut ui = Ui::default();
     ui.feed.diff("Turn changes", many_files(12).into(), false);
+    let files = snapshot(&mut ui, 82, 42);
+    assert!(files.contains("▾ Turn changes · 12 files · +24 −12"));
+    click(&mut ui, &files, "Hide files");
     let summary = snapshot(&mut ui, 82, 42);
     assert!(summary.contains("▸ Turn changes · 12 files · +24 −12"));
     assert!(!summary.contains("src/file-") && !summary.contains("Hide files"));
     let narrow = snapshot(&mut ui, 36, 42);
     assert!(narrow.contains("▸ 12 files · +24 −12"));
     click(&mut ui, &narrow, "12 files");
-    let files = snapshot(&mut ui, 82, 42);
+    assert_eq!(snapshot(&mut ui, 82, 42), files);
     assert!(files.contains("▾ Turn changes") && files.contains("src/file-11.rs"));
     assert!(!files.contains("+new-"));
     click(&mut ui, &files, "file-2.rs");
@@ -206,30 +209,32 @@ fn large_turn_diff_hides_the_list_but_keeps_counts_and_review_state() {
 }
 
 #[test]
-fn live_diff_groups_at_eight_and_tracks_updates_without_reopening() {
+fn live_diff_previews_three_files_and_keeps_the_choice_across_updates() {
     let mut ui = Ui::default();
-    ui.feed.inline_diff(many_files(7).into());
-    assert!(snapshot(&mut ui, 80, 36).contains("file-6.rs"));
-    ui.feed.inline_diff(many_files(8).into());
-    let closed = snapshot(&mut ui, 80, 36);
-    assert!(closed.contains("▸ 8 files · +16 −8") && !closed.contains("file-0.rs"));
-    click(&mut ui, &closed, "8 files");
-    let list = snapshot(&mut ui, 80, 36);
-    click(&mut ui, &list, "file-1.rs");
-    ui.feed.inline_diff(many_files(9).into());
-    let expanded = snapshot(&mut ui, 80, 36);
-    assert!(expanded.contains("+new-1") && expanded.contains("file-8.rs"));
-    click(&mut ui, &expanded, "9 files");
-    ui.feed.inline_diff(many_files(62).into());
-    let updated = snapshot(&mut ui, 80, 36);
-    assert!(updated.contains("▸ 62 files · +124 −62") && !updated.contains("file-1.rs"));
-    click(&mut ui, &updated, "62 files");
+    ui.feed.inline_diff(many_files(3).into());
+    let three = snapshot(&mut ui, 80, 36);
+    assert!(three.contains("file-2.rs") && !three.contains("Show more"));
+    for count in [4, 7, 8, 62] {
+        ui.feed.inline_diff(many_files(count).into());
+        let preview = snapshot(&mut ui, 80, 36);
+        assert_eq!(preview.matches("src/file-").count(), 3, "{preview}");
+        assert!(preview.contains("file-2.rs") && preview.contains("Show more files"));
+        assert!(preview.contains(&format!("{count} files · +{} −{count}", count * 2)));
+    }
+    let preview = snapshot(&mut ui, 80, 36);
+    click(&mut ui, &preview, "file-1.rs");
+    let reviewed = snapshot(&mut ui, 80, 36);
+    assert!(reviewed.contains("+new-1"));
+    click(&mut ui, &reviewed, "Show more files");
+    ui.feed.inline_diff(many_files(64).into());
     assert!(snapshot(&mut ui, 80, 24).contains("file-0.rs"));
     ui.feed.scroll(crate::ui::feed::Scroll::Latest);
     let end = snapshot(&mut ui, 80, 24);
-    assert!(end.contains("file-61.rs"));
-    click(&mut ui, &end, "Hide files");
-    assert_eq!(snapshot(&mut ui, 80, 36), updated);
+    assert!(end.contains("file-63.rs"));
+    click(&mut ui, &end, "Show fewer files");
+    let short = snapshot(&mut ui, 80, 36);
+    assert!(short.contains("+new-1") && short.contains("Show more files"));
+    assert_eq!(short.matches("src/file-").count(), 3);
 }
 
 #[test]

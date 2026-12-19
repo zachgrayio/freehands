@@ -1,5 +1,5 @@
 //! Convert journal entries and incremental Markdown into display rows.
-mod fold;
+pub(in crate::ui) mod fold;
 mod render;
 mod search;
 use fold::Fold;

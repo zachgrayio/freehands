@@ -49,7 +49,7 @@ impl Diff {
         p: Palette,
         title: &str,
     ) {
-        let Some(last) = self.files.last() else {
+        let Some(last) = self.visible().last() else {
             return;
         };
         let bottom = last.row + last.height();
@@ -61,7 +61,7 @@ impl Diff {
             if row.width < 10 {
                 continue;
             }
-            if self.inline && !self.collapsed() && (i == 0 || i == bottom && !self.grouped()) {
+            if self.inline && (i == 0 || i == bottom && !self.has_preview()) {
                 continue;
             }
             let edge = Rect::new(row.x + 4, row.y, row.width - 4, 1);
@@ -138,7 +138,7 @@ impl Diff {
                     }
                 }
                 frame.render_widget(line, inner);
-            } else if i == bottom && (self.grouped() || counted) {
+            } else if i == bottom && (self.has_preview() || self.grouped() || counted) {
                 let mut available = inner.width;
                 if let Some((button, label)) = self.collapse_button(inner) {
                     frame.render_widget(label.fg(p.accent).underlined(), button);

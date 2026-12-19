@@ -124,7 +124,7 @@ fn participant(m: &Member, info: &Snapshot, state: Option<&PeerState>, notes: &[
         title: info.title.clone(),
         phase: info.phase.clone(),
         task: info.task.clone(),
-        markdown: info.shared_md.clone().unwrap_or_default(),
+        markdown: info.outbox_md.clone().unwrap_or_default(),
         paths: state.map(PeerState::paths).unwrap_or_default(),
         edited: info.edited.clone(),
         notes: notes.to_vec(),
@@ -175,7 +175,7 @@ impl Session {
                 }
                 self.exchange.info.phase = phase;
                 let mut status = self.exchange.info.clone();
-                status.shared_md = None;
+                status.outbox_md = None;
                 Message::Status(status)
             }
             Update::Status(mut status, excerpts) => {
@@ -185,8 +185,8 @@ impl Session {
                     return Ok(());
                 }
                 let old = std::mem::replace(&mut self.exchange.info, status.clone());
-                if status.shared_md == old.shared_md {
-                    status.shared_md = None;
+                if status.outbox_md == old.outbox_md {
+                    status.outbox_md = None;
                 }
                 Message::Status(status)
             }
@@ -212,7 +212,7 @@ impl Session {
             Update::Burst(plan) => {
                 // Outrun even a 32-sample subscriber on this same worker.
                 let mut status = self.exchange.info.clone();
-                status.shared_md = Some(plan);
+                status.outbox_md = Some(plan);
                 for i in 0..48 {
                     status.phase = format!("burst-{i}");
                     self.update(Update::Status(status.clone(), vec!["private".into()]))?;
@@ -305,8 +305,8 @@ impl Session {
                     }
                 }
                 Message::Status(mut snapshot) => {
-                    if snapshot.shared_md.is_none() {
-                        snapshot.shared_md = remote.info.shared_md.take();
+                    if snapshot.outbox_md.is_none() {
+                        snapshot.outbox_md = remote.info.outbox_md.take();
                     } else {
                         remote.incomplete = false;
                         remote.refresh = None;

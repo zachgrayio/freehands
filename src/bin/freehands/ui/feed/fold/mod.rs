@@ -1,6 +1,6 @@
 //! One logical feed row per disclosure. Cache byte offsets, not styled rows.
 mod diff;
-mod ocaml;
+pub(in crate::ui) mod ocaml;
 use super::{Feed, Kind, Row, clean};
 use crate::ui::theme::Palette;
 pub(super) use diff::Action;

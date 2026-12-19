@@ -1,9 +1,5 @@
 //! Public notes live above the feed. They never become selectable chat history.
-use super::{
-    feed::clean,
-    markdown::{FlatMarkdown, color},
-    theme::Palette,
-};
+use super::{feed::clean, theme::Palette};
 use crossterm::event::{
     MouseButton::Left,
     MouseEvent,
@@ -59,21 +55,7 @@ impl Pane {
             .as_ref()
             .is_some_and(|r| r.source == source && r.width == width && r.palette == p)
         {
-            let raw = clean(source);
-            let md = tui_markdown::from_str_with_options(
-                &raw,
-                &tui_markdown::Options::new(FlatMarkdown),
-            );
-            let mut text = Text::default().fg(p.text);
-            for line in md.lines {
-                let mut row = Line::default().style(line.style);
-                for span in line.spans {
-                    let mut style = span.style;
-                    style.fg = style.fg.map(|c| color(c, p));
-                    row.push_span(Span::styled(span.content.into_owned(), style));
-                }
-                text.lines.push(row);
-            }
+            let text = super::markdown::outbox(source, p);
             let rows = Paragraph::new(text.clone())
                 .wrap(Wrap { trim: false })
                 .line_count(width) as u16;
@@ -226,7 +208,7 @@ impl Drawer {
                     format!(" {} B / 1 KiB ", self.view.own.len())
                 };
                 let b = frame(p)
-                    .title(" Self · shared.md ")
+                    .title(" Outbox · outbox.md ")
                     .title(Line::from(size.fg(p.muted)).right_aligned());
                 let inner = b.inner(area);
                 f.render_widget(b, area);
@@ -269,8 +251,8 @@ impl Pane {
         let id = peer.id.chars().take(8).collect::<String>();
         let phase = clean(&peer.phase);
         let title = match position {
-            Some((index, n)) => format!(" Peer {id} ({index}/{n}) · {phase} "),
-            None => format!(" Self {id} · {phase} "),
+            Some((index, n)) => format!(" Peer {id} ({index}/{n}) · {phase} · Outbox "),
+            None => format!(" Self {id} · {phase} · Outbox "),
         };
         let mut b = frame(p).title(Line::from(vec![
             " ●".fg(if peer.phase == "idle" {
@@ -293,7 +275,7 @@ impl Pane {
             fallback = format!("Task: {}", peer.task);
             &fallback
         } else {
-            "No shared.md"
+            "Outbox empty"
         };
         self.render(f, md, p, source);
     }

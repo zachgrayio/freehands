@@ -4,6 +4,8 @@ mod roster;
 
 mod bus;
 mod cli;
+#[cfg(feature = "gui")]
+pub use cli::live_sessions;
 pub use cli::{Command, run};
 pub(crate) mod paths;
 
@@ -39,7 +41,7 @@ pub(crate) struct Peering {
     previous: PeerView,
     pending: PeerView,
     status: bus::Snapshot,
-    note: notes::Note,
+    outbox: notes::Outbox,
     pub(crate) advisory: bool,
     advertise_editing: bool,
     notebook: bool,
@@ -90,10 +92,10 @@ impl Peering {
             advisory: false,
             advertise_editing: settings.advertise_editing,
             notebook: settings.tool == crate::shell::ToolMode::Ocaml,
-            note: notes::Note::new(s.dir.join("shared.md")),
+            outbox: notes::Outbox::new(s.dir.join("outbox.md")),
             status: bus::Snapshot {
                 phase: "idle".into(),
-                shared_md: Some(String::new()),
+                outbox_md: Some(String::new()),
                 share_transcript: settings.peer_share,
                 ..Default::default()
             },
@@ -153,10 +155,14 @@ impl Peering {
             _ => anyhow::bail!("Use /peers [share on|off|say MESSAGE]"),
         }
     }
+    #[cfg(feature = "gui")]
+    pub(crate) fn user_cell_finished(&mut self) {
+        self.outbox.skip_user_changes();
+    }
     pub async fn reload(&mut self, s: &Session, c: &Control) -> Result<()> {
-        match self.note.check() {
-            Ok(Some(text)) if self.status.shared_md.as_ref() != Some(&text) => {
-                self.status.shared_md = Some(text);
+        match self.outbox.check() {
+            Ok(Some(text)) if self.status.outbox_md.as_ref() != Some(&text) => {
+                self.status.outbox_md = Some(text);
                 self.publish(s).await?;
             }
             Err(w) => c.emit(Event::Line(w.into())).await,

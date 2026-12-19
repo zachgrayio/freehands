@@ -71,6 +71,8 @@ impl Ui {
                 })
                 .await??;
                 self.theme = theme;
+                #[cfg(feature = "gui")]
+                term.set_theme(theme);
                 self.feed.line(format!("Theme · {}", theme.name()));
             }
             Slash::Usage => self.feed.line(format!(
@@ -85,6 +87,7 @@ impl Ui {
                 self.feed.thinking = !self.feed.thinking;
                 self.feed.line(format!("Thinking: {}", self.feed.thinking))
             }
+            Slash::Context if arg != "path" => return self.browse_context(a, keys, term).await,
             Slash::Context => self.feed.line(if m.mode == Mode::Api {
                 format!(
                     "Server-managed · last reported input: {} / {} tokens (configured window)",
@@ -296,6 +299,10 @@ impl Ui {
         term: &mut Terminal,
     ) -> Result<()> {
         let mut agent = Agent::new(a.settings.clone(), next, context.block);
+        #[cfg(feature = "gui")]
+        if matches!(term, Terminal::Native { .. }) && !resume {
+            agent.session.save().await?;
+        }
         agent.join_workspace().await?;
         self.open(&agent, resume, trusted, keys, term).await?;
         self.prompt.commands = context.commands;

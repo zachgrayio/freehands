@@ -164,10 +164,8 @@ async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyho
     let mut ui = Ui::default();
     ui.feed.diff("Turn changes", changes.text, false);
     ui.feed.checkpoints(changes.actions);
-    let summary = snapshot(&mut ui, 88, 36);
-    assert!(summary.contains("8 files · +8 −0") && !summary.contains("Undo"));
-    click(&mut ui, &summary, "8 files");
     let files = snapshot(&mut ui, 88, 36);
+    assert!(files.contains("8 files · +8 −0"));
     assert_eq!(files.matches("Undo").count(), 8);
     let (y, row) = files
         .lines()

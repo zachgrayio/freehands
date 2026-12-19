@@ -9,7 +9,7 @@ use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
-pub(super) struct Cell {
+pub(in crate::ui) struct Cell {
     pub text: String,
     // End offset and theme-independent token color.
     tokens: Vec<(usize, Color)>,

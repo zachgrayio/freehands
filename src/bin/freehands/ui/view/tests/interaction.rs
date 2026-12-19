@@ -204,3 +204,61 @@ fn select_all_and_cut_preserve_draft_text_and_leave_the_chat_alone() {
     key(&mut ui, KeyCode::Esc);
     assert!(!ui.prompt.area.is_selecting());
 }
+
+#[test]
+fn up_walks_whole_messages_and_down_returns_to_the_draft() {
+    let mut ui = Ui::default();
+    ui.feed.user("first");
+    ui.feed.markdown("**first answer**");
+    ui.feed.command("/usage");
+    ui.feed.user("second\nquestion");
+    ui.feed.tool("test", "cargo test");
+    ui.feed.markdown("second answer");
+    ui.prompt.set("");
+    for text in [
+        "second answer",
+        "second\nquestion",
+        "**first answer**",
+        "first",
+        "first",
+    ] {
+        key(&mut ui, KeyCode::Up);
+        assert_eq!(ui.feed.selected(), Some(text));
+    }
+    key(&mut ui, KeyCode::Esc);
+    ui.prompt.set("draft\nsecond line");
+    snapshot(&mut ui, 60, 25);
+    key(&mut ui, KeyCode::Up);
+    assert!(ui.feed.selected().is_none());
+    assert_eq!(ui.prompt.area.cursor().0, 0);
+    key(&mut ui, KeyCode::Up);
+    assert_eq!(ui.feed.selected(), Some("second answer"));
+    key(&mut ui, KeyCode::Down);
+    assert!(ui.feed.selected().is_none());
+    assert_eq!(ui.prompt.area.lines(), ["draft", "second line"]);
+}
+
+#[test]
+fn up_respects_soft_wrap_suggestions_and_alt_up_recall() {
+    let mut ui = Ui::default();
+    ui.feed.user("question");
+    ui.prompt.set(&"word ".repeat(14));
+    snapshot(&mut ui, 38, 25);
+    assert!(ui.prompt.area.screen_cursor().row > 0);
+    while ui.prompt.area.screen_cursor().row > 0 {
+        let before = ui.prompt.area.screen_cursor().row;
+        key(&mut ui, KeyCode::Up);
+        assert!(ui.feed.selected().is_none());
+        assert!(ui.prompt.area.screen_cursor().row < before);
+    }
+    key(&mut ui, KeyCode::Up);
+    assert_eq!(ui.feed.selected(), Some("question"));
+    key(&mut ui, KeyCode::Esc);
+    ui.prompt.set("/");
+    ui.prompt.suggest();
+    key(&mut ui, KeyCode::Up);
+    assert!(ui.feed.selected().is_none() && ui.prompt.index > 0);
+    ui.prompt.set("");
+    let recall = InputEvent::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    assert!(matches!(ui.handle(recall, false), crate::ui::Input::Recall));
+}

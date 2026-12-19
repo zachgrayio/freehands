@@ -15,7 +15,7 @@ mod tests;
 pub mod undo;
 
 pub(crate) use discovery::{AccessError, active_under, inventory};
-pub use discovery::{browse, browse_paths, list, remove, rename, resolve, trash};
+pub use discovery::{all, browse, browse_paths, list, remove, rename, resolve, trash};
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
@@ -80,7 +80,7 @@ struct Fallback {
     tail: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Transcript {
     // Blocking jobs must own a stable snapshot even if the caller goes
     // away. Normally their handles drop before the next append.

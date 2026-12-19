@@ -47,7 +47,7 @@ Deliberate changes to individually declared, Git-ignored files appear as tool lo
 
 Clients advertising `clientCapabilities.session.notices: {}` during `initialize` can also receive live informational `notice` updates:
 
-- Changes to a peer’s public `shared.md` and a list of verified file names per completed peer prompt, even while the editor session is idle.
+- Changes to a peer’s public `outbox.md` and a list of verified file names per completed peer prompt, even while the editor session is idle.
 - External changes identified by the local prompt’s final workspace comparison. This is not a continuous filesystem watcher.
 
 These notices are not tool calls, assistant messages or conversation history. They never include a peer’s prompt or patch, and are not replayed on load. A client without notice support still receives its own native tool diffs.

@@ -200,7 +200,7 @@ impl Ui {
             lines.push(Line::from(vec![
                 "   ↳ ".fg(p.accent),
                 super::feed::clean(&q).fg(p.text),
-                format!("  · {label} · ↑ recall").fg(p.muted),
+                format!("  · {label} · Alt+↑ recall").fg(p.muted),
             ]));
         }
         lines
@@ -219,11 +219,11 @@ impl Ui {
                 ("Enter", "Send"),
                 ("Alt+Enter", "New line"),
                 ("Esc", "Cancel"),
-                ("↑", "Recall queued"),
+                ("Alt+↑", "Recall queued"),
                 ("Drag", "Copy text"),
                 ("Ctrl+A", "Select draft"),
                 ("Ctrl+X", "Cut selection"),
-                ("/copy", "Copy message"),
+                ("↑ /copy", "Copy message"),
                 ("F1–3", "Self / peer / next"),
                 ("F4", "Search chat"),
                 ("PgUp/Dn", "Scroll"),

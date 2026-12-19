@@ -239,7 +239,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     let home = a.settings.home.clone();
     let cwd = a.session.meta.cwd.clone();
     let id = a.session.meta.id.clone();
-    let note = a.session.dir.join("shared.md");
+    let note = a.session.dir.join("outbox.md");
     std::fs::write(&note, "obsolete")?;
     a.join_workspace().await?;
     let prepare = async |a: &mut Agent| {
@@ -275,7 +275,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     let calls = batch(
         &mut a.session,
         &[
-            "printf 'Removing legacy_codec' > \"$FREEHANDS_SESSION/shared.md\"",
+            "printf 'Removing legacy_codec' > \"$FREEHANDS_SESSION/outbox.md\"",
             "sleep 0.5; touch finished",
         ],
     );
@@ -291,7 +291,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
         .await??;
         ensure!(
             !cwd.join("finished").exists(),
-            "shared.md was published too late"
+            "outbox.md was published too late"
         );
         Ok::<_, anyhow::Error>(())
     });
@@ -300,6 +300,8 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     let context = || query(Command::Context { id: id[..8].into() });
     assert!(context()?.contains("Removing legacy_codec"));
     let public: Value = serde_json::from_str(&context()?)?;
+    assert_eq!(public["outbox_md"], "Removing legacy_codec");
+    assert_eq!(public["shared_md"], public["outbox_md"]);
     assert_eq!(public["edited"], json!([]));
     assert!(public["generation"].as_u64().is_some_and(|n| n > 0));
     let observed = query(Command::Diff { id: id.clone() })?;
@@ -431,7 +433,7 @@ async fn peer_retirement_deltas_and_late_join() -> Result<()> {
     let mut view = a.peer_view().context("view")?;
     let mut b = join(&a).await?;
     let (control, _) = Control::new();
-    let note = b.session.dir.join("shared.md");
+    let note = b.session.dir.join("outbox.md");
     for msg in ["legacy plan", "use codec_core instead"] {
         std::fs::write(&note, msg)?;
         b.edits(&control).await?;

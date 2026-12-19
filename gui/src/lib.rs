@@ -5,7 +5,7 @@ use zgui::reactive::RenderEffect;
 mod input;
 mod navigation;
 mod roster;
-pub use navigation::{Action, Recent};
+pub use navigation::{Action, AgentState, SessionEntry, Tab, Workspace};
 use navigation::{Chrome, Navigation};
 
 use crossterm::event::{Event, MouseButton::Left, MouseEventKind as Mouse};
@@ -43,8 +43,14 @@ impl<T> Display<T> {
             while self.actions.try_recv().is_ok() {}
         }
     }
-    pub fn recent(&self, sessions: Vec<Recent>) {
-        self.chrome.send_modify(|state| state.recent = sessions);
+    pub fn tab(&self, tab: Tab) {
+        self.chrome.send_modify(|state| state.tab = tab);
+    }
+    pub fn workspaces(&self, groups: Vec<Workspace>, current: Option<String>) {
+        self.chrome.send_modify(|state| {
+            state.workspaces = Arc::new(groups);
+            state.current = current;
+        });
     }
     pub async fn action(&mut self) -> Action {
         match self.actions.recv().await {
@@ -55,8 +61,11 @@ impl<T> Display<T> {
     pub fn size(&self) -> (u16, u16) {
         *self.size.borrow()
     }
-    pub fn present(&self, frame: Buffer) {
-        self.frame.send_replace(Some(Arc::new(frame)));
+    pub fn dimensions(&self) -> watch::Receiver<(u16, u16)> {
+        self.size.clone()
+    }
+    pub fn present(&self, frame: Arc<Buffer>) {
+        self.frame.send_replace(Some(frame));
         self.invalidate.invalidate();
     }
     pub fn listen(&self, folder: String, feed: Option<watch::Receiver<T>>) {
@@ -69,6 +78,7 @@ struct Pane {
     frame: watch::Receiver<Option<Arc<Buffer>>>,
     input: Input,
     painter: Option<grid::Painter>,
+    face: watch::Sender<grid::Face>,
 }
 impl SurfaceRenderer for Pane {
     fn render(&mut self, cx: &mut SurfaceRenderCx<'_>) {
@@ -81,7 +91,7 @@ impl SurfaceRenderer for Pane {
         if let Some(frame) = frame {
             self.painter
                 .get_or_insert_with(|| grid::Painter::new(cx))
-                .draw(cx, &frame);
+                .draw(cx, &frame, *self.face.borrow());
         }
     }
 }
@@ -95,11 +105,19 @@ fn workspace(
 ) -> impl IntoView {
     let clipboard = use_clipboard();
     let input = pane.input.clone();
+    let face = pane.face.clone();
     let surface = zgui::elements::surface()
         .class("grid")
         .renderer_with_invalidator(pane, &invalidate);
     let focus = NodeRef::new();
-    let nav = Navigation::new(actions, state, focus, input.clone());
+    let nav = Navigation::new(actions, state, focus);
+    let change_font = RenderEffect::new(move |_| {
+        let next = nav.face.get();
+        if face.send_replace(next) != next {
+            invalidate.invalidate();
+        }
+    });
+    on_cleanup_local(move || drop(change_font));
     let theme = nav.theme;
     let scheme = nav.scheme;
     let mounted = RenderEffect::new(move |_| {
@@ -119,15 +137,15 @@ fn workspace(
             light = theme, dark = theme, scheme = scheme
         ) {
             SidebarProvider(class="workspace",collapse=SidebarCollapse::Offcanvas,shortcut=false) {
-                {navigation::sidebar(nav,roster)}
+                {navigation::sidebar(nav)}
                 SidebarInset(class="main") {
                     row(class="toolbar") {
                         SidebarTrigger()
-                        Separator(orientation=SeparatorOrientation::Vertical)
-                        text(class="heading") {{move || roster.with(|s|s.breadcrumb())}}
+                        text(class="heading") {{move || nav.heading()}}
                         spacer()
                         row { {navigation::appearance(nav)} }
                     }
+                    {navigation::tabs(nav,roster)}
                     column(class="pane",node_ref=focus,tabindex=Focus::Sequential,a11y:role=Role::Group,a11y:label="Freehands session",
                     on:key_down=move |ev| {
                         let key=if ev.modifiers.primary() {&ev.key_without_modifiers} else {&ev.key};
@@ -209,6 +227,7 @@ pub fn run<T: Clone + Send + Sync + 'static>(
                 size: size.clone(),
                 frame: frame_rx.clone(),
                 painter: None,
+                face: watch::channel(grid::Face::initial()).0,
             };
             workspace(
                 pane,
@@ -235,18 +254,27 @@ const STYLE: &str = css!("
 .workspace .zui-sidebar {--zui-sidebar-width:268px;}
 .brand {gap:10px; align-items:center; padding:12px 8px 18px; font-size:17px; font-weight:600;}
 .monogram {background-color:var(--zui-color-primary);color:var(--zui-color-primary-foreground);padding:6px;border-radius:7px;font-size:13px;}
-.empty {padding:4px 8px;font-size:12px;color:var(--zui-color-muted-foreground);}
 .hidden {display:none;}
 .theme-entry {align-items:center;flex:1;gap:24px;}
 .selected {font-weight:600;}
-.member {gap:3px;margin:3px 10px;padding:4px 10px;border-left:2px solid var(--zui-color-border);overflow-wrap:anywhere;}
-.member.editing {border-color:var(--zui-color-warning);}
-.member-name {align-items:center;gap:10px;font-weight:600;font-size:13px;}
+.tabs {padding:0 12px;align-items:center;border-bottom:1px solid var(--zui-color-border);}
+.tabs.hidden {display:none;}
+.tab {border-bottom:2px solid transparent;}
+.tab.current {border-color:var(--zui-color-primary);}
+.online {color:#21b66a;font-size:12px;}
 .phase {color:var(--zui-color-muted-foreground);font-size:12px;}
 .claims {color:var(--zui-color-muted-foreground);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;}
 .main {min-width:0;min-height:0;overflow:hidden;}
 .toolbar {height:56px;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--zui-color-border);}
-.toolbar .zui-separator {height:18px;}
+.session-target {width:100%;min-width:0;}
+.sessions .new-tree {justify-content:flex-start;padding:0 8px;height:32px;font-size:14px;font-weight:400;}
+.live,.working {font-size:11px;font-weight:600;flex-shrink:0;}
+.live {color:var(--zui-color-primary);}
+.working {color:var(--zui-color-warning);}
+.folder {min-width:0;flex-shrink:0;}
+.sessions {margin:0 0 6px 14px;padding-left:5px;border-left:1px solid var(--zui-color-border);}
+.sessions.hidden {display:none;}
+.folder-path {color:var(--zui-color-muted-foreground);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px 4px 24px;}
 .heading,.recent {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;}
 .heading {font-size:14px;font-weight:600;}
 .pane {flex:1;min-width:0;min-height:0;padding:8px;background-color:var(--zui-color-background);}

@@ -8,6 +8,7 @@ use std::{ops::Range, sync::Arc};
 
 // Notices occupy a row too, but must not inflate the local file count.
 const GROUP_ROWS: usize = 8;
+const INLINE_ROWS: usize = 3;
 
 pub(super) struct Diff {
     pub(super) inline: bool,
@@ -136,7 +137,9 @@ impl Diff {
             }
         }
         Self {
-            list_open: false,
+            // Turn reports start with every filename visible. Explicit /diff
+            // requests (open bodies) retain the existing large-patch guard.
+            list_open: !inline && !open,
             git: false,
             pending: None,
             peer: !files.is_empty() && files.iter().all(|f| f.notice == Some(Notice::Peer)),
@@ -151,6 +154,7 @@ impl Diff {
     pub(super) fn peer(patch: Arc<String>) -> Self {
         Self {
             peer: true,
+            list_open: false,
             ..Self::new(patch, false, false)
         }
     }
@@ -260,19 +264,31 @@ impl Diff {
         for file in &mut next.files {
             file.open = file.notice.is_none() && open.contains(file.name());
         }
-        // Keep the user's choice on a live save, including a small patch
-        // that grows past the threshold while a file is being reviewed.
-        next.list_open = self.list_open || (!self.grouped() && next.files.iter().any(|f| f.open));
+        // Keep the preview choice independent of individual file disclosures.
+        next.list_open = self.list_open;
         *self = next;
     }
     fn grouped(&self) -> bool {
-        self.git || self.files.len() >= GROUP_ROWS
+        self.git || (!self.inline && self.files.len() >= GROUP_ROWS)
+    }
+    fn has_preview(&self) -> bool {
+        self.inline && self.files.len() > INLINE_ROWS
+    }
+    fn visible_len(&self) -> usize {
+        if self.has_preview() && !self.list_open {
+            INLINE_ROWS
+        } else {
+            self.files.len()
+        }
+    }
+    fn visible(&self) -> &[File] {
+        &self.files[..self.visible_len()]
     }
     fn collapsed(&self) -> bool {
         self.grouped() && !self.list_open
     }
     fn header_row(&self) -> usize {
-        usize::from(self.inline && !self.collapsed())
+        usize::from(self.inline)
     }
     fn file_count(&self) -> usize {
         self.files.len() - self.notices
@@ -283,7 +299,8 @@ impl Diff {
         }
         let preview = self.inline && self.file_count() == 1;
         let mut row = 2; // gap + inline totals, or top border + padding
-        for file in &mut self.files {
+        let visible = self.visible_len();
+        for file in &mut self.files[..visible] {
             file.row = row;
             file.starts.clear();
             if file.notice.is_some() {
@@ -322,10 +339,21 @@ impl Diff {
         if self.collapsed() {
             return None;
         }
-        self.files.partition_point(|f| f.row <= row).checked_sub(1)
+        self.visible()
+            .partition_point(|f| f.row <= row)
+            .checked_sub(1)
     }
     fn collapse_button(&self, inner: Rect) -> Option<(Rect, &'static str)> {
-        let label = if self.grouped() {
+        let label = if self.has_preview() {
+            match (self.list_open, inner.width) {
+                (true, 19..) => "▴ Show fewer files",
+                (false, 18..) => "▸ Show more files",
+                (true, 13..) => "▴ Show fewer",
+                (false, 12..) => "▸ Show more",
+                (true, _) => "▴ Less",
+                (false, _) => "▸ More",
+            }
+        } else if self.grouped() {
             "▴ Hide files"
         } else if !self.inline && self.file_count() > 1 && self.files.iter().any(|f| f.open) {
             "▴ Collapse all"
@@ -343,12 +371,12 @@ impl Diff {
         if self.collapsed() {
             return None;
         }
-        let last = self.files.last()?;
+        let last = self.visible().last()?;
         if row == last.row + last.height() {
             let inner = Rect::new(6, 0, width.saturating_sub(8), 1);
             if self.collapse_button(inner)?.0.contains(Position::new(x, 0)) {
-                if self.grouped() {
-                    self.list_open = false;
+                if self.grouped() || self.has_preview() {
+                    self.list_open = !self.list_open;
                 } else {
                     for file in &mut self.files {
                         file.open = false;

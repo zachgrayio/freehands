@@ -8,28 +8,77 @@ use ratatui::{
     buffer::Buffer as Grid,
     style::{Color as Ink, Modifier},
 };
+use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
 use zgui::surface::{SurfaceRenderCx, wgpu};
 
 pub const CELL: f32 = 9.;
 pub const LINE: f32 = 21.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    JetBrains,
+    Plex,
+    System,
+}
+
+impl Face {
+    pub const ALL: [Self; 3] = [Self::JetBrains, Self::Plex, Self::System];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::JetBrains => "JetBrains Mono",
+            Self::Plex => "IBM Plex Mono",
+            Self::System => "System mono",
+        }
+    }
+    pub fn initial() -> Self {
+        let name = std::env::var("FREEHANDS_GUI_FONT").unwrap_or_default();
+        Self::ALL
+            .into_iter()
+            .find(|face| face.label().eq_ignore_ascii_case(name.trim()))
+            .unwrap_or(Self::JetBrains)
+    }
+}
+
+fn fonts() -> FontSystem {
+    let mut fonts = FontSystem::new();
+    for data in [
+        include_bytes!("../assets/JetBrainsMono-Regular.ttf").as_slice(),
+        include_bytes!("../assets/JetBrainsMono-Bold.ttf").as_slice(),
+        include_bytes!("../assets/IBMPlexMono-Regular.ttf").as_slice(),
+        include_bytes!("../assets/IBMPlexMono-Bold.ttf").as_slice(),
+    ] {
+        fonts.db_mut().load_font_data(data.to_vec());
+    }
+    fonts
+}
+
 pub struct Painter {
+    face: Face,
     device: wgpu::Device,
     fonts: FontSystem,
     cache: SwashCache,
     viewport: Viewport,
     atlas: TextAtlas,
     renderer: TextRenderer,
-    text: Buffer,
+    empty: Buffer,
+    symbols: [HashMap<String, Buffer>; 2],
+}
+
+// Round absolute edges, not the advance: at 125% a column is 11.25 pixels.
+fn x(col: usize, scale: f32) -> f32 {
+    (col as f32 * CELL * scale).round()
+}
+fn y(row: usize, scale: f32) -> f32 {
+    (row as f32 * LINE * scale).round()
 }
 
 // Emit solid mask glyphs before text so the cursor, selections, dialogs and
 // color-coded diffs survive the trip through a transparent text renderer.
 fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
     let mut fills = Vec::new();
-    let x = |i: usize| (i as f32 * CELL * scale).round();
-    let y = |i: usize| (i as f32 * LINE * scale).round();
+    let x = |i| x(i, scale);
+    let y = |i| y(i, scale);
     for (line, row) in grid.content.chunks(grid.area.width as usize).enumerate() {
         let mut start = 0;
         for cells in row.chunk_by(|a, b| a.bg == b.bg) {
@@ -53,33 +102,52 @@ fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
     fills
 }
 
-fn spans(grid: &Grid) -> Vec<(String, Attrs<'static>)> {
-    let mut spans = Vec::<(String, Attrs)>::new();
-    for (index, row) in grid.content.chunks(grid.area.width as usize).enumerate() {
-        if index > 0 {
-            spans.last_mut().unwrap().0.push('\n');
-        }
-        let mut skip = 0;
-        for cell in row {
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            skip = cell.symbol().width().saturating_sub(1);
-            let mut attrs = Attrs::new().family(Family::Monospace);
-            if let Ink::Rgb(r, g, b) = cell.fg {
-                attrs = attrs.color(Color::rgb(r, g, b));
-            }
-            if cell.modifier.contains(Modifier::BOLD) {
-                attrs = attrs.weight(Weight::BOLD);
-            }
-            match spans.last_mut() {
-                Some((s, a)) if a == &attrs => s.push_str(cell.symbol()),
-                _ => spans.push((cell.symbol().to_owned(), attrs)),
-            }
-        }
+// A font's advance is not a terminal cell width. Shape each distinct cell once
+// and place it by column, so fallback fonts and bold runs cannot move borders.
+fn symbols(grid: &Grid, scale: f32) -> impl Iterator<Item = (TextBounds, &ratatui::buffer::Cell)> {
+    grid.content
+        .chunks(grid.area.width as usize)
+        .enumerate()
+        .flat_map(move |(row, cells)| {
+            let mut next = 0;
+            cells.iter().enumerate().filter_map(move |(col, cell)| {
+                if col < next || cell.symbol() == " " {
+                    return None;
+                }
+                next = col + cell.symbol().width();
+                Some((
+                    TextBounds {
+                        left: x(col, scale) as i32,
+                        right: x(next, scale) as i32,
+                        top: y(row, scale) as i32,
+                        bottom: y(row + 1, scale) as i32,
+                    },
+                    cell,
+                ))
+            })
+        })
+}
+
+fn foreground(ink: Ink) -> Color {
+    match ink {
+        Ink::Rgb(r, g, b) => Color::rgb(r, g, b),
+        _ => Color::rgb(92, 255, 138),
     }
-    spans
+}
+
+fn shape(fonts: &mut FontSystem, face: Face, symbol: &str, bold: bool) -> Buffer {
+    let mut text = Buffer::new_empty(Metrics::new(15., LINE));
+    text.set_wrap(Wrap::None);
+    let mut attrs = Attrs::new().family(match face {
+        Face::System => Family::Monospace,
+        _ => Family::Name(face.label()),
+    });
+    if bold {
+        attrs = attrs.weight(Weight::BOLD);
+    }
+    text.set_text(symbol, &attrs, Shaping::Advanced, None);
+    text.shape_until_scroll(fonts, false);
+    text
 }
 
 impl Painter {
@@ -95,46 +163,50 @@ impl Painter {
             ColorMode::Web,
         );
         let renderer = TextRenderer::new(&mut atlas, device, Default::default(), None);
-        let mut fonts = FontSystem::new();
-        let mut text = Buffer::new(&mut fonts, Metrics::new(15., LINE));
-        text.set_wrap(Wrap::None);
         Self {
             device: device.clone(),
-            fonts,
+            fonts: fonts(),
+            face: Face::JetBrains,
             cache: SwashCache::new(),
             viewport,
             atlas,
             renderer,
-            text,
+            empty: Buffer::new_empty(Metrics::new(15., LINE)),
+            symbols: Default::default(),
         }
     }
 
-    pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, grid: &Grid) {
+    pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, grid: &Grid, face: Face) {
         if self.device != *cx.device {
             *self = Self::new(cx);
         }
         let (width, height) = (cx.size.width, cx.size.height);
         self.viewport.update(cx.queue, Resolution { width, height });
-        self.text
-            .set_metrics(Metrics::new(15. * cx.scale, LINE * cx.scale));
-        self.text.set_monospace_width(Some(CELL * cx.scale));
-        self.text.set_size(Some(width as f32), Some(height as f32));
-        let runs = spans(grid);
-        self.text.set_rich_text(
-            runs.iter().map(|(s, a)| (s.as_str(), a.clone())),
-            &Attrs::new().family(Family::Monospace),
-            Shaping::Advanced,
-            None,
-        );
-        self.text.shape_until_scroll(&mut self.fonts, false);
+        // Keep only the current frame's working set after a large Unicode scroll.
+        for cache in &mut self.symbols {
+            if face != self.face || cache.len() > 2048 {
+                cache.clear();
+            }
+        }
+        self.face = face;
         let base = grid.content.first().map_or(Ink::Reset, |cell| cell.bg);
         let fills = backgrounds(grid, cx.scale, base);
+        for (_, cell) in symbols(grid, cx.scale) {
+            let bold = cell.modifier.contains(Modifier::BOLD);
+            let cache = &mut self.symbols[bold as usize];
+            if !cache.contains_key(cell.symbol()) {
+                cache.insert(
+                    cell.symbol().to_owned(),
+                    shape(&mut self.fonts, face, cell.symbol(), bold),
+                );
+            }
+        }
         let (r, g, b) = match base {
             Ink::Rgb(r, g, b) => (r, g, b),
             _ => (2, 8, 3),
         };
         let area = TextArea {
-            buffer: &self.text,
+            buffer: &self.empty,
             left: 0.,
             top: 0.,
             scale: 1.,
@@ -142,13 +214,25 @@ impl Painter {
             default_color: Color::rgb(92, 255, 138),
             custom_glyphs: &fills,
         };
+        let text = symbols(grid, cx.scale).map(|(bounds, cell)| {
+            let bold = cell.modifier.contains(Modifier::BOLD);
+            TextArea {
+                buffer: &self.symbols[bold as usize][cell.symbol()],
+                left: bounds.left as f32,
+                top: bounds.top as f32,
+                scale: cx.scale,
+                bounds,
+                default_color: foreground(cell.fg),
+                custom_glyphs: &[],
+            }
+        });
         if let Err(e) = self.renderer.prepare_with_custom(
             cx.device,
             cx.queue,
             &mut self.fonts,
             &mut self.atlas,
             &self.viewport,
-            [area],
+            std::iter::once(area).chain(text),
             &mut self.cache,
             |req| {
                 Some(RasterizedCustomGlyph {
@@ -192,6 +276,23 @@ impl Painter {
 mod tests {
     use super::*;
     #[test]
+    fn bundled_fonts_resolve_regular_and_bold() {
+        let mut fonts = fonts();
+        for face in [Face::JetBrains, Face::Plex] {
+            for bold in [false, true] {
+                let text = shape(&mut fonts, face, "A", bold);
+                let id = text.layout_runs().next().unwrap().glyphs[0].font_id;
+                let actual = fonts.db().face(id).unwrap();
+                assert_eq!(actual.families[0].0, face.label());
+                assert_eq!(
+                    actual.weight,
+                    if bold { Weight::BOLD } else { Weight::NORMAL }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn selection_is_one_pixel_aligned_run_at_fractional_dpi() {
         let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 6, 1));
         grid.set_string(
@@ -205,12 +306,46 @@ mod tests {
         assert_eq!((fills[0].left, fills[0].width), (11., 34.));
     }
     #[test]
+    fn cursor_and_modal_align_after_long_mixed_rows() {
+        use ratatui::style::Style;
+        let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 300, 2));
+        grid.set_string(0, 0, "a".repeat(257), Style::default());
+        grid.set_string(0, 1, "界".repeat(100), Style::default().bold());
+        let highlight = Style::default().bg(Ink::Rgb(57, 255, 106));
+        grid.set_string(257, 0, "x", highlight);
+        grid.set_string(257, 1, "│ Budget", highlight);
+        for scale in [1., 1.25, 1.5, 2.] {
+            let fills = backgrounds(&grid, scale, Ink::Reset);
+            let positions: Vec<_> = symbols(&grid, scale)
+                .filter(|(_, c)| matches!(c.symbol(), "x" | "│"))
+                .map(|(b, _)| (b.left as f32, b.top as f32))
+                .collect();
+            assert_eq!(positions.len(), 2);
+            assert_eq!(positions[0].0, (257. * CELL * scale).round());
+            assert_eq!(positions[0].0, positions[1].0);
+            assert_eq!(
+                positions,
+                fills.iter().map(|f| (f.left, f.top)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
     fn wide_cells_do_not_shift_the_next_column() {
         let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 4, 2));
         grid.set_string(0, 0, "界ab", ratatui::style::Style::default());
         grid.set_string(0, 1, "test", ratatui::style::Style::default().bold());
-        let runs = spans(&grid);
-        assert_eq!(runs[0].0, "界ab\n");
-        assert_eq!(runs[1].0, "test");
+        let positions: Vec<_> = symbols(&grid, 1.)
+            .map(|(b, c)| (b.left as f32, b.top as f32, c.symbol()))
+            .collect();
+        assert_eq!(
+            &positions[..4],
+            &[
+                (0., 0., "界"),
+                (18., 0., "a"),
+                (27., 0., "b"),
+                (0., 21., "t")
+            ]
+        );
     }
 }

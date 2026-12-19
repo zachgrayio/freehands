@@ -247,6 +247,19 @@ impl Ui {
                     }
                     return Input::None;
                 }
+                // Only leave the editor on its first visual row: a soft-wrapped
+                // draft can have several screen rows on logical line zero.
+                if k.code == KeyCode::Up
+                    && k.modifiers.is_empty()
+                    && self.prompt.menu.is_empty()
+                    && !self.prompt.help
+                    && !self.prompt.area.is_selecting()
+                    && self.prompt.area.screen_cursor().row == 0
+                {
+                    ui.toast = None;
+                    self.feed.select(0);
+                    return Input::None;
+                }
                 if k.modifiers == KeyModifiers::CONTROL
                     || (cfg!(target_os = "macos") && k.modifiers == KeyModifiers::SUPER)
                 {

@@ -1,5 +1,5 @@
-//! A public note is a replacement, not a log. Never follow a link from
-//! shared.md to a private file, or publish a resumed plan on attachment.
+//! The Outbox is a public replacement, not a log. Never follow a link from
+//! outbox.md to a private file, or publish a resumed plan on attachment.
 use super::PeerView;
 use std::{
     fmt::Write,
@@ -17,11 +17,11 @@ enum Revision {
     Unreadable,
 }
 
-pub(super) struct Note {
+pub(super) struct Outbox {
     path: PathBuf,
     revision: Revision,
 }
-impl Note {
+impl Outbox {
     fn revision(path: &std::path::Path) -> Revision {
         match path.symlink_metadata() {
             // Equal length and mtime are not evidence of equal content. Read
@@ -44,6 +44,12 @@ impl Note {
             path,
         }
     }
+    // A user REPL cell can write arbitrary files, but it must not impersonate
+    // an agent publication when the next turn starts.
+    #[cfg(feature = "gui")]
+    pub fn skip_user_changes(&mut self) {
+        self.revision = Self::revision(&self.path);
+    }
     pub fn check(&mut self) -> Result<Option<String>, &'static str> {
         let next = Self::revision(&self.path);
         if self.revision == next {
@@ -58,7 +64,7 @@ impl Note {
             _ => (),
         }
         Err(
-            "Cannot publish shared.md. Use a regular UTF-8 file up to 1,024 bytes. Peers still see the last valid note.",
+            "Cannot publish outbox.md. Use a regular UTF-8 file up to 1,024 bytes. Peers still see the last valid note.",
         )
     }
 }
@@ -151,7 +157,7 @@ pub(super) fn digest(
         if advertise_editing {
             out.push_str("Declare writes in editing. ");
         }
-        out.push_str("Keep edits short; separate sleeps/tests. Re-read changed files. Before coordinated edits, use a separate tool call to write your own plan, why and constraints to $FREEHANDS_SESSION/shared.md (1 KiB). Replace on change; clear when done. Never copy the prompt or secrets. Use freehands peer context <id> or freehands peer say.");
+        out.push_str("Keep edits short; separate sleeps/tests. Re-read changed files. Before coordinated edits, use a separate tool call to write your plan, why and constraints to your Outbox at $FREEHANDS_SESSION/outbox.md (1 KiB). Replace on change; clear when done. Never copy the prompt or secrets. Use freehands peer context <id> or freehands peer say.");
         out.push('\n');
     }
     let room = 2000usize.saturating_sub(out.chars().count() + plans.len() * 50);
@@ -160,7 +166,7 @@ pub(super) fn digest(
     for (id, plan) in plans {
         let len = plan.chars().count();
         if len <= room {
-            let _ = writeln!(out, "Peer {id} shared.md: {plan}");
+            let _ = writeln!(out, "Peer {id} outbox.md: {plan}");
             room -= len;
         } else {
             let _ = writeln!(out, "Peer {id}: freehands peer context {id}");
@@ -230,13 +236,27 @@ mod tests {
         assert!(digest(&previous, &view, true, true).contains("recheck workspace"));
     }
 
+    #[cfg(feature = "gui")]
+    #[test]
+    fn user_cell_does_not_publish_as_the_agent() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("outbox.md");
+        let mut outbox = Outbox::new(path.clone());
+        fs::write(&path, "manual change")?;
+        outbox.skip_user_changes();
+        assert_eq!(outbox.check(), Ok(None));
+        fs::write(&path, "agent plan")?;
+        assert_eq!(outbox.check(), Ok(Some("agent plan".into())));
+        Ok(())
+    }
+
     #[test]
     fn same_length_and_timestamp_still_replace() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("shared.md");
+        let path = dir.path().join("outbox.md");
         fs::write(&path, "plan-v1")?;
         let stamp = path.metadata()?.modified()?;
-        let mut note = Note::new(path.clone());
+        let mut note = Outbox::new(path.clone());
         fs::write(&path, "plan-v2")?;
         fs::OpenOptions::new()
             .write(true)
@@ -249,9 +269,9 @@ mod tests {
     #[test]
     fn invalid_revisions_warn_once_and_never_replace_public_text() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("shared.md");
+        let path = dir.path().join("outbox.md");
         fs::write(&path, "old")?;
-        let mut note = Note::new(path.clone());
+        let mut note = Outbox::new(path.clone());
         assert_eq!(note.check(), Ok(None));
         fs::write(&path, "α".repeat(512))?;
         assert_eq!(note.check(), Ok(Some("α".repeat(512))));

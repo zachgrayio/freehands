@@ -167,7 +167,7 @@ roster    { workspace, epoch, revision, members[session, instance, joining, acti
 s/<sid>   { epoch, instance, command, active paths, generation, changes, evicted_through }
 
 Envelope  { workspace, session, instance, seq, kind }
-Snapshot  { title, phase, task, shared_md?, edited, share_transcript }
+Snapshot  { title, phase, task, outbox_md?, edited, share_transcript }
 
 bus       Hello(join, reply_to?, epoch, generation, snapshot) | Status(snapshot)
           Edited(epoch, generation, files, before, after, summary)
@@ -183,7 +183,7 @@ not a Git tree. `Hello` replies match a join ID. `seq` counts broadcasts, not
 edits. Wake events tell workers to drain messages. A gap triggers a targeted
 [context refresh](../src/peer/roster/gate/worker/exchange.rs), not a replay of every note.
 
-## Sharing intent
+## Outbox: sharing intent
 
 In contrast to other, heavier harnesses, in the freehands spirit, this one gets out
 of the way. But building on the freehands core principals, we allow the model to
@@ -197,6 +197,8 @@ Allowing the model the basics to share its intent and see others allows
 automatic collaboration to occur without explicit user intervention, and
 without any explicit code within the harness spawning sub-agents etc.
 
+Each agent has a read-only **Outbox** view in the desktop UI and terminal (F1 for this session, F2 for peers). These views show the published snapshot, not arbitrary files from other sessions. A resumed session does not republish an old plan automatically. The `peer context` JSON field is `outbox_md`; `shared_md` remains as a compatibility alias.
+
 Each agent can publish a short note about what it plans to change, why, and
 what it needs from others. Peers see the note before their next decision, so
 they can avoid duplicating work or building on something about to disappear.
@@ -205,18 +207,18 @@ For example, A plans to retire `legacy_codec`. B is adding a new format in a
 different file. No file lock would warn B, but A’s note points B to the
 replacement, `codec_core`.
 
-**A writes the plan.** Each session has its own `$FREEHANDS_SESSION/shared.md`.
+**A writes the plan.** Each session has its own `$FREEHANDS_SESSION/outbox.md`.
 The model updates it when its plan changes, not on every turn. Freehands never
 fills it from the user’s prompt. A uses a separate Bash call with `editing: []`:
 
 ```bash
-echo 'Replacing legacy_codec with codec_core to remove duplication.' > "$FREEHANDS_SESSION/shared.md"
+echo 'Replacing legacy_codec with codec_core to remove duplication.' > "$FREEHANDS_SESSION/outbox.md"
 ```
 
 **Freehands broadcasts changes.** It checks the file at the start of a turn and
 after each serial Bash call, before the next command runs. A changed note goes
 out in `Status`. Peers replace their cached copy and **F2** updates immediately.
-Clear or delete the file to withdraw the plan. Invalid UTF-8 or more than 1 KiB
+The agent clears or deletes the file to withdraw its plan. Invalid UTF-8 or more than 1 KiB
 leaves the last valid note in place.
 
 **B sees the update on its next model request.** Freehands appends a short
@@ -228,10 +230,10 @@ prefix and local transcript alone. Here’s an example, wrapped for readability:
 Declare writes in editing. Keep edits short; separate sleeps/tests. Re-read
 changed files. Before coordinated edits, use a separate Bash call (editing:
 []) to write your own plan, why and constraints to
-$FREEHANDS_SESSION/shared.md (1 KiB). Replace on change; clear when done.
+$FREEHANDS_SESSION/outbox.md (1 KiB). Replace on change; clear when done.
 Never copy the prompt or secrets. Use freehands peer context <id> or freehands
 peer say.
-Peer a1b2c3d4 shared.md: Replacing legacy_codec with codec_core to remove duplication.
+Peer a1b2c3d4 outbox.md: Replacing legacy_codec with codec_core to remove duplication.
 ```
 
 B can target `codec_core` instead, update its own plan, or ask A a question:

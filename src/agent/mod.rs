@@ -71,6 +71,86 @@ impl Agent {
         self.runner.watch_process()
     }
 
+    /// Read-only prompt prefix for the local transcript inspector.
+    pub fn context_prefix(&self) -> String {
+        self.local_instructions()
+    }
+
+    /// Run a user cell in this agent's actual notebook. The caller owns the
+    /// idle worker; this is not a model tool response and has no call ID.
+    #[cfg(feature = "gui")]
+    pub async fn user_cell(
+        &mut self,
+        code: &str,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<i32> {
+        use shell::Runner;
+        ensure!(
+            !self.needs_join && self.settings.tool == shell::ToolMode::Ocaml,
+            "Open an OCaml session to run a cell"
+        );
+        let request = serde_json::json!({
+            "action": "eval", "code": code, "description": "User REPL", "timeout_s": 120
+        });
+        let args = shell::Cell::decode(&request.to_string())?;
+        let path = self
+            .session
+            .dir
+            .join(format!("outputs/user-{}.txt", uuid::Uuid::new_v4()));
+        let (mut control, _events) = Control::new();
+        control.cancel = cancel;
+        let guard = if let Some(peer) = &mut self.peer {
+            peer.prepare(self.session.meta.mode).await?;
+            Some(peer.claim(&[], &control).await?)
+        } else {
+            None
+        };
+        let start = Instant::now();
+        let _samples = self.watch_process();
+        let tracking = shell::track(&path, code);
+        let run = self.runner.execute(
+            &args,
+            &self.session.meta.cwd,
+            &self.session.dir,
+            &path,
+            &control.cancel,
+        );
+        let result = match &guard {
+            Some(g) => g.track(run).await,
+            None => run.await,
+        };
+        let duration_s = start.elapsed().as_secs_f32();
+        let release = if let (Some(peer), Some(guard)) = (&mut self.peer, guard) {
+            peer.user_cell_finished();
+            peer.complete(guard, None).await
+        } else {
+            Ok(())
+        };
+        self.notes.push("[harness] The user ran an OCaml cell. Notebook bindings or workspace files may have changed. Check stack if necessary.".into());
+        tracking.finish(&self.session).await;
+        let (output, exit_code) = result?;
+        self.session
+            .log_event(LogEvent::ToolCall {
+                command: code.into(),
+                exit_code,
+                output_file: path,
+                duration_s,
+            })
+            .await?;
+        self.session
+            .record_tool(
+                format!("User REPL · exit {exit_code} · {duration_s:.1}s"),
+                shell::ToolMode::Ocaml,
+                code.into(),
+                exit_code,
+                output,
+                None,
+            )
+            .await?;
+        release?;
+        Ok(exit_code)
+    }
+
     /// Create an agent using the local tool runner.
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
         let runner = shell::Local::new(settings.max_parallel_reads);

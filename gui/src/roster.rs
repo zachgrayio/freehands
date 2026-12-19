@@ -98,26 +98,6 @@ pub(crate) fn subscribe<T: Clone + 'static>(
     current
 }
 
-impl Snapshot {
-    pub fn breadcrumb(&self) -> String {
-        if self.folder.is_empty() {
-            return "Freehands".into();
-        }
-        let folder = std::path::Path::new(&self.folder)
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let title = self
-            .members
-            .iter()
-            .find(|m| m.local)
-            .map(|m| m.title.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Session");
-        format!("{folder}   /   {title}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

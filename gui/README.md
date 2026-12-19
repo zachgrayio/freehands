@@ -8,16 +8,38 @@ cargo run --locked --features gui -- --gui --resume
 cargo install --locked --path . --features gui
 ```
 
-After installation, start `freehands --gui` in a project. Use `--gui -c` for the latest session here or `--gui --resume ID` to open a specific session. Plain `freehands` still opens the terminal. Builds without the feature do not compile the graphics stack.
+Start `freehands --gui` from any folder. The window shows a global workspace chooser and starts no agent until you select a session or start a new one. Use `--gui -c` for the latest session here or `--gui --resume ID` to open a specific session. Plain `freehands` still opens the terminal. Builds without the feature do not compile the graphics stack.
 
 **This is a live agent, not the renderer demo.** It uses your existing Freehands profile and account, including folder trust, keys, and history. Tools run as your user without confirmation or sandboxing. Closing the window requests cancellation, not background execution.
 
 ## Navigation
 
-- **New session** starts a fresh session in this window. **All sessions** opens the TUI browser across folders. The rail also shows up to ten recent conversations other than the current one. Clear or send your draft before switching. Session changes are available when idle.
-- **Live agents** opens the peer drawer. The sidebar listens to the active workspace's public peer feed, including activity, reservations and messages. It does not create another participant. Launch another `freehands --gui` or `freehands` in the same checkout to run a second agent. Each window currently hosts one live session. Switching sessions is not splitting a pane.
-- **Find in chat** and **Context settings** send the existing F4 and F6 shortcuts. The sidebar toggle is at the left of the toolbar. Click the chat to return keyboard focus.
-- The appearance menu and `/theme NAME` share the existing saved `theme` setting. New profiles default to **Phosphor**. Choose `light`, `dark`, `midnight`, `dracula`, `phosphor`, `slate`, `paper` or `grove`. The sidebar uses proportional Geist; the cell grid uses a system monospace font. Palette colors correspond, but GUI effects and native controls are not part of terminal output.
+- **Workspaces** groups all saved sessions by full working directory, including folders with the same name. The list also includes the launch directory and configured project roots. Click a folder to collapse or expand it. **Show more** reveals the rest of that folder’s sessions.
+- **New session** starts an agent in the folder above it. Selecting a saved session resumes it or focuses its existing agent. Switching leaves other agents and drafts running in this window. Only the selected session receives chat input.
+- **New worktree** creates a managed Git checkout from the workspace’s HEAD and starts a session there. Enter a new branch name or leave it blank to generate one. The checkout has its own path in the sidebar. Stopping an agent does not remove its worktree.
+- **Right-click a session** for **Start agent** or **Stop agent**. Stop cancels the active turn and releases the session. Saved history remains; unsent drafts do not survive stopping. Closing the window stops all agents it owns.
+- **Activity** appears beside each workspace, even when collapsed. **Idle**, **Working** and **Stopping** describe this window’s agents. **Elsewhere** means a peer advertises that session outside this window; stop it where it was started.
+- Click **Elsewhere** to retry a session whose previous owner may have exited. A peer listing is a hint. An active session lock prevents a second writer.
+- **Find in chat** sends F4. Press F6 in the TUI to open context settings. The sidebar toggle is at the left of the toolbar. Click the chat to return keyboard focus.
+- The appearance menu and `/theme NAME` share the existing saved `theme` setting. New profiles default to **Phosphor**. Choose `light`, `dark`, `midnight`, `dracula`, `phosphor`, `slate`, `paper` or `grove`. The sidebar uses proportional Geist. Palette colors correspond, but GUI effects and native controls are not part of terminal output.
+
+- **Appearance → Grid font** changes the current window. Set `FREEHANDS_GUI_FONT` to `JetBrains Mono` (default), `IBM Plex Mono`, or `System mono` to choose the startup font. The GUI positions all glyphs by Ratatui cell, including the font’s box-drawing characters.
+
+## Session tabs
+
+**Chat** is the regular Ratatui session. Live changes preview up to three files; **Show more files** reveals the rest. The end-of-turn report lists all changed files. In both the terminal and GUI, press ↑ on the first line of the draft to select the latest message. Use ↑/↓ to move between messages, Enter to copy, or Esc to return to the draft. Alt+↑ recalls queued input into an empty prompt.
+
+ **Peers** counts other agents, not you. The page shows your session separately alongside the public status, reservations and latest message of each peer. Reading a roster does not register another agent.
+
+- **Context** shows the local prompt prefix and saved `transcript.json` items. Select an item and choose **Delete item**, then confirm. This also removes the other half of a tool call/result pair. The agent must be idle. The chat journal and diagnostic records do not change. Server-managed history has no editable transcript. In the standalone terminal, `/context` opens this same browser and `/context path` prints the file location. F6 still controls context limits.
+- **Outbox** is read-only. It displays each agent’s last published `outbox.md` from the peer bus. It has no draft, save or send action. Switching sessions never republishes an old plan.
+- **OCaml** shows recorded OCaml cells and result previews. With `--tool ocaml`, type a phrase ending in `;;` and click **Run cell** or press Ctrl+Enter. It runs as your user in the idle agent’s live notebook, not a sandbox. Changes to bindings and files affect the agent. Restarting a session restores recorded cells, **not** bindings; it never replays code.
+- **Edits** shows recorded file changes and saved patches by user turn. Use **Show turn in chat** to jump back when the agent is idle.
+- **Trace** combines journal entries with diagnostic events, including provider usage, timings and errors. Events with the same second-resolution timestamp do not have a guaranteed ordering across files. This is not a network packet capture.
+
+Click a row or use ↑/↓ (Alt+↑/↓ in the REPL). Use the wheel or PgUp/PgDn for details. F5 reloads a page. Esc returns to chat.
+
+**Subprocesses** at the bottom of the sidebar groups current tool jobs in this app and saved command events across the profile by agent. Select a command for runtime, status, CPU and memory, then **Open session** to focus or resume the owner. Resource percentages are samples of total machine capacity. Windows job members also show executable, PID, average CPU relative to one core and sampled working set. Sampling can miss short-lived children. Old commands and jobs that finish before a sample show `—` rather than invented measurements. A completed cell does not imply the notebook interpreter exited.
 
 ## Development
 
@@ -34,3 +56,5 @@ The `gui/` crate owns the window and accepts Ratatui buffers, typed events and a
 Phosphor, Zinc (Light/Dark), and Dracula are adapted from [ZGUI Gallery, b8bee09](https://github.com/zortax/zgui-gallery/tree/b8bee0903cebc987726c3f0786954aaaa6c45a2b/assets/themes), [Apache-2.0](assets/Apache-2.0.txt). The CSS files contain token subsets for the pinned ZGUI schema, without gallery-only preview rules, and use Freehands typography. Midnight uses ZGUI's built-in preset. The native buttons use ZGUI's icon set and custom vector outlines.
 
 [Geist](https://github.com/zortax/zgui-gallery/tree/b8bee0903cebc987726c3f0786954aaaa6c45a2b/assets/fonts), copyright 2024 The Geist Project Authors, is bundled in regular and semibold weights under the [SIL Open Font License](assets/OFL-geist.txt).
+
+The grid bundles regular and bold faces under the SIL Open Font License: [JetBrains Mono v2.304](https://github.com/JetBrains/JetBrainsMono/tree/v2.304/fonts/ttf), [license](assets/OFL-JetBrainsMono.txt), and [IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono), [license](assets/OFL-IBMPlexMono.txt).
