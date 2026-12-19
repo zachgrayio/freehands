@@ -1,0 +1,225 @@
+//! Session tools paint into the existing grid. Input is exclusive: while a
+//! page is visible, no keystrokes or clicks reach the chat behind it.
+mod activity;
+mod data;
+mod editor;
+mod input;
+mod notebook;
+mod processes;
+mod render;
+mod row;
+#[cfg(test)]
+mod tests;
+mod transcript;
+
+use super::{
+    clean,
+    host::Tab,
+    shared::{syntax::Cell as Syntax, theme::Palette},
+};
+use freehands::{peer::PeerView, session::Meta};
+use ratatui::prelude::*;
+use ratatui_textarea::{TextArea, WrapMode};
+use std::{path::PathBuf, sync::Arc};
+use tokio::task::JoinSet;
+
+#[derive(Clone, Default)]
+enum Link {
+    #[default]
+    None,
+    Remove {
+        index: usize,
+        revision: [u8; 32],
+        paired: bool,
+    },
+    Turn(usize),
+}
+#[derive(Clone)]
+struct Row {
+    label: String,
+    body: Arc<str>,
+    code: Option<(std::ops::Range<usize>, &'static str)>,
+    raw: Option<Arc<str>>,
+    raw_syntax: Arc<std::sync::OnceLock<Syntax>>,
+    syntax: Arc<std::sync::OnceLock<Syntax>>,
+    key: String,
+    link: Link,
+    live: bool,
+}
+#[derive(Default)]
+struct Page {
+    title: String,
+    rows: Vec<Row>,
+    roots: Vec<Arc<processes::Node>>,
+}
+impl Page {
+    fn new(title: String) -> Self {
+        Self {
+            title,
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) enum Command {
+    Delete(usize, [u8; 32]),
+    Eval(String),
+    Pop,
+    Jump(usize),
+}
+pub(super) enum Intent {
+    Chat,
+    Resume(String),
+    Send(Command),
+    Refresh,
+}
+
+#[derive(Default)]
+pub(super) struct Inspector {
+    pub tab: Tab,
+    processes: data::Cache,
+    tree: processes::Tree,
+    page: Page,
+    feeds: activity::Feeds,
+    loading: JoinSet<anyhow::Result<Page>>,
+    selected: usize,
+    top: usize,
+    scroll: u16,
+    limit: u16,
+    divider: Rect,
+    dragging: bool,
+    split: Option<(u16, u16)>,
+    list: Rect,
+    info: Rect,
+    body: Rect,
+    action: Rect,
+    book: notebook::Book,
+    confirm: bool,
+    pub(super) ocaml: bool,
+    field: TextArea<'static>,
+    pub notice: String,
+    pub pending: bool,
+    tail: bool,
+    raw: bool,
+    pub(super) interaction: super::shared::selection::Selection,
+    selection: Rect,
+    notice_area: Rect,
+}
+impl Inspector {
+    // Keep the editor, not a second copy of the session journal, when
+    // navigating away. A pending evaluation cannot erase a newer draft.
+    pub fn leave_notebook(&mut self) -> TextArea<'static> {
+        std::mem::take(&mut self.field)
+    }
+    pub fn enter_notebook(&mut self, field: TextArea<'static>, pending: bool) {
+        self.field = field;
+        self.pending = pending;
+        self.field.set_wrap_mode(WrapMode::WordOrGlyph);
+        self.field
+            .set_placeholder_text("Evaluate an OCaml phrase ending in ;;");
+    }
+    pub fn open(&mut self, tab: Tab, ocaml: bool) {
+        let clipboard = std::mem::take(&mut self.interaction.clipboard);
+        *self = Self {
+            tab,
+            split: self.split,
+            ocaml: ocaml && tab == Tab::Notebook,
+            tail: matches!(tab, Tab::Context | Tab::Notebook | Tab::Edits | Tab::Trace),
+            ..Default::default()
+        };
+        self.interaction.clipboard = clipboard;
+    }
+    pub fn load(
+        &mut self,
+        home: PathBuf,
+        meta: Option<Meta>,
+        prefix: String,
+        peers: Option<&PeerView>,
+    ) {
+        if !self.loading.is_empty() || self.confirm {
+            return;
+        }
+        let tab = self.tab;
+        match tab {
+            Tab::Chat => return,
+            Tab::Notebook if self.ocaml && !self.book.history => return,
+            Tab::Outbox => {
+                let next = self.feeds.load(peers);
+                let previous = self.page.rows.get(self.selected);
+                self.selected = previous
+                    .and_then(|old| next.rows.iter().position(|r| r.key == old.key))
+                    .unwrap_or_default();
+                if previous.map(|r| &r.body) != next.rows.get(self.selected).map(|r| &r.body) {
+                    self.scroll = 0;
+                }
+                self.page = next;
+                return;
+            }
+            _ => (),
+        }
+        let processes = self.processes.clone();
+        self.loading.spawn_blocking(move || {
+            if tab == Tab::Processes {
+                return data::processes(&home, &processes);
+            }
+            let m = meta.ok_or_else(|| anyhow::anyhow!("No session selected"))?;
+            data::session(&home.join("sessions").join(&m.id), &m, tab, prefix)
+        });
+    }
+    pub async fn loaded(&mut self) {
+        let job = tokio::select! {
+            _=self.book.draft.ready()=>return,
+            job=self.loading.join_next(), if !self.loading.is_empty()=>job,
+        };
+        let Some(job) = job else {
+            return std::future::pending().await;
+        };
+        if self.confirm {
+            return;
+        }
+        match job.map_err(anyhow::Error::from).and_then(|r| r) {
+            Ok(page) => {
+                let last = page.rows.len().saturating_sub(1);
+                if self.tail {
+                    self.selected = last;
+                    self.scroll = 0;
+                    self.tail = false;
+                }
+                self.selected = self.selected.min(last);
+                if self.tab == Tab::Processes {
+                    self.tree.rebuild(&page.roots);
+                }
+                self.page = page;
+            }
+            Err(e) => {
+                self.tree.rebuild(&[]);
+                self.page = Page::new(clean(&format!("Cannot load: {e:#}")));
+            }
+        }
+    }
+    pub fn complete(&mut self, result: anyhow::Result<String>, eval: bool) {
+        self.pending = false;
+        self.loading = JoinSet::new();
+        if self.ocaml {
+            self.book.offset = 0;
+        }
+        if result.is_ok() && eval {
+            self.field.select_all();
+            self.field.cut();
+            self.tail = true;
+        }
+        self.notice = match result {
+            Ok(note) => note,
+            Err(e) => clean(&format!("{e:#}")),
+        };
+    }
+}
+impl Inspector {
+    fn link(&self) -> Link {
+        self.page
+            .rows
+            .get(self.selected)
+            .map(|r| r.link.clone())
+            .unwrap_or_default()
+    }
+}

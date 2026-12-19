@@ -14,7 +14,7 @@ pub(super) struct Snapshot {
     pub title: String,
     pub phase: String,
     pub task: String,
-    pub shared_md: Option<String>,
+    pub outbox_md: Option<String>,
     pub edited: Vec<String>,
     pub share_transcript: bool,
 }
@@ -143,7 +143,7 @@ fn decode(bytes: &[u8], workspace: Id, recipient: Id, rpc: bool) -> Result<&Arch
             }
         }
     };
-    if let Some(note) = snapshot.and_then(|s| s.shared_md.as_ref()) {
+    if let Some(note) = snapshot.and_then(|s| s.outbox_md.as_ref()) {
         ensure!(note.len() <= 1024, "Shared Markdown too large");
     }
     Ok(envelope)
@@ -163,7 +163,7 @@ mod tests {
             title: String::new(),
             phase: String::new(),
             task: String::new(),
-            shared_md: Some("Plan".into()),
+            outbox_md: Some("Plan".into()),
             edited: vec![],
             share_transcript: false,
         }
@@ -195,7 +195,7 @@ mod tests {
         corrupt[HEADER..].fill(255);
         assert!(!read(&corrupt));
         let mut huge = snapshot();
-        huge.shared_md = Some("x".repeat(1025));
+        huge.outbox_md = Some("x".repeat(1025));
         assert!(!read(&frame(Message::Status(huge))?));
         assert!(
             frame(Message::Note {

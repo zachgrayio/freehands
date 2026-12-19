@@ -20,7 +20,7 @@
 
 ## Completed fixes
 
-- [x] **Large diffs:** Inline and turn diffs with eight or more file or notice rows start as one expandable summary. File counts, additions, deletions and separate notice counts remain visible. Expanding restores per-file review and Undo; the footer hides the list without resetting open files.
+- [x] **Large diffs:** Inline diffs preview the first three entries with Show more files. End-of-turn reports show the full file list by default. Hiding and reopening the list preserves per-file review and Undo.
 - [x] **F1 self view:** When peered, F1 uses the F2 layout with the local session ID, activity, live file reservations and shared note or task. Solo F1 retains the note size display. Covered by drawer and worker tests.
 - [x] **Reservation errors:** Show invalid edit paths without labeling them as peer conflicts.
 - [x] **Multiline paste:** Normalize CRLF and keep multiline Windows ConPTY input in the draft until explicit submission. Covered by a real PTY test.
@@ -29,7 +29,7 @@
 
 ## ACP v1 editor methods
 - [x] Send verified first-party command diffs and file locations with ACP tool results, including historical `session/load` replay.
-- [x] Send live peer `shared.md` and completed edit summaries plus turn-level external change notices only to clients advertising `session.notices`.
+- [x] Send live peer `outbox.md` and completed edit summaries plus turn-level external change notices only to clients advertising `session.notices`.
 - [ ] Verify native file diff rendering in RustRover Air and check whether it advertises `session.notices`. Both wire paths are covered by offline ACP tests.
 - [x] JetBrains IDEA MCP working in RustRover (user reported).
 - [x] Conversation reconnects after IDE restart (user verified).

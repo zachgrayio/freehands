@@ -13,7 +13,7 @@ const NOTEBOOK: &str = include_str!("ocaml.txt");
 
 impl<R: shell::Runner> Agent<R> {
     // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
-    fn local_instructions(&self) -> String {
+    pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
             tool = match self.settings.tool {

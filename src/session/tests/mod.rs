@@ -224,3 +224,60 @@ fn notebook_legacy_api_corrects_missing_tool_and_retries_after_interrupt() -> Re
     assert!(s.items().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn context_browser_deletes_pairs_and_preserves_original_across_reopen() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = local(tmp.path());
+    let user = message("user", "question");
+    let answer = message("assistant", "answer");
+    s.push(user.clone());
+    s.push(json!({"type":"function_call","call_id":"test"}));
+    s.push(tool_output("test", "output"));
+    s.push(answer.clone());
+    s.save().await?;
+    let before = s.input();
+    let first = s.transcript.fingerprint.expect("mirrored");
+    s.remove_context_item(2, first).await?;
+    assert_eq!(s.items(), &[user.clone(), answer]);
+    assert!(s.remove_context_item(1, first).await.is_err());
+    s.remove_context_item(1, s.transcript.fingerprint.expect("saved"))
+        .await?;
+    let id = s.meta.id.clone();
+    drop(s);
+    let mut reopened = Session::open(
+        tmp.path(),
+        tmp.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        Some(&id),
+    )?;
+    assert_eq!(reopened.items(), &[user]);
+    assert!(reopened.rollback());
+    assert_eq!(reopened.input(), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_browser_never_overwrites_external_edits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut s = local(tmp.path());
+    s.push(message("user", "first"));
+    s.save().await?;
+    let before = s.input();
+    let path = s.dir.join("transcript.json");
+    let external = json!([message("user", "changed")]);
+    atomic(&path, &external)?;
+    assert!(
+        s.remove_context_item(0, s.transcript.fingerprint.expect("saved"))
+            .await
+            .is_err()
+    );
+    assert_eq!(s.input(), before);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(path)?)?,
+        external
+    );
+    Ok(())
+}

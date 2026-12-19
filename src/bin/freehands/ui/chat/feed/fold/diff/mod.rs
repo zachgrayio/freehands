@@ -1,0 +1,291 @@
+//! File disclosures share one plain patch. Only expanded files need wrap offsets.
+mod draw;
+mod layout;
+
+use freehands::session::undo::{Checkpoints, Rejection, Restore};
+use ratatui::prelude::*;
+use std::{ops::Range, sync::Arc};
+
+// Notices occupy a row too, but must not inflate the local file count.
+const PREVIEW_FILES: usize = 3;
+
+pub(super) struct Diff {
+    pub(super) inline: bool,
+    peer: bool,
+    git: bool,
+    pending: Option<Box<(freehands::session::undo::GitUpdate, std::path::PathBuf)>>,
+    turn: Option<String>,
+    files: Vec<File>,
+    total: Counts,
+    notices: usize,
+    rejected: usize,
+    // Independent of each file disclosure so hiding the list preserves review state.
+    list_open: bool,
+}
+
+#[derive(Default)]
+struct File {
+    patch: Arc<String>,
+    name: Range<usize>,
+    body: Range<usize>,
+    counts: Option<Counts>,
+    notice: Option<Notice>,
+    row: usize,
+    open: bool,
+    more: bool,
+    starts: Vec<usize>,
+    action: Option<Action>,
+}
+
+pub(in crate::ui::chat::feed) enum Action {
+    Undo(Restore),
+    Rejected,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Counts {
+    plus: usize,
+    minus: usize,
+}
+
+// Workspace headers end in counts. Split from the right for paths with spaces.
+fn header(line: &str) -> Option<(&str, Counts)> {
+    if !["M ", "A ", "D ", "T "].iter().any(|s| line.starts_with(s)) {
+        return None;
+    }
+    let (rest, minus) = line.rsplit_once(" -")?;
+    let (name, plus) = rest.rsplit_once(" +")?;
+    Some((
+        name,
+        Counts {
+            plus: plus.parse().ok()?,
+            minus: minus.parse().ok()?,
+        },
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    Peer,
+    Caution,
+}
+
+impl Notice {
+    fn parse(line: &str) -> Option<Self> {
+        if let Some((id, _)) = line
+            .strip_prefix("Peer ")
+            .and_then(|s| s.split_once(" edited "))
+            && id.len() == 8
+            && id.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            Some(Self::Peer)
+        } else if ["Shared: ", "Unknown: ", "External: ", "Ignored: "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        {
+            Some(Self::Caution)
+        } else {
+            None
+        }
+    }
+}
+
+impl Diff {
+    pub(super) fn new(patch: Arc<String>, inline: bool, open: bool) -> Self {
+        let mut files = Vec::<File>::new();
+        let mut pos = 0;
+        for line in patch.split_inclusive('\n') {
+            let trimmed = line.trim_end();
+            let notice = Notice::parse(trimmed);
+            // Saved patches from earlier builds included this redundant suffix.
+            let title = if notice == Some(Notice::Caution) {
+                trimmed.strip_suffix(" · not undoable").unwrap_or(trimmed)
+            } else {
+                trimmed
+            };
+            let parsed = header(trimmed)
+                .map(|(name, counts)| (name, Some(counts)))
+                .or_else(|| notice.map(|_| (title, None)));
+            if let Some((name, counts)) = parsed {
+                if let Some(prev) = files.last_mut() {
+                    prev.body.end = pos;
+                }
+                files.push(File {
+                    patch: patch.clone(),
+                    name: pos..pos + name.len(),
+                    body: pos + line.len()..patch.len(),
+                    counts,
+                    notice,
+                    ..Default::default()
+                });
+            } else if files.is_empty() {
+                // /diff git and unrecognized patches: preserve every byte as a single disclosure.
+                files.push(File {
+                    patch: patch.clone(),
+                    body: 0..patch.len(),
+                    ..Default::default()
+                });
+                break;
+            }
+            pos += line.len();
+        }
+        // Even /diff should first reveal a list, not every body in a large patch.
+        if open && files.len() <= PREVIEW_FILES {
+            for file in &mut files {
+                file.open = file.notice.is_none();
+            }
+        }
+        Self {
+            list_open: false,
+            git: false,
+            pending: None,
+            peer: !files.is_empty() && files.iter().all(|f| f.notice == Some(Notice::Peer)),
+            notices: files.iter().filter(|f| f.notice.is_some()).count(),
+            total: Counts::sum(&files),
+            files,
+            inline,
+            turn: None,
+            rejected: 0,
+        }
+    }
+    pub(super) fn peer(patch: Arc<String>) -> Self {
+        Self {
+            peer: true,
+            ..Self::new(patch, false, false)
+        }
+    }
+    pub(super) fn git(update: freehands::session::undo::GitUpdate, dir: &std::path::Path) -> Self {
+        Self {
+            pending: Some(Box::new((update, dir.to_owned()))),
+            ..Self::git_message("Loading Git changes…")
+        }
+    }
+    fn git_message(message: &str) -> Self {
+        let mut diff = Self::peer(message.to_owned().into());
+        diff.git = true;
+        diff.files[0].notice = Some(Notice::Peer);
+        diff.files[0].name = 0..message.len();
+        diff.notices = 1;
+        diff
+    }
+    pub(super) fn pending_git(
+        &mut self,
+    ) -> Option<(freehands::session::undo::GitUpdate, std::path::PathBuf)> {
+        self.pending.take().map(|request| *request)
+    }
+    pub(super) fn loaded(&mut self, patch: anyhow::Result<Arc<String>>) {
+        *self = match patch {
+            Ok(patch) if !patch.is_empty() => Self {
+                git: true,
+                ..Self::peer(super::super::plain_patch(patch))
+            },
+            _ => Self::git_message("Saved Git changes unavailable"),
+        };
+    }
+    pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
+        if self.peer {
+            return;
+        }
+        self.turn = saved.values().next().map(|r| r.turn().to_owned());
+        for file in &mut self.files {
+            if file.notice.is_some() {
+                continue;
+            }
+            let name = file.name();
+            file.action = saved
+                .remove(name)
+                .filter(|r| name.get(2..) == Some(&r.path))
+                .map(Action::Undo);
+        }
+    }
+    // Replacing an expanded patch can change its wrapped height. A status
+    // change alone does not require remeasuring the conversation.
+    pub(super) fn reject(&mut self, event: &mut Rejection) -> bool {
+        if self.turn.as_deref() != Some(event.turn()) {
+            return false;
+        }
+        if !self.inline
+            && let Some(diff) = event.remaining.take()
+        {
+            let mut update = Self::new(super::super::plain_patch(diff.text), false, false);
+            update.checkpoints(diff.actions);
+            let Some(mut next) = update.files.pop() else {
+                return false;
+            };
+            if let Some(file) = self
+                .files
+                .iter_mut()
+                .find(|f| f.name().get(2..) == next.name().get(2..))
+            {
+                next.open = file.open;
+                *file = next;
+            } else {
+                // This file originally had no net change at the end of the turn.
+                self.files.push(next);
+            }
+            self.total = Counts::sum(&self.files);
+            return true;
+        }
+        for file in &mut self.files {
+            if let Some(Action::Undo(restore)) = &file.action
+                && event.covers(restore)
+            {
+                file.action = Some(Action::Rejected);
+                self.rejected += 1;
+            }
+        }
+        if !self.inline {
+            self.total = Counts::sum(&self.files);
+        }
+        false
+    }
+    pub(super) fn update(&mut self, patch: Arc<String>) {
+        let mut next = Self::new(patch, true, false);
+        let open: std::collections::HashSet<_> = self
+            .files
+            .iter()
+            .filter(|f| f.open)
+            .map(File::name)
+            .collect();
+        for file in &mut next.files {
+            file.open = file.notice.is_none() && open.contains(file.name());
+        }
+        // Keep the preview choice independent of individual file disclosures.
+        next.list_open = self.list_open;
+        *self = next;
+    }
+}
+
+impl Counts {
+    fn sum(files: &[File]) -> Self {
+        let mut total = Self::default();
+        for file in files {
+            if let Some(c) = file.counts
+                && !matches!(file.action, Some(Action::Rejected))
+            {
+                total.plus = total.plus.saturating_add(c.plus);
+                total.minus = total.minus.saturating_add(c.minus);
+            }
+        }
+        total
+    }
+}
+
+impl File {
+    fn name(&self) -> &str {
+        &self.patch[self.name.clone()]
+    }
+    fn body(&self) -> &str {
+        self.patch[self.body.clone()].trim_end_matches('\n')
+    }
+    fn height(&self) -> usize {
+        1 + self.starts.len() + usize::from(self.open || self.more)
+    }
+    fn button(&self, row: Rect) -> Option<Rect> {
+        let width = match self.action.as_ref()? {
+            Action::Undo(_) => 4,
+            Action::Rejected => 8,
+        };
+        (row.width >= 18).then(|| Rect::new(row.right() - width - 1, row.y, width, 1))
+    }
+}

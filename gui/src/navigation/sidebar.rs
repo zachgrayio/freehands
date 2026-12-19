@@ -1,0 +1,288 @@
+//! Search and navigate workspaces without taking ownership of their sessions.
+use super::dialogs::worktree_dialog;
+use super::{Action, AgentState, Navigation, SessionEntry, Tab, Workspace};
+use std::path::PathBuf;
+use zgui::{
+    prelude::*,
+    reactive::{Memo, RenderEffect, RwSignal, Signal},
+};
+use zgui_ui::prelude::*;
+use zgui_ui_icons::{
+    prelude::*,
+    set::{
+        chevron::{CHEVRON_DOWN, CHEVRON_RIGHT},
+        mark::PLUS,
+    },
+};
+// Filled paths in the same 24-unit view box as the ZGUI icon set.
+const CHAT: IconData = IconData::new("chat", 24., "M2 3H22V18H9L2 23ZM4 5V19L8 16H20V5Z");
+const COG: IconData = IconData::new(
+    "processes",
+    24.,
+    "M10 1H14L14.6 4L16 4.6L18.6 3L21 5.4L19.4 8L20 9.4L23 10V14L20 14.6L19.4 16L21 18.6L18.6 21L16 19.4L14.6 20L14 23H10L9.4 20L8 19.4L5.4 21L3 18.6L4.6 16L4 14.6L1 14V10L4 9.4L4.6 8L3 5.4L5.4 3L8 4.6L9.4 4ZM12 8A4 4 0 1 0 12 16A4 4 0 1 0 12 8Z",
+);
+// Only the catalog is searched. Never open a worker or read a transcript to filter.
+pub(super) fn filtered(group: &Workspace, query: &str) -> Vec<SessionEntry> {
+    if query.is_empty() || group.path.to_string_lossy().to_lowercase().contains(query) {
+        return group.sessions.clone();
+    }
+    group
+        .sessions
+        .iter()
+        .filter(|s| s.title.to_lowercase().contains(query))
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
+    let filter = RwSignal::new_local(String::new());
+    let query = Memo::new(move |_| filter.with(|s| s.trim().to_lowercase()));
+    view! {
+        Sidebar(label="Workspace") {
+            SidebarHeader {
+                row(class="brand") {image(class="brand-icon",src=Some(crate::BRAND.url()),a11y:label="Freehands")}
+                SidebarInput(value=filter,placeholder="Filter sessions",a11y:label="Filter sessions",on:key_down=move |ev| {
+                    if matches!(ev.key,Key::Named(NamedKey::Escape)) {
+                        filter.set(String::new());
+                        nav.focus.focus();
+                        ev.prevent_default();
+                    }
+                })
+            }
+            SidebarSeparator()
+            SidebarContent {
+                SidebarGroup {
+                    SidebarGroupLabel {
+                        text {"Workspaces"}
+                        spacer()
+                        text(class="active-count") {{move || nav.state.with(|s| {
+                            let n = s.workspaces.iter().map(Workspace::active_count).sum::<usize>();
+                            format!("{n} active")
+                        })}}
+                    }
+                    SidebarGroupContent {SidebarMenu {
+                        for group in move || nav.state.with(|s|s.workspaces.iter().map(|g|g.path.clone()).collect::<Vec<_>>()), key=|path:&PathBuf|path.clone() {
+                            {workspace_group(nav, group,query)}
+                        }
+                    }}
+                }
+            }
+            SidebarSeparator()
+            SidebarFooter {
+                SidebarMenu { SidebarMenuItem {
+                    SidebarMenuButton(disabled=Signal::derive_local(move ||nav.disabled()),active=Signal::derive_local(move ||nav.selected(Tab::Processes)),on:click=move |_|nav.request(Action::View(Tab::Processes))) {
+                        Icon(icon=COG) "Subprocesses"
+                    }
+                }}
+            }
+            SidebarRail()
+        }
+    }
+}
+
+fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl IntoView {
+    // Keep expansion, menus and focus attached to the folder across status updates.
+    let folder = path.clone();
+    let sessions = Memo::new(move |_| {
+        let q = query.get();
+        nav.state.with(|s| {
+            s.workspaces
+                .iter()
+                .find(|g| g.path == folder)
+                .map(|g| filtered(g, &q))
+                .unwrap_or_default()
+        })
+    });
+    let full = path.display().to_string();
+    let label = full.clone();
+    let lower = full.to_lowercase();
+    let filtering = move || query.with(|s| !s.is_empty());
+    let hidden = move || sessions.with(Vec::is_empty) && query.with(|q| !lower.contains(q));
+    // Preserve the distinguishing end of long paths in the narrow rail.
+    let compact = match full.char_indices().rev().nth(29) {
+        Some((i, _)) => {
+            let tail = &full[i..];
+            let start = tail
+                .find(std::path::MAIN_SEPARATOR)
+                .filter(|&n| n < 12)
+                .unwrap_or(0);
+            format!("…{}", &tail[start..])
+        }
+        None => full,
+    };
+    let more = RwSignal::new(false);
+    let worktree = RwSignal::new_local(false);
+
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    const SHOWN: usize = 5;
+    let extra = move || sessions.with(|rows| rows.len().saturating_sub(SHOWN));
+    let count_path = path.clone();
+    let count = Memo::new(move |_| {
+        nav.state.with(|s| {
+            s.workspaces
+                .iter()
+                .find(|g| g.path == count_path)
+                .map_or(0, Workspace::active_count)
+        })
+    });
+    let repo = path.clone();
+    let target = RwSignal::new(path.clone());
+    let key = path.clone();
+    let search_folded = RwSignal::new(false);
+    let reset = RenderEffect::new(move |_| {
+        query.get();
+        search_folded.set(false);
+    });
+    on_cleanup_local(move || drop(reset));
+    let folded = Signal::derive_local(move || {
+        if filtering() {
+            search_folded.get()
+        } else {
+            nav.folded.with(|paths| paths.contains(&key))
+        }
+    });
+    // Keep a chosen search result visible when the filter is cleared, even
+    // if it would normally fall below the five-row preview.
+    let selected = Memo::new(move |_| {
+        nav.state.with(|s| {
+            s.workspaces
+                .iter()
+                .find(|w| w.path == repo)
+                .and_then(|w| w.sessions.iter().enumerate().find(|(_, r)| r.active))
+                .map(|(i, r)| (r.id.clone(), i))
+        })
+    });
+    let reveal = RenderEffect::new(move |_| {
+        if let Some((_, index)) = selected.get() {
+            nav.folded.update(|paths| {
+                paths.remove(&target.get_untracked());
+            });
+            if index >= SHOWN {
+                more.set(true);
+            }
+        }
+    });
+    on_cleanup_local(move || drop(reveal));
+    let disabled = Signal::derive_local(move || nav.disabled());
+    view! {
+        column(class="folder",class:hidden=hidden) {
+            row(class="folder-header") {
+                column(class="folder-title") {
+                    SidebarMenuItem {
+                        SidebarMenuButton(label=label, on:click=move |_| {
+                            if filtering() {
+                                search_folded.update(|v| *v = !*v);
+                                return;
+                            }
+                            nav.folded.update(|paths| {
+                                if !paths.remove(&path) { paths.insert(path.clone()); }
+                            });
+                        }) {
+                            Icon(icon=Signal::derive_local(move || {
+                                if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
+                            }), size=IconSize::Sm)
+                            text(class="recent selected") {{name}}
+                            spacer()
+                            text(class="active-count", class:hidden=move || count.get()==0) {
+                                {move || format!("{} active", count.get())}
+                            }
+                        }
+                    }
+                }
+                DropdownMenu {
+                    DropdownMenuTrigger(variant=ButtonVariant::Ghost,size=ButtonSize::IconSm,disabled=disabled,a11y:label="Create in workspace") {
+                        Icon(icon=PLUS,size=IconSize::Sm)
+                    }
+                    DropdownMenuContent {
+                        MenuItem(on_select=UnsyncCallback::new(move |()| {
+                            let path=target.get_untracked();
+                            nav.folded.update(|paths|{paths.remove(&path);});
+                            nav.request(Action::NewIn(path));
+                        })) {"New session"}
+                        MenuItem(on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
+                    }
+                }
+            }
+            {worktree_dialog(nav,target,worktree)}
+            text(class="folder-path") {{compact}}
+            column(class="sessions",class:hidden=move ||folded.get()) {
+                for id in move || {
+                    let n=if folded.get(){0}else if more.get()||filtering(){usize::MAX}else{SHOWN};
+                    sessions.with(|rows|rows.iter().take(n).map(|s|s.id.clone()).collect::<Vec<_>>())
+                }, key=|id:&String|id.clone() {
+                    {session_row(nav,sessions,id)}
+                }
+                column(class="more",class:hidden=move ||extra()==0 || filtering()) {
+                    SidebarMenuItem {SidebarMenuButton(on:click=move |_|more.update(|show|*show = !*show)) {
+                        text(class="phase") {{move || if more.get(){"Show fewer".to_string()}else{format!("Show {} more",extra())}}}
+                    }}
+                }
+            }
+        }
+    }
+}
+
+fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -> impl IntoView {
+    let entry = Memo::new(move |_| sessions.with(|rows| rows.iter().find(|s| s.id == id).cloned()));
+    let state = move || entry.with(|row| row.as_ref().map_or(AgentState::Stopping, |s| s.state));
+    let disabled = Signal::derive_local(move || nav.disabled() || state() == AgentState::Stopping);
+    let active = Signal::derive_local(move || entry.with(|r| r.as_ref().is_some_and(|s| s.active)));
+    let local = move || state().running();
+    let read_only =
+        Signal::derive_local(move || disabled.get() || state() == AgentState::Elsewhere);
+    let resume = move || {
+        if let Some(row) = entry.get_untracked() {
+            nav.request(Action::Resume(row.id));
+        }
+    };
+    let title = move || entry.with(|row| row.as_ref().map(|s| s.title.clone()).unwrap_or_default());
+    view! {
+        SidebarMenuItem {
+            ContextMenu {
+                ContextMenuTrigger(class="session-target") {
+                    column(class="session-row", class:current=move || active.get()) {
+                        SidebarMenuButton(disabled=disabled, active=active, on:click=move |_| resume()) {
+                            Icon(icon=CHAT, size=IconSize::Sm)
+                            text(class="recent") {{title}}
+                            spacer()
+                            text(class="phase", class:running=local, class:hidden=move || state()==AgentState::Stopped) {
+                                {move || state().label()}
+                            }
+                        }
+                    }
+                }
+                ContextMenuContent {
+                    MenuItem(disabled=read_only,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row) = entry.get_untracked() {
+                            nav.rename_id.set(row.id);
+                            nav.title.set(row.title);
+                            nav.renaming.set(true);
+                        }
+                    })) {"Rename session…"}
+                    MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row) = entry.get_untracked() {
+                            nav.request(if local() { Action::Stop(row.id) } else { Action::Resume(row.id) });
+                        }
+                    })) {{move ||match state() {
+                        AgentState::Elsewhere => "Try to open here",
+                        AgentState::Stopped => "Start session",
+                        AgentState::Starting => "Starting session…",
+                        AgentState::Stopping => "Ending session…",
+                        _ => "End session",
+                    }}}
+                    MenuSeparator()
+                    MenuItem(disabled=read_only,destructive=true,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row) = entry.get_untracked() {
+                            nav.deletion.set(Some(row));
+                            nav.confirm.set(true);
+                        }
+                    })) {"Delete session…"}
+                }
+            }
+        }
+    }
+}

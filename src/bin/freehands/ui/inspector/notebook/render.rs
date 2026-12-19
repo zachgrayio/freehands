@@ -1,0 +1,161 @@
+//! Notebook layout, toolbar and composer.
+use super::{Inspector, clean, editor};
+use crate::ui::shared::{
+    composer::{composer_border, style_composer},
+    theme::Palette,
+};
+use ratatui::{
+    prelude::*,
+    widgets::{Paragraph, Wrap},
+};
+
+impl Inspector {
+    pub(in crate::ui::inspector) fn draw_repl(&mut self, mut buf: Buffer, p: Palette) -> Buffer {
+        let area = buf
+            .area
+            .inner(Margin::new(if buf.area.width >= 60 { 2 } else { 0 }, 0));
+        let b = &mut self.book;
+        let state = b.runtime.snapshot();
+        if state.running.is_some()
+            || state.depth == 0
+            || self.pending
+            || b.last != state.cells.len()
+        {
+            b.confirm_pop = false;
+        }
+        let padding = if area.width >= 32 { 3 } else { 1 };
+        let width = area.width.saturating_sub(4 + padding * 2).max(1);
+        let mut source = self.field.lines().join("\n");
+        b.draft.update(&source);
+        source.push(' ');
+        let rows = Paragraph::new(source)
+            .wrap(Wrap { trim: false })
+            .line_count(width)
+            .clamp(1, 8.min(usize::from(area.height / 3).max(1))) as u16;
+        let inset = u16::from(area.height >= 14);
+        let [head, _, main, note, input, foot, _] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(rows + 2 + 2 * inset),
+            Constraint::Length(1),
+            Constraint::Length(inset),
+        ])
+        .areas(area);
+        let [title, env, history, pop] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(14),
+            Constraint::Length(10),
+            Constraint::Length(if b.confirm_pop { 12 } else { 5 }),
+        ])
+        .areas(head);
+        b.history_button = history;
+        b.env_button = env;
+        b.pop = if state.depth > 0 && state.running.is_none() && !self.pending {
+            pop
+        } else {
+            Rect::default()
+        };
+        let status = if state.running.is_some() {
+            "Running"
+        } else if state.live {
+            "Live"
+        } else {
+            "Ready"
+        };
+        Line::from(vec![
+            "OCaml  ".bold(),
+            status.fg(p.good),
+            format!(
+                "  ·  {} cell{}",
+                state.depth,
+                if state.depth == 1 { "" } else { "s" }
+            )
+            .fg(p.muted),
+        ])
+        .render(title, &mut buf);
+        let visible = !b.hide_env && main.width >= 58;
+        Line::from("Environment".underlined())
+            .fg(if visible { p.accent } else { p.muted })
+            .render(env, &mut buf);
+        Line::from("History".underlined().fg(p.accent)).render(history, &mut buf);
+        let button = if b.confirm_pop {
+            "Confirm pop".fg(p.warn)
+        } else if b.pop.is_empty() {
+            "Pop".fg(p.muted)
+        } else {
+            "Pop".fg(p.accent)
+        };
+        Line::from(if b.pop.is_empty() {
+            button
+        } else {
+            button.underlined()
+        })
+        .render(pop, &mut buf);
+        let env_width = if visible {
+            (main.width / 3).clamp(22, 42)
+        } else {
+            0
+        };
+        let [cells, env] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(env_width)]).areas(main);
+        self.body = cells;
+        b.env = env;
+        b.filter_box = Rect::default();
+        if visible {
+            b.environment(&state, p, &mut buf);
+        } else {
+            b.filtering = false;
+        }
+        b.worksheet(&state, cells, p, &mut buf);
+        self.notice_area = note;
+        let warning = if b.confirm_pop {
+            "Pop last cell? Y confirms · files and mutations stay changed"
+        } else if self.pending {
+            "Running…"
+        } else {
+            &self.notice
+        };
+        if !warning.is_empty() {
+            Line::raw(warning).fg(p.warn).render(note, &mut buf);
+        } else if !b.filtering {
+            let choices = editor::suggestions(&self.field, &state);
+            if !choices.is_empty() {
+                Line::raw(format!(
+                    "Tab  {}",
+                    choices[..choices.len().min(5)].join("   ")
+                ))
+                .fg(p.accent)
+                .render(note, &mut buf);
+            } else if let Some(msg) = b.draft.message() {
+                Line::raw(clean(msg)).fg(p.error).render(note, &mut buf);
+            }
+        }
+        let border = composer_border(p);
+        let inner = border.inner(input).inner(Margin::new(padding, inset));
+        border.render(input, &mut buf);
+        let [caret, editor] =
+            Layout::horizontal([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
+        "▸".fg(p.accent).bold().render(caret, &mut buf);
+        style_composer(
+            &mut self.field,
+            p,
+            b.filtering || self.pending || b.confirm_pop,
+        );
+        b.editor = editor;
+        (&self.field).render(editor, &mut buf);
+        b.draft.paint(&self.field, editor, &mut buf, p);
+        let [run, help] =
+            Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).areas(foot);
+        self.action = run;
+        Line::raw(" Run cell ")
+            .fg(p.accent)
+            .underlined()
+            .render(run, &mut buf);
+        Line::raw("  Tab complete · Ctrl+Enter run · F6 history · F7 environment · Esc chat")
+            .fg(p.muted)
+            .render(help, &mut buf);
+        buf
+    }
+}

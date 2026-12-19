@@ -9,14 +9,16 @@ let initialize () =
   Toploop.initialize_toplevel_env ();
   Toploop.max_printer_steps := 200
 
-let parse source =
-  let lexbuf = Lexing.from_string source in
+let phrase lexbuf =
   Location.init lexbuf "cell";
   let phrase = Parse.toplevel_phrase lexbuf in
   if Lexer.token lexbuf <> Parser.EOF then failwith "Submit one phrase ending in ;;";
   match phrase with
   | Parsetree.Ptop_dir _ -> failwith "Toplevel directives are not supported"
-  | Ptop_def items ->
+  | Ptop_def items -> items
+
+let parse source =
+    let items = phrase (Lexing.from_string source) in
     let open Ppxlib.Selected_ast in
     Parsetree.Ptop_def (items |> of_ocaml Structure |> Ppxlib.Driver.map_structure |> to_ocaml Structure)
 
@@ -45,6 +47,47 @@ let evaluate description code =
   let ok = execute ~show:true source in
   if ok then stack := (description, env, values) :: !stack;
   ok
+
+(* A private snapshot for the local inspector. Never run a printer on an
+   arbitrary user object or traverse containers, closures or lazy values. *)
+let environment initial =
+  let env = !Toploop.toplevel_env in
+  let seen = Hashtbl.create 32 and rows = ref [] in
+  let add group id detail =
+    let name = Ident.name id in
+    let key = (if group = "Functions" then "Values" else group), name in
+    if not (Hashtbl.mem seen key) then begin
+      Hashtbl.add seen key ();
+      let info = try detail () with _ -> "" in
+      let clip s = if String.length s > 160 then String.sub s 0 157 ^ "..." else s in
+      rows := `List [`String group; `String (clip name); `String (clip info)] :: !rows
+    end
+  in
+  let value id ty =
+    let kind = Types.get_desc ty in
+    let group = match kind with Types.Tarrow _ -> "Functions" | _ -> "Values" in
+    add group id (fun () ->
+      let typ = Format.asprintf "%a" Printtyp.type_scheme ty in
+      match kind with
+      | Types.Tconstr (path, _, _) when List.exists (Path.same path)
+          [Predef.path_int; Predef.path_float; Predef.path_bool; Predef.path_char] ->
+        let obj = Toploop.getvalue (Translmod.toplevel_name id) in
+        typ ^ " = " ^ Format.asprintf "%a" (Toploop.print_value env obj) ty
+      | _ -> typ)
+  in
+  let rec walk summary =
+    if summary != initial && Hashtbl.length seen < 512 then match summary with
+    | Env.Env_empty -> ()
+    | Env_value (prev, id, d) -> value id d.Types.val_type; walk prev
+    | Env_module (prev, id, _, _) -> add "Modules" id (fun () -> ""); walk prev
+    | Env_type (prev, id, _) -> add "Types" id (fun () -> ""); walk prev
+    | Env_extension (prev, _, _) | Env_modtype (prev, _, _) | Env_class (prev, _, _)
+    | Env_cltype (prev, _, _) | Env_open (prev, _) | Env_functor_arg (prev, _)
+    | Env_constraints (prev, _) | Env_copy_types prev | Env_persistent (prev, _)
+    | Env_value_unbound (prev, _, _) | Env_module_unbound (prev, _, _) -> walk prev
+  in
+  Printtyp.wrap_printing_env ~error:true env (fun () -> walk (Env.summary env));
+  Yojson.Safe.to_string (`List !rows)
 
 let handle request =
   let open Yojson.Safe.Util in
@@ -83,6 +126,7 @@ let serve () =
   let cwd = Sys.getcwd () in
   initialize ();
   if not (execute ~show:false (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
+  let initial = Env.summary !Toploop.toplevel_env in
   output_byte reply 2; flush reply;
   try while true do
     let request = Yojson.Safe.from_string (input_line input) in
@@ -99,7 +143,34 @@ let serve () =
     flush_all ();
     redirect Filename.null Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
-    output_byte reply (if ok then 0 else 1); flush reply
+    let snapshot = try environment initial with _ -> "[]" in
+    output_byte reply (if ok then 0 else 1);
+    output_binary_int reply (List.length !stack);
+    output_binary_int reply (String.length snapshot);
+    output_string reply snapshot;
+    flush reply
   done with End_of_file -> ()
 
-let () = try serve () with exn -> report exn; exit 1
+(* A separate process parses just one draft. No prelude, rewriters, typing,
+   directives, evaluation or access to the live notebook. Offsets are bytes. *)
+let check () =
+  let source = Yojson.Safe.from_string (read_line ()) |> Yojson.Safe.Util.to_string in
+  let lexbuf = Lexing.from_string source in
+  let result = try ignore (phrase lexbuf); `Null with exn ->
+    let loc, message = match Location.error_of_exn exn with
+      | Some (`Ok err) ->
+        let report = Format.asprintf "%a" Location.print_report err in
+        let lines = String.split_on_char '\n' report in
+        let msg = List.find_opt (String.starts_with ~prefix:"Error:") lines in
+        err.main.loc, Option.value msg ~default:"Syntax error"
+      | _ -> Location.curr lexbuf, (match exn with Failure msg -> msg | _ -> "Syntax error")
+    in
+    let start = max 0 loc.loc_start.pos_cnum in
+    let message = if start >= String.length source && not (String.ends_with ~suffix:";;" (String.trim source))
+      then "Incomplete phrase · end with ;;" else message in
+    `List [`Int start; `Int (max start loc.loc_end.pos_cnum); `String message]
+  in print_endline (Yojson.Safe.to_string result)
+
+let () = try
+  if Sys.getenv_opt "FREEHANDS_PARSE_DRAFT" = Some "1" then check () else serve ()
+with exn -> report exn; exit 1

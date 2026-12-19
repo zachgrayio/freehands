@@ -148,14 +148,14 @@ async fn peer_notices_are_negotiated_live_only_and_separate_from_local_edits() -
     request(&mut b).await;
     bash(
         &mut b,
-        r#"printf 'Goal: extend codec' > "$FREEHANDS_SESSION/shared.md""#,
+        r#"printf 'Goal: extend codec' > "$FREEHANDS_SESSION/outbox.md""#,
     )
     .await;
     request(&mut b).await;
     notice(
         &mut client,
         &sid,
-        &format!("Peer {id} updated shared.md"),
+        &format!("Peer {id} updated outbox.md"),
         "Goal: extend codec",
     )
     .await;
@@ -195,7 +195,7 @@ async fn peer_notices_are_negotiated_live_only_and_separate_from_local_edits() -
     .await;
     bash(
         &mut a,
-        r#"printf 'my goal' > "$FREEHANDS_SESSION/shared.md""#,
+        r#"printf 'my goal' > "$FREEHANDS_SESSION/outbox.md""#,
     )
     .await;
     request(&mut a).await;

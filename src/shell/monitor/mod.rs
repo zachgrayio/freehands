@@ -7,6 +7,7 @@ use std::{
 };
 use tokio::sync::watch;
 
+pub(super) mod history;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -112,8 +113,12 @@ pub(super) fn observe<'a>(
                 sampler.sample().await.map(|s| s.cpu)
             };
             let mut previous = (Instant::now(), baseline);
+            // A short first interval catches compilers and helpers that
+            // disappear before the normal footer cadence.
+            let mut delay = if cfg!(windows) { 35 } else { 400 };
             loop {
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                delay = (delay * 3).min(400);
                 let sample = sampler.sample().await;
                 let now = Instant::now();
                 let cpu = sample.as_ref().and_then(|s| {
@@ -123,11 +128,14 @@ pub(super) fn observe<'a>(
                     let delta = s.cpu - last?;
                     (delta >= 0.0).then(|| (100.0 * delta / elapsed).min(100.0))
                 });
+                #[cfg(windows)]
+                history::members(path, &sampler.members);
                 let mut calls = active.0.active.lock().expect("process samples");
                 let selected = calls.last().is_some_and(|(id, _)| id == path);
                 if let Some(r) = calls.get_mut(path) {
                     r.cpu = cpu;
                     r.ram = sample.and_then(|s| s.ram);
+                    history::update(path, r);
                     if selected {
                         active.0.tx.send_replace(Some(r.clone()));
                     }

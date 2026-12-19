@@ -1,0 +1,24 @@
+[package]
+name = "freehands-gui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows", "bracketed-paste"] }
+tokio = { version = "1", features = ["sync", "macros"] }
+unicode-width = "0.2"
+glyphon = "0.12"
+ratatui = { version = "0.30", default-features = false }
+zgui-image = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui-icons = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui-tokens = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "time"] }
+
+[profile.dev]
+debug = 0

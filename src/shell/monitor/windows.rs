@@ -26,6 +26,7 @@ pub(super) struct Sampler {
     job: JobObjectHandle,
     cpus: u32,
     memory: u64,
+    pub(super) members: Vec<serde_json::Value>,
 }
 
 impl Sampler {
@@ -47,6 +48,7 @@ impl Sampler {
             job,
             cpus,
             memory: info.ullTotalPhys,
+            members: Vec::new(),
         })
     }
 
@@ -70,14 +72,15 @@ impl Sampler {
         }
         // Job accounting includes CPU charged to already-exited children, in 100 ns units.
         let cpu = (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7 / self.cpus as f64;
-        let ram = working_set(job, info.ActiveProcesses as usize)
+        self.members.clear();
+        let ram = working_set(job, info.ActiveProcesses as usize, &mut self.members)
             .filter(|_| self.memory > 0)
             .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
         Some(Reading { cpu, ram })
     }
 }
 
-fn working_set(job: HANDLE, active: usize) -> Option<u64> {
+fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>) -> Option<u64> {
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then a variable ULONG_PTR
     // array. Leave room for processes created between the two queries.
     const HEADER: usize = 8 / size_of::<usize>();
@@ -118,10 +121,42 @@ fn working_set(job: HANDLE, active: usize) -> Option<u64> {
                     size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
                 ) != 0
             {
+                if let Some(row) = process_info(handle, pid, stats.WorkingSetSize) {
+                    members.push(row);
+                }
                 total += stats.WorkingSetSize as u64;
                 found = true;
             }
         }
     }
     found.then_some(total)
+}
+
+// Called only for a verified member of the tool's job. No machine-wide scan.
+fn process_info(handle: HANDLE, pid: usize, bytes: usize) -> Option<serde_json::Value> {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::{
+            SystemInformation::GetSystemTimeAsFileTime,
+            Threading::{GetProcessTimes, QueryFullProcessImageNameW},
+        },
+    };
+    let [mut start, mut exit, mut kernel, mut user, mut now] = [FILETIME::default(); 5];
+    let mut image = [0u16; 1024];
+    let mut len = image.len() as u32;
+    // SAFETY: handle stays owned by working_set. All buffers are sized for the Win32 calls.
+    unsafe {
+        if GetProcessTimes(handle, &mut start, &mut exit, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        GetSystemTimeAsFileTime(&mut now);
+        if QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut len) == 0 {
+            len = 0;
+        }
+    }
+    let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | u64::from(t.dwLowDateTime);
+    let elapsed = ticks(now).saturating_sub(ticks(start));
+    Some(
+        serde_json::json!({"pid":pid,"created":ticks(start),"image":String::from_utf16_lossy(&image[..len as usize]),"duration_s":elapsed as f64/1e7,"cpu":100.*(ticks(kernel)+ticks(user)) as f64/elapsed.max(1) as f64,"bytes":bytes,"running":true}),
+    )
 }

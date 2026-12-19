@@ -1,5 +1,5 @@
-//! Keep terminal input buffered across cancelled select! branches.
-use crossterm::event::Event;
+//! Keep frontend input buffered across cancelled select! branches.
+use crossterm::event::{Event, MouseButton, MouseEventKind};
 use futures_util::{StreamExt, stream::BoxStream};
 
 type Item = std::io::Result<Event>;
@@ -9,12 +9,25 @@ pub(super) struct EventStream {
     pending: std::collections::VecDeque<Item>,
 }
 
-pub(super) fn read() -> EventStream {
-    EventStream::new(crossterm::event::EventStream::new())
+// Crossterm also reports pointer motion when capture is enabled. Don't redraw
+// the entire terminal for a mouse move, or feed it into the text editor.
+pub(super) async fn next_event(keys: &mut EventStream) -> Option<std::io::Result<Event>> {
+    loop {
+        let item = keys.next().await?;
+        if !ignored_motion(&item) {
+            return Some(item);
+        }
+    }
+}
+fn ignored_motion(item: &std::io::Result<Event>) -> bool {
+    matches!(item, Ok(Event::Mouse(mouse)) if !matches!(mouse.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown |
+        MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) |
+        MouseEventKind::Up(MouseButton::Left)))
 }
 
 impl EventStream {
-    fn new(keys: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
+    pub(super) fn new(keys: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
         Self {
             keys: keys.map(normalize).boxed(),
             #[cfg(any(windows, test))]
@@ -87,11 +100,11 @@ impl EventStream {
 
 pub(super) async fn prompt_event(keys: &mut EventStream) -> Option<Item> {
     #[cfg(not(windows))]
-    return super::next_event(keys).await;
+    return next_event(keys).await;
     #[cfg(windows)]
     loop {
         let item = keys.burst().await?;
-        if !super::ignored_motion(&item) {
+        if !ignored_motion(&item) {
             return Some(item);
         }
     }

@@ -263,13 +263,13 @@ async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
             .is_some_and(|item| item.to_string().contains("please use codec_core")),
         "{first}"
     );
-    bash(&mut ws,"printf 'use codec_core' > \"$FREEHANDS_SESSION/shared.md\"; printf 'change' > integration.txt").await;
+    bash(&mut ws,"printf 'use codec_core' > \"$FREEHANDS_SESSION/outbox.md\"; printf 'change' > integration.txt").await;
     let _ = request(&mut ws).await;
     finish(&mut ws, "done").await;
     let reply = peer.reply(3).await;
     assert!(reply.get("error").is_none(), "{reply}");
     let ctx: Value = serde_json::from_str(&cli(&["context", &b]).await?)?;
-    assert_eq!(ctx["shared_md"], "use codec_core");
+    assert_eq!(ctx["outbox_md"], "use codec_core");
     assert_eq!(ctx["excerpts"], json!([]));
     assert!(cli(&["diff", &b]).await?.contains("integration.txt"));
     peer.close().await;
@@ -292,7 +292,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     assert!(solo["tools"][0]["parameters"]["properties"]["editing"].is_object());
     bash(
         &mut editor,
-        r#"printf 'retire legacy_codec' > "$FREEHANDS_SESSION/shared.md""#,
+        r#"printf 'retire legacy_codec' > "$FREEHANDS_SESSION/outbox.md""#,
     )
     .await;
     let _ = request(&mut editor).await;
@@ -311,7 +311,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     assert!(first["input"].to_string().contains("retire legacy_codec"));
     bash(
         &mut ui,
-        r#"printf 'extend codec_core' > "$FREEHANDS_SESSION/shared.md""#,
+        r#"printf 'extend codec_core' > "$FREEHANDS_SESSION/outbox.md""#,
     )
     .await;
     let _ = request(&mut ui).await;
@@ -621,8 +621,8 @@ async fn session_picker_paginates_equal_timestamps_and_filters_before_paging() -
 
 #[tokio::test]
 async fn usage_reports_latest_context_and_cumulative_cost_when_known() {
-    let root = tempfile::tempdir().unwrap();
-    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = tempfile::tempdir().expect("temporary project");
+    let server = TcpListener::bind("127.0.0.1:0").await.expect("test server");
     let mut peer = Peer::launch(
         root.path(),
         &root.path().join("home"),

@@ -3,7 +3,12 @@ name = "freehands"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["gui"]
+gui = ["dep:freehands-gui"]
+
 [dependencies]
+freehands-gui = { path = "gui", optional = true }
 agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
@@ -62,6 +67,9 @@ strip = "none"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

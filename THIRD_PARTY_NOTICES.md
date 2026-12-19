@@ -1,5 +1,7 @@
 # Third-party notices
 
+For the optional native GUI see [ZGUI Gallery and Geist notices](gui/README.md#credits-and-licenses).
+
 See [embedded OCaml component notices](ocaml/NOTICES.md) for the notebook runtime and libraries.
 
 The SELF prompt (`src/agent/request/prompt.txt`) and Bash description guidance

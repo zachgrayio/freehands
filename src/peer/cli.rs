@@ -51,6 +51,32 @@ fn select(members: &[Member], prefix: &str) -> Result<Member> {
     Ok(m)
 }
 
+/// IDs advertised by live participants anywhere in this profile. This is only
+/// a display hint; session locks still decide whether a resume is allowed.
+#[cfg(feature = "gui")]
+pub fn live_sessions(home: &FsPath) -> Result<std::collections::HashSet<String>> {
+    let mut live = std::collections::HashSet::new();
+    if !home.join("peers/iox2").is_dir() {
+        return Ok(live);
+    }
+    let home = undo::resolved(home)?;
+    let node = named_node(&home, &format!("fh-gui/{}", std::process::id()))?;
+    Node::<Ipc>::list(node.config(), |n| {
+        if let NodeState::Alive(a) = n
+            && let Some(details) = a.details()
+            && let Some(name) = details.name().as_str().strip_prefix("fh/")
+            && let Some((scope, session)) = name.split_once('/')
+            && scope.len() == 16
+            && u64::from_str_radix(scope, 16).is_ok()
+            && let Ok(id) = Uuid::parse_str(session)
+        {
+            live.insert(id.to_string());
+        }
+        CallbackProgression::Continue
+    })?;
+    Ok(live)
+}
+
 /// Execute a user- or Bash-invoked peer command without starting an agent.
 pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
     let root = undo::resolved(cwd)?;
@@ -181,7 +207,13 @@ pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
             if matches!(command, Command::Diff { .. }) {
                 return patches(&home, &root, &scope, sid, &notes);
             }
-            let row = serde_json::json!({"id":sid.to_string(),"title":snapshot.title,"phase":snapshot.phase,"task":snapshot.task,"shared_md":snapshot.shared_md,"editing":active_paths,"edited":snapshot.edited,"generation":generation,"excerpts":excerpts});
+            // Keep the legacy JSON key for scripts consuming `peer context`.
+            let row = serde_json::json!({
+                "id": sid.to_string(), "title": snapshot.title, "phase": snapshot.phase,
+                "task": snapshot.task, "outbox_md": snapshot.outbox_md,
+                "shared_md": snapshot.outbox_md, "editing": active_paths,
+                "edited": snapshot.edited, "generation": generation, "excerpts": excerpts
+            });
             if matches!(command, Command::Context { .. }) {
                 return Ok(serde_json::to_string_pretty(&row)?);
             }

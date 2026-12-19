@@ -1,0 +1,316 @@
+//! One chat session. Neither rendering nor the event loop owns the host window.
+mod browser;
+mod commands;
+mod context;
+mod drawer;
+mod feed;
+mod history;
+mod interaction;
+mod prompt;
+mod startup;
+mod turn;
+mod undo;
+mod view;
+
+use super::{
+    clean,
+    events::{EventStream, next_event, prompt_event},
+    host::{self, Terminal},
+    shared::{markdown, theme},
+};
+use anyhow::{Result, bail};
+pub(super) use feed::Feed;
+use freehands::{
+    agent::{Agent, Control},
+    workspace,
+};
+use interaction::Interaction;
+use prompt::{Input, Prompt};
+pub(super) use startup::drive;
+use std::time::{Duration, Instant};
+use theme::Theme;
+
+const DOT: char = '•';
+const EMPTY_DOT: char = '◦';
+
+#[derive(Default)]
+pub(super) struct Ui {
+    theme: Theme,
+    feed: Feed,
+    drawer: drawer::Drawer,
+    notebook_draft: ratatui_textarea::TextArea<'static>,
+    peer_turns: freehands::session::undo::PeerTurns,
+    prompt: Prompt,
+    host: String,
+    project: String,
+    interaction: Interaction,
+    draw_rate: view::DrawRate,
+    connection: interaction::Connection,
+    model: ModelLabel,
+    running: Option<freehands::shell::Running>,
+    plan: bool,
+    http: bool,
+    api_context: bool,
+    footer: String,
+    context: context::Context,
+    percent: u64,
+    window: u64,
+    recovery: Option<freehands::session::undo::Recovery>,
+    trusted: bool,
+    quitting: bool,
+}
+#[derive(Default)]
+struct ModelLabel {
+    name: String,
+    effort: String,
+}
+
+impl ModelLabel {
+    fn new(name: &str, effort: &str) -> Self {
+        // Keep four cells reserved so changing effort doesn't shift the shortcuts.
+        let filled = match effort {
+            "low" => Some(1),
+            "medium" => Some(2),
+            "high" => Some(3),
+            "xhigh" => Some(4),
+            _ => None,
+        };
+        let effort = match filled {
+            Some(n) => (0..4)
+                .map(|i| if i < n { DOT } else { EMPTY_DOT })
+                .collect(),
+            None => feed::clean(effort),
+        };
+        Self {
+            name: feed::clean(name),
+            effort,
+        }
+    }
+}
+
+impl Ui {
+    fn attach_peers(&mut self, a: &Agent) {
+        use freehands::session::undo::{PeerTurns, Snapshots};
+        let view = a.peer_view();
+        self.drawer.attach(view.clone());
+        self.peer_turns = view
+            .and_then(|rx| Some(PeerTurns::subscribe(Snapshots::new(&a.session).ok()?, rx)))
+            .unwrap_or_default();
+    }
+    async fn status(&mut self, a: &Agent) -> Result<()> {
+        let m = &a.session.meta;
+        self.plan = a.settings.plan_async(m.mode).await?;
+        self.http = self.plan && !a.chatgpt_uses_websocket();
+        self.model = ModelLabel::new(&m.model, &m.effort);
+        self.api_context = m.mode == freehands::session::Mode::Api;
+        self.window = a.context_window();
+        self.context.limits = m.context_limits(self.window);
+        self.usage(m.context, (!m.cost_unknown).then_some(m.cost));
+        Ok(())
+    }
+    fn usage(&mut self, context: u64, cost: Option<f64>) {
+        self.context.used = context;
+        self.percent = context.saturating_mul(100) / self.window.max(1);
+        self.footer = cost
+            .map(|v| format!("{}${v:.3}", if self.plan { "≈" } else { "" }))
+            .unwrap_or_default();
+    }
+    // Only use this for work that can be discarded. Commit config/session
+    // changes after it returns, without dropping a half-written operation.
+    async fn wait<T>(
+        &mut self,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::pin!(work);
+        let (control, _) = Control::new();
+        let start = Instant::now();
+        let mut tick = tokio::time::interval(turn::QUIET);
+        self.feed.phase = "Working".into();
+        self.feed.bytes = 0;
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                _ = tick.tick() => self.draw(term, Some((&control, start)))?,
+                event = prompt_event(keys) => {
+                    tick.reset_immediately();
+                    let input = match event {Some(Ok(e))=>self.handle(e, false), _=>Input::Quit};
+                    match input {
+                        Input::Quit => {self.quitting = true; bail!("Interrupted")},
+                        Input::Cancel => bail!("Interrupted"),
+                        Input::Scroll(m) => self.feed.scroll(m),
+                        Input::Submit(s) => self.prompt.set(&s),
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run(
+        &mut self,
+        mut a: Agent,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<Agent> {
+        let mut cwd = a.session.meta.cwd.clone();
+        let mut stop = tokio_util::sync::CancellationToken::new().drop_guard();
+        let mut index = start_index(&cwd, stop.token());
+        let mut indexing = true;
+        let mut models = tokio::task::JoinSet::new();
+        loop {
+            if cwd != a.session.meta.cwd {
+                cwd.clone_from(&a.session.meta.cwd);
+                self.prompt.files.clear();
+                stop = tokio_util::sync::CancellationToken::new().drop_guard();
+                index = start_index(&cwd, stop.token());
+                indexing = true;
+            }
+            self.draw(term, None)?;
+            let event = tokio::select! {
+                signal = term.idle_signal() => {
+                    match signal {
+                        host::Signal::Theme(theme)=> self.theme=theme,
+                        #[cfg(feature="gui")]
+                        host::Signal::Request(request)=>{
+                            if let Terminal::Native{panel,..}=term {
+                                panel.handle(request,&mut a,&mut self.feed).await;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                ()=self.drawer.changed()=>continue,
+                ()=self.feed.git_loaded()=>continue,
+                (title, patch) = self.peer_turns.next() => {
+                    if let Err(e) = freehands::session::journal::record_diff(
+                        "peer_diff", &a.session, title.clone(), patch.clone(), Default::default()
+                    ).await {
+                        self.interaction.notify(format!("Cannot save peer changes: {}", clean(&e.to_string())));
+                    }
+                    self.feed.peer_diff(&title, feed::plain_patch(patch));
+                    continue;
+                }
+                r = &mut index, if indexing => {
+                    indexing = false;
+                    if self.prompt.files.is_empty() {
+                        self.prompt.files = r?;
+                        self.prompt.suggest();
+                    }
+                    continue;
+                }
+                Some(r) = models.join_next() => {
+                    let Ok((session, response)) = r else {continue};
+                    if a.session.meta.id == session {
+                        match response {
+                            Ok(list) => {
+                                self.prompt.models = list;
+                                if self.prompt.area.lines()[0].starts_with("/model ") {self.prompt.suggest()}
+                            }
+                            Err(e) => self.feed.line(format!("Cannot load models: {e}")),
+                        }
+                    }
+                    continue;
+                }
+                // Clear a stale FPS reading once, without a periodic idle redraw.
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.draw_rate.fps(Instant::now()).is_some() => continue,
+                _ = self.prompt.expire_quit() => continue,
+                _ = self.interaction.expire() => continue,
+                e = prompt_event(keys) => e,
+            };
+            let Some(event) = event else { break };
+            let input = self.input(event?);
+            match input {
+                Input::SaveContext(working, auto) => {
+                    match a.session.meta.save_context_limits(
+                        &a.settings.home,
+                        self.window,
+                        working,
+                        auto,
+                    ) {
+                        Ok(()) => {
+                            self.context.dialog = None;
+                            self.status(&a).await?;
+                            self.interaction
+                                .notify("Context settings saved for this model");
+                        }
+                        Err(e) => {
+                            if let Some(d) = &mut self.context.dialog {
+                                d.error = feed::clean(&e.to_string());
+                            }
+                        }
+                    }
+                }
+                Input::Undo(restore) => match a
+                    .restore(vec![restore.path.clone()], async |s| restore.apply(s).await)
+                    .await
+                {
+                    Ok(event) => {
+                        a.notes.push(format!(
+                            "[harness] the user undid the file changes to {}.",
+                            restore.path
+                        ));
+                        self.interaction.notify("File change undone");
+                        self.rejected(&a.session, event).await;
+                    }
+                    Err(e) => self
+                        .interaction
+                        .notify(format!("Undo refused: {}", feed::clean(&e.to_string()))),
+                },
+                Input::Quit => break,
+                Input::Cancel => models.abort_all(),
+                Input::Scroll(movement) => self.feed.scroll(movement),
+                Input::Submit(s) if s == "/model" && self.prompt.models.is_empty() => {
+                    self.feed.command(&s);
+                    let settings = a.settings.clone();
+                    let id = a.session.meta.id.clone();
+                    let mode = a.session.meta.mode;
+                    self.prompt.set("/model ");
+                    models.abort_all();
+                    models.spawn(async move { (id, settings.models(mode).await) });
+                }
+                Input::Submit(s) if !s.is_empty() => match self.expand(s) {
+                    Ok(text) => {
+                        stop.token().cancel();
+                        let quit;
+                        #[cfg(feature = "gui")]
+                        term.working(true);
+                        (a, quit) = self.busy(a, keys, term, text).await?;
+                        #[cfg(feature = "gui")]
+                        if !quit {
+                            term.listen(&a);
+                            term.working(false);
+                        }
+                        if quit {
+                            break;
+                        }
+                    }
+                    Err(s) => match Box::pin(self.command(&mut a, &s, keys, term)).await {
+                        Ok(true) => break,
+                        Ok(false) => self.status(&a).await?,
+                        Err(_) if self.quitting => break,
+                        Err(e) => self.feed.line(format!("Error: {e:#}")),
+                    },
+                },
+                _ => (),
+            }
+        }
+        models.shutdown().await;
+        Ok(a)
+    }
+}
+
+fn start_index(
+    cwd: &std::path::Path,
+    worker: &tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<Vec<prompt::Candidate>> {
+    let cwd = cwd.to_owned();
+    let worker = worker.clone();
+    tokio::task::spawn_blocking(move || {
+        workspace::files(&cwd, &worker)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    })
+}

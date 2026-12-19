@@ -1,0 +1,211 @@
+//! Session startup, trust and replay for either host.
+use super::{EventStream, Feed, Input, Prompt, Terminal, Theme, Ui, next_event, view};
+use anyhow::Result;
+use clap::ValueEnum;
+use crossterm::event::{Event, KeyCode, KeyModifiers};
+use freehands::{agent::Agent, auth::Settings, session::Session, workspace};
+use std::path::{Path, PathBuf};
+
+pub(in crate::ui) async fn drive(
+    settings: Settings,
+    cwd: PathBuf,
+    options: crate::Options,
+    model: String,
+    effort: String,
+    mut term: Terminal,
+    mut keys: EventStream,
+) -> Result<Option<Agent>> {
+    let home = &settings.home;
+    let theme = freehands::config(home)?["theme"]
+        .as_str()
+        .and_then(|s| Theme::from_str(s, true).ok())
+        .unwrap_or_default();
+    let prefix = match options.resume {
+        Some(None) => super::browser::pick(home, &cwd, None, theme, &mut keys, &mut term).await?,
+        Some(id) => id,
+        None if options.latest => freehands::session::browse(home, Some(&cwd))?
+            .into_iter()
+            .next()
+            .map(|m| m.id),
+        None => None,
+    };
+    let resume = prefix.is_some();
+    let root = home.clone();
+    let mut session = tokio::task::spawn_blocking(move || match prefix {
+        Some(id) => crate::sessions::resume(&root, &id),
+        None => Session::open(&root, &cwd, options.memory, model, effort, None),
+    })
+    .await??;
+    // --worktree already created a checkout. Make its session resumable even
+    // if the user exits before sending a message, as the /worktree picker does.
+    if options.worktree.is_some() {
+        session.save().await?;
+    }
+    let Some((trusted, ctx)) = project(
+        home,
+        &session.meta.cwd,
+        settings.tool,
+        theme,
+        &mut keys,
+        &mut term,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    #[cfg(feature = "gui")]
+    if options.gui && !resume && options.worktree.is_none() {
+        // Even an empty session can be stopped and started from the sidebar.
+        session.save().await?;
+    }
+    let host = reqwest::Url::parse(&settings.base)?
+        .host_str()
+        .unwrap_or_default()
+        .to_string();
+    let mut agent = Agent::new(settings, session, ctx.block);
+    agent.join_workspace().await?;
+    let mut ui = Ui {
+        theme,
+        prompt: Prompt {
+            commands: ctx.commands,
+            ..Default::default()
+        },
+        host,
+        trusted,
+        ..Default::default()
+    };
+    ui.prompt.set("");
+    if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, &mut term).await {
+        if ui.quitting {
+            return Ok(None);
+        }
+        return Err(e);
+    }
+    ui.run(agent, &mut keys, &mut term).await.map(Some)
+}
+
+pub(super) async fn project(
+    home: &Path,
+    cwd: &Path,
+    tool: freehands::shell::ToolMode,
+    theme: Theme,
+    keys: &mut EventStream,
+    term: &mut Terminal,
+) -> Result<Option<(bool, workspace::Context)>> {
+    let (home, cwd) = (home.to_owned(), cwd.to_owned());
+    let mut project = workspace::Project::new(&cwd, &freehands::config(&home)?);
+    let mut prompt = Prompt::default();
+    let trusted = if let Some(t) = project.trusted {
+        t
+    } else {
+        loop {
+            term.draw(|f| {
+                view::trust(
+                    f,
+                    theme.palette(),
+                    &super::feed::clean(&project.root.display().to_string()),
+                    prompt.quit_armed(),
+                )
+            })?;
+            let event = tokio::select! {
+                _ = prompt.expire_quit() => continue,
+                e = next_event(keys) => e,
+            };
+            match event {
+                Some(Ok(Event::Key(k))) => match k.code {
+                    KeyCode::Char('y' | 'Y') => break true,
+                    KeyCode::Char('n' | 'N') => break false,
+                    KeyCode::Char('c' | 'C' | 'q')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        if matches!(prompt.input(Event::Key(k)), Input::Quit) {
+                            return Ok(None);
+                        }
+                    }
+                    KeyCode::Esc => return Ok(None),
+                    _ => (),
+                },
+                Some(Ok(_)) => (),
+                _ => return Ok(None),
+            }
+        }
+    };
+    let ctx = tokio::task::spawn_blocking(move || {
+        if project.trusted.is_none() {
+            project.decide(&home, &cwd, trusted)?;
+        }
+        project.context_for(&home, &cwd, tool)
+    })
+    .await??;
+    Ok(Some((trusted, ctx)))
+}
+
+impl Ui {
+    pub(super) fn show_workspace(&mut self, cwd: &Path) {
+        self.project = super::feed::clean(&cwd.display().to_string());
+        if let Ok(layout) = workspace::worktree::Layout::discover(cwd)
+            && let Some(branch) = layout.badge()
+        {
+            self.project.push_str(&format!(" · wt: {branch}"));
+        }
+        if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
+            && start > 0
+        {
+            self.project.replace_range(..start + ch.len_utf8(), "…");
+        }
+    }
+    pub(super) async fn open(
+        &mut self,
+        a: &Agent,
+        resume: bool,
+        trusted: bool,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<()> {
+        let s = &a.session;
+        let dir = s.dir.clone();
+        let cwd = s.meta.cwd.clone();
+        let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let _guard = stop.clone().drop_guard();
+        let mut feed = self
+            .wait(keys, term, async move {
+                tokio::task::spawn_blocking(move || -> Result<_> {
+                    let mut feed = Feed::default();
+                    feed.banner(model, &cwd.display().to_string(), trusted);
+                    if resume {
+                        super::history::replay(&mut feed, &dir, &stop)?;
+                    }
+                    Ok(feed)
+                })
+                .await?
+            })
+            .await?;
+        // Only an explicit /trust changes the current folder's saved decision.
+        if !resume && trusted != self.trusted {
+            let (home, cwd) = (a.settings.home.clone(), s.meta.cwd.clone());
+            tokio::task::spawn_blocking(move || workspace::set_trust(&home, &cwd, trusted))
+                .await??;
+        }
+        if resume {
+            let m = &s.meta;
+            feed.resumed(
+                super::ModelLabel::new(&m.model, &m.effort),
+                m.calls,
+                m.context.saturating_mul(100) / a.context_window(),
+            )
+        }
+        self.attach_peers(a);
+        #[cfg(feature = "gui")]
+        term.listen(a);
+        self.notebook_draft = Default::default();
+        self.feed = feed;
+        self.trusted = trusted;
+        self.recovery = None;
+        self.running = None;
+        self.show_workspace(&s.meta.cwd);
+        self.connection = Default::default();
+        self.prompt.models.clear();
+        self.status(a).await
+    }
+}

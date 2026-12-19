@@ -1,0 +1,166 @@
+//! Translate live and replayed tool events into feed disclosures.
+use super::super::plain_patch;
+use super::{Content, Diff, Feed, Fold, Kind, Row, Section, clean};
+use freehands::shell::ToolMode;
+use std::sync::Arc;
+impl Feed {
+    fn fold(&mut self, title: &str, content: Content, open: bool) {
+        self.push(Kind::Fold(self.folds.len()), "");
+        self.folds.push(Fold {
+            title: clean(title),
+            open,
+            content,
+        });
+    }
+    #[cfg(test)]
+    pub fn tool(&mut self, title: &str, command: &str) {
+        self.start_tool(String::new(), title, command, ToolMode::Bash);
+    }
+    pub fn start_tool(&mut self, id: String, title: &str, command: &str, tool: ToolMode) {
+        self.end_response();
+        // Replay supplies the completed summary, live calls just the title.
+        let description = title
+            .rsplit_once(" · exit ")
+            .map_or(title, |(text, _)| text);
+        let titled = !description.trim().is_empty()
+            && (command.is_empty()
+                || !freehands::session::journal::tool_title(command).eq(description.chars()));
+        let mut command = Section::new(command);
+        // A final newline is not another command line. Older journals only have output.
+        if command.text.ends_with('\n') {
+            command.text.pop();
+        }
+        if command.text.is_empty() {
+            command.text.push_str("Details");
+        }
+        if tool == ToolMode::Ocaml {
+            command.ocaml = Some(Box::default());
+        }
+        self.running.push((id, self.lines.len()));
+        self.fold(
+            title,
+            Content::Tool {
+                titled,
+                command,
+                output: None,
+            },
+            false,
+        );
+    }
+    pub fn tool_result(&mut self, summary: &str, output: &str) {
+        self.finish_tool("", summary, output);
+    }
+    pub fn end_tools(&mut self) {
+        // Cancellation may discard progress events if the UI channel was full.
+        self.running.clear();
+    }
+    pub fn tool_phase(&mut self) {
+        self.phase = match self.running.len() {
+            0 => "Recording workspace".into(),
+            1 => "Running command".into(),
+            n => format!("Running {n} commands"),
+        };
+    }
+    pub fn finish_tool(&mut self, call_id: &str, summary: &str, output: &str) {
+        let Some(i) = self.running.iter().position(|(id, _)| id == call_id) else {
+            return;
+        };
+        let (_, row) = self.running.swap_remove(i);
+        let Kind::Fold(id) = self.lines[row].kind else {
+            unreachable!()
+        };
+        let fold = &mut self.folds[id];
+        let Content::Tool { output: result, .. } = &mut fold.content else {
+            unreachable!()
+        };
+        fold.title = clean(summary);
+        *result = Some(Section::new(output));
+        self.viewport.invalidate(row);
+    }
+    pub fn diff(&mut self, summary: &str, patch: Arc<String>, open: bool) {
+        self.push(Kind::Rail, "");
+        self.fold(summary, Content::Diff(Diff::new(patch, false, open)), open);
+    }
+    pub fn peer_diff(&mut self, title: &str, patch: Arc<String>) {
+        self.push(Kind::Rail, "");
+        self.fold(title, Content::Diff(Diff::peer(patch)), false);
+    }
+    pub fn git_update(
+        &mut self,
+        update: freehands::session::undo::GitUpdate,
+        dir: &std::path::Path,
+    ) {
+        self.push(Kind::Rail, "");
+        let title = update.title.clone();
+        self.fold(&title, Content::Diff(Diff::git(update, dir)), false);
+    }
+    pub async fn git_loaded(&mut self) {
+        if self.git_loads.is_empty() {
+            return std::future::pending().await;
+        }
+        if let Some(Ok((id, row, result))) = self.git_loads.join_next().await
+            && let Some(Fold {
+                content: Content::Diff(diff),
+                ..
+            }) = self.folds.get_mut(id)
+        {
+            diff.loaded(result);
+            self.viewport.invalidate(row);
+        }
+    }
+    pub fn checkpoints(&mut self, saved: freehands::session::undo::Checkpoints) {
+        if !saved.is_empty()
+            && let Some(Fold {
+                content: Content::Diff(diff),
+                ..
+            }) = self.folds.last_mut()
+        {
+            diff.checkpoints(saved);
+        }
+    }
+    pub fn reject(&mut self, mut event: freehands::session::undo::Rejection) {
+        for (id, fold) in self.folds.iter_mut().enumerate() {
+            if let Content::Diff(diff) = &mut fold.content
+                && diff.reject(&mut event)
+                && let Some(i) = self
+                    .lines
+                    .iter()
+                    .position(|row| matches!(row.kind, Kind::Fold(n) if n == id))
+            {
+                self.viewport.invalidate(i);
+            }
+        }
+        // Two commands may originally have canceled each other out, so
+        // there was no end-of-turn box until one of them was undone.
+        if let Some(diff) = event.remaining {
+            self.diff("Turn changes", plain_patch(diff.text), false);
+            self.checkpoints(diff.actions);
+        }
+    }
+    // A running command owns at most one rail, even across repeated saves.
+    pub fn inline_diff(&mut self, patch: Arc<String>) {
+        if let Some(Row {
+            kind: Kind::Fold(id),
+            ..
+        }) = self.lines.last()
+            && let Content::Diff(diff) = &mut self.folds[*id].content
+            && diff.inline
+        {
+            let row = self.lines.len() - 1;
+            self.viewport.invalidate(row);
+            if patch.is_empty() {
+                self.lines.pop();
+                self.folds.pop();
+                self.viewport.reveal = None;
+            } else {
+                diff.update(patch);
+            }
+        } else if !patch.is_empty() {
+            self.fold(
+                "Edited",
+                Content::Diff(Diff::new(patch, true, false)),
+                false,
+            );
+        }
+    }
+}

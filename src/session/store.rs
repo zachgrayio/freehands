@@ -224,6 +224,60 @@ impl Session {
         Ok(archive)
     }
 
+    /// Delete an item from an idle local session, including the other half of a
+    /// tool exchange. Reject stale views and keep provider rollback intact.
+    pub async fn remove_context_item(&mut self, index: usize, revision: [u8; 32]) -> Result<()> {
+        ensure!(
+            self.meta.mode == Mode::Local,
+            "Server-managed context is read-only"
+        );
+        let t = &self.transcript;
+        ensure!(
+            t.saved_len == t.items.len() && t.fingerprint == Some(revision),
+            "Context changed. Reload before deleting."
+        );
+        let item = t.items.get(index).context("Missing context item")?;
+        let pair = item["call_id"].as_str().map(String::from);
+        let items = t.items.clone();
+        let mut next = t.clone();
+        let dir = self.dir.clone();
+        let (mut next, checkpoint) = crate::runtime::cpu(move || -> Result<_> {
+            // Crash recovery may have repaired the live JSON or replayed a
+            // pending tool batch. Never apply a disk index to different items.
+            ensure!(
+                read_items(&dir.join("transcript.json"))? == *items,
+                "Saved and active context differ. Finish recovery before deleting."
+            );
+            let edited: Vec<_> = items
+                .iter()
+                .enumerate()
+                .filter(|(i, v)| {
+                    *i != index && !pair.as_ref().is_some_and(|id| v["call_id"] == *id)
+                })
+                .map(|(_, v)| v.clone())
+                .collect();
+            ensure!(ToolPairs::valid(edited.iter()), "Unpaired tool history");
+            next.adopt(edited);
+            let stage = document::Checkpoint::stage(&dir, &next.items, next.fallback.as_ref())?;
+            Ok((next, stage))
+        })
+        .await??;
+        let dir = self.dir.clone();
+        let guard = self.lock.clone();
+        next.fingerprint = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            ensure!(
+                document::changed(&dir.join("transcript.json"), Some(revision))?.is_none(),
+                "The transcript changed on disk. Reopen the session."
+            );
+            checkpoint.commit(&dir)
+        })
+        .await??;
+        next.mirrored = false;
+        self.transcript = next;
+        Ok(())
+    }
+
     /// Check for and validate external edits to `transcript.json` in local mode.
     pub async fn edits(&mut self) -> Result<Option<&'static str>> {
         if self.meta.mode == Mode::Api {

@@ -8,6 +8,7 @@ use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
 pub use cell::Cell;
 mod notebook;
+pub use notebook::{NotebookCell, NotebookState, NotebookView};
 
 /// The model sees exactly one tool, selected at launch.
 #[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum, serde::Deserialize, serde::Serialize)]
@@ -30,6 +31,8 @@ mod launcher;
 mod monitor;
 pub(crate) mod writers;
 pub use monitor::Running;
+pub use monitor::history::active_processes;
+pub(crate) use monitor::history::track;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
