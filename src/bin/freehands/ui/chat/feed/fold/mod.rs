@@ -1,5 +1,7 @@
 //! One logical feed row per disclosure. Cache byte offsets, not styled rows.
 mod diff;
+mod status;
+use status::Status;
 mod updates;
 
 use super::{Feed, Kind, Row, clean};
@@ -21,6 +23,7 @@ enum Content {
     Diff(Diff),
     Tool {
         titled: bool,
+        status: Status,
         command: Section,
         output: Option<Section>,
     },
@@ -44,6 +47,7 @@ impl Fold {
                 command,
                 output,
                 titled,
+                ..
             } => {
                 let header = usize::from(*titled);
                 if !self.open {
@@ -87,6 +91,7 @@ impl Fold {
                 command,
                 output,
                 titled,
+                ..
             } => {
                 let header = usize::from(*titled);
                 if offset <= header {
@@ -120,18 +125,47 @@ impl Fold {
     }
 
     pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
-        let (command, output, header) = match &self.content {
+        let (command, output, header, status) = match &self.content {
             Content::Diff(diff) => return diff.draw(f, rect, cut, p, &self.title),
             Content::Tool {
                 command,
                 output,
                 titled,
-            } => (command, output, usize::from(*titled)),
+                status,
+            } => (command, output, usize::from(*titled), status),
         };
-        for (i, row) in (cut..).zip(rect.rows()) {
+        for (i, mut row) in (cut..).zip(rect.rows()) {
             let mut line = Line::from(" │  ".fg(p.edge));
+            if i == 0 {
+                // An untitled, expanded command uses this row for actual source,
+                // not a preview. Never cover characters that won't wrap below.
+                let keep = if header == 0 && self.open && command.full {
+                    let text = command
+                        .ocaml
+                        .as_ref()
+                        .and_then(|cell| cell.get())
+                        .map_or(&command.text, |cell| &cell.text);
+                    8 + segment(text, &command.starts, 0)
+                        .replace('\t', "    ")
+                        .width()
+                } else {
+                    0
+                };
+                status.draw(f, &mut row, &mut line, keep, p);
+            }
             if i < header {
-                line.push_span(self.title.as_str().fg(p.muted));
+                // Keep the exit code and duration visible when the meters
+                // shorten a completed command's description.
+                if output.is_some()
+                    && let Some(at) = self.title.rfind(" · exit ")
+                {
+                    let (title, suffix) = self.title.split_at(at);
+                    let width = row.width.saturating_sub(suffix.width() as u16);
+                    preview_line(&mut line, title, width, p.muted);
+                    line.push_span(suffix.fg(p.muted));
+                } else {
+                    preview_line(&mut line, &self.title, row.width, p.muted);
+                }
             } else if i == header && (!self.open || !command.full) {
                 let arrow = if self.open { "  ▾ " } else { "  ▸ " };
                 line.push_span(arrow.fg(p.muted));

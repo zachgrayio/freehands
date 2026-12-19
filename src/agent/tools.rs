@@ -193,8 +193,10 @@ async fn run_wave(
                 &args.description
             };
             let title: String = journal::tool_title(title).collect();
+            let tracking = shell::track(&job.path, &args.command);
             if c.has_display() {
                 c.emit(Event::Tool {
+                    resources: tracking.watch(),
                     id: job.id.clone(),
                     title: title.clone(),
                     tool: args.tool(),
@@ -203,7 +205,6 @@ async fn run_wave(
                 .await;
             }
             let start = Instant::now();
-            let tracking = shell::track(&job.path, &args.command);
             let (out, code) = runner
                 .execute(args, &s.meta.cwd, &s.dir, &job.path, &c.cancel)
                 .await

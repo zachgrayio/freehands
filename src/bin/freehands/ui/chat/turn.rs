@@ -121,8 +121,10 @@ impl Ui {
                 title,
                 command,
                 tool,
+                resources,
             } => {
-                self.feed.start_tool(id, &title, &command, tool);
+                self.feed
+                    .start_tool(id, &title, &command, tool, Some(resources));
                 self.feed.tool_phase();
                 self.feed.waiting = None
             }
@@ -181,7 +183,8 @@ impl Ui {
         mut text: String,
     ) -> Result<(Agent, bool)> {
         let (control, mut events) = Control::new();
-        let mut process = a.watch_process();
+        // Keep sampling enabled; each tool row receives its own readings.
+        let _samples = a.watch_process();
         let _guard = control.cancel.clone().drop_guard();
         let mut quit = false;
         let mut draw_error = None;
@@ -217,10 +220,13 @@ impl Ui {
                         self.batch(&mut events);
                         earliest = now + STREAM;
                         scheduled = !events.is_empty();
-                        next = if scheduled { earliest } else { now + QUIET };
-                        if process.has_changed().unwrap_or(false) {
-                            self.running = process.borrow_and_update().clone();
-                        }
+                        next = if scheduled {
+                            earliest
+                        } else if self.feed.tools_running() {
+                            now + super::SPINNER_TICK
+                        } else {
+                            now + QUIET
+                        };
                         if !quit && let Err(e) = self.draw(term, Some((&control, start))) {
                             draw_error = Some(e);
                             quit = true;
@@ -252,11 +258,6 @@ impl Ui {
                     }
                 }
             };
-            // Short commands can finish between paints. Keep the last sample
-            // across model-only turns without retaining a running monitor.
-            if let Some(last) = process.borrow_and_update().as_ref() {
-                self.running = Some(last.clone());
-            }
             a = agent;
             if let Some(error) = draw_error {
                 return Err(error);

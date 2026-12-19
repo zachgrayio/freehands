@@ -51,7 +51,7 @@ struct Reading {
 }
 
 // Each output path identifies one call, even for duplicate command strings.
-// The footer shows one active sample. Finishing a sibling must not end it.
+// The legacy watch channel shows one active sample. Finishing a sibling must not end it.
 pub(super) struct Monitor {
     tx: watch::Sender<Option<Running>>,
     active: Mutex<indexmap::IndexMap<PathBuf, Running>>,
@@ -114,7 +114,7 @@ pub(super) fn observe<'a>(
             };
             let mut previous = (Instant::now(), baseline);
             // A short first interval catches compilers and helpers that
-            // disappear before the normal footer cadence.
+            // disappear before the normal sampling cadence.
             let mut delay = if cfg!(windows) { 35 } else { 400 };
             loop {
                 tokio::time::sleep(Duration::from_millis(delay)).await;

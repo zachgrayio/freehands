@@ -32,6 +32,12 @@ use theme::Theme;
 
 const DOT: char = '•';
 const EMPTY_DOT: char = '◦';
+const SPINNER_TICK: Duration = Duration::from_millis(80);
+
+fn spinner(elapsed: Duration) -> &'static str {
+    const DOTS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    DOTS[(elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize % DOTS.len()]
+}
 
 #[derive(Default)]
 pub(super) struct Ui {
@@ -43,11 +49,12 @@ pub(super) struct Ui {
     prompt: Prompt,
     host: String,
     project: String,
+    folder: String,
+    last_title: String,
     interaction: Interaction,
     draw_rate: view::DrawRate,
     connection: interaction::Connection,
     model: ModelLabel,
-    running: Option<freehands::shell::Running>,
     plan: bool,
     http: bool,
     api_context: bool,

@@ -50,6 +50,8 @@ pub enum Event {
         tool: crate::shell::ToolMode,
         /// Raw command or notebook cell being executed.
         command: String,
+        /// Latest CPU and RAM percentages for this invocation, retained after exit.
+        resources: tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)>,
     },
     /// Tool execution completed.
     ToolResult {

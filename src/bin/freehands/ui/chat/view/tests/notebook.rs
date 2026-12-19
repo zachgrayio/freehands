@@ -17,6 +17,7 @@ fn foreground(ui: &mut Ui, needle: &str) -> Color {
 fn notebook_click_reveals_highlighted_source_and_preserves_indentation() {
     let mut ui = Ui::default();
     ui.event(Update::Tool {
+        resources: tokio::sync::watch::channel((None, None)).1,
         tool: ToolMode::Ocaml,
         id: "first".into(),
         title: "Check a path".into(),
@@ -41,7 +42,12 @@ fn notebook_click_reveals_highlighted_source_and_preserves_indentation() {
     let done = snapshot(&mut ui, 96, 25);
     assert!(done.contains("▾ let path") && done.contains("Output"));
     click(&mut ui, &done, "▾ let path");
-    assert_eq!(snapshot(&mut ui, 96, 25), closed);
+    let finished = snapshot(&mut ui, 96, 25);
+    assert!(finished.contains("│  Check a path"));
+    assert_eq!(
+        finished.lines().skip(1).collect::<Vec<_>>(),
+        closed.lines().skip(1).collect::<Vec<_>>()
+    );
 }
 
 #[test]
