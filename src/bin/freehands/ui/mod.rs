@@ -185,6 +185,7 @@ impl Ui {
             self.draw(term, None)?;
             let event = tokio::select! {
                 ()=self.drawer.changed()=>continue,
+                ()=self.feed.git_loaded()=>continue,
                 (title, patch) = self.peer_turns.next() => {
                     if let Err(e) = freehands::session::journal::record_diff(
                         "peer_diff", &a.session, title.clone(), patch.clone(), Default::default()

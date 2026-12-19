@@ -164,6 +164,7 @@ impl Feed {
             };
         }
         if let Some(anchor) = fold.toggle(offset, x, view.area.width) {
+            fold.request_git(id, index, &mut self.git_loads);
             view.pin();
             view.reveal = Some((index..index + 1, anchor));
             view.invalidate(index);

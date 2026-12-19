@@ -121,7 +121,7 @@ impl Reader {
                 let Some(end) = &entry.end else { continue };
                 let key = (entry.owner.clone(), entry.commit.clone());
                 if !self.seen.contains(&key)
-                    && let Ok(diff) = self.repo.diff(&entry.commit, end, None, "").await
+                    && let Ok(diff) = self.repo.diff(entry.baseline(), end, None, "").await
                 {
                     self.seen.insert(key);
                     return Some((entry, diff));

@@ -12,6 +12,8 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Evidence {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) git_base: Option<String>,
     intervals: Vec<Interval>,
     ownership: BTreeMap<String, Owner>,
     // An unrelated active turn blocks exclusive Undo but not verified display.
@@ -60,6 +62,7 @@ impl Evidence {
     pub fn new() -> Self {
         Self {
             version: 1,
+            git_base: None,
             intervals: vec![],
             ownership: BTreeMap::new(),
             display_only: BTreeSet::new(),
@@ -339,6 +342,14 @@ impl Turn {
         declared: Option<&[String]>,
     ) -> Result<std::sync::Arc<String>> {
         let diff = self.command(from, true).await?;
+        if self
+            .git
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Git tracker unavailable"))?
+            .moved(&self.repo)
+        {
+            return Ok(Default::default());
+        }
         if declared.is_none() || diff.paths.is_empty() {
             return Ok(diff.text);
         }
@@ -371,8 +382,10 @@ impl Turn {
         targets: super::IgnoredTargets,
     ) -> Result<(Diff, Observation)> {
         let (_lock, end) = self.repo.command_tree(Boundary::After(from.into())).await?;
+        let movement = self.advance_git(&end, false)?;
         let mut ignored = targets.changed(&self.repo);
-        let mut diff = if end == from {
+        ignored.retain(|p, _| !movement.affected.contains(p));
+        let mut diff = if end == from || movement.git_only {
             Diff::default()
         } else {
             self.repo.diff(from, &end, Some(&self.start), "").await?
@@ -383,7 +396,9 @@ impl Turn {
             ignored.remove(path);
         }
         let mut edited = Vec::new();
-        if (coordinated && !diff.paths.is_empty()) || !ignored.is_empty() {
+        // Peers can request a published boundary even if no paths were authored.
+        let record_interval = coordinated && (movement.git_only || !diff.paths.is_empty());
+        if record_interval || !ignored.is_empty() {
             let mut list = entries(&self.repo.session)?;
             let turn = list
                 .iter_mut()
@@ -392,11 +407,17 @@ impl Turn {
             turn.ignored.extend(ignored.keys().cloned());
             let since = turn.time;
             let mut command = Evidence::new();
-            if coordinated && !diff.paths.is_empty() {
+            if record_interval {
                 let record = turn.evidence.get_or_insert_with(Evidence::new);
                 ensure!(record.version == 1, "Unsupported attribution format");
-                let paths = self.declared_paths(&diff, declared);
-                edited = diff.paths.iter().filter(|p| paths[*p]).cloned().collect();
+                let mut paths = self.declared_paths(&diff, declared);
+                paths.retain(|path, _| !movement.affected.contains(path));
+                edited = diff
+                    .paths
+                    .iter()
+                    .filter(|p| paths.get(*p) == Some(&true))
+                    .cloned()
+                    .collect();
                 command.intervals.push(Interval {
                     before: from.into(),
                     after: end.clone(),
@@ -423,7 +444,11 @@ impl Turn {
             );
             edited.extend(ignored.into_keys());
         }
-        let observed = std::mem::take(&mut diff.paths);
+        let observed = if movement.git_only {
+            movement.affected.into_iter().collect()
+        } else {
+            std::mem::take(&mut diff.paths)
+        };
         Ok((
             diff,
             Observation {
@@ -459,6 +484,7 @@ impl Evidence {
         self.intervals
             .iter()
             .flat_map(|i| [i.before.as_str(), i.after.as_str()])
+            .chain(self.git_base.as_deref())
     }
     pub(super) fn excludes(&self, path: &str) -> bool {
         self.version != 1 || self.ownership.get(path).is_some_and(|o| *o != Owner::Local)

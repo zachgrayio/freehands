@@ -44,6 +44,11 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
             feed.tool(text, command);
             feed.tool_result(text, output);
         }
+        Role::Other(name) if name == "git_update" => {
+            if let Ok(update) = serde_json::from_str(text) {
+                feed.git_update(update, dir);
+            }
+        }
         Role::Other(name) if matches!(name.as_str(), "diff" | "inline_diff" | "peer_diff") => {
             match journal::read_diff(dir, text) {
                 Ok((summary, patch, saved)) => {

@@ -111,6 +111,29 @@ impl Feed {
         self.push(Kind::Rail, "");
         self.fold(title, Content::Diff(Diff::peer(patch)), false);
     }
+    pub fn git_update(
+        &mut self,
+        update: freehands::session::undo::GitUpdate,
+        dir: &std::path::Path,
+    ) {
+        self.push(Kind::Rail, "");
+        let title = update.title.clone();
+        self.fold(&title, Content::Diff(Diff::git(update, dir)), false);
+    }
+    pub async fn git_loaded(&mut self) {
+        if self.git_loads.is_empty() {
+            return std::future::pending().await;
+        }
+        if let Some(Ok((id, row, result))) = self.git_loads.join_next().await
+            && let Some(Fold {
+                content: Content::Diff(diff),
+                ..
+            }) = self.folds.get_mut(id)
+        {
+            diff.loaded(result);
+            self.viewport.invalidate(row);
+        }
+    }
     pub fn checkpoints(&mut self, saved: freehands::session::undo::Checkpoints) {
         if !saved.is_empty()
             && let Some(Fold {
@@ -198,6 +221,18 @@ impl Fold {
         Some((diff.action(row, x, width)?, diff.inline))
     }
     // Return the header to keep in sight, relative to the top of the fold.
+    pub(super) fn request_git(
+        &mut self,
+        id: usize,
+        row: usize,
+        loads: &mut tokio::task::JoinSet<(usize, usize, anyhow::Result<Arc<String>>)>,
+    ) {
+        if let Content::Diff(diff) = &mut self.content
+            && let Some((update, dir)) = diff.pending_git()
+        {
+            loads.spawn(async move { (id, row, update.patch(&dir).await) });
+        }
+    }
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
         match &mut self.content {
             Content::Diff(diff) => return diff.toggle(offset, x, width),
