@@ -1,0 +1,124 @@
+use super::*;
+#[test]
+fn bundled_fonts_resolve_regular_and_bold() {
+    let mut fonts = fonts();
+    for face in [Face::JetBrains, Face::Plex] {
+        for bold in [false, true] {
+            let text = shape(&mut fonts, face, "A", bold);
+            let id = text.layout_runs().next().unwrap().glyphs[0].font_id;
+            let actual = fonts.db().face(id).unwrap();
+            assert_eq!(actual.families[0].0, face.label());
+            assert_eq!(
+                actual.weight,
+                if bold { Weight::BOLD } else { Weight::NORMAL }
+            );
+        }
+    }
+}
+
+#[test]
+fn terminal_zoom_shortcuts_are_bounded_and_reversible() {
+    let base = Zoom::default();
+    assert_eq!(base.factor(), 1.);
+    assert_eq!(base.shortcut("+"), base.shortcut("="));
+    let larger = base.shortcut("+").unwrap();
+    assert!(larger.factor() > 1.);
+    assert_eq!(larger.shortcut("/"), Some(base));
+    assert_eq!(larger.shortcut("-"), Some(base));
+    assert_eq!(larger.shortcut("0"), Some(base));
+    assert_eq!(base.shortcut("v"), None);
+    for (key, limit) in [("+", 36), ("-", 8)] {
+        let mut size = base;
+        for _ in 0..80 {
+            size = size.shortcut(key).unwrap();
+        }
+        assert_eq!(size, Zoom(limit));
+    }
+}
+#[test]
+fn pointer_tracks_zoomed_glyph_boundaries() {
+    for zoom in [Zoom(8), Zoom(15), Zoom(19), Zoom(36)] {
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let scale = dpi * zoom.factor();
+            for i in 1..100 {
+                let (px, py) = (x(i, scale), y(i, scale));
+                let n = i as u16;
+                assert_eq!(zoom.hit(px, py, dpi), (n, n));
+                assert_eq!(zoom.hit(px - 1., py - 1., dpi), (n - 1, n - 1));
+            }
+        }
+    }
+}
+#[test]
+fn underlined_actions_keep_their_ink_and_span_at_fractional_dpi() {
+    let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 12, 1));
+    let style = ratatui::style::Style::default()
+        .fg(Ink::Rgb(30, 200, 70))
+        .underlined();
+    grid.set_string(1, 0, "Undo all", style);
+    grid.set_string(9, 0, "!", style.fg(Ink::Rgb(220, 20, 10)));
+    for scale in [0.6, 1., 1.25, 2.] {
+        let fills = backgrounds(&grid, scale, Ink::Reset);
+        assert_eq!(fills.len(), 2);
+        assert_eq!(fills[0].color, Some(Color::rgb(30, 200, 70)));
+        assert_eq!(fills[0].left, x(1, scale));
+        assert_eq!(fills[0].left + fills[0].width, x(9, scale));
+        assert!(fills[0].height >= 1. && fills[0].top + fills[0].height <= y(1, scale));
+    }
+}
+#[test]
+fn selection_is_one_pixel_aligned_run_at_fractional_dpi() {
+    let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 6, 1));
+    grid.set_string(
+        1,
+        0,
+        "abc",
+        ratatui::style::Style::default().bg(Ink::Rgb(57, 255, 106)),
+    );
+    let fills = backgrounds(&grid, 1.25, Ink::Reset);
+    assert_eq!(fills.len(), 1);
+    assert_eq!((fills[0].left, fills[0].width), (11., 34.));
+}
+#[test]
+fn cursor_and_modal_align_after_long_mixed_rows() {
+    use ratatui::style::Style;
+    let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 300, 2));
+    grid.set_string(0, 0, "a".repeat(257), Style::default());
+    grid.set_string(0, 1, "界".repeat(100), Style::default().bold());
+    let highlight = Style::default().bg(Ink::Rgb(57, 255, 106));
+    grid.set_string(257, 0, "x", highlight);
+    grid.set_string(257, 1, "│ Budget", highlight);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let fills = backgrounds(&grid, scale, Ink::Reset);
+        let positions: Vec<_> = symbols(&grid, scale)
+            .filter(|(_, c)| matches!(c.symbol(), "x" | "│"))
+            .map(|(b, _)| (b.left as f32, b.top as f32))
+            .collect();
+        assert_eq!(positions.len(), 2);
+        assert_eq!(positions[0].0, (257. * CELL * scale).round());
+        assert_eq!(positions[0].0, positions[1].0);
+        assert_eq!(
+            positions,
+            fills.iter().map(|f| (f.left, f.top)).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn wide_cells_do_not_shift_the_next_column() {
+    let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 4, 2));
+    grid.set_string(0, 0, "界ab", ratatui::style::Style::default());
+    grid.set_string(0, 1, "test", ratatui::style::Style::default().bold());
+    let positions: Vec<_> = symbols(&grid, 1.)
+        .map(|(b, c)| (b.left as f32, b.top as f32, c.symbol()))
+        .collect();
+    assert_eq!(
+        &positions[..4],
+        &[
+            (0., 0., "界"),
+            (18., 0., "a"),
+            (27., 0., "b"),
+            (0., 21., "t")
+        ]
+    );
+}

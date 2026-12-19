@@ -1,0 +1,241 @@
+//! Start and retire workers, route sidebar actions and apply worker updates.
+use super::{Desktop, Panel, Request, Update, Worker};
+use crate::ui::{chat, clean, events::EventStream, host::Terminal, shared::theme::Theme};
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
+use crossterm::event::Event;
+use freehands_gui::{Action, AgentState, Tab};
+use std::path::PathBuf;
+use tokio::{
+    sync::{mpsc, watch},
+    task::Id,
+};
+use tokio_util::sync::CancellationToken;
+
+impl Desktop {
+    pub(super) fn start(
+        &mut self,
+        mut cwd: PathBuf,
+        options: crate::Options,
+        branch: Option<String>,
+    ) {
+        let (keys, mut input) = mpsc::unbounded_channel();
+        let (frame, frames) = watch::channel(None);
+        let (requests, commands) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let panel = Panel {
+            requests: commands,
+            cancel: cancel.clone(),
+            frame,
+            size: self.display.dimensions(),
+            updates: self.updates.clone(),
+            theme: self.theme.subscribe(),
+        };
+        let (settings, model, effort) = (
+            self.settings.clone(),
+            self.model.clone(),
+            self.effort.clone(),
+        );
+        let opening = options.resume.clone().flatten();
+        let job = self.jobs.spawn_local(async move {
+            ensure!(
+                options.resume.is_some() || (cwd.is_absolute() && cwd.is_dir()),
+                "Workspace is unavailable: {}",
+                cwd.display()
+            );
+            if let Some(name) = branch {
+                cwd = freehands::workspace::worktree::add(
+                    &settings.home,
+                    &cwd,
+                    (!name.is_empty()).then_some(name.as_str()),
+                    None,
+                )
+                .await?;
+            }
+            let events = EventStream::new(futures_util::stream::poll_fn(move |cx| {
+                input.poll_recv(cx).map(|e| e.map(Ok))
+            }));
+            let term = Terminal::Native {
+                panel,
+                terminal: None,
+            };
+            let target = options
+                .resume
+                .as_ref()
+                .and_then(Option::as_deref)
+                .map(|id| format!("session {}", id.chars().take(8).collect::<String>()))
+                .unwrap_or_else(|| cwd.display().to_string());
+            chat::drive(settings, cwd, options, model, effort, term, events)
+                .await
+                .with_context(|| format!("Cannot open {target}"))?;
+            Ok(())
+        });
+        let id = job.id();
+        self.workers.insert(
+            id,
+            Worker {
+                draft: Default::default(),
+                evaluating: false,
+                notebook: Default::default(),
+                trash_on_exit: None,
+                requests,
+                cancel,
+                prefix: String::new(),
+                keys: Some(keys),
+                frame: frames,
+                session: None,
+                opening,
+                feed: None,
+                state: AgentState::Idle,
+            },
+        );
+        self.selected = Some(id);
+    }
+    pub(super) fn action(&mut self, action: Action) -> Result<()> {
+        self.error.clear();
+        let mut options = self.options.clone();
+        options.latest = false;
+        options.resume = None;
+        options.worktree = None;
+        if matches!(
+            action,
+            Action::Resume(_) | Action::NewIn(_) | Action::Worktree(..)
+        ) {
+            self.view(Tab::Chat);
+        }
+        match action {
+            Action::View(tab) => self.view(tab),
+            Action::Resume(session) => {
+                if let Some(id) = self.find(&session) {
+                    self.selected = Some(id);
+                    let (w, h) = self.display.size();
+                    self.workers[&id].input(Event::Resize(w, h));
+                } else {
+                    options.resume = Some(Some(session));
+                    self.start(self.launch.clone(), options, None);
+                }
+            }
+            Action::NewIn(path) => self.start(path, options, None),
+            Action::Worktree(path, branch) => {
+                options.worktree = Some(Some(branch.clone()));
+                self.start(path, options, Some(branch));
+            }
+            Action::Stop(session) => {
+                if let Some(id) = self.find(&session)
+                    && let Some(worker) = self.workers.get_mut(&id)
+                {
+                    worker.stop();
+                }
+            }
+            Action::Rename(session, title) => {
+                if let Some(id) = self.find(&session) {
+                    // The worker owns the session lock. If busy it will rename when idle.
+                    self.workers[&id]
+                        .requests
+                        .try_send(Request::Rename { session, title })
+                        .map_err(|_| anyhow::anyhow!("Session busy; retry rename when idle"))?;
+                } else {
+                    freehands::session::rename(&self.settings.home, &session, &title)
+                        .context("Cannot rename session")?;
+                }
+            }
+            Action::Delete(session) => {
+                ensure!(
+                    !self.external.contains(&session),
+                    "End the session in its other window first"
+                );
+                if let Some(id) = self.find(&session) {
+                    let worker = self.workers.get_mut(&id).context("Session closed")?;
+                    worker.trash_on_exit = Some(session);
+                    worker.stop();
+                } else {
+                    freehands::session::trash(&self.settings.home, &session)
+                        .context("Cannot delete session")?;
+                }
+            }
+            Action::Theme(name) => {
+                let theme = Theme::from_str(name, true).map_err(anyhow::Error::msg)?;
+                freehands::configure(&self.settings.home, |v| {
+                    v["theme"] = serde_json::json!(name)
+                })?;
+                self.theme.send_replace(theme);
+            }
+        }
+        Ok(())
+    }
+    // The worker owns the session lock until its task has joined. Never trash
+    // a replacement session if the worker switched while the menu was open.
+    pub(super) fn finished(&mut self, id: Id, result: Result<()>) -> Result<()> {
+        let worker = self.workers.remove(&id);
+        if self.selected == Some(id) {
+            self.selected = None;
+            if self.inspector.tab != Tab::Processes {
+                self.view(Tab::Chat);
+            }
+        }
+        result?;
+        if let Some(session) = worker.and_then(|w| w.trash_on_exit) {
+            freehands::session::trash(&self.settings.home, &session)
+                .context("Cannot delete session")?;
+        }
+        Ok(())
+    }
+    pub(super) fn update(&mut self, id: Id, update: Update) {
+        let Some(worker) = self.workers.get_mut(&id) else {
+            return;
+        };
+        match update {
+            Update::View(tab) if self.selected == Some(id) => self.view(tab),
+            Update::RenameFailed(e) => self.error = clean(&format!("Cannot rename session: {e:#}")),
+            Update::Done(tab, eval, result) => {
+                if tab == Tab::Notebook {
+                    worker.evaluating = false;
+                    if eval && result.is_ok() {
+                        worker.draft = Default::default();
+                    }
+                }
+                if self.selected == Some(id) && self.inspector.tab == tab {
+                    self.inspector.complete(result, eval);
+                    self.reload();
+                }
+            }
+            Update::Session(meta, feed, prefix, notebook) => {
+                worker.notebook = notebook;
+                let switched = worker
+                    .session
+                    .as_ref()
+                    .is_some_and(|prev| prev.id != meta.id);
+                if switched {
+                    worker.draft = Default::default();
+                    worker.evaluating = false;
+                    if self.selected == Some(id) && self.inspector.tab == Tab::Notebook {
+                        self.inspector.leave_notebook();
+                    }
+                }
+                worker.prefix = prefix;
+                self.external.remove(&meta.id);
+                worker.opening = None;
+                worker.session = Some(meta);
+                worker.feed = feed;
+                if self.selected == Some(id) && self.inspector.tab != Tab::Processes {
+                    if switched {
+                        self.view(Tab::Chat);
+                    } else {
+                        self.reload();
+                    }
+                }
+            }
+            Update::Working(working) if worker.keys.is_some() => {
+                worker.state = if working {
+                    AgentState::Working
+                } else {
+                    AgentState::Idle
+                };
+            }
+            Update::Theme(theme) => {
+                self.theme.send_replace(theme);
+            }
+            _ => {}
+        }
+    }
+}

@@ -125,7 +125,7 @@ impl Timeline {
         }
         let content = clean(&item.text);
         let text = if item.kind == ActivityKind::Outbox {
-            crate::ui::markdown::outbox(
+            crate::ui::shared::markdown::outbox(
                 if content.trim().is_empty() {
                     "Outbox cleared."
                 } else {

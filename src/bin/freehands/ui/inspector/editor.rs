@@ -189,7 +189,7 @@ mod tests {
         let mut draft = Draft::default();
         draft.update(&field.lines()[0]);
         draft.error = Some((8, 14, "test".into()));
-        let p = crate::ui::Theme::Light.palette();
+        let p = crate::ui::shared::theme::Theme::Light.palette();
         let area = Rect::new(0, 0, 40, 1);
         let mut buf = Buffer::empty(area);
         (&field).render(area, &mut buf);

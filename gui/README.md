@@ -62,7 +62,7 @@ cargo test --locked --bin freehands
 cargo test --locked --manifest-path gui/Cargo.toml
 ```
 
-The `gui/` crate owns the window and accepts Ratatui buffers, typed events and a read-only subscription. The main binary owns all session operations. See [the design](../designs/gui.md). Test on a real desktop: verify typing, paste, resizing, peer departure, theme changes, and session switching. Complex text input, full terminal style fidelity, accessibility of grid contents, and multi-pane lifecycle are still in development.
+The `gui/` crate owns the window and accepts Ratatui buffers, typed events and a read-only subscription. The main binary owns all session operations. See the [UI source map](../src/bin/freehands/ui/README.md) and [design](../designs/gui.md). Test on a real desktop: verify typing, paste, resizing, peer departure, theme changes, and session switching. Complex text input, full terminal style fidelity, accessibility of grid contents, and multi-pane lifecycle are still in development.
 
 ## Credits and licenses
 
