@@ -155,21 +155,20 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     term.type_keys("/quit\r");
     #[cfg(unix)]
     term.until("\x1b[?2004l").await;
+    wait_for_exit(&mut term).await
+}
+
+async fn wait_for_exit(term: &mut Terminal) -> anyhow::Result<()> {
     timeout(Duration::from_secs(8), async {
         loop {
-            if let Some(status) = term
-                .child
-                .try_wait()
-                .expect("failed to poll TUI child status")
-            {
-                assert!(status.success(), "{status:?}");
-                break;
+            if let Some(status) = term.child.try_wait()? {
+                anyhow::ensure!(status.success(), "{status:?}");
+                return anyhow::Ok(());
             }
             sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
-    Ok(())
+    .await?
 }
 
 async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Terminal)> {
@@ -213,16 +212,19 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
     // The first terminal already saved the folder trust decision.
     let (_server_b, mut b) = start_terminal(dir.path(), home.path(), false).await?;
     b.until("Ask anything").await;
-    let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
-    assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 2);
     for term in [&mut a, &mut b] {
         term.type_keys("\x1bOQ"); // F2
         term.until("(1/1)").await;
     }
+    let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 2);
     a.type_keys("/quit\r");
     // Raw PTY output skips unchanged cells: an `e` in the previous peer
     // ID can split "No live peers" with a cursor move after the `p`.
     b.until("No live p").await;
+    // The view can observe departure before the old IPC node disappears.
+    // Don't ask that node for a snapshot while its endpoint is closing.
+    wait_for_exit(&mut a).await?;
     let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
     assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 1);
     b.type_keys("/quit\r");
@@ -621,6 +623,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     let prefix = &row.id[..8];
     term.type_keys("/quit\r");
     term.until(&format!("freehands --resume {prefix}")).await;
+    wait_for_exit(&mut term).await?;
     drop(term);
 
     let listed = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
