@@ -46,10 +46,39 @@ is [Moby's default profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96
 ([Apache 2.0](../tools/ci/LICENSE.moby)) plus one rule: allow `unshare(CLONE_FS)`
 for the peer thread's private umask. Do not use privileged mode for these tests.
 
-**Native Windows and macOS are not scheduled yet.** `build.rs` links the native
-OCaml runtime and rejects cross-builds. Add jobs with `no_default_plugins`,
-platform-specific agents and separate caches when those hosts are available.
-Use Git Bash for Windows fixtures, and skip the extra Windows capacity repeats.
+## Native toolchain producers (draft)
+
+`toolchain-macos` (`macos-medium`, Apple Silicon) and `toolchain-windows`
+(`windows-medium`, x64 MSVC) run independently of Linux. The generator uses
+Buildkite's inline `if_changed` lists, not a diff plugin. Both jobs watch the
+Rust pin, `build.rs`, the shared installer and all four inputs to the opam
+stamp (including `windows.patch` on both platforms). Only Windows watches the
+PowerShell launcher. A normal application or docs change does not request a
+native toolchain. Filtering uses the upload diff base, not the previous
+successful job: subsequent pushes to a PR can still match the same inputs.
+
+The jobs need fresh hosts with Git, Bash, curl and native C/C++ tools (Xcode
+on macOS; Git for Windows, Visual Studio C++ tools and Windows SDK on Windows).
+They do not use Docker, hosted cache volumes or remote sccache. The installer
+checks download hashes, installs Rust and Nextest, and runs one notebook
+integration test to build and exercise the private OCaml switch. After the test
+passes, it uploads to the `zachgray/freehands-toolchains` **Files** registry.
+`PACKAGES_TOKEN` must also have Read Packages and Write Packages access there.
+
+The filename is `freehands-toolchain-<platform>-0.0.0-g<full-git-sha>.tgz`, where
+`<platform>` is `macos-arm64` or `windows-x64-msvc`. The SemVer prerelease
+identifies the exact checkout, not a mutable latest version. A retry checks the
+file URL before provisioning and skips an existing package. For subsequent
+application commits, pin the SHA of the trusted toolchain build, not the
+current application SHA. The download URL is
+`https://packages.buildkite.com/zachgray/freehands-toolchains/files/<filename>`.
+
+Restore only trusted archives at the original prefix: `/Users/Shared/freehands-ci`
+on macOS or `C:\fhci` on Windows. Set `RUSTUP_HOME`, `CARGO_HOME` and
+`FREEHANDS_OPAM_ROOT` to `rustup`, `cargo` and `opam` under that prefix, and
+prepend its `cargo/bin` to PATH. The system SDK and compiled application are
+not bundled. These draft producers do not yet restore archives
+in downstream builds or run the full native suites.
 
 ## Check locally
 

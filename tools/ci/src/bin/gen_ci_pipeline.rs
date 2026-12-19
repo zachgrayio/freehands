@@ -11,17 +11,13 @@ fn main() -> Result<()> {
 fn generate() -> Result<String> {
     let pipeline = pipeline! {
         agents: { queue: "linux-medium" },
-        allowed_commands: ["buildkite-agent", "cargo", "docker", "bash", "tar"],
-        secrets: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" },
+        allowed_commands: ["buildkite-agent", "cargo", "docker", "bash", "tar", "powershell.exe"],
         env: {
             BUILDKITE_GIT_LFS_ENABLED: "false",
             GIT_LFS_SKIP_SMUDGE: "1",
-            CARGO_HOME: "/cache/bkcache/cargo-home",
-            CARGO_TARGET_DIR: "/cache/bkcache/target",
             CARGO_INCREMENTAL: "0",
             CARGO_TERM_COLOR: "always",
-            RUST_BACKTRACE: "1",
-            RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+            RUST_BACKTRACE: "1"
         },
         default_plugins: [
             {
@@ -47,11 +43,43 @@ fn generate() -> Result<String> {
         ],
         presets: {
             linux: {
+                env: {
+                    CARGO_HOME: "/cache/bkcache/cargo-home",
+                    CARGO_TARGET_DIR: "/cache/bkcache/target",
+                    RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+                },
                 cache: { name: "freehands-linux", paths: ["target"], size: "100g" },
                 timeout_in_minutes: 90
             }
         },
         steps: [
+            // Standalone native toolchain producers. Do not inherit Linux Docker,
+            // registry credentials, linker flags or cache paths.
+            command {
+                key: "toolchain-macos",
+                label: ":apple: macOS arm64 toolchain",
+                agents: { queue: "macos-medium" },
+                no_default_plugins: true,
+                timeout_in_minutes: 90,
+                if_changed: ["rust-toolchain.toml", "build.rs", "ocaml/bootstrap.sh",
+                             "ocaml/freehands.opam", "ocaml/freehands.opam.locked",
+                             "ocaml/windows.patch", "tools/ci/native-toolchain.sh"],
+                commands: [cmd!("bash tools/ci/native-toolchain.sh")],
+                env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64" }
+            },
+            command {
+                key: "toolchain-windows",
+                label: ":windows: Windows x64 MSVC toolchain",
+                agents: { queue: "windows-medium" },
+                no_default_plugins: true,
+                timeout_in_minutes: 120,
+                if_changed: ["rust-toolchain.toml", "build.rs", "ocaml/bootstrap.sh",
+                             "ocaml/freehands.opam", "ocaml/freehands.opam.locked",
+                             "ocaml/windows.patch", "tools/ci/native-toolchain.sh",
+                             "tools/ci/native-windows.ps1"],
+                commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1")],
+                env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc" }
+            },
             // This job needs the host builder, not the image it's about to publish.
             command {
                 key: "publish",
@@ -115,7 +143,16 @@ fn generate() -> Result<String> {
             }
         ]
     };
-    Ok(serde_yaml::to_string(&pipeline)?)
+    // The pinned DSL only supports pipeline-wide secrets. Scope registry
+    // access to jobs using the Docker login plugin, not the native hosts.
+    let mut yaml = serde_yaml::to_value(pipeline)?;
+    let steps = yaml["steps"].as_sequence_mut().expect("pipeline steps");
+    for step in steps {
+        if !step["plugins"][0]["docker-login#v3.1.0"].is_null() {
+            step["secrets"]["DOCKER_LOGIN_PASSWORD"] = "PACKAGES_TOKEN".into();
+        }
+    }
+    Ok(serde_yaml::to_string(&yaml)?)
 }
 
 #[cfg(test)]
@@ -139,7 +176,7 @@ mod tests {
         let bootstrap = &mirror["steps"][0];
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         for key in ["CARGO_HOME", "CARGO_TARGET_DIR"] {
-            assert_eq!(bootstrap["env"][key], yaml["env"][key]);
+            assert_eq!(bootstrap["env"][key], step(&yaml, "lint")?["env"][key]);
         }
         assert!(
             include_str!("../../../../.cargo/config.toml").contains(r#"target = "host-tuple""#)
@@ -157,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_publisher_uses_the_host_builder() -> Result<()> {
+    fn linux_containers_share_the_published_image() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         let publish = step(&yaml, "publish")?;
         assert!(publish["plugins"].is_null());
@@ -168,6 +205,7 @@ mod tests {
         assert!(dockerfile.contains(&format!("FROM rust:{rust}-bookworm")));
         for key in ["lint", "build-tests", "test", "package-linux"] {
             let job = step(&yaml, key)?;
+            assert_eq!(job["secrets"]["DOCKER_LOGIN_PASSWORD"], "PACKAGES_TOKEN");
             let plugins = &job["plugins"];
             assert_eq!(
                 plugins[0]["docker-login#v3.1.0"]["password-env"],
@@ -181,6 +219,46 @@ mod tests {
             assert_eq!(docker["mount-buildkite-agent"], false);
             assert_eq!(docker["volumes"][0], "/cache/bkcache:/cache/bkcache");
             assert_eq!(job["cache"]["name"], "freehands-linux");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_toolchains_are_change_filtered_and_isolated() -> Result<()> {
+        let yaml: Value = serde_yaml::from_str(&generate()?)?;
+        assert!(yaml["secrets"].is_null());
+        for key in ["CARGO_HOME", "CARGO_TARGET_DIR", "RUSTFLAGS"] {
+            assert!(yaml["env"][key].is_null());
+        }
+        // bootstrap.sh hashes all four opam inputs, even on macOS.
+        for (os, target, script) in [
+            ("macos", "macos-arm64", "native-toolchain.sh"),
+            ("windows", "windows-x64-msvc", "native-windows.ps1"),
+        ] {
+            let job = step(&yaml, &format!("toolchain-{os}"))?;
+            assert_eq!(job["agents"]["queue"], format!("{os}-medium"));
+            for key in ["plugins", "cache", "secrets", "depends_on"] {
+                assert!(job[key].is_null(), "unexpected {os} {key}");
+            }
+            assert!(job["command"].as_str().unwrap().ends_with(script));
+            assert!(job["artifact_paths"].is_null());
+            assert_eq!(
+                job["env"]["TOOLCHAIN_PACKAGE"],
+                format!("freehands-toolchain-{target}")
+            );
+            let mut expected = vec![
+                "rust-toolchain.toml",
+                "build.rs",
+                "ocaml/bootstrap.sh",
+                "ocaml/freehands.opam",
+                "ocaml/freehands.opam.locked",
+                "ocaml/windows.patch",
+                "tools/ci/native-toolchain.sh",
+            ];
+            if os == "windows" {
+                expected.push("tools/ci/native-windows.ps1");
+            }
+            assert_eq!(job["if_changed"], serde_yaml::to_value(expected)?);
         }
         Ok(())
     }
