@@ -1,6 +1,7 @@
 //! Buildkite calls this from the checkout root. Only pipeline YAML goes to stdout.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rust_buildkite::pipeline;
+use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
 fn main() -> Result<()> {
@@ -8,7 +9,28 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+// Buildkite compares the entire PR to its base. Do not schedule a producer
+// again if the exact inputs listed in its if_changed filter are already pinned.
+const MAC_INPUTS: &str = "43cee53cd615347b25aafa68a320020afcb3180fe9173483d3af9b7599f34ddb";
+const WINDOWS_INPUTS: &str = "dfa27575ea35907538c871e6a99c47f78d8b33e81ebbece8440dafacffb5935b";
+
+fn fingerprint(job: &serde_yaml::Value) -> Result<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let paths: Vec<String> = serde_yaml::from_value(job["if_changed"].clone())?;
+    let mut hash = Sha256::new();
+    for path in paths {
+        let input = std::fs::read_to_string(root.join(&path)).with_context(|| path)?;
+        hash.update(input.replace("\r\n", "\n"));
+        hash.update([0]);
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
 fn generate() -> Result<String> {
+    generate_with(MAC_INPUTS, WINDOWS_INPUTS)
+}
+
+fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
     let pipeline = pipeline! {
         agents: { queue: "linux-medium" },
         allowed_commands: ["buildkite-agent", "cargo", "docker", "bash", "tar", "powershell.exe"],
@@ -140,6 +162,50 @@ fn generate() -> Result<String> {
                     cmd!("tar -czf freehands-linux-x86_64.tar.gz -C /cache/bkcache/target/x86_64-unknown-linux-gnu/release freehands")
                 ],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
+            },
+            // Independent gates, not a global wait. Skipped gates on tags or
+            // explicit commit markers satisfy the corresponding dependency.
+            block {
+                key: "run-macos",
+                block: ":apple: Run macOS checks",
+                depends_on: [],
+                blocked_state: "passed",
+                r#if: r#"env('BUILDKITE_TAG') == '' && build.message !~ /\[(macos|all-platforms)\]/i"#
+            },
+            command {
+                key: "check-macos",
+                label: ":apple: macOS arm64 build and tests",
+                agents: { queue: "macos-medium" },
+                no_default_plugins: true,
+                depends_on: ["run-macos"],
+                timeout_in_minutes: 90,
+                env: {
+                    TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64",
+                    TOOLCHAIN_COMMIT: "d6d656c2ec1801f782bc36951f997dd20953ddea",
+                    TOOLCHAIN_SHA256: "b5a9f9a2beed0c22ce4214275f9739f1be34f60736248d52c134d83d18e44519"
+                },
+                commands: [cmd!("bash tools/ci/native-check.sh")]
+            },
+            block {
+                key: "run-windows",
+                block: ":windows: Run Windows checks",
+                depends_on: [],
+                blocked_state: "passed",
+                r#if: r#"env('BUILDKITE_TAG') == '' && build.message !~ /\[(windows|all-platforms)\]/i"#
+            },
+            command {
+                key: "check-windows",
+                label: ":windows: Windows x64 MSVC build and tests",
+                agents: { queue: "windows-medium" },
+                no_default_plugins: true,
+                depends_on: ["run-windows"],
+                timeout_in_minutes: 120,
+                env: {
+                    TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc",
+                    TOOLCHAIN_COMMIT: "d6d656c2ec1801f782bc36951f997dd20953ddea",
+                    TOOLCHAIN_SHA256: "7e3625c19fed92314f79e51786e19ac456805103f30768c27d6b616a61daae4f"
+                },
+                commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1 -Check")]
             }
         ]
     };
@@ -147,6 +213,21 @@ fn generate() -> Result<String> {
     // access to jobs using the Docker login plugin, not the native hosts.
     let mut yaml = serde_yaml::to_value(pipeline)?;
     let steps = yaml["steps"].as_sequence_mut().expect("pipeline steps");
+    for (key, pin) in [
+        ("toolchain-macos", mac_inputs),
+        ("toolchain-windows", windows_inputs),
+    ] {
+        let job = steps
+            .iter()
+            .find(|job| job["key"] == key)
+            .context("missing producer")?;
+        let current = fingerprint(job)?;
+        if current == pin {
+            steps.retain(|step| step["key"] != key);
+        } else {
+            eprintln!("{key} candidate inputs: {current}");
+        }
+    }
     for step in steps {
         if !step["plugins"][0]["docker-login#v3.1.0"].is_null() {
             step["secrets"]["DOCKER_LOGIN_PASSWORD"] = "PACKAGES_TOKEN".into();
@@ -225,7 +306,7 @@ mod tests {
 
     #[test]
     fn native_toolchains_are_change_filtered_and_isolated() -> Result<()> {
-        let yaml: Value = serde_yaml::from_str(&generate()?)?;
+        let yaml: Value = serde_yaml::from_str(&generate_with("", "")?)?;
         assert!(yaml["secrets"].is_null());
         for key in ["CARGO_HOME", "CARGO_TARGET_DIR", "RUSTFLAGS"] {
             assert!(yaml["env"][key].is_null());
@@ -260,6 +341,50 @@ mod tests {
             }
             assert_eq!(job["if_changed"], serde_yaml::to_value(expected)?);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn matching_inputs_skip_producers_but_keep_independent_native_checks() -> Result<()> {
+        let all: Value = serde_yaml::from_str(&generate_with("", "")?)?;
+        let mac = fingerprint(step(&all, "toolchain-macos")?)?;
+        let windows = fingerprint(step(&all, "toolchain-windows")?)?;
+        let yaml: Value = serde_yaml::from_str(&generate_with(&mac, &windows)?)?;
+        for os in ["macos", "windows"] {
+            let producer = format!("toolchain-{os}");
+            assert!(step(&yaml, &producer).is_err());
+            let gate = format!("run-{os}");
+            let block = step(&yaml, &gate)?;
+            assert_eq!(block["blocked_state"], "passed");
+            assert_eq!(block["depends_on"], Value::Sequence(vec![]));
+            assert!(
+                block["if"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("({os}|all-platforms)"))
+            );
+            let job = step(&yaml, &format!("check-{os}"))?;
+            assert_eq!(job["depends_on"], serde_yaml::to_value([gate])?);
+            assert_eq!(job["agents"]["queue"], format!("{os}-medium"));
+            assert_eq!(
+                job["env"]["TOOLCHAIN_PACKAGE"],
+                step(&all, &producer)?["env"]["TOOLCHAIN_PACKAGE"]
+            );
+            assert_eq!(
+                hex::decode(job["env"]["TOOLCHAIN_COMMIT"].as_str().unwrap())?.len(),
+                20
+            );
+            assert_eq!(
+                hex::decode(job["env"]["TOOLCHAIN_SHA256"].as_str().unwrap())?.len(),
+                32
+            );
+            for key in ["plugins", "secrets", "soft_fail", "if_changed"] {
+                assert!(job[key].is_null(), "unexpected {os} {key}");
+            }
+        }
+        let changed: Value = serde_yaml::from_str(&generate_with(&mac, "old")?)?;
+        assert!(step(&changed, "toolchain-macos").is_err());
+        assert!(step(&changed, "toolchain-windows").is_ok());
         Ok(())
     }
 

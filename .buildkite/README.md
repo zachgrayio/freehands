@@ -46,7 +46,22 @@ is [Moby's default profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96
 ([Apache 2.0](../tools/ci/LICENSE.moby)) plus one rule: allow `unshare(CLONE_FS)`
 for the peer thread's private umask. Do not use privileged mode for these tests.
 
-## Native toolchain producers (draft)
+## Native build and test jobs
+
+Select **Run macOS checks** or **Run Windows checks** on a build. The two
+blocks are independent and report `passed` while waiting. Each check depends
+only on its own block. Once selected, test failures count. Include `[macos]`,
+`[windows]` or `[all-platforms]` in the commit message to skip the corresponding
+prompt. Tags run both checks automatically.
+
+Each native job downloads the pinned Files package, verifies SHA-256 and
+restores the original prefix before building the CLI and running both Nextest
+suites. The private OCaml switch must already work offline. Windows runs the
+normal peer test but skips the three extra capacity repeats. Build and test
+share a single VM; Windows has no hosted cache volume. Linux uses the existing
+versioned Docker image and hosted volume, not a duplicate Files archive.
+
+## Native toolchain producers
 
 `toolchain-macos` (`macos-medium`, Apple Silicon) and `toolchain-windows`
 (`windows-medium`, x64 MSVC) run independently of Linux. The generator uses
@@ -54,8 +69,9 @@ Buildkite's inline `if_changed` lists, not a diff plugin. Both jobs watch the
 Rust pin, `build.rs`, the shared installer and all four inputs to the opam
 stamp (including `windows.patch` on both platforms). Only Windows watches the
 PowerShell launcher. A normal application or docs change does not request a
-native toolchain. Filtering uses the upload diff base, not the previous
-successful job: subsequent pushes to a PR can still match the same inputs.
+native toolchain. Since the upload diff spans a whole PR, the generator omits
+any producer whose input fingerprint already matches its pin. It hashes the
+listed files in order, normalizing CRLF to LF and separating each with NUL.
 
 The jobs need fresh hosts with Git, Bash, curl and native C/C++ tools (Xcode
 on macOS; Git for Windows, Visual Studio C++ tools and Windows SDK on Windows).
@@ -77,8 +93,11 @@ Restore only trusted archives at the original prefix: `/Users/Shared/freehands-c
 on macOS or `C:\fhci` on Windows. Set `RUSTUP_HOME`, `CARGO_HOME` and
 `FREEHANDS_OPAM_ROOT` to `rustup`, `cargo` and `opam` under that prefix, and
 prepend its `cargo/bin` to PATH. The system SDK and compiled application are
-not bundled. These draft producers do not yet restore archives
-in downstream builds or run the full native suites.
+not bundled. Publishing a candidate does not change what the tests trust.
+After reviewing a new pair of packages, update `TOOLCHAIN_COMMIT`, each
+`TOOLCHAIN_SHA256` from the registry and the `MAC_INPUTS` / `WINDOWS_INPUTS`
+fingerprints printed by the generator in `gen_ci_pipeline.rs`. If updating
+only one platform, keep the other platform on its own verified package SHA.
 
 ## Check locally
 

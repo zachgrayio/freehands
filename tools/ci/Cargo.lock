@@ -571,8 +571,10 @@ name = "freehands-ci"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hex",
  "rust-buildkite",
  "serde_yaml",
+ "sha2",
 ]
 
 [[package]]
