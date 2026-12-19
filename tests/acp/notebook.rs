@@ -10,7 +10,7 @@ async fn notebook_config_selects_one_tool_and_records_real_editor_diffs() -> Res
     std::fs::create_dir(&cwd)?;
     std::fs::write(home.join("config.json"), r#"{"tool":"ocaml"}"#)?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut client = Peer::launch(root.path(), &home, &server, &["--self-continuation"]);
+    let mut client = Peer::launch(root.path(), &home, &server, &[]);
     client.init().await;
     let sid = client.new_session(&cwd, json!([])).await;
     client.ask(3, &sid).await;

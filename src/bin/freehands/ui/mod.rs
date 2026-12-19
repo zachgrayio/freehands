@@ -117,7 +117,7 @@ impl Ui {
     async fn status(&mut self, a: &Agent) -> Result<()> {
         let m = &a.session.meta;
         self.plan = a.settings.plan_async(m.mode).await?;
-        self.http = self.plan && !a.settings.chatgpt_uses_websocket();
+        self.http = self.plan && !a.chatgpt_uses_websocket();
         self.model = ModelLabel::new(&m.model, &m.effort);
         self.api_context = m.mode == freehands::session::Mode::Api;
         self.window = a.context_window();

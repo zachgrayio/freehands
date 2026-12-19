@@ -101,6 +101,7 @@ impl Fixture {
         let home = tempfile::tempdir()?;
         let mut settings = Settings::new(home.path().into(), BASE.into(), Auth::Auto, None)?;
         settings.test_origin = Some(format!("http://{}", socket.local_addr()?));
+        settings.chatgpt_websocket = false;
         settings.http = Client::builder()
             .no_proxy()
             .http2_prior_knowledge()

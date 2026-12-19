@@ -191,7 +191,13 @@ async fn start() -> Result<()> {
         ),
     };
     let mut settings = Settings::new(home.clone(), base, Auth::Api, key)?;
-    settings.self_continuation = std::env::var("FREEHANDS_SELF_CONTINUATION").as_deref() == Ok("1");
+    if let Ok(value) = std::env::var("FREEHANDS_SELF_CONTINUATION") {
+        settings.self_continuation = match value.as_str() {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => anyhow::bail!("Expected FREEHANDS_SELF_CONTINUATION=true or false"),
+        };
+    }
     if let Some(tool) = init.get("tool") {
         settings.tool = serde_json::from_value(tool.clone())?;
     }

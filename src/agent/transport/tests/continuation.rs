@@ -56,8 +56,8 @@ pub(super) async fn setup(
         Some("fake".into()),
     )?;
     settings.loopback(format!("http://{}", l.local_addr()?));
-    if incremental {
-        settings.self_continuation = true;
+    if !incremental {
+        settings.self_continuation = false;
     }
     let s = Session::open(
         dir.path(),
@@ -134,7 +134,7 @@ async fn chatgpt_delta_can_steer_and_requeues_a_failed_successor_once() -> Resul
         agent.turn("next", &c).await?;
         assert_eq!(c.queued(), ["change"]);
         agent.turn(c.pop().context("restored steer")?, &c).await?;
-        agent.settings.chatgpt_websocket = true;
+        assert!(agent.settings.chatgpt_websocket);
         agent.settings.self_continuation = false;
         agent.turn("full history", &c).await
     };

@@ -49,6 +49,7 @@ impl Peer {
             .args(args)
             .env_remove("FREEHANDS_PEERING")
             .env_remove("FREEHANDS_TOOL")
+            .env_remove("FREEHANDS_SELF_CONTINUATION")
             .env("OPENAI_API_KEY", "dummy")
             .env(
                 "OPENAI_BASE_URL",

@@ -146,7 +146,7 @@ OUT=$(mktemp -d "$RUNS/ocaml-high-XXXXXX")
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
 
-Add `--self-continuation` to the pilot command to test connection-local deltas for Freehands only. Use a fresh run directory. The plan records the opt-in; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
+Freehands uses connection-local SELF deltas by default. Add `--no-self-continuation` to the pilot command for a full-history comparison. Use a fresh run directory. The plan records this setting; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
 
 Each Freehands checkpoint starts a fresh notebook. Cells run serially and share state within that checkpoint. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
 
