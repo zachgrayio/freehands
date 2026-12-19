@@ -14,13 +14,6 @@ case "$(uname -s):$(uname -m)" in
         ;;
     MINGW*:x86_64|MSYS*:x86_64)
         target=x86_64-pc-windows-msvc
-        # Git Bash prepends /usr/bin, whose link.exe is a hard-link utility.
-        # Keep the vcvars64 compiler directory ahead of it for rustc and opam.
-        compiler=$(command -v cl.exe)
-        export PATH="${compiler%/*}:$PATH"
-        [[ $(command -v link.exe) == "${compiler%/*}/link.exe" ]] || {
-            echo 'Expected link.exe next to cl.exe' >&2; exit 1
-        }
         root=/c/fhci
         init_sha=88d8258dcf6ae4f7a80c7d1088e1f36fa7025a1cfd1343731b4ee6f385121fc0
         nextest=$target
