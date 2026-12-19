@@ -6,10 +6,10 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Start on macOS or Linux
 
-You need [stable Rust](https://rustup.rs/), a C compiler, Git, Bash and [OCaml 5.3 build dependencies](ocaml/README.md#build-once). Install once from this repository. With `~/.cargo/bin` on your `PATH`, you can run `freehands` from any project without opam.
+You need [stable Rust](https://rustup.rs/), Git, Bash and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](ocaml/README.md#build-once) on the first build. With `~/.cargo/bin` on your `PATH`, you can then run `freehands` from any project.
 
 ```bash
-opam exec -- cargo install --path . --locked   # After the one-time setup above
+cargo install --path . --locked     # Run once from this repository
 freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
 
 cd /path/to/your/project

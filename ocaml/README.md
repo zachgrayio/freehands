@@ -4,30 +4,20 @@ The TUI and ACP default to OCaml. **One Freehands executable** supports both OCa
 
 ## Build once
 
-Install and initialize [opam](https://opam.ocaml.org/doc/Install.html) 2.x. Build natively from the repository root with a dedicated OCaml 5.3 switch. On Windows use Git Bash with Visual Studio C++ tools and Rust MSVC.
+Run from the repository root. No opam installation, shell activation or Cargo feature is needed.
 
 ```bash
-# macOS or Linux:
-opam switch create freehands-ml ocaml-base-compiler.5.3.0
-# Windows x64: use this instead of the line above:
-# opam switch create freehands-ml ocaml-base-compiler.5.3.0 system-msvc
-
-export OPAMSWITCH=freehands-ml
-bash ocaml/setup.sh
+cargo run --release -- -c        # Continue the last session
+cargo install --path . --locked  # Or install once for use anywhere
 ```
 
-The setup script downloads and pins dependencies **in the selected switch**. The published Shexp v0.17 release excludes Windows. We pin [this upstream revision](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patch its Windows C buffers, pipe EOF and executable lookup. We also remove one GCC-only attribute in Base and supply the missing unsupported-operation stub in Posixat. Opam's private Cygwin environment is build-time only.
+Build natively with Rust, Git, Bash, curl and a C/C++ toolchain. On Windows x64 use Git for Windows and Visual Studio C++ tools with Rust MSVC. PowerShell works directly. On Linux install `make`, `patch`, `unzip`, `bubblewrap` and `rsync`.
 
-## Build and run
+If OCaml 5.3 and the libraries are already available, Cargo uses them. Otherwise `build.rs` invokes `bootstrap.sh` to download a checksum-verified opam binary, build the compiler and install notebook dependencies. The first build requires network access and may take several minutes. It caches tools under `~/fhopam` on Windows or `~/.cache/freehands/opam` on Unix, without changing shell startup files or selecting a global switch. Set `CARGO_NET_OFFLINE=true` to require an already prepared cache.
 
-```bash
-opam exec -- cargo build --locked
-opam exec -- cargo test --locked --test protocol --test acp notebook
-./target/debug/freehands
-./target/debug/freehands --tool bash
-```
+We pin [Shexp](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patch its Windows C buffers, pipe EOF and executable lookup. We also remove a GCC-only attribute in Base and add the missing Windows stub in Posixat. Opam's private Cygwin environment is build-time only.
 
-To install on PATH, use `opam exec -- cargo install --path . --locked`. Cargo compiles and links the bytecode runtime and embeds the module interfaces. No separate worker, `.cmi` directory or opam environment is needed to run it. External programs the agent uses, such as Git, must still be installed. On a toolchain upgrade, run `cargo clean -p freehands` before rebuilding.
+Cargo links the bytecode runtime and embeds the module interfaces. The executable needs no separate worker or OCaml installation. External programs the agent uses, such as Git, must still be installed.
 
 ## Select a tool
 
@@ -42,4 +32,4 @@ String.length files;;
 
 `stack` lists successful cells. `pop` restores earlier bindings, **not** file writes, mutations to existing objects or subprocess effects. Use `/undo` for workspace changes. A timeout, cancellation during evaluation, worker crash, workspace change or session restart discards the live notebook. Cells are never replayed. For explicit reuse, write OCaml source to `library_path` and submit `load_library ();;` in its own cell to define `Session`.
 
-Run foreground work only. Freehands checks for surviving subprocesses at cell boundaries and resets the worker if it detects one. This does not prevent detached processes or background threads. The notebook currently targets Windows x64 and Linux; macOS has not been verified.
+Run foreground work only. Freehands checks for surviving subprocesses at cell boundaries and resets the worker if it detects one. This does not prevent detached processes or background threads. CI exercises the notebook on Windows x64, Linux and macOS.

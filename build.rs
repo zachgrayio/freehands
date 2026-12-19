@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn run(cmd: &mut Command) -> String {
     let output = cmd.output().unwrap_or_else(|e| {
-        panic!("{cmd:?}: {e}. Build inside the OCaml switch (see ocaml/README.md)")
+        panic!("{cmd:?}: {e}. See ocaml/README.md for native build prerequisites")
     });
     assert!(
         output.status.success(),
@@ -12,6 +12,62 @@ fn run(cmd: &mut Command) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("OCaml tool output")
+}
+
+// An already provisioned environment (including opam exec) needs no setup.
+fn prepared() -> bool {
+    Command::new("ocamlc")
+        .arg("-version")
+        .output()
+        .is_ok_and(|out| out.stdout.starts_with(b"5.3."))
+        && Command::new("ocamlfind")
+            .args([
+                "query",
+                "shexp.process,base,yojson,ppx_let,ppx_string,ppx_sexp_conv",
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success())
+}
+
+fn bootstrap() {
+    let home = env::home_dir().expect("Home directory for cached OCaml build tools");
+    // Keep Windows paths short for opam and its private Cygwin install.
+    let cache = home.join(if cfg!(windows) {
+        "fhopam"
+    } else {
+        ".cache/freehands/opam"
+    });
+    fs::create_dir_all(&cache).expect("Create OCaml build cache");
+    let lock = fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(cache.join("bootstrap.lock"))
+        .expect("Open OCaml build lock");
+    lock.lock().expect("Lock OCaml build cache");
+    // Windows' bash.exe alias launches WSL. Use the native Git installation.
+    #[cfg(windows)]
+    let bash = PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
+        .ancestors()
+        .nth(3)
+        .expect("Git for Windows installation")
+        .join("bin/bash.exe");
+    #[cfg(not(windows))]
+    let bash = "bash";
+    let status = Command::new(bash)
+        .arg("ocaml/bootstrap.sh")
+        .env("OPAMROOT", cache)
+        .env(
+            "FREEHANDS_BUILD_SCRIPT",
+            env::current_exe().expect("Build script path"),
+        )
+        .status()
+        .expect("Start OCaml bootstrap (requires Bash; Git for Windows on Windows)");
+    assert!(
+        status.success(),
+        "OCaml build failed ({status}); see ocaml/README.md"
+    );
 }
 
 fn main() {
@@ -23,6 +79,12 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=ocaml");
     println!("cargo:rerun-if-env-changed=OPAM_SWITCH_PREFIX");
+    println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
+    // Re-enter only this build script under opam, never Cargo itself.
+    if env::args_os().nth(1).is_none() && !prepared() {
+        bootstrap();
+        return;
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     for file in ["pack.ml", "notebook.ml", "prelude.ml", "redirect.c"] {
         fs::copy(format!("ocaml/{file}"), out.join(file)).expect("copy notebook source");
