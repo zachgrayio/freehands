@@ -106,12 +106,15 @@ def extract(root, *, partial=False):
             if arm == 'codex' and 'worker_sha256' in checks and trial.get('step_results'):
                 version = codex_version(path.parent, trial)
             meta = [(p['agent_result'].get('metadata') or {}) for p in parts]
+            if arm == 'self' and any(m.get('tool', 'bash') != checks.get('tool', 'bash') for m in meta):
+                raise ValueError(f'Unexpected tool for {job}')
             rows.append(
                 dict(
                     id=key,
                     suite=SUITES[key[0]],
                     task=names[key],
                     arm=arm,
+                    **({'tool': checks['tool'] if arm == 'self' else ''} if 'tool' in checks else {}),
                     version=version,
                     model=agent['model_info']['name'],
                     effort=trial['config']['agent']['kwargs']['reasoning_effort'],

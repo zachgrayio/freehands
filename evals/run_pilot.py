@@ -18,6 +18,7 @@ from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
 from .export_pilot import ARMS, extract
+from .notebook import binaries
 from .pilot_meter import EFFORT, MODEL, Meter, spent
 from .pinned_codex import FILES
 
@@ -56,11 +57,17 @@ def preflight(args):
             raise SystemExit(f'Wrong Codex distribution: {name}')
     if not os.access(args.worker, os.X_OK) or not args.worker.is_file():
         raise SystemExit('Build the Harbor worker first')
+    if args.tool == 'ocaml':
+        checks['tool'] = args.tool
+        for binary in binaries(args.worker.resolve()):
+            if not binary.is_file() or not os.access(binary, os.X_OK):
+                raise SystemExit(f'Build the notebook binary first: {binary}')
+            checks[f'{binary.name}_sha256'] = digest(binary)
     bridge = subprocess.check_output(
         ['docker', 'network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}'],
         text=True,
     ).strip()
-    print(f'{MODEL} {EFFORT}, Rust self vs Codex 0.178.0, Docker bridge {bridge}')
+    print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) vs Codex 0.178.0, Docker bridge {bridge}')
     print(len(checks['selected']), 'pairs:', *checks['selected'], flush=True)
     return checks, bridge
 
@@ -86,7 +93,7 @@ async def launch(args, key, bridge, task, arm):
             'OPENAI_BASE_URL': f'http://{host}:{port}/v1',
         }
         agent = (
-            ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self']
+            ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
             if arm == 'self'
             else ['evals.pinned_codex:PinnedCodex']
         )
@@ -189,6 +196,7 @@ def main():
     parser.add_argument(
         '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
     )
+    parser.add_argument('--tool', choices=('bash', 'ocaml'), default='bash')
     parser.add_argument('--worker', type=Path, default=REPO / 'target/debug/examples/harbor')
     parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
     parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')

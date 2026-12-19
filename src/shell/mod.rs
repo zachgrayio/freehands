@@ -6,6 +6,7 @@ use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
+pub use cell::Cell;
 mod notebook;
 
 /// The model sees exactly one tool, selected at launch.

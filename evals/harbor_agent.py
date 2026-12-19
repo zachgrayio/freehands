@@ -12,6 +12,8 @@ from uuid import UUID
 
 from harbor.agents.base import AgentCapabilities, BaseAgent
 
+from evals.notebook import Notebook
+
 ROOT = Path(__file__).resolve().parents[1]
 REMOTE = '/tmp/.assistant1'
 TRANSCRIPT = REMOTE + '/transcript.json'
@@ -33,6 +35,7 @@ class RustAgent(BaseAgent):
         self,
         *args,
         memory_mode='self',
+        tool='bash',
         reasoning_effort='medium',
         max_turns=1000,
         max_parallel_reads=None,
@@ -41,6 +44,10 @@ class RustAgent(BaseAgent):
     ):
         super().__init__(*args, **kwargs)
         self.cwd = None
+        if tool not in ('bash', 'ocaml'):
+            raise ValueError('Expected bash or ocaml')
+        self.tool = tool
+        self.notebook = None
         self.mode = memory_mode
         self.effort = reasoning_effort
         self.max_turns = int(max_turns)
@@ -71,7 +78,7 @@ class RustAgent(BaseAgent):
             raise RuntimeError('Cannot determine benchmark working directory')
         self.cwd = cwd
 
-    async def bash(self, env, folder, req):
+    async def execute(self, env, folder, req):
         start = time.monotonic()
         local = folder / 'transcript.json'
         if self.mode == 'self':
@@ -82,31 +89,13 @@ class RustAgent(BaseAgent):
                     self.digest = digest
         self.tools += 1
         before = time.monotonic()
-        # Docker passes the command as an argv string. Never truncate or rewrite it.
-        if '\x00' in req['command']:
-            code, text = (
-                2,
-                'Command not executed: embedded NUL byte. Use an escaped representation instead.',
-            )
+        if self.tool == 'ocaml':
+            reply = await self.notebook.submit(env, req)
+            # Full output stays in the container; retain the bounded preview in the host log.
+            (folder / 'outputs' / Path(req['output']).name).write_text(reply['text'])
         else:
-            try:
-                result = await env.exec(
-                    f'FREEHANDS_SESSION={REMOTE} ASSISTANT_SESSION={REMOTE} bash -lc '
-                    + shlex.quote(req['command']),
-                    cwd=self.cwd,
-                    timeout_sec=req['timeout'],
-                )
-                code = int(result.return_code)
-                text = (result.stdout or '') + (result.stderr or '')
-            except TimeoutError:
-                code, text = 124, 'Command timed out'
+            reply = await self.bash(env, folder, req)
         after = time.monotonic()
-        output = folder / 'outputs' / Path(req['output']).name
-        output.write_text(text)
-        if len(text) > 40000:
-            remote = f'{REMOTE}/outputs/{output.name}'
-            await env.upload_file(output, remote)
-            text = text[:20000] + f'\n[truncated; full output: {remote}]\n' + text[-20000:]
         if self.mode == 'self':
             async with self.sync_lock:
                 # Only pull regular, changed files into a staging directory. Never
@@ -125,13 +114,42 @@ class RustAgent(BaseAgent):
                         staged.replace(local)
                         self.edits += 1
         self.sync_seconds += before - start + (time.monotonic() - after)
+        return reply
+
+    async def bash(self, env, folder, req):
+        # Docker passes the command as an argv string. Never truncate or rewrite it.
+        if '\x00' in req['command']:
+            code, text = (
+                2,
+                'Command not executed: embedded NUL byte. Use an escaped representation instead.',
+            )
+        else:
+            try:
+                result = await env.exec(
+                    f'FREEHANDS_SESSION={REMOTE} ASSISTANT_SESSION={REMOTE} bash -lc '
+                    + shlex.quote(req['command']),
+                    cwd=self.cwd,
+                    timeout_sec=req['timeout'],
+                )
+                code = int(result.return_code)
+                text = (result.stdout or '') + (result.stderr or '')
+            except TimeoutError:
+                code, text = 124, 'Command timed out'
+        output = folder / 'outputs' / Path(req['output']).name
+        output.write_text(text)
+        if len(text) > 40000:
+            remote = f'{REMOTE}/outputs/{output.name}'
+            await env.upload_file(output, remote)
+            text = text[:20000] + f'\n[truncated; full output: {remote}]\n' + text[-20000:]
         return {'code': code, 'text': f'{text}\n[exit {code}]'}
 
     async def run(self, instruction, environment, context):
         home = self.logs_dir.resolve() / 'rust'
         user = (await environment.exec('id -un || id -u')).stdout.strip()
         await environment.exec(f'mkdir -p {REMOTE}/outputs && chmod 777 {REMOTE} {REMOTE}/outputs')
+        tool_context = 'tool: OCaml notebook' if self.tool == 'ocaml' else 'shell: bash (bash -lc)'
         init = {
+            'tool': self.tool,
             'home': str(home),
             'cwd': self.cwd,
             'instruction': instruction,
@@ -140,7 +158,7 @@ class RustAgent(BaseAgent):
             'effort': self.effort,
             'max_turns': self.max_turns,
             'max_parallel_reads': self.max_parallel_reads,
-            'context': f'<context>\n<environment>\ncwd: {self.cwd} (benchmark container; user={user})\nshell: bash (bash -lc)\n</environment>\n</context>',
+            'context': f'<context>\n<environment>\ncwd: {self.cwd} (benchmark container; user={user})\n{tool_context}\n</environment>\n</context>',
         }
         if self.threshold is not None:
             init['compaction_threshold'] = self.threshold
@@ -154,7 +172,14 @@ class RustAgent(BaseAgent):
                 limit=4 * 1024 * 1024,
             )
             try:
-                await self._serve(proc, environment, home, init, context)
+                if self.tool == 'ocaml':
+                    self.notebook = Notebook(REMOTE)
+                    await self.notebook.start(environment, Path(os.environ['FREEHANDS_WORKER']), self.cwd)
+                try:
+                    await self._serve(proc, environment, home, init, context)
+                finally:
+                    if self.notebook:
+                        await self.notebook.stop(environment)
             finally:
                 if proc.returncode is None:
                     proc.kill()
@@ -169,7 +194,7 @@ class RustAgent(BaseAgent):
                 await proc.stdin.drain()
 
         async def execute(folder, req):
-            reply = await self.bash(environment, folder, req)
+            reply = await self.execute(environment, folder, req)
             await send(dict(id=req['id'], **reply))
 
         await send(init)
@@ -179,8 +204,10 @@ class RustAgent(BaseAgent):
             while raw := await proc.stdout.readline():
                 req = json.loads(raw)
                 if req['op'] == 'ready':
+                    if req.get('tool', 'bash') != self.tool:
+                        raise RuntimeError('Harbor worker tool mismatch')
                     folder = home / 'sessions' / str(UUID(req['session_id']))
-                elif req['op'] == 'bash' and folder:
+                elif req['op'] == self.tool and folder:
                     tasks.create_task(execute(folder, req))
                 elif req['op'] == 'done':
                     m = req['usage']
@@ -193,7 +220,7 @@ class RustAgent(BaseAgent):
         context.n_cache_tokens = m['cached']
         context.n_output_tokens = m['output']
         context.cost_usd = None if m.get('cost_unknown') else m['cost']
-        context.metadata = dict(harness='rust', turns=m['calls'], tool_calls=self.tools,
+        context.metadata = dict(harness='rust', tool=self.tool, turns=m['calls'], tool_calls=self.tools,
             transcript_edits=self.edits, sync_ms_total=round(1000 * self.sync_seconds, 2))
         if await proc.wait():
             raise RuntimeError('Rust worker failed at shutdown')

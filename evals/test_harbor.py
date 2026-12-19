@@ -65,7 +65,7 @@ class BridgeTests(IsolatedAsyncioTestCase):
         local = self.folder / 'transcript.json'
         local.write_bytes(b'{"items":[]}')
         self.env.edit = b'{"items":[{"role":"user","content":"test"}]}'
-        result = await self.agent.bash(self.env, self.folder, self.req)
+        result = await self.agent.execute(self.env, self.folder, self.req)
         self.assertEqual(result['code'], 0)
         self.assertEqual(
             self.env.commands,
@@ -79,13 +79,13 @@ class BridgeTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(local.read_bytes(), self.env.edit)
         self.assertEqual(self.agent.edits, 1)
-        await self.agent.bash(self.env, self.folder, self.req)
+        await self.agent.execute(self.env, self.folder, self.req)
         self.assertEqual(self.agent.edits, 1)
 
     async def test_api_does_not_upload_history(self):
         self.agent.mode = 'api'
         self.env.output = 'head' + 'x' * 50000 + 'tail'
-        result = await self.agent.bash(self.env, self.folder, self.req)
+        result = await self.agent.execute(self.env, self.folder, self.req)
         self.assertIn('head', result['text'])
         self.assertIn('tail', result['text'])
         self.assertIn('truncated', result['text'])
@@ -96,19 +96,19 @@ class BridgeTests(IsolatedAsyncioTestCase):
     async def test_nul_is_rejected_without_executing_a_prefix_and_next_call_works(self):
         (self.folder / 'transcript.json').write_bytes(b'{"items":[]}')
         bad = dict(self.req, command='echo prefix\x00suffix')
-        result = await self.agent.bash(self.env, self.folder, bad)
+        result = await self.agent.execute(self.env, self.folder, bad)
         self.assertEqual(result['code'], 2)
         self.assertIn('NUL', result['text'])
         self.assertEqual(self.env.commands, [])
         self.assertIn('NUL', (self.folder / 'outputs' / 'c1.txt').read_text())
-        result = await self.agent.bash(self.env, self.folder, self.req)
+        result = await self.agent.execute(self.env, self.folder, self.req)
         self.assertEqual(result['code'], 0)
         self.assertEqual(len(self.env.commands), 1)
 
     async def test_timeout_becomes_a_tool_result(self):
         self.agent.mode = 'api'
         self.env.output = None
-        result = await self.agent.bash(self.env, self.folder, self.req)
+        result = await self.agent.execute(self.env, self.folder, self.req)
         self.assertEqual(result['code'], 124)
 
     async def test_overlapping_calls_share_sync_and_reply_in_completion_order(self):
