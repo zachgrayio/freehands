@@ -120,7 +120,7 @@ echo "$OUT"
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
 
-The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input, with an 8,192-token output ceiling per response. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
+The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input. Both arms now have a 32,768-token output ceiling per response, including reasoning. Lower requested limits are preserved. Each new `usage.jsonl` entry records the meter ceiling as `output_cap`; earlier runs used 8,192. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
 
 To resume **between** trials, reuse the same `--run` path, selection and worker. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
 

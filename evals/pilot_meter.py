@@ -14,6 +14,7 @@ MODEL = 'gpt-6.3-astra'
 EFFORT = 'high'
 URL = 'https://api.openai.com/v1/responses'
 LIMIT = 32 << 20
+OUTPUT_CAP = 32_768
 
 
 def spent(root):
@@ -49,7 +50,7 @@ class Meter:
             )
         ):
             raise web.HTTPBadRequest(text='Unexpected model, effort, tier, retention or tools')
-        obj['max_output_tokens'] = min(obj.get('max_output_tokens') or 8192, 8192)
+        obj['max_output_tokens'] = min(obj.get('max_output_tokens') or OUTPUT_CAP, OUTPUT_CAP)
         if obj.get('service_tier') == 'auto':
             obj['service_tier'] = 'default'
         with self.pending.open('x') as f:
@@ -84,6 +85,7 @@ class Meter:
             + o * (60 if i > 272000 else 40)
         ) / 1e6
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
+        row['output_cap'] = OUTPUT_CAP
         with self.ledger.open('a') as f:
             print(json.dumps(row), file=f, flush=True)
             os.fsync(f.fileno())

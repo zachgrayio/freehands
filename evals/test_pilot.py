@@ -60,6 +60,15 @@ class PilotTests(IsolatedAsyncioTestCase):
             self.meter.prepare(REQUEST)
         self.assertTrue(self.meter.pending.exists())
 
+    def test_output_ceiling_preserves_smaller_requested_limits(self):
+        for requested, expected in [(4096, 4096), (65_536, 32_768)]:
+            with self.subTest(requested=requested), tempfile.TemporaryDirectory() as tmp:
+                meter = Meter(Path(tmp), 'v0-self', 'fake-key', 1)
+                body = json.loads(meter.prepare(REQUEST | {'max_output_tokens': requested}))
+                self.assertEqual(body['max_output_tokens'], expected)
+                meter.account(COMPLETED)
+                self.assertEqual(json.loads(meter.ledger.read_text())['output_cap'], 32_768)
+
     def test_partial_is_not_a_complete_export(self):
         checks = Path(__file__).with_name('pilot-extended-controls.json')
         (self.root / 'extended-checks.json').write_bytes(checks.read_bytes())
@@ -110,6 +119,6 @@ class PilotTests(IsolatedAsyncioTestCase):
                     closed = await ws.receive()
                     self.assertEqual(closed.type, aiohttp.WSMsgType.CLOSE)
                     self.assertEqual(closed.data, 1008)
-        self.assertEqual(received, [('Bearer fake-key', 8192)] * 2)
+        self.assertEqual(received, [('Bearer fake-key', 32_768)] * 2)
         self.assertAlmostEqual(spent(self.root), 0.0012)
         self.assertFalse(self.meter.pending.exists())
