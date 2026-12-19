@@ -1,4 +1,4 @@
-//! Only the CLI links the notebook. Bash-only builds do not probe for OCaml.
+//! Embed the notebook runtime in the Freehands binary, not library consumers.
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn run(cmd: &mut Command) -> String {
@@ -16,13 +16,10 @@ fn run(cmd: &mut Command) -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if env::var_os("CARGO_FEATURE_OCAML").is_none() {
-        return;
-    }
     assert_eq!(
         env::var("HOST"),
         env::var("TARGET"),
-        "Build the OCaml feature on its native target"
+        "Build Freehands on its native target with OCaml 5.3"
     );
     println!("cargo:rerun-if-changed=ocaml");
     println!("cargo:rerun-if-env-changed=OPAM_SWITCH_PREFIX");

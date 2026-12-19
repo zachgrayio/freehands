@@ -33,15 +33,11 @@ async fn eval(ws: &mut Socket, id: &str, code: &str) -> Result<String> {
 }
 
 #[tokio::test]
-async fn notebook_single_tool_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
+async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (server, mut term) = pty::launch_terminal(
-        dir.path(),
-        home.path(),
-        &["--tool", "ocaml", "--parallel-reads"],
-    )
-    .await?;
+    let (server, mut term) =
+        pty::launch_terminal(dir.path(), home.path(), &["--parallel-reads"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;

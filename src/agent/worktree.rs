@@ -15,7 +15,6 @@ use std::path::Path;
 
 impl Agent {
     async fn handoff(&mut self, from: &Snapshots, target: &Path) -> Result<Snapshots> {
-        #[cfg(feature = "ocaml")]
         self.runner.notebook.reset().await?;
         let old = self.session.meta.clone();
         self.session.meta.cwd = target.into();

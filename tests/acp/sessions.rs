@@ -406,6 +406,7 @@ async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Re
         cli(&["--worktree", "test", opt], false)?;
     }
     let server = TcpListener::bind("127.0.0.1:0").await?;
+    std::fs::write(home.join("config.json"), r#"{"tool":"bash"}"#)?;
     let mut peer = Peer::launch(
         repo,
         home,

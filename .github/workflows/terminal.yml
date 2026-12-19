@@ -9,6 +9,8 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - build.rs
+      - ocaml/**
       - rust-toolchain.toml
       - .cargo/config.toml
       - .github/workflows/terminal.yml
@@ -24,7 +26,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,11 +44,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: echo "FREEHANDS_BASH=$(cygpath -w "$(command -v bash)")" >> "$GITHUB_ENV"
+      - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3
+        with:
+          ocaml-compiler: '5.3.0'
+          windows-compiler: msvc
+          opam-pin: false
+      - name: Install notebook build dependencies
+        shell: bash
+        run: bash ocaml/setup.sh
       - run: cargo fetch --locked
       - name: Run offline suite including the real terminal and loopback provider
         # Nextest isolates each test in its own process, including macOS
         # tests where IPC setup temporarily changes the process-wide umask.
-        run: cargo nt --offline --all-targets
+        run: opam exec -- cargo nt --offline --all-targets
       - name: Repeat peer joins, handoffs and contention at capacity
         # Windows still runs concurrent_agents in the suite above. Re-enable
         # the extra capacity runs once join and shutdown are reliable there.
@@ -54,5 +64,5 @@ jobs:
         shell: bash
         run: |
           for n in 16 12 16; do
-            FREEHANDS_STRESS_COUNT=$n cargo nt --offline --test peer_stress -- --exact concurrent_agents
+            FREEHANDS_STRESS_COUNT=$n opam exec -- cargo nt --offline --test peer_stress -- --exact concurrent_agents
           done

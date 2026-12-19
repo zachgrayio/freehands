@@ -178,7 +178,6 @@ pub(super) fn quiet(id: u64, _: uuid::Uuid) -> io::Result<bool> {
     Ok(true)
 }
 
-#[cfg(feature = "ocaml")]
 pub(super) fn reuse(pid: u32, groups: &[Writers]) -> io::Result<()> {
     for g in groups {
         if !g.group.map.slots().iter().any(|slot| {
@@ -238,12 +237,12 @@ fn sessions_quiet(sessions: &[i32], exclude: Option<i32>) -> io::Result<bool> {
     Ok(true)
 }
 
-#[cfg(all(feature = "ocaml", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
     sessions_quiet(&[leader], Some(leader))
 }
 
-#[cfg(all(feature = "ocaml", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
     let mut pids = [0i32; 2];
     // SAFETY: the array is writable and the supplied capacity is in bytes.

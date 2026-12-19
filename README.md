@@ -6,14 +6,15 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Start on macOS or Linux
 
-You need [stable Rust](https://rustup.rs/), a C compiler, Git and Bash. Install once from this repository. With `~/.cargo/bin` on your `PATH`, you can run `freehands` from any project.
+You need [stable Rust](https://rustup.rs/), a C compiler, Git, Bash and [OCaml 5.3 build dependencies](ocaml/README.md#build-once). Install once from this repository. With `~/.cargo/bin` on your `PATH`, you can run `freehands` from any project without opam.
 
 ```bash
-cargo install --path . --locked   # Run from the Freehands repository
+opam exec -- cargo install --path . --locked   # After the one-time setup above
 freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
 
 cd /path/to/your/project
-freehands                          # Start a new session
+freehands                          # Start with the built-in OCaml notebook
+freehands --tool bash              # Use Bash instead for this launch
 freehands -c                       # Continue the latest session in this folder
 freehands --resume                 # Browse saved sessions
 freehands sessions --all           # List recent sessions across folders
@@ -23,7 +24,7 @@ freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
 
-Optional: [build with the OCaml notebook](ocaml/README.md) and select it with `--tool ocaml` instead of Bash.
+To use Bash by default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 
 ## Upgrading from the Rust `freehand` CLI
 
@@ -42,7 +43,7 @@ Python sessions, credentials and folder trust stay in the old profile. Sign in a
 
 Sessions in the same folder discover each other automatically. Press **F2** or use `/peers` to see plans and reserved files.
 
-Bash requests include a command and a plain-language description, with an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
+Tool requests include a plain-language description and an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
 
 One agent can edit `file_a.rs` while another updates `README.md` concurrently. If both declare edits to `file_a.rs`, the second waits. If the first changes it, the second must reread it before retrying.
 

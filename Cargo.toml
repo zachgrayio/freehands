@@ -3,9 +3,6 @@ name = "freehands"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-ocaml = []
-
 [dependencies]
 agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"

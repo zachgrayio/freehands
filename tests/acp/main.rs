@@ -1,7 +1,6 @@
-//! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local Bash.
+//! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local tools.
 mod edits;
 mod mcp;
-#[cfg(feature = "ocaml")]
 mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
@@ -27,7 +26,12 @@ struct Peer {
 }
 impl Peer {
     fn start(root: &Path, server: &TcpListener) -> Self {
-        Self::launch(root, root.join("home").as_path(), server, &[])
+        Self::launch(
+            root,
+            root.join("home").as_path(),
+            server,
+            &["--tool", "bash"],
+        )
     }
     fn launch(root: &Path, home: &Path, server: &TcpListener, args: &[&str]) -> Self {
         Self::launch_with_stderr(root, home, server, args, Stdio::inherit())
@@ -44,6 +48,7 @@ impl Peer {
             .env("FREEHANDS_HOME", home)
             .args(args)
             .env_remove("FREEHANDS_PEERING")
+            .env_remove("FREEHANDS_TOOL")
             .env("OPENAI_API_KEY", "dummy")
             .env(
                 "OPENAI_BASE_URL",

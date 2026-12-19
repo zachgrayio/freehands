@@ -67,12 +67,12 @@ pub(crate) fn session_quiet(sid: uuid::Uuid) -> io::Result<bool> {
 
 // On Unix each new reservation publishes its own session IDs. A reused
 // notebook doesn't fork again, so register it before handing it a new cell.
-#[cfg(all(feature = "ocaml", unix))]
+#[cfg(unix)]
 pub(super) fn reuse(pid: u32) -> io::Result<()> {
     ACTIVE
         .try_with(|groups| os::reuse(pid, groups))
         .unwrap_or(Ok(()))
 }
 
-#[cfg(all(feature = "ocaml", unix))]
+#[cfg(unix)]
 pub(super) use os::alone;

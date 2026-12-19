@@ -6,7 +6,6 @@ use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
-#[cfg(feature = "ocaml")]
 mod notebook;
 
 /// The model sees exactly one tool, selected at launch.
@@ -111,12 +110,10 @@ pub struct Local {
     executable: tokio::sync::RwLock<Option<launcher::Bash>>,
     max_parallel_reads: usize,
     monitor: Option<monitor::Monitor>,
-    #[cfg(feature = "ocaml")]
     pub(crate) notebook: notebook::Notebook,
 }
 
 impl Runner for Local {
-    #[cfg(feature = "ocaml")]
     fn take_notebook_reset(&self) -> bool {
         self.notebook.take_reset()
     }
@@ -252,13 +249,10 @@ impl Local {
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
         ensure!(!cancel.is_cancelled(), "Interrupted");
         if args.action.is_some() {
-            #[cfg(feature = "ocaml")]
             return self
                 .notebook
                 .run(self.monitor.as_ref(), args, cwd, dir, path, cancel, env)
                 .await;
-            #[cfg(not(feature = "ocaml"))]
-            anyhow::bail!("OCaml support is not built in");
         }
         let executable = self.executable().await?;
         let file = tokio::fs::File::create(path).await?.into_std().await;
