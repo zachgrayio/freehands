@@ -179,7 +179,9 @@ impl Dispatcher {
                     .ok_or_else(|| Error::session_not_found(request.session_id.clone()))?;
                 let cancel = self.out.closed.child_token();
                 self.busy.insert(sid.to_owned(), cancel.clone());
-                let updates = lane.runner().updates.observer(lane.context_window());
+                let window = lane.context_window();
+                let budget = lane.session.meta.working_budget(window).unwrap_or(window);
+                let updates = lane.runner().updates.observer(budget);
                 let notices = self.notices.is_some();
                 self.jobs.spawn(async move {
                     let control = Control::observed(cancel, updates);

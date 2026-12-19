@@ -660,3 +660,30 @@ async fn usage_reports_latest_context_and_cumulative_cost_when_known() {
     }
     peer.close().await;
 }
+
+#[tokio::test]
+async fn usage_reports_self_working_budget_instead_of_full_window() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = Peer::launch(
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &["--model", "gpt-6.3-astra", "--context-window", "1050000"],
+    );
+    peer.init().await;
+    let id = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &id).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    finish(&mut ws, "done").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    let usage = peer
+        .updates
+        .iter()
+        .find(|u| u["sessionUpdate"] == "usage_update")
+        .expect("missing usage update");
+    assert_eq!(usage["size"], 250_000);
+    peer.close().await;
+    Ok(())
+}

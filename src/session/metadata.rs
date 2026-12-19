@@ -113,18 +113,19 @@ impl Meta {
         // across independently timed loopback sessions.
         self.started = u64::MAX;
     }
+    pub(crate) fn working_budget(&self, window: u64) -> Option<u64> {
+        match self.mode {
+            Mode::Local => self.context_limits(window).working_budget(),
+            Mode::Api => None,
+        }
+    }
     pub(crate) fn meter(&self, window: u64) -> String {
         let cost = if self.cost_unknown {
             "cost unknown".to_owned()
         } else {
             format!("est. ${:.4}", self.cost)
         };
-        // This is the model's status line, not the physical window used by the UI
-        // or the independent threshold used by automatic summarization.
-        let budget = match self.mode {
-            Mode::Local => self.context_limits(window).working_budget(),
-            Mode::Api => None,
-        };
+        let budget = self.working_budget(window);
         let (denominator, unit) = budget.map_or((window, "tokens"), |n| (n, "working tokens"));
         let elapsed = crate::now().saturating_sub(self.started) as f64 / 60.;
         format!(
