@@ -80,14 +80,25 @@ fn generate() -> Result<String> {
                     cmd!("cargo clippy --locked --manifest-path tools/ci/Cargo.toml --all-targets -- -D warnings")
                 ]
             },
+            // Hosted agents commit a volume only when the job exits successfully.
+            // Save both sets of test binaries before running any tests.
             command {
-                key: "test",
-                label: ":test_tube: Linux terminal, GUI and peer stress",
+                key: "build-tests",
+                label: ":rust: Build Linux tests",
                 preset: "linux",
                 depends_on: ["lint"],
                 if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
                 r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
-                commands: [cmd!("bash tools/ci/test.sh")]
+                commands: [cmd!("bash tools/ci/test.sh build")]
+            },
+            command {
+                key: "test",
+                label: ":test_tube: Linux terminal, GUI and peer stress",
+                preset: "linux",
+                depends_on: ["build-tests"],
+                if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
+                r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
+                commands: [cmd!("bash tools/ci/test.sh run")]
             },
             // Main may be its own diff base. Never use if_changed on artifacts.
             command {
@@ -155,7 +166,7 @@ mod tests {
         let toolchain = include_str!("../../../../rust-toolchain.toml");
         let rust = toolchain.split('"').nth(1).unwrap_or_default();
         assert!(dockerfile.contains(&format!("FROM rust:{rust}-bookworm")));
-        for key in ["lint", "test", "package-linux"] {
+        for key in ["lint", "build-tests", "test", "package-linux"] {
             let job = step(&yaml, key)?;
             let plugins = &job["plugins"];
             assert_eq!(
@@ -178,10 +189,16 @@ mod tests {
     fn checks_share_change_filters_but_artifacts_do_not() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         let lint = step(&yaml, "lint")?;
+        let build = step(&yaml, "build-tests")?;
         let test = step(&yaml, "test")?;
         let package = step(&yaml, "package-linux")?;
         assert_eq!(lint["depends_on"][0], "publish");
-        assert_eq!(test["depends_on"][0], "lint");
+        assert_eq!(build["depends_on"][0], "lint");
+        assert_eq!(test["depends_on"][0], "build-tests");
+        assert_eq!(build["if_changed"], test["if_changed"]);
+        assert_eq!(build["if"], test["if"]);
+        assert_eq!(build["command"], "bash tools/ci/test.sh build");
+        assert_eq!(test["command"], "bash tools/ci/test.sh run");
         assert_eq!(lint["if_changed"], test["if_changed"]);
         assert_eq!(lint["if_changed"]["exclude"][0], "**.md");
         assert_eq!(

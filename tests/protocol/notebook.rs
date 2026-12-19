@@ -55,6 +55,7 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
         .arg("--internal-ocaml")
+        .env("FREEHANDS_SESSION", dir.path())
         .current_dir(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -96,13 +97,14 @@ async fn submit(ws: &mut Socket, id: &str, args: Value) -> Result<String> {
     send(ws, done(id, calls)).await;
     let next = recv(ws).await;
     assert_eq!(next["previous_response_id"], id);
-    assert_eq!(resets(&next), usize::from(id == "timeout"));
+
     let reply = next["input"]
         .as_array()
         .context("No model input")?
         .iter()
         .find(|v| v["type"] == "function_call_output" && v["call_id"] == id)
         .context("No notebook result")?;
+    assert_eq!(resets(&next), usize::from(id == "timeout"), "{id}: {reply}");
     Ok(reply["output"]
         .as_str()
         .context("Missing cell output")?

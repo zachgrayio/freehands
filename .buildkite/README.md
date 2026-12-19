@@ -32,8 +32,11 @@ its stdout. No Freehands build or opam installation is needed for this job.
 The host checks the registry before building an image. Linux containers run
 formatting and strict Clippy for the application, terminal-only configuration,
 GUI and generator. Non-main branches run [the test suite](../tools/ci/test.sh)
-after lint. A cold job fetches locked dependencies and builds the CLI online
-before running Nextest offline and repeating the 16/12/16 peer stress cases.
+after lint. `build-tests` builds the CLI and both Nextest suites without running
+them. Its successful exit commits the hosted volume before `test` starts, so a
+test failure does not discard compilation. The runner can also start cold if
+the volume is unavailable. It fetches locked dependencies, checks the CLI build,
+then runs Nextest offline and repeats the 16/12/16 peer stress cases.
 Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge]`
 build a release `.tar.gz` as a Buildkite artifact, not a GitHub release.
 
