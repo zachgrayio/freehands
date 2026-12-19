@@ -47,9 +47,17 @@ Python sessions, credentials and folder trust stay in the old profile. Sign in a
 - `/undo` — Review and restore files changed in the last turn.
 - `/worktree` — Move this session to a Git worktree or start an isolated one. Before your first message, `--resume` lists the session under its branch name.
 
+Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/processes`. Drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
+
+In `/ocaml`, **Ctrl+Enter** or **Run cell** evaluates your draft in the session's live notebook.
+
+In the desktop sidebar, **Filter sessions** matches a workspace path or session title without opening the session. Use **+** beside a workspace to start a session or create a worktree. Right-click a running session to **End session** and keep its history. **Delete session…** asks for confirmation, then ends the session and moves its history to the session trash. It does not delete workspace files.
+
 ## Working with other sessions
 
-Sessions in the same folder discover each other automatically. Press **F2** or use `/peers` to see plans and reserved files.
+Sessions in the same folder discover each other automatically. Press **F2** for a quick view. `/peers` and `/outbox` open the same read-only inspector. Choose **All participants**, **Me**, or a peer. The right pane shows indexed Outbox messages above lock, release, and edit events, newest first. Use **Tab** to switch lists, **↑/↓** or the wheel to select entries, and **PgUp/PgDn** to read details. **Home** returns to the latest entry.
+
+Each session keeps up to 1,000 observed outbox updates per participant and the latest 1,000 lock and edit events in memory, even when the inspector is closed. History starts when you connect and resets when you end the session.
 
 Tool requests include a plain-language description and an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
 

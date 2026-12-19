@@ -46,7 +46,6 @@ impl Outbox {
     }
     // A user REPL cell can write arbitrary files, but it must not impersonate
     // an agent publication when the next turn starts.
-    #[cfg(feature = "gui")]
     pub fn skip_user_changes(&mut self) {
         self.revision = Self::revision(&self.path);
     }
@@ -236,7 +235,6 @@ mod tests {
         assert!(digest(&previous, &view, true, true).contains("recheck workspace"));
     }
 
-    #[cfg(feature = "gui")]
     #[test]
     fn user_cell_does_not_publish_as_the_agent() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

@@ -183,6 +183,64 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) = launch(dir.path(), home.path()).await?;
+    for (command, marker) in [
+        ("context", "Saved context"),
+        ("ocaml", "recorded cells"),
+        ("edits", "Recorded file changes"),
+        ("trace", "requests"),
+        ("processes", "Subprocesses"),
+        ("peers", "Locks & edits"),
+        ("outbox", "All participants"),
+    ] {
+        term.type_keys(&format!("/{command}\r"));
+        term.until(marker).await;
+        term.type_keys("\x1b");
+        term.until("Ask anything").await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn peer_inspector_keeps_plans_and_edits_while_closed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("edit files\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "edit",
+        r#"printf 'First plan' > "$FREEHANDS_SESSION/outbox.md"; printf changed >keep.txt"#,
+    )
+    .await;
+    wait_for_file(&dir.path().join("keep.txt")).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "publish",
+        r#"printf 'Second plan' > "$FREEHANDS_SESSION/outbox.md""#,
+    )
+    .await;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("Done"))).await;
+    term.until("Worked for").await;
+    term.type_keys("/peers\r");
+    term.until("Outbox  1/2").await;
+    term.type_keys("\t\x1b[B");
+    term.until("Outbox  2/2").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/outbox\r");
+    term.until("Edited keep.txt").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn double_ctrl_c_prints_resume_command_for_interrupted_session() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;

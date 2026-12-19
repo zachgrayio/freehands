@@ -30,7 +30,7 @@ type Feed = Option<watch::Receiver<PeerView>>;
 enum Update {
     Session(Box<Meta>, Feed, String),
     Done(Tab, Result<String>),
-    Context,
+    View(Tab),
     Working(bool),
     Theme(Theme),
 }
@@ -65,8 +65,8 @@ impl Panel {
             agent.context_prefix(),
         ));
     }
-    pub fn show_context(&self) {
-        self.send(Update::Context);
+    pub fn show(&self, tab: Tab) {
+        self.send(Update::View(tab));
     }
     pub fn working(&self, busy: bool) {
         self.send(Update::Working(busy));
@@ -88,20 +88,7 @@ impl Panel {
                 r.session == a.session.meta.id && !self.cancel.is_cancelled(),
                 "Session changed"
             );
-            match r.command {
-                Command::Delete(i, revision) => {
-                    a.session.remove_context_item(i, revision).await?;
-                    Ok("Saved transcript.json · chat history unchanged".into())
-                }
-                Command::Eval(code) => {
-                    let exit = a.user_cell(&code, self.cancel.clone()).await?;
-                    Ok(format!("Cell finished · exit {exit}"))
-                }
-                Command::Jump(turn) => {
-                    feed.jump_turn(turn);
-                    Ok(String::new())
-                }
-            }
+            r.command.run(a, feed, self.cancel.clone()).await
         }
         .await;
         self.send(Update::Done(r.tab, result));
@@ -112,6 +99,7 @@ impl Panel {
 struct Worker {
     draft: ratatui_textarea::TextArea<'static>,
     evaluating: bool,
+    trash_on_exit: Option<String>,
     requests: mpsc::Sender<Request>,
     cancel: CancellationToken,
     prefix: String,
@@ -222,6 +210,7 @@ impl Desktop {
             Worker {
                 draft: Default::default(),
                 evaluating: false,
+                trash_on_exit: None,
                 requests,
                 cancel,
                 prefix: String::new(),
@@ -248,12 +237,6 @@ impl Desktop {
         }
         match action {
             Action::View(tab) => self.view(tab),
-            Action::Find => {
-                self.view(Tab::Chat);
-                if let Some(worker) = self.active() {
-                    worker.input(Event::Key(KeyCode::F(4).into()));
-                }
-            }
             Action::Resume(session) => {
                 if let Some(id) = self.find(&session) {
                     self.selected = Some(id);
@@ -276,6 +259,20 @@ impl Desktop {
                     worker.stop();
                 }
             }
+            Action::Delete(session) => {
+                ensure!(
+                    !self.external.contains(&session),
+                    "End the session in its other window first"
+                );
+                if let Some(id) = self.find(&session) {
+                    let worker = self.workers.get_mut(&id).context("Session closed")?;
+                    worker.trash_on_exit = Some(session);
+                    worker.stop();
+                } else {
+                    freehands::session::trash(&self.settings.home, &session)
+                        .context("Cannot delete session")?;
+                }
+            }
             Action::Theme(name) => {
                 let theme = Theme::from_str(name, true).map_err(anyhow::Error::msg)?;
                 freehands::configure(&self.settings.home, |v| {
@@ -286,12 +283,29 @@ impl Desktop {
         }
         Ok(())
     }
+    // The worker owns the session lock until its task has joined. Never trash
+    // a replacement session if the worker switched while the menu was open.
+    fn finished(&mut self, id: Id, result: Result<()>) -> Result<()> {
+        let worker = self.workers.remove(&id);
+        if self.selected == Some(id) {
+            self.selected = None;
+            if self.inspector.tab != Tab::Processes {
+                self.view(Tab::Chat);
+            }
+        }
+        result?;
+        if let Some(session) = worker.and_then(|w| w.trash_on_exit) {
+            freehands::session::trash(&self.settings.home, &session)
+                .context("Cannot delete session")?;
+        }
+        Ok(())
+    }
     fn update(&mut self, id: Id, update: Update) {
         let Some(worker) = self.workers.get_mut(&id) else {
             return;
         };
         match update {
-            Update::Context if self.selected == Some(id) => self.view(Tab::Context),
+            Update::View(tab) if self.selected == Some(id) => self.view(tab),
             Update::Done(tab, result) => {
                 if tab == Tab::Notebook {
                     worker.evaluating = false;
@@ -366,6 +380,12 @@ impl Desktop {
         let (groups, heading) =
             tokio::task::spawn_blocking(move || host::catalog(&home, launch, meta, &live))
                 .await??;
+        let heading =
+            if !self.error.is_empty() && (heading.is_some() || self.inspector.tab != Tab::Chat) {
+                Some(self.error.clone())
+            } else {
+                heading
+            };
         self.display.workspaces(groups, heading);
         self.display.status(self.theme.borrow().name(), ready);
         self.paint();
@@ -398,9 +418,11 @@ impl Desktop {
         let worker = self.selected.and_then(|id| self.workers.get(&id));
         let meta = worker.and_then(|w| w.session.as_deref()).cloned();
         let prefix = worker.map(|w| w.prefix.clone()).unwrap_or_default();
-        let peers = worker.and_then(|w| w.feed.as_ref()).map(|rx| rx.borrow());
+        let peers = worker
+            .and_then(|w| w.feed.as_ref())
+            .map(|rx| rx.borrow().clone());
         self.inspector
-            .load(self.settings.home.clone(), meta, prefix, peers.as_deref());
+            .load(self.settings.home.clone(), meta, prefix, peers.as_ref());
     }
     fn inspect(&mut self, intent: Intent) -> Result<()> {
         match intent {
@@ -539,10 +561,7 @@ impl Desktop {
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.refresh().await?;
         loop {
-            let watching = matches!(
-                self.inspector.tab,
-                Tab::Peers | Tab::Outbox | Tab::Processes
-            );
+            let watching = matches!(self.inspector.tab, Tab::Outbox | Tab::Processes);
             let selected = self.selected.and_then(|id| self.workers.get_mut(&id));
             tokio::select! {
                 event = input.recv() => {
@@ -581,12 +600,7 @@ impl Desktop {
                         Ok(pair) => pair,
                         Err(e) => (e.id(), Err(e.into())),
                     };
-                    self.workers.remove(&id);
-                    if self.selected == Some(id) {
-                        self.selected = None;
-                        if self.inspector.tab != Tab::Processes { self.view(Tab::Chat); }
-                    }
-                    if let Err(e) = result { self.error = super::clean(&format!("{e:#}")); }
+                    if let Err(e) = self.finished(id, result) { self.error = super::clean(&format!("{e:#}")); }
                 }
                 () = async {
                     if let Some(worker) = selected && worker.frame.changed().await.is_ok() { return; }
@@ -644,8 +658,11 @@ pub(super) async fn run(
                 worker.stop();
             }
             let mut outcome = result;
-            while let Some(job) = desk.jobs.join_next().await {
-                outcome = outcome.and(job.context("Agent worker failed").and_then(|r| r));
+            while let Some(job) = desk.jobs.join_next_with_id().await {
+                outcome = outcome.and(
+                    job.context("Agent worker failed")
+                        .and_then(|(id, result)| desk.finished(id, result)),
+                );
             }
             outcome
         })

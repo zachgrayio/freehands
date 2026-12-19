@@ -7,7 +7,6 @@ use std::{
 };
 use tokio::sync::watch;
 
-#[cfg(feature = "gui")]
 pub(super) mod history;
 #[cfg(windows)]
 mod windows;
@@ -116,11 +115,7 @@ pub(super) fn observe<'a>(
             let mut previous = (Instant::now(), baseline);
             // A short first interval catches compilers and helpers that
             // disappear before the normal footer cadence.
-            let mut delay = if cfg!(all(windows, feature = "gui")) {
-                35
-            } else {
-                400
-            };
+            let mut delay = if cfg!(windows) { 35 } else { 400 };
             loop {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 delay = (delay * 3).min(400);
@@ -133,14 +128,13 @@ pub(super) fn observe<'a>(
                     let delta = s.cpu - last?;
                     (delta >= 0.0).then(|| (100.0 * delta / elapsed).min(100.0))
                 });
-                #[cfg(all(feature = "gui", windows))]
+                #[cfg(windows)]
                 history::members(path, &sampler.members);
                 let mut calls = active.0.active.lock().expect("process samples");
                 let selected = calls.last().is_some_and(|(id, _)| id == path);
                 if let Some(r) = calls.get_mut(path) {
                     r.cpu = cpu;
                     r.ram = sample.and_then(|s| s.ram);
-                    #[cfg(feature = "gui")]
                     history::update(path, r);
                     if selected {
                         active.0.tx.send_replace(Some(r.clone()));

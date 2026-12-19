@@ -276,6 +276,7 @@ impl Ui {
         self.attach_peers(a);
         #[cfg(feature = "gui")]
         term.listen(a);
+        self.notebook_draft = Default::default();
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

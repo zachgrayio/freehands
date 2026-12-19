@@ -76,6 +76,9 @@ async fn registered_sessions_and_release_wake() -> Result<()> {
     })
     .await
     .context("release wake and generation")??;
+    use crate::peer::ActivityKind::{Locked, Released};
+    let events: Vec<_> = view.borrow().history.changes().map(|e| e.kind).collect();
+    assert_eq!(events, [Locked, Released]);
     assert!(worker.request(|r| Command::Leave(b, r)).await?);
     assert!(worker.request(|r| Command::Leave(a, r)).await?);
     worker.shutdown().await
@@ -272,6 +275,8 @@ async fn overflow_repairs_only_public_state_without_blocking_local_server() -> R
             .context("missing A")?;
         assert_eq!(sender.notes, expected);
         assert_eq!(sender.markdown, "keep codec_core");
+        assert_eq!(seen.history.plans().count(), 1);
+        assert_eq!(seen.history.plans().next().unwrap().text, "keep codec_core");
     }
     c.leave().await?;
     b.leave().await?;

@@ -70,9 +70,16 @@ impl Terminal {
     }
 }
 
-/// Project only public workspace fields; never pull transcripts or private RPC data.
+#[cfg(not(feature = "gui"))]
+#[path = "../../../../gui/src/model.rs"]
+mod model;
 #[cfg(feature = "gui")]
-pub(super) fn roster(view: &freehands::peer::PeerView) -> Vec<freehands_gui::Member> {
+pub(super) use freehands_gui::{Member, Tab};
+#[cfg(not(feature = "gui"))]
+pub(super) use model::{Member, Tab};
+
+/// Project only public workspace fields; never pull transcripts or private RPC data.
+pub(super) fn roster(view: &freehands::peer::PeerView) -> Vec<Member> {
     let label = |s: &str| {
         super::clean(s)
             .split_whitespace()
@@ -82,8 +89,8 @@ pub(super) fn roster(view: &freehands::peer::PeerView) -> Vec<freehands_gui::Mem
     std::iter::once(&view.local)
         .chain(&view.peers)
         .filter(|p| !p.id.is_empty())
-        .map(|p| freehands_gui::Member {
-            id: p.id.chars().take(8).collect(),
+        .map(|p| Member {
+            id: p.id.clone(),
             local: p.id == view.local.id,
             title: label(&p.title),
             phase: label(&p.phase),
@@ -116,6 +123,7 @@ pub(super) fn catalog(
         }
     }
     let mut saved = freehands::session::all(home)?;
+    let selected = current.as_ref().map(|m| m.id.clone());
     let mut heading = None;
     if let Some(mut active) = current {
         if let Some(index) = saved.iter().position(|m| m.id == active.id) {
@@ -134,9 +142,9 @@ pub(super) fn catalog(
             active.id.chars().take(8).collect::<String>(),
             title
         ));
-        saved.insert(0, active);
+        saved.push(active);
     }
-    for (index, m) in saved.into_iter().enumerate() {
+    for m in saved {
         let title = super::clean(&m.title)
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -151,23 +159,26 @@ pub(super) fn catalog(
                 .get(&m.id)
                 .copied()
                 .unwrap_or(freehands_gui::AgentState::Stopped),
+            active: selected.as_ref() == Some(&m.id),
             id: m.id,
-            active: index == 0 && heading.is_some(),
         });
     }
     let mut groups: Vec<_> = folders
         .into_iter()
         .map(|(path, mut sessions)| {
-            sessions.sort_by_key(|entry| {
-                (
-                    !entry.active,
-                    entry.state == freehands_gui::AgentState::Stopped,
-                )
-            });
+            // Selection, activity and last-write time must not move a row.
+            sessions.sort_by_cached_key(|entry| (entry.title.to_lowercase(), entry.id.clone()));
             Workspace { path, sessions }
         })
         .collect();
-    groups.sort_by_key(|w| (!w.sessions.iter().any(|s| s.active), w.sessions.is_empty()));
+    // BTreeMap iteration supplies the full-path tie break for equal folder names.
+    groups.sort_by_cached_key(|w| {
+        w.path
+            .file_name()
+            .unwrap_or(w.path.as_os_str())
+            .to_string_lossy()
+            .to_lowercase()
+    });
     Ok((groups, heading))
 }
 
@@ -202,7 +213,11 @@ mod tests {
         };
         for i in 0..12 {
             let mut saved = open(&a)?;
-            saved.meta.title = format!("Title {i}");
+            saved.meta.title = match i {
+                0 => "alpha".into(),
+                1 => "Alpha".into(),
+                _ => format!("Title {i}"),
+            };
             saved.save().await?;
         }
         let mut active = open(&b)?;
@@ -219,6 +234,26 @@ mod tests {
                     .any(|g| g.path == *path && g.sessions.is_empty())
             );
         }
+        let order = |groups: &[freehands_gui::Workspace]| {
+            groups
+                .iter()
+                .map(|g| {
+                    (
+                        g.path.clone(),
+                        g.sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut original = order(&groups);
+        original.insert(1, (b.clone(), vec![active.meta.id.clone()]));
+        let titles = &groups.iter().find(|g| g.path == a).unwrap().sessions;
+        assert!(
+            titles
+                .windows(2)
+                .all(|w| (w[0].title.to_lowercase(), &w[0].id)
+                    < (w[1].title.to_lowercase(), &w[1].id))
+        );
         use freehands_gui::AgentState;
         let last = groups
             .iter()
@@ -243,15 +278,35 @@ mod tests {
             let heading = heading.unwrap();
             assert!(heading.contains(b.to_str().unwrap()));
             assert!(heading.contains(&active.meta.id[..8]));
-            assert_eq!(groups[0].path, b);
-            assert_eq!(groups[0].sessions.len(), 1);
-            assert!(groups[0].sessions[0].active);
-            assert_eq!(groups[0].sessions[0].id, active.meta.id);
-            assert_eq!(groups[0].sessions[0].state, AgentState::Idle);
-            let background = &groups.iter().find(|g| g.path == a).unwrap().sessions[0];
+            let selected = groups.iter().find(|g| g.path == b).unwrap();
+            assert_eq!(selected.sessions.len(), 1);
+            assert!(selected.sessions[0].active);
+            assert_eq!(selected.sessions[0].id, active.meta.id);
+            assert_eq!(selected.sessions[0].state, AgentState::Idle);
+            let background = groups
+                .iter()
+                .find(|g| g.path == a)
+                .unwrap()
+                .sessions
+                .last()
+                .unwrap();
+            assert_eq!(order(&groups), original);
             assert_eq!(background.id, last);
             assert_eq!(background.state, AgentState::Working);
             assert!(!background.active);
+        }
+        let saved = freehands::session::all(home)?;
+        for id in [&last, &active.meta.id, &last] {
+            let selected = saved.iter().find(|m| m.id == *id).unwrap().clone();
+            let (groups, _) = catalog(home, launch.clone(), Some(selected), &live)?;
+            let marked: Vec<_> = groups
+                .iter()
+                .flat_map(|g| &g.sessions)
+                .filter(|s| s.active)
+                .map(|s| &s.id)
+                .collect();
+            assert_eq!(marked, [id]);
+            assert_eq!(order(&groups), original);
         }
         Ok(())
     }

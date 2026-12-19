@@ -1,10 +1,10 @@
 //! Build inspector pages off the window and agent loops. Only use session
 //! directories from the catalog. Never open paths supplied by telemetry.
+use super::Tab;
 use super::{Link, Page, Row};
 use crate::ui::clean;
 use anyhow::Result;
 use freehands::session::{Meta, journal};
-use freehands_gui::Tab;
 use serde_json::Value;
 use std::{
     fs::File,
@@ -155,63 +155,6 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
         page.rows.extend(timeline.into_iter().map(|(_, row)| row));
     }
     Ok(page)
-}
-
-// The Outbox is a projection of the last valid publication, never an editor
-// or a filesystem browser. Do not fall back to the task, prompt or old file.
-pub(super) fn outbox(view: Option<&freehands::peer::PeerView>) -> Page {
-    let Some(view) = view else {
-        return Page::new("Outbox · peering is off for this session".into());
-    };
-    let mut page = Page::new("Outbox · published agent plans · read only".into());
-    let mut add = |peer: &freehands::peer::Peer, name: String, plan: &str| {
-        let size = if plan.trim().is_empty() {
-            "empty".to_string()
-        } else {
-            format!("{} B", plan.len())
-        };
-        let mut row = Row::new(
-            format!("{name} · {size}"),
-            if plan.trim().is_empty() {
-                "No plan published.".into()
-            } else {
-                plan.into()
-            },
-        );
-        row.key = peer.instance.clone();
-        row.markdown = true;
-        page.rows.push(row);
-    };
-    add(&view.local, "This session".into(), &view.own);
-    for peer in &view.peers {
-        let id = peer.id.chars().take(8).collect::<String>();
-        add(peer, format!("Peer {id}"), &peer.markdown);
-    }
-    page
-}
-
-pub(super) fn peers(view: Option<&freehands::peer::PeerView>) -> Page {
-    let Some(view) = view else {
-        return Page::new("Peering is off for this session".into());
-    };
-    let mut page = Page::new(format!(
-        "Workspace peers · {} connected · excludes this session",
-        view.peers.len()
-    ));
-    for member in crate::ui::host::roster(view) {
-        let name = if member.local {
-            "This session"
-        } else {
-            &member.id
-        };
-        let mut row = Row::new(
-            format!("● {name} · {}  {}", member.phase, member.title),
-            format!("{} · {}\n\n{}", member.id, member.phase, member.details()),
-        );
-        row.live = true;
-        page.rows.push(row);
-    }
-    page
 }
 
 fn percent(v: &Value) -> String {

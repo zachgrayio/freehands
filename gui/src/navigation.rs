@@ -4,14 +4,13 @@ use crate::{grid::Face, roster::Snapshot};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, watch};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal, Signal};
+use zgui::reactive::{LocalStorage, Memo, RenderEffect, RwSignal, Signal};
 use zgui_ui::prelude::*;
 use zgui_ui_icons::{
     prelude::*,
     set::{
         chevron::{CHEVRON_DOWN, CHEVRON_RIGHT},
         mark::PLUS,
-        ui::SEARCH,
     },
 };
 use zgui_ui_tokens::{ColorScheme, Preset, Theme};
@@ -51,24 +50,13 @@ impl AgentState {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tab {
-    #[default]
-    Chat,
-    Peers,
-    Outbox,
-    Context,
-    Notebook,
-    Edits,
-    Trace,
-    Processes,
-}
+use crate::Tab;
 
 pub enum Action {
     View(Tab),
-    Find,
     Worktree(PathBuf, String),
     Stop(String),
+    Delete(String),
     NewIn(PathBuf),
     Resume(String),
     Theme(&'static str),
@@ -137,6 +125,8 @@ fn tokens(id: &str) -> (ColorScheme, Theme) {
 pub(super) struct Navigation {
     state: RwSignal<Chrome>,
     folded: RwSignal<HashSet<PathBuf>>,
+    confirm: RwSignal<bool, LocalStorage>,
+    deletion: RwSignal<Option<SessionEntry>>,
     actions: RwSignal<mpsc::Sender<Action>>,
 
     focus: NodeRef,
@@ -151,6 +141,8 @@ impl Navigation {
         let nav = Self {
             state: RwSignal::new(initial),
             folded: RwSignal::new(HashSet::new()),
+            confirm: RwSignal::new_local(false),
+            deletion: RwSignal::new(None),
             face: RwSignal::new(Face::initial()),
             theme: RwSignal::new_local(theme),
             scheme: RwSignal::new_local(scheme),
@@ -165,16 +157,6 @@ impl Navigation {
                     let (scheme, theme) = tokens(next.theme);
                     nav.theme.set(theme);
                     nav.scheme.set(scheme);
-                }
-                if nav.state.with_untracked(|s| s.current != next.current)
-                    && let Some(active) = next
-                        .workspaces
-                        .iter()
-                        .find(|w| w.sessions.iter().any(|s| s.active))
-                {
-                    nav.folded.update(|paths| {
-                        paths.remove(&active.path);
-                    });
                 }
                 nav.state.set(next);
             }
@@ -258,11 +240,11 @@ pub(super) fn tabs(nav: Navigation, roster: RwSignal<Snapshot>) -> impl IntoView
         Signal::derive_local(move || nav.disabled() || nav.state.with(|s| s.current.is_none()));
     view! {
         row(class="tabs",class:hidden=move ||nav.state.with(|s|s.current.is_none() && s.tab!=Tab::Processes)) {
-            for item in move || [(Tab::Chat,"Chat"),(Tab::Peers,"Peers"),(Tab::Outbox,"Outbox"),(Tab::Context,"Context"),(Tab::Notebook,"OCaml"),(Tab::Edits,"Edits"),(Tab::Trace,"Trace")], key=|item:&(Tab,&str)|item.0 {
+            for item in move || [(Tab::Chat,"Chat"),(Tab::Outbox,"Peers"),(Tab::Context,"Context"),(Tab::Notebook,"OCaml"),(Tab::Edits,"Edits"),(Tab::Trace,"Trace")], key=|item:&(Tab,&str)|item.0 {
                 column(class="tab",class:current=move ||nav.selected(item.0)) {
                     Button(variant=ButtonVariant::Ghost,disabled=disabled,on:click=move |_|nav.request(Action::View(item.0))) {
                         text {{item.1}}
-                        text(class=if item.0==Tab::Peers {"online"}else{"hidden"}) {{move || roster.with(|s| {
+                        text(class=if item.0==Tab::Outbox {"online"}else{"hidden"}) {{move || roster.with(|s| {
                             let count=s.members.iter().filter(|p|!p.local).count();
                             if !s.connected || s.folder.is_empty(){"–".to_string()}else if count==0{"0".to_string()}else{format!("● {count}")}
                         })}}
@@ -275,25 +257,41 @@ pub(super) fn tabs(nav: Navigation, roster: RwSignal<Snapshot>) -> impl IntoView
     }
 }
 
+// Only the catalog is searched. Never open a worker or read a transcript to filter.
+fn filtered(group: &Workspace, query: &str) -> Vec<SessionEntry> {
+    if query.is_empty() || group.path.to_string_lossy().to_lowercase().contains(query) {
+        return group.sessions.clone();
+    }
+    group
+        .sessions
+        .iter()
+        .filter(|s| s.title.to_lowercase().contains(query))
+        .cloned()
+        .collect()
+}
+
 pub(super) fn sidebar(nav: Navigation) -> impl IntoView {
-    let inactive = Signal::derive_local(move || nav.state.with(|s| s.current.is_none()));
+    let filter = RwSignal::new_local(String::new());
+    let query = Memo::new(move |_| filter.with(|s| s.trim().to_lowercase()));
     view! {
         Sidebar(label="Workspace") {
             SidebarHeader {
                 row(class="brand") {label(class="monogram") {"FH"} label {"Freehands"}}
-                SidebarMenu {
-                    SidebarMenuItem {SidebarMenuButton(disabled=inactive,on:click=move |_|nav.request(Action::Find)) {
-                        Icon(icon=SEARCH) "Find in chat"
-                    }}
-                }
+                SidebarInput(value=filter,placeholder="Filter sessions",a11y:label="Filter sessions",on:key_down=move |ev| {
+                    if matches!(ev.key,Key::Named(NamedKey::Escape)) {
+                        filter.set(String::new());
+                        nav.focus.focus();
+                        ev.prevent_default();
+                    }
+                })
             }
             SidebarSeparator()
             SidebarContent {
                 SidebarGroup {
                     SidebarGroupLabel {"Workspaces"}
                     SidebarGroupContent {SidebarMenu {
-                        for group in move || nav.state.with(|s|s.workspaces.as_ref().clone()), key=|group:&Workspace|group.clone() {
-                            {workspace_group(nav, group)}
+                        for group in move || nav.state.with(|s|s.workspaces.iter().map(|g|g.path.clone()).collect::<Vec<_>>()), key=|path:&PathBuf|path.clone() {
+                            {workspace_group(nav, group,query)}
                         }
                     }}
                 }
@@ -311,10 +309,24 @@ pub(super) fn sidebar(nav: Navigation) -> impl IntoView {
     }
 }
 
-fn workspace_group(nav: Navigation, group: Workspace) -> impl IntoView {
-    let Workspace { path, sessions } = group;
+fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl IntoView {
+    // Keep expansion, menus and focus attached to the folder across status updates.
+    let folder = path.clone();
+    let sessions = Memo::new(move |_| {
+        let q = query.get();
+        nav.state.with(|s| {
+            s.workspaces
+                .iter()
+                .find(|g| g.path == folder)
+                .map(|g| filtered(g, &q))
+                .unwrap_or_default()
+        })
+    });
     let full = path.display().to_string();
     let label = full.clone();
+    let lower = full.to_lowercase();
+    let filtering = move || query.with(|s| !s.is_empty());
+    let hidden = move || sessions.with(Vec::is_empty) && query.with(|q| !lower.contains(q));
     // Preserve the distinguishing end of long paths in the narrow rail.
     let compact = match full.char_indices().rev().nth(29) {
         Some((i, _)) => {
@@ -328,59 +340,112 @@ fn workspace_group(nav: Navigation, group: Workspace) -> impl IntoView {
         None => full,
     };
     let more = RwSignal::new(false);
+    let worktree = RwSignal::new_local(false);
 
     let name = path
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned();
-    let live = sessions
-        .iter()
-        .filter(|s| s.state != AgentState::Stopped)
-        .count();
-    let shown = live.max(5);
-    let extra = sessions.len().saturating_sub(shown);
-    let working = sessions
-        .iter()
-        .filter(|s| s.state == AgentState::Working)
-        .count();
-    let count = if working > 0 {
-        format!("{working} working")
-    } else if live > 0 {
-        format!("{live} live")
-    } else {
-        sessions.len().to_string()
+    const SHOWN: usize = 5;
+    let extra = move || sessions.with(|rows| rows.len().saturating_sub(SHOWN));
+    let counts = Memo::new(move |_| {
+        sessions.with(|rows| {
+            let working = rows
+                .iter()
+                .filter(|s| s.state == AgentState::Working)
+                .count();
+            let live = rows
+                .iter()
+                .filter(|s| s.state != AgentState::Stopped)
+                .count();
+            (working, live, rows.len())
+        })
+    });
+    let count = move || match counts.get() {
+        (0, 0, n) => n.to_string(),
+        (0, n, _) => format!("{n} live"),
+        (n, _, _) => format!("{n} working"),
     };
     let repo = path.clone();
+    let target = RwSignal::new(path.clone());
     let key = path.clone();
-    let folded = Signal::derive_local(move || nav.folded.with(|paths| paths.contains(&key)));
-    let target = path.clone();
+    let search_folded = RwSignal::new(false);
+    let reset = RenderEffect::new(move |_| {
+        query.get();
+        search_folded.set(false);
+    });
+    on_cleanup_local(move || drop(reset));
+    let folded = Signal::derive_local(move || {
+        if filtering() {
+            search_folded.get()
+        } else {
+            nav.folded.with(|paths| paths.contains(&key))
+        }
+    });
+    // Keep a chosen search result visible when the filter is cleared, even
+    // if it would normally fall below the five-row preview.
+    let selected = Memo::new(move |_| {
+        nav.state.with(|s| {
+            s.workspaces
+                .iter()
+                .find(|w| w.path == repo)
+                .and_then(|w| w.sessions.iter().enumerate().find(|(_, r)| r.active))
+                .map(|(i, r)| (r.id.clone(), i))
+        })
+    });
+    let reveal = RenderEffect::new(move |_| {
+        if let Some((_, index)) = selected.get() {
+            nav.folded.update(|paths| {
+                paths.remove(&target.get_untracked());
+            });
+            if index >= SHOWN {
+                more.set(true);
+            }
+        }
+    });
+    on_cleanup_local(move || drop(reveal));
     let disabled = Signal::derive_local(move || nav.disabled());
     view! {
-        column(class="folder") {
-            SidebarMenuItem {SidebarMenuButton(label=label,on:click=move |_| {
-                nav.folded.update(|paths| {if !paths.remove(&path) {paths.insert(path.clone());}});
-            }) {
-                Icon(icon=Signal::derive_local(move || if folded.get(){CHEVRON_RIGHT}else{CHEVRON_DOWN}),size=IconSize::Sm)
-                text(class="recent selected") {{name}}
-                spacer()
-                text(class=if working>0 {"working"}else if live>0 {"live"}else{"phase"}) {{count}}
-            }}
+        column(class="folder",class:hidden=hidden) {
+            row(class="folder-header") {
+                column(class="folder-title") {
+                SidebarMenuItem {SidebarMenuButton(label=label,on:click=move |_| {
+                    if filtering(){search_folded.update(|v|*v= !*v);return;}
+                    nav.folded.update(|paths| {if !paths.remove(&path) {paths.insert(path.clone());}});
+                }) {
+                    Icon(icon=Signal::derive_local(move || if folded.get(){CHEVRON_RIGHT}else{CHEVRON_DOWN}),size=IconSize::Sm)
+                    text(class="recent selected") {{name}}
+                    spacer()
+                    text(class="phase",class:live=move ||counts.get().1>0,class:working=move ||counts.get().0>0) {{count}}
+                }}
+                }
+                DropdownMenu {
+                    DropdownMenuTrigger(variant=ButtonVariant::Ghost,size=ButtonSize::IconSm,disabled=disabled,a11y:label="Create in workspace") {
+                        Icon(icon=PLUS,size=IconSize::Sm)
+                    }
+                    DropdownMenuContent {
+                        MenuItem(on_select=UnsyncCallback::new(move |()| {
+                            let path=target.get_untracked();
+                            nav.folded.update(|paths|{paths.remove(&path);});
+                            nav.request(Action::NewIn(path));
+                        })) {"New session"}
+                        MenuItem(on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
+                    }
+                }
+            }
+            {worktree_dialog(nav,target,worktree)}
             text(class="folder-path") {{compact}}
             column(class="sessions",class:hidden=move ||folded.get()) {
-                SidebarMenuItem {SidebarMenuButton(disabled=disabled,on:click=move |_|nav.request(Action::NewIn(target.clone()))) {
-                    Icon(icon=PLUS,size=IconSize::Sm) "New session"
-                }}
-                {worktree_dialog(nav, repo)}
-                for entry in move || {
-                    let n=if folded.get(){0}else if more.get(){sessions.len()}else{shown};
-                    sessions.iter().take(n).cloned().collect::<Vec<_>>()
-                }, key=|entry:&SessionEntry|entry.clone() {
-                    {session_row(nav,entry)}
+                for id in move || {
+                    let n=if folded.get(){0}else if more.get()||filtering(){usize::MAX}else{SHOWN};
+                    sessions.with(|rows|rows.iter().take(n).map(|s|s.id.clone()).collect::<Vec<_>>())
+                }, key=|id:&String|id.clone() {
+                    {session_row(nav,sessions,id)}
                 }
-                column(class=if extra==0 {"hidden"}else{"more"}) {
+                column(class="more",class:hidden=move ||extra()==0 || filtering()) {
                     SidebarMenuItem {SidebarMenuButton(on:click=move |_|more.update(|show|*show = !*show)) {
-                        text(class="phase") {{move || if more.get(){"Show fewer".to_string()}else{format!("Show {extra} more")}}}
+                        text(class="phase") {{move || if more.get(){"Show fewer".to_string()}else{format!("Show {} more",extra())}}}
                     }}
                 }
             }
@@ -388,47 +453,79 @@ fn workspace_group(nav: Navigation, group: Workspace) -> impl IntoView {
     }
 }
 
-fn session_row(nav: Navigation, entry: SessionEntry) -> impl IntoView {
-    let SessionEntry {
-        id,
-        title,
-        active,
-        state,
-    } = entry;
-    let target = RwSignal::new(id.clone());
-    let running = state != AgentState::Stopped;
-    let disabled = Signal::derive_local(move || nav.disabled() || state == AgentState::Stopping);
+fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -> impl IntoView {
+    let entry = Memo::new(move |_| sessions.with(|rows| rows.iter().find(|s| s.id == id).cloned()));
+    let state = move || entry.with(|row| row.as_ref().map_or(AgentState::Stopping, |s| s.state));
+    let disabled = Signal::derive_local(move || nav.disabled() || state() == AgentState::Stopping);
+    let local = move || matches!(state(), AgentState::Idle | AgentState::Working);
     view! {
         SidebarMenuItem {
             ContextMenu {
                 ContextMenuTrigger(class="session-target") {
-                    SidebarMenuButton(disabled=disabled,active=active,on:click=move |_| {
-                        nav.request(Action::Resume(id.clone()))
+                    SidebarMenuButton(disabled=disabled,active=Signal::derive_local(move ||entry.with(|r|r.as_ref().is_some_and(|s|s.active))),on:click=move |_| {
+                        if let Some(row)=entry.get_untracked() {nav.request(Action::Resume(row.id));}
                     }) {
                         Icon(icon=CHAT,size=IconSize::Sm)
-                        text(class="recent") {{title}}
+                        text(class="recent") {{move ||entry.with(|row|row.as_ref().map(|s|s.title.clone()).unwrap_or_default())}}
                         spacer()
-                        text(class=if state==AgentState::Working {"working"} else if running {"live"} else {"hidden"}) {{state.label()}}
+                        text(class="live",class:working=move ||state()==AgentState::Working,class:hidden=move ||state()==AgentState::Stopped) {{move ||state().label()}}
                     }
                 }
                 ContextMenuContent {
-                    MenuItem(disabled=disabled, destructive=running && state!=AgentState::Elsewhere, on_select=UnsyncCallback::new(move |()| {
-                        nav.request(if running && state!=AgentState::Elsewhere {Action::Stop(target.get_untracked())}else{Action::Resume(target.get_untracked())});
-                    })) {{if state==AgentState::Elsewhere {"Try to open here"}else if running {"Stop agent"}else{"Start agent"}}}
+                    MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row)=entry.get_untracked() {
+                            nav.request(if local(){Action::Stop(row.id)}else{Action::Resume(row.id)});
+                        }
+                    })) {{move ||match state() {
+                        AgentState::Elsewhere => "Try to open here",
+                        AgentState::Stopped => "Start session",
+                        AgentState::Stopping => "Ending session…",
+                        _ => "End session",
+                    }}}
+                    MenuSeparator()
+                    MenuItem(disabled=Signal::derive_local(move ||disabled.get() || state()==AgentState::Elsewhere),destructive=true,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row)=entry.get_untracked() {
+                            nav.deletion.set(Some(row));
+                            nav.confirm.set(true);
+                        }
+                    })) {"Delete session…"}
                 }
             }
         }
     }
 }
 
-fn worktree_dialog(nav: Navigation, path: PathBuf) -> impl IntoView {
-    let branch = RwSignal::new_local(String::new());
-    let path = RwSignal::new(path);
+// Keep the target independent of changes to the catalog while the dialog is open.
+pub(super) fn confirm_delete(nav: Navigation) -> impl IntoView {
     view! {
-        Dialog {
-            DialogTrigger(variant=ButtonVariant::Ghost,class="new-tree") {
-                Icon(icon=PLUS,size=IconSize::Sm) "New worktree"
+        AlertDialog(open=nav.confirm) {
+            AlertDialogContent {
+                AlertDialogHeader {
+                    AlertDialogTitle {"Delete session?"}
+                    AlertDialogDescription {{move || nav.deletion.with(|target| {
+                        let Some(row) = target else {return String::new()};
+                        format!("This will end “{}” ({}) if running and move its history to the session trash. Workspace files will not be deleted.",row.title,row.id.chars().take(8).collect::<String>())
+                    })}}
+                }
+                AlertDialogFooter {
+                    AlertDialogCancel {"Cancel"}
+                    AlertDialogAction(variant=ButtonVariant::Destructive,on:click=move |_| {
+                        if let Some(row)=nav.deletion.get_untracked() {nav.request(Action::Delete(row.id));}
+                    }) {"Delete session"}
+                }
             }
+        }
+    }
+}
+
+fn worktree_dialog(
+    nav: Navigation,
+    path: RwSignal<PathBuf>,
+    open: RwSignal<bool, LocalStorage>,
+) -> impl IntoView {
+    let branch = RwSignal::new_local(String::new());
+    view! {
+        Dialog(open=open) {
             DialogContent {
                 DialogHeader {
                     DialogTitle {"New worktree"}
@@ -444,5 +541,28 @@ fn worktree_dialog(nav: Navigation, path: PathBuf) -> impl IntoView {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filter_matches_path_or_title_without_losing_selection() {
+        let group = Workspace {
+            path: "Team/Client".into(),
+            sessions: (0..8)
+                .map(|i| SessionEntry {
+                    id: i.to_string(),
+                    title: format!("Session {i}"),
+                    active: i == 7,
+                    state: AgentState::Stopped,
+                })
+                .collect(),
+        };
+        assert_eq!(filtered(&group, ""), group.sessions);
+        assert_eq!(filtered(&group, "team/cli"), group.sessions);
+        assert_eq!(filtered(&group, "ion 7"), group.sessions[7..]);
+        assert!(filtered(&group, "unmatched").is_empty());
     }
 }

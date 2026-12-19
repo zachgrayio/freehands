@@ -30,9 +30,7 @@ mod launcher;
 mod monitor;
 pub(crate) mod writers;
 pub use monitor::Running;
-#[cfg(feature="gui")]
 pub use monitor::history::active_processes;
-#[cfg(feature="gui")]
 pub(crate) use monitor::history::track;
 use std::{
     path::{Path, PathBuf},

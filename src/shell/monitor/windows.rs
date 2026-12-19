@@ -26,7 +26,6 @@ pub(super) struct Sampler {
     job: JobObjectHandle,
     cpus: u32,
     memory: u64,
-    #[cfg(feature = "gui")]
     pub(super) members: Vec<serde_json::Value>,
 }
 
@@ -49,7 +48,6 @@ impl Sampler {
             job,
             cpus,
             memory: info.ullTotalPhys,
-            #[cfg(feature = "gui")]
             members: Vec::new(),
         })
     }
@@ -74,25 +72,15 @@ impl Sampler {
         }
         // Job accounting includes CPU charged to already-exited children, in 100 ns units.
         let cpu = (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7 / self.cpus as f64;
-        #[cfg(feature = "gui")]
         self.members.clear();
-        let ram = working_set(
-            job,
-            info.ActiveProcesses as usize,
-            #[cfg(feature = "gui")]
-            &mut self.members,
-        )
-        .filter(|_| self.memory > 0)
-        .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
+        let ram = working_set(job, info.ActiveProcesses as usize, &mut self.members)
+            .filter(|_| self.memory > 0)
+            .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
         Some(Reading { cpu, ram })
     }
 }
 
-fn working_set(
-    job: HANDLE,
-    active: usize,
-    #[cfg(feature = "gui")] members: &mut Vec<serde_json::Value>,
-) -> Option<u64> {
+fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>) -> Option<u64> {
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then a variable ULONG_PTR
     // array. Leave room for processes created between the two queries.
     const HEADER: usize = 8 / size_of::<usize>();
@@ -133,7 +121,6 @@ fn working_set(
                     size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
                 ) != 0
             {
-                #[cfg(feature = "gui")]
                 if let Some(row) = process_info(handle, pid, stats.WorkingSetSize) {
                     members.push(row);
                 }
@@ -146,7 +133,6 @@ fn working_set(
 }
 
 // Called only for a verified member of the tool's job. No machine-wide scan.
-#[cfg(feature = "gui")]
 fn process_info(handle: HANDLE, pid: usize, bytes: usize) -> Option<serde_json::Value> {
     use windows_sys::Win32::{
         Foundation::FILETIME,

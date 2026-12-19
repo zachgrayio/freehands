@@ -42,6 +42,7 @@ struct Ui {
     theme: Theme,
     feed: Feed,
     drawer: drawer::Drawer,
+    notebook_draft: ratatui_textarea::TextArea<'static>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
     host: String,

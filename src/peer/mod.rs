@@ -10,6 +10,8 @@ pub use cli::{Command, run};
 pub(crate) mod paths;
 
 mod state;
+mod history;
+pub use history::{Activity, ActivityKind, History};
 mod view;
 pub use view::{Peer, PeerView};
 mod notes;
@@ -155,7 +157,6 @@ impl Peering {
             _ => anyhow::bail!("Use /peers [share on|off|say MESSAGE]"),
         }
     }
-    #[cfg(feature = "gui")]
     pub(crate) fn user_cell_finished(&mut self) {
         self.outbox.skip_user_changes();
     }

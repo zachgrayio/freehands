@@ -1,6 +1,6 @@
 //! Expand custom prompts or dispatch terminal commands without starting a turn.
 mod worktree;
-use super::EventStream;
+use super::{EventStream, host::Tab};
 use super::{Terminal, Theme, Ui, prompt::Slash};
 use anyhow::{Result, bail, ensure};
 use clap::ValueEnum;
@@ -56,6 +56,13 @@ impl Ui {
             Slash::Quit => return Ok(true),
             Slash::Copy => self.start_copy(),
             Slash::Worktree => self.worktree(a, arg, keys, term).await?,
+            Slash::Peers if arg.is_empty() => return self.browse(Tab::Outbox, a, keys, term).await,
+            Slash::Peers if arg == "list" => self.feed.line(a.peers("").await?),
+            Slash::Outbox => return self.browse(Tab::Outbox, a, keys, term).await,
+            Slash::Ocaml => return self.browse(Tab::Notebook, a, keys, term).await,
+            Slash::Edits => return self.browse(Tab::Edits, a, keys, term).await,
+            Slash::Trace => return self.browse(Tab::Trace, a, keys, term).await,
+            Slash::Processes => return self.browse(Tab::Processes, a, keys, term).await,
             Slash::Peers => self.feed.line(a.peers(arg).await?),
             Slash::Help => self.feed.help(),
             Slash::Theme => {
@@ -87,7 +94,9 @@ impl Ui {
                 self.feed.thinking = !self.feed.thinking;
                 self.feed.line(format!("Thinking: {}", self.feed.thinking))
             }
-            Slash::Context if arg != "path" => return self.browse_context(a, keys, term).await,
+            Slash::Context if arg != "path" => {
+                return self.browse(Tab::Context, a, keys, term).await;
+            }
             Slash::Context => self.feed.line(if m.mode == Mode::Api {
                 format!(
                     "Server-managed · last reported input: {} / {} tokens (configured window)",
@@ -215,7 +224,7 @@ impl Ui {
         Ok(())
     }
 
-    async fn switch_session(
+    pub(super) async fn switch_session(
         &mut self,
         a: &mut Agent,
         cmd: Slash,

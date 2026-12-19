@@ -5,6 +5,9 @@ use serde::Serialize;
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize)]
 #[allow(clippy::exhaustive_structs)] // Public DTOs are also constructed by external UI clients.
 pub struct PeerView {
+    /// Observer-local public events, never sent to other participants.
+    #[serde(skip)]
+    pub history: super::History,
     /// This instance's most recently published Markdown.
     pub own: String,
     /// This session's public state for the self drawer. Never included in

@@ -117,29 +117,16 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
     let mut lines = Vec::new();
     let cols = if width >= 76 { 2 } else { 1 };
     let commands = Slash::value_variants();
-    for group in
-        commands.split_inclusive(|cmd| matches!(cmd, Slash::Thinking | Slash::Trust | Slash::Quit))
-    {
-        if matches!(group.first(), Some(Slash::Model)) {
-            lines.push(Line::default())
-        }
-        let title = match group[0] {
-            Slash::Help => "Conversation",
-            Slash::Model => "Preferences",
-            _ => "Workspace & sessions",
-        };
-        lines.push(Line::from(title.fg(p.text).bold()));
-        for pair in group.chunks(cols) {
-            let mut line = Line::default();
-            for &cmd in pair {
-                if line.width() > 0 {
-                    line.push_span(" ".repeat((width as usize / 2).saturating_sub(line.width())))
-                }
-                line.push_span(format!("  /{:<10}", cmd.name()).fg(p.accent).bold());
-                line.push_span(cmd.description().fg(p.muted));
+    for pair in commands.chunks(cols) {
+        let mut line = Line::default();
+        for &cmd in pair {
+            if line.width() > 0 {
+                line.push_span(" ".repeat((width as usize / 2).saturating_sub(line.width())))
             }
-            lines.push(line);
+            line.push_span(format!("  /{:<10}", cmd.name()).fg(p.accent).bold());
+            line.push_span(cmd.description().fg(p.muted));
         }
+        lines.push(line);
     }
     lines.push(Line::from(
         "F1–3 Peers  F4 Search  ? Keys  Esc Cancel  Ctrl+C Stop  Ctrl+Q Quit".fg(p.muted),
@@ -200,7 +187,6 @@ impl Feed {
         }
         None
     }
-    #[cfg(feature = "gui")]
     pub fn jump_turn(&mut self, turn: usize) {
         if let Some(i) = self
             .messages

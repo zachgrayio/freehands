@@ -3,15 +3,16 @@
 mod grid;
 use zgui::reactive::RenderEffect;
 mod input;
+mod model;
 mod navigation;
 mod roster;
-pub use navigation::{Action, AgentState, SessionEntry, Tab, Workspace};
+pub use navigation::{Action, AgentState, SessionEntry, Workspace};
 use navigation::{Chrome, Navigation};
 
 use crossterm::event::{Event, MouseButton::Left, MouseEventKind as Mouse};
 use ratatui::buffer::Buffer;
 use roster::Binding;
-pub use roster::Member;
+pub use model::{Member, Tab};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use zgui::{prelude::*, surface::SurfaceRenderCx};
@@ -47,9 +48,13 @@ impl<T> Display<T> {
         self.chrome.send_modify(|state| state.tab = tab);
     }
     pub fn workspaces(&self, groups: Vec<Workspace>, current: Option<String>) {
-        self.chrome.send_modify(|state| {
+        self.chrome.send_if_modified(|state| {
+            if *state.workspaces == groups && state.current == current {
+                return false;
+            }
             state.workspaces = Arc::new(groups);
             state.current = current;
+            true
         });
     }
     pub async fn action(&mut self) -> Action {
@@ -138,6 +143,7 @@ fn workspace(
         ) {
             SidebarProvider(class="workspace",collapse=SidebarCollapse::Offcanvas,shortcut=false) {
                 {navigation::sidebar(nav)}
+                {navigation::confirm_delete(nav)}
                 SidebarInset(class="main") {
                     row(class="toolbar") {
                         SidebarTrigger()
@@ -267,13 +273,15 @@ const STYLE: &str = css!("
 .main {min-width:0;min-height:0;overflow:hidden;}
 .toolbar {height:56px;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--zui-color-border);}
 .session-target {width:100%;min-width:0;}
-.sessions .new-tree {justify-content:flex-start;padding:0 8px;height:32px;font-size:14px;font-weight:400;}
+.folder-header {align-items:center;min-width:0;}
+.folder-title {flex:1;min-width:0;}
+.folder.hidden {display:none;}
 .live,.working {font-size:11px;font-weight:600;flex-shrink:0;}
 .live {color:var(--zui-color-primary);}
 .working {color:var(--zui-color-warning);}
 .folder {min-width:0;flex-shrink:0;}
 .sessions {margin:0 0 6px 14px;padding-left:5px;border-left:1px solid var(--zui-color-border);}
-.sessions.hidden {display:none;}
+.sessions.hidden,.more.hidden,.live.hidden {display:none;}
 .folder-path {color:var(--zui-color-muted-foreground);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px 4px 24px;}
 .heading,.recent {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;}
 .heading {font-size:14px;font-weight:600;}

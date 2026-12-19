@@ -221,13 +221,16 @@ impl Session {
             }
             Update::Say(to, text) => Message::Note { to, text },
         };
-        self.refresh_local();
+        self.publish_local(matches!(msg, Message::Edited { .. }));
         self.broadcast(msg)
     }
 
     // Our own bus messages are discarded. Publish the authoritative gate
     // state directly, without waiting for a remote wakeup or roster sweep.
     pub(super) fn refresh_local(&self) {
+        self.publish_local(false);
+    }
+    fn publish_local(&self, edited: bool) {
         let local = participant(
             &self.peer.me,
             &self.exchange.info,
@@ -235,8 +238,13 @@ impl Session {
             &[],
         );
         self.exchange.view.send_if_modified(|v| {
-            if v.local == local {
+            if !edited && v.local == local {
                 return false;
+            }
+            v.publish_plan(&local.id, &local.markdown);
+            v.history.locks(Some(&v.local), Some(&local));
+            if edited {
+                v.history.edited(&local.id, &local.edited);
             }
             v.own.clone_from(&local.markdown);
             v.local = local;
@@ -290,6 +298,23 @@ impl Session {
                 remote.incomplete = true;
             }
             remote.seq = frame.seq;
+            // Capture each accepted publication, not only the last status in a drain.
+            match &frame.kind {
+                Message::Status(snapshot) | Message::Hello { snapshot, .. } => {
+                    if let Some(plan) = &snapshot.outbox_md {
+                        self.exchange.view.send_if_modified(|v| {
+                            v.publish_plan(&Uuid::from_bytes(frame.session).to_string(), plan)
+                        });
+                    }
+                }
+                Message::Edited { files, .. } if !files.is_empty() => {
+                    self.exchange.view.send_modify(|v| {
+                        v.history
+                            .edited(&Uuid::from_bytes(frame.session).to_string(), files)
+                    });
+                }
+                _ => (),
+            }
             match frame.kind {
                 Message::Hello {
                     join,
@@ -407,6 +432,11 @@ impl Session {
                     if remote.seq == 0 {
                         remote.seq = latest_seq;
                     }
+                    if let Some(plan) = &snapshot.outbox_md {
+                        self.exchange.view.send_if_modified(|v| {
+                            v.publish_plan(&Uuid::from_bytes(session).to_string(), plan)
+                        });
+                    }
                     remote.info = snapshot;
                     remote.incomplete = false;
                     return Ok(());
@@ -461,10 +491,15 @@ impl Session {
             if v.peers == peers {
                 return false;
             }
+            for peer in &peers {
+                let old = v.peers.iter().find(|p| p.instance == peer.instance);
+                v.history.locks(old, Some(peer));
+            }
             for old in &v.peers {
                 if (old.generation > 0 || !old.edited.is_empty() || !old.paths.is_empty())
                     && !peers.iter().any(|p| p.instance == old.instance)
                 {
+                    v.history.locks(Some(old), None);
                     if v.departures.len() == 16 {
                         v.departures.remove(0);
                     }

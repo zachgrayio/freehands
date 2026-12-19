@@ -1,6 +1,6 @@
 //! Session tools paint into the existing grid. Input is exclusive: while a
 //! page is visible, no keystrokes or clicks reach the chat behind it.
-#[cfg(feature = "gui")]
+mod activity;
 mod data;
 mod transcript;
 use super::{clean, feed::fold::ocaml::Cell, theme::Palette};
@@ -12,16 +12,14 @@ use ratatui::{
 use ratatui_textarea::TextArea;
 use std::sync::{Arc, OnceLock};
 use tokio::task::JoinSet;
-#[cfg(feature = "gui")]
 use {
+    super::host::Tab,
     freehands::{peer::PeerView, session::Meta},
-    freehands_gui::Tab,
     ratatui_textarea::WrapMode,
     std::path::PathBuf,
 };
 
 #[derive(Clone, Default)]
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 enum Link {
     #[default]
     None,
@@ -37,11 +35,9 @@ enum Link {
 struct Row {
     label: String,
     body: Arc<str>,
-    #[cfg(feature = "gui")]
     key: String,
     link: Link,
     live: bool,
-    markdown: bool,
     code: Option<String>,
     cell: Arc<OnceLock<Cell>>,
 }
@@ -50,11 +46,9 @@ impl Row {
         Self {
             label: clean(label.as_ref()).replace(['\n', '\t'], " "),
             body: clean(&body).into(),
-            #[cfg(feature = "gui")]
             key: String::new(),
             link: Link::None,
             live: false,
-            markdown: false,
             code: None,
             cell: Default::default(),
         }
@@ -74,13 +68,34 @@ impl Page {
     }
 }
 
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(super) enum Command {
     Delete(usize, [u8; 32]),
     Eval(String),
     Jump(usize),
 }
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+impl Command {
+    pub async fn run(
+        self,
+        a: &mut freehands::agent::Agent,
+        feed: &mut super::Feed,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> anyhow::Result<String> {
+        match self {
+            Command::Delete(i, revision) => {
+                a.session.remove_context_item(i, revision).await?;
+                Ok("Saved transcript.json · chat history unchanged".into())
+            }
+            Command::Eval(code) => {
+                let exit = a.user_cell(&code, cancel).await?;
+                Ok(format!("Cell finished · exit {exit}"))
+            }
+            Command::Jump(turn) => {
+                feed.jump_turn(turn);
+                Ok(String::new())
+            }
+        }
+    }
+}
 pub(super) enum Intent {
     Chat,
     Resume(String),
@@ -90,17 +105,20 @@ pub(super) enum Intent {
 
 #[derive(Default)]
 pub(super) struct Inspector {
-    #[cfg(feature = "gui")]
     pub tab: Tab,
-    #[cfg(feature = "gui")]
     processes: data::Cache,
     page: Page,
+    feeds: activity::Feeds,
     loading: JoinSet<anyhow::Result<Page>>,
     selected: usize,
     top: usize,
     scroll: u16,
     limit: u16,
+    divider: Rect,
+    dragging: bool,
+    split: Option<(u16, u16)>,
     list: Rect,
+    info: Rect,
     body: Rect,
     action: Rect,
     notebook: bool,
@@ -109,10 +127,8 @@ pub(super) struct Inspector {
     field: TextArea<'static>,
     pub notice: String,
     pub pending: bool,
-    #[cfg(feature = "gui")]
     tail: bool,
 }
-#[cfg(feature = "gui")]
 impl Inspector {
     // Keep the editor, not a second copy of the session journal, when
     // navigating away. A pending evaluation cannot erase a newer draft.
@@ -130,6 +146,7 @@ impl Inspector {
     pub fn open(&mut self, tab: Tab, ocaml: bool) {
         *self = Self {
             tab,
+            split: self.split,
             notebook: tab == Tab::Notebook,
             ocaml: ocaml && tab == Tab::Notebook,
             tail: matches!(tab, Tab::Notebook | Tab::Trace),
@@ -150,7 +167,7 @@ impl Inspector {
         match tab {
             Tab::Chat => return,
             Tab::Outbox => {
-                let next = data::outbox(peers);
+                let next = self.feeds.load(peers);
                 let previous = self.page.rows.get(self.selected);
                 self.selected = previous
                     .and_then(|old| next.rows.iter().position(|r| r.key == old.key))
@@ -159,11 +176,6 @@ impl Inspector {
                     self.scroll = 0;
                 }
                 self.page = next;
-                return;
-            }
-            Tab::Peers => {
-                self.page = data::peers(peers);
-                self.selected = self.selected.min(self.page.rows.len().saturating_sub(1));
                 return;
             }
             _ => (),
@@ -258,6 +270,12 @@ impl Inspector {
         self.notice.clear();
     }
     pub fn input(&mut self, event: Event) -> Option<Intent> {
+        if matches!(&event, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Release) {
+            return None;
+        }
+        if self.tab == Tab::Outbox && self.feeds.input(&event, self.list.union(self.info)) {
+            return None;
+        }
         let repl = self.ocaml;
         if self.confirm {
             match event {
@@ -277,6 +295,15 @@ impl Inspector {
             Event::Mouse(m) => {
                 let pos = Position::new(m.column, m.row);
                 match m.kind {
+                    Mouse::Down(MouseButton::Left) if self.divider.contains(pos) => {
+                        self.dragging = true
+                    }
+                    Mouse::Drag(MouseButton::Left) if self.dragging => {
+                        let width = self.list.width + self.body.width;
+                        let min = 10.min(width / 4);
+                        self.split = Some((m.column.clamp(min, width - min), width.max(1)));
+                    }
+                    Mouse::Up(MouseButton::Left) => self.dragging = false,
                     Mouse::Down(MouseButton::Left) if self.action.contains(pos) => {
                         return self.activate();
                     }
@@ -287,7 +314,7 @@ impl Inspector {
                         }
                     }
                     Mouse::ScrollDown | Mouse::ScrollUp => {
-                        let step = if m.kind == Mouse::ScrollUp { -3 } else { 3 };
+                        let step = if m.kind == Mouse::ScrollUp { -1 } else { 1 };
                         if self.list.contains(pos) {
                             self.select(self.selected.saturating_add_signed(step));
                         } else {
@@ -310,10 +337,10 @@ impl Inspector {
                         .scroll
                         .saturating_sub(self.body.height.saturating_sub(1))
                 }
-                Key::Up if !repl || k.modifiers.contains(KeyModifiers::ALT) => {
+                Key::Up if !repl || !k.modifiers.contains(KeyModifiers::SHIFT) => {
                     self.select(self.selected.saturating_sub(1))
                 }
-                Key::Down if !repl || k.modifiers.contains(KeyModifiers::ALT) => {
+                Key::Down if !repl || !k.modifiers.contains(KeyModifiers::SHIFT) => {
                     self.select(self.selected + 1)
                 }
                 Key::Home if !repl => self.select(0),
@@ -349,12 +376,36 @@ impl Inspector {
         ])
         .areas(area);
 
-        let [list, _, body] = Layout::horizontal([
-            Constraint::Percentage(39),
-            Constraint::Length(2),
+        let (left, total) = self.split.unwrap_or((39, 100));
+        let width = (u32::from(main.width.saturating_sub(1)) * u32::from(left))
+            .div_ceil(u32::from(total)) as u16;
+        let [list, divider, body] = Layout::horizontal([
+            Constraint::Length(width),
+            Constraint::Length(1),
             Constraint::Min(1),
         ])
         .areas(main);
+        self.divider = divider;
+        if !divider.is_empty() {
+            let edge = if self.dragging { p.accent } else { p.edge };
+            for y in divider.rows() {
+                let grip = y.y == divider.y + divider.height / 2;
+                Line::raw(if grip { "↔" } else { "│" })
+                    .fg(edge)
+                    .render(y, &mut buf);
+            }
+        }
+        let (list, info) = if self.tab == Tab::Outbox && list.height >= 7 {
+            let height = (self.page.rows.len() as u16)
+                .min(list.height.saturating_mul(2) / 3)
+                .max(1);
+            let [rows, info] =
+                Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(list);
+            (rows, info)
+        } else {
+            (list, Rect::default())
+        };
+        self.info = info;
         self.list = list;
         self.body = body;
         let title = if self.page.title.is_empty() {
@@ -376,7 +427,12 @@ impl Inspector {
         for (i, row) in self.page.rows.iter().enumerate().skip(self.top).take(count) {
             let mut line = Line::raw(row.label.as_str());
             if i == self.selected {
-                line = line.bg(p.accent).fg(p.base).bold();
+                let color = if self.tab == Tab::Outbox && !self.feeds.participants_focused() {
+                    p.muted
+                } else {
+                    p.accent
+                };
+                line = line.bg(color).fg(p.base).bold();
             } else if row.live {
                 line = line.fg(p.good).bold();
             }
@@ -385,7 +441,22 @@ impl Inspector {
                 &mut buf,
             );
         }
-        if let Some(row) = self.page.rows.get(self.selected) {
+        if self.tab == Tab::Outbox {
+            let row = self.page.rows.get(self.selected);
+            self.feeds.filter(row);
+            self.feeds.draw(body, p, &mut buf);
+            if let Some(row) = row {
+                let text = Paragraph::new(row.body.as_ref())
+                    .fg(p.muted)
+                    .wrap(Wrap { trim: false });
+                self.scroll = self.scroll.min(
+                    text.line_count(info.width)
+                        .saturating_sub(info.height.into())
+                        .min(u16::MAX as usize) as u16,
+                );
+                text.scroll((self.scroll, 0)).render(info, &mut buf);
+            }
+        } else if let Some(row) = self.page.rows.get(self.selected) {
             let mut lines = Vec::new();
             if let Some(code) = &row.code {
                 let cell = row.cell.get_or_init(|| Cell::new(code));
@@ -398,15 +469,11 @@ impl Inspector {
                 }
                 lines.push(Line::default());
             }
-            if row.markdown {
-                lines = super::markdown::outbox(&row.body, p).lines;
-            } else {
-                lines.extend(row.body.lines().map(|s| match s.chars().next() {
-                    Some('+') if matches!(row.link, Link::Turn(_)) => Line::raw(s).fg(p.good),
-                    Some('-') if matches!(row.link, Link::Turn(_)) => Line::raw(s).fg(p.error),
-                    _ => Line::raw(s),
-                }));
-            }
+            lines.extend(row.body.lines().map(|s| match s.chars().next() {
+                Some('+') if matches!(row.link, Link::Turn(_)) => Line::raw(s).fg(p.good),
+                Some('-') if matches!(row.link, Link::Turn(_)) => Line::raw(s).fg(p.error),
+                _ => Line::raw(s),
+            }));
             let text = Paragraph::new(lines).wrap(Wrap { trim: false });
             self.limit = text
                 .line_count(body.width)
@@ -462,12 +529,14 @@ impl Inspector {
             .bg(if self.confirm { p.warn } else { p.accent })
             .bold()
             .render(action, &mut buf);
-        let hint = if repl {
-            "Ctrl+Enter run · Alt+↑↓ cells"
+        let hint = if self.tab == Tab::Outbox {
+            "Tab pane · ↑↓ item · PgUp/Dn read"
+        } else if repl {
+            "↑↓ cells · Ctrl+Enter run"
         } else {
             "↑↓ select · PgUp/Dn read"
         };
-        Line::raw(format!("  {hint} · F5 refresh · Esc chat"))
+        Line::raw(format!("  {hint} · Drag ↔ · F5 refresh · Esc chat"))
             .fg(p.muted)
             .render(help, &mut buf);
         buf
@@ -475,50 +544,97 @@ impl Inspector {
 }
 
 impl super::Ui {
-    pub(super) async fn browse_context(
+    pub(super) async fn browse(
         &mut self,
+        tab: Tab,
         a: &mut freehands::agent::Agent,
         keys: &mut super::EventStream,
         term: &mut super::Terminal,
     ) -> anyhow::Result<bool> {
         #[cfg(feature = "gui")]
         if let super::Terminal::Native { panel, .. } = term {
-            panel.show_context();
+            panel.show(tab);
             return Ok(false);
         }
         let mut browser = Inspector::default();
+        browser.open(tab, a.settings.tool == freehands::shell::ToolMode::Ocaml);
+        if browser.ocaml {
+            browser.enter_notebook(std::mem::take(&mut self.notebook_draft), false);
+        }
+        let peers = a.peer_view();
+        let watching = matches!(tab, Tab::Outbox | Tab::Processes);
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        tick.reset();
+        let mut refresh = true;
+        let draw = |browser: &mut Inspector, term: &mut super::Terminal| {
+            term.draw(|f| {
+                let size = f.area();
+                *f.buffer_mut() = browser.draw((size.width, size.height), self.theme.palette());
+            })
+        };
         loop {
-            let (dir, m, prefix) = (
-                a.session.dir.clone(),
-                a.session.meta.clone(),
-                a.context_prefix(),
-            );
-            browser.page =
-                tokio::task::spawn_blocking(move || transcript::context(&dir, &m, prefix))
-                    .await??;
-            browser.selected = browser
-                .selected
-                .min(browser.page.rows.len().saturating_sub(1));
-            loop {
-                term.draw(|f| {
-                    let size = f.area();
-                    *f.buffer_mut() = browser.draw((size.width, size.height), self.theme.palette());
-                })?;
-                let Some(event) = super::next_event(keys).await else {
-                    return Ok(true);
-                };
-                match browser.input(event?) {
-                    Some(Intent::Chat) => return Ok(false),
-                    Some(Intent::Refresh) => break,
-                    Some(Intent::Send(Command::Delete(i, revision))) => {
-                        browser.notice = match a.session.remove_context_item(i, revision).await {
-                            Ok(()) => "Saved transcript.json · chat history unchanged".into(),
-                            Err(e) => clean(&format!("{e:#}")),
-                        };
-                        break;
+            if refresh {
+                let view = peers.as_ref().map(|rx| rx.borrow().clone());
+                browser.load(
+                    a.settings.home.clone(),
+                    Some(a.session.meta.clone()),
+                    if tab == Tab::Context {
+                        a.context_prefix()
+                    } else {
+                        String::new()
+                    },
+                    view.as_ref(),
+                );
+                refresh = false;
+            }
+            draw(&mut browser, term)?;
+            let event = tokio::select! {
+                () = browser.loaded() => continue,
+                _ = tick.tick(), if watching => { refresh = true; continue; }
+                event = super::next_event(keys) => event,
+            };
+            let Some(event) = event else { return Ok(true) };
+            match browser.input(event?) {
+                Some(Intent::Chat) => {
+                    if browser.ocaml {
+                        self.notebook_draft = browser.leave_notebook();
                     }
-                    _ => (),
+                    return Ok(false);
                 }
+                Some(Intent::Refresh) => refresh = true,
+                Some(Intent::Resume(id)) => {
+                    if id != a.session.meta.id {
+                        self.switch_session(a, super::prompt::Slash::Resume, &id, keys, term)
+                            .await?;
+                    }
+                    return Ok(false);
+                }
+                Some(Intent::Send(command)) => {
+                    let jump = matches!(command, Command::Jump(_));
+                    browser.pending = true;
+                    draw(&mut browser, term)?;
+                    let cancel = tokio_util::sync::CancellationToken::new();
+                    let run = command.run(a, &mut self.feed, cancel.clone());
+                    tokio::pin!(run);
+                    // Let the runner release workspace claims and finish logging on cancellation.
+                    let result = loop {
+                        tokio::select! {
+                            result = &mut run => break result,
+                            event = super::next_event(keys) => match event.transpose()? {
+                                None => { cancel.cancel(); run.await.ok(); return Ok(true); }
+                                Some(Event::Key(k)) if k.code == Key::Esc => cancel.cancel(),
+                                Some(Event::Resize(..)) => draw(&mut browser, term)?,
+                                _ => (),
+                            }
+                        }
+                    };
+                    if jump {
+                        return Ok(false);
+                    }
+                    browser.complete(result);
+                    refresh = true;
+                }
+                None => (),
             }
         }
     }
@@ -528,11 +644,63 @@ impl super::Ui {
 mod tests {
     use super::*;
     use freehands::session::{Mode, Session};
-    #[cfg(feature = "gui")]
+    #[test]
+    fn split_drag_and_single_step_navigation_preserve_repl_draft() {
+        use crossterm::event::{KeyEvent, KeyEventKind, MouseEvent};
+        let mut view = Inspector::default();
+        view.open(Tab::Notebook, true);
+        view.enter_notebook(Default::default(), false);
+        view.page.rows = (0..8)
+            .map(|i| Row::new(i.to_string(), "line\n".repeat(50)))
+            .collect();
+        let palette = super::super::Theme::default().palette();
+        view.draw((101, 24), palette);
+        let mouse = |kind, column| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        view.input(Event::Paste("let n = 1;;".into()));
+        view.input(mouse(Mouse::ScrollDown, 2));
+        assert_eq!(view.selected, 1);
+        view.input(Event::Key(Key::Down.into()));
+        view.input(Event::Key(KeyEvent::new_with_kind(
+            Key::Down,
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        )));
+        assert_eq!(view.selected, 2);
+        view.input(Event::Key(Key::Up.into()));
+        assert_eq!(view.selected, 1);
+        view.input(mouse(Mouse::ScrollUp, 2));
+        assert_eq!(view.selected, 0);
+        assert_eq!(view.field.lines(), &["let n = 1;;"]);
+        view.input(mouse(Mouse::ScrollDown, 95));
+        assert_eq!(view.scroll, 1);
+        let left = MouseButton::Left;
+        view.input(mouse(Mouse::Down(left), view.divider.x));
+        view.input(mouse(Mouse::Drag(left), 65));
+        view.draw((101, 24), palette);
+        assert_eq!(view.divider.x, 65);
+        view.input(mouse(Mouse::Drag(left), 20));
+        view.input(mouse(Mouse::Up(left), 20));
+        view.input(mouse(Mouse::Drag(left), 85));
+        view.draw((201, 24), palette);
+        assert_eq!(view.divider.x, 40);
+        assert_eq!(view.scroll, 1);
+    }
+
     #[test]
     fn outbox_is_a_live_read_only_projection_even_with_ocaml_enabled() {
         use freehands::peer::{Peer, PeerView};
         let mut feed = PeerView {
+            local: Peer {
+                id: "self".into(),
+                ..Default::default()
+            },
             own: "**Current plan**".into(),
             peers: vec![Peer {
                 id: "12345678".into(),
@@ -560,11 +728,16 @@ mod tests {
             assert!(browser.input(event).is_none());
         }
         assert!(!browser.confirm && !browser.pending);
-        assert_eq!(&*browser.page.rows[0].body, "**Current plan**");
+        assert_eq!(browser.page.rows[0].label, "All participants");
         browser.input(Event::Key(Key::Down.into()));
-        feed.peers[0].markdown = "Updated".into();
+        browser.input(Event::Key(Key::Down.into()));
+        feed.peers[0].phase = "Updated".into();
         browser.load(PathBuf::new(), None, String::new(), Some(&feed));
-        assert_eq!(&*browser.page.rows[browser.selected].body, "Updated");
+        assert!(
+            browser.page.rows[browser.selected]
+                .label
+                .contains("Updated")
+        );
         assert!(matches!(browser.link(), Link::None));
     }
 
@@ -601,7 +774,6 @@ mod tests {
         ));
         Ok(())
     }
-    #[cfg(feature = "gui")]
     #[tokio::test]
     async fn saved_inspectors_group_by_session_and_link_to_turns() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

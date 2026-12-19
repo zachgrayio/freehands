@@ -78,7 +78,6 @@ impl Agent {
 
     /// Run a user cell in this agent's actual notebook. The caller owns the
     /// idle worker; this is not a model tool response and has no call ID.
-    #[cfg(feature = "gui")]
     pub async fn user_cell(
         &mut self,
         code: &str,
