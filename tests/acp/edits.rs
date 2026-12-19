@@ -34,10 +34,15 @@ async fn command_diffs_survive_later_changes_and_load() -> anyhow::Result<()> {
         assert_eq!(start["toolCallId"], end["toolCallId"]);
     }
     assert_ne!(starts[0]["toolCallId"], starts[1]["toolCallId"]);
+    // The editor sees the physical project path, not TMP's 8.3 alias. Only
+    // resolve the directory: the final command already removed foo.md.
+    let project = cwd.canonicalize()?;
     #[cfg(windows)]
-    let path = cwd.join("foo.md");
-    #[cfg(unix)]
-    let path = cwd.canonicalize()?.join("foo.md");
+    let project = {
+        let path = project.to_str().expect("UTF-8 temporary directory");
+        Path::new(path.strip_prefix(r"\\?\").unwrap_or(path))
+    };
+    let path = project.join("foo.md");
     let diff =
         |old: Value, new: &str| json!({"type":"diff","path":path,"oldText":old,"newText":new});
     assert_eq!(ends[0]["kind"], "edit", "{live:?}");

@@ -234,6 +234,7 @@ impl Browser {
             let badge = self
                 .branches
                 .get(&m.cwd)
+                .filter(|b| **b != m.title)
                 .map(|b| format!("[{b}] "))
                 .unwrap_or_else(|| {
                     if m.cwd.is_dir() {

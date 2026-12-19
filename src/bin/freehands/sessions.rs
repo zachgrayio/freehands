@@ -121,6 +121,7 @@ pub fn run(home: &Path, cwd: &Path, args: Args) -> Result<()> {
                     m.input as f64 / 1e6,
                     siblings
                         .get(&m.cwd)
+                        .filter(|b| **b != m.title)
                         .map_or_else(|| title(m), |b| format!("[{b}] {}", title(m)))
                 )?;
                 if args.all {

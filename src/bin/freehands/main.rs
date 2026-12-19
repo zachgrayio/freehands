@@ -218,7 +218,7 @@ async fn start() -> Result<()> {
             };
             anyhow::ensure!(wait <= 60000, "Peer wait must be 0..=60000 ms");
             s.peer_wait = std::time::Duration::from_millis(wait);
-            let dest = match o.worktree.take() {
+            let dest = match &o.worktree {
                 Some(branch) => Some(
                     freehands::workspace::worktree::add(
                         &s.home,

@@ -34,7 +34,7 @@ Python sessions, credentials and folder trust stay in the old profile. Sign in a
 - `/help` — See all commands and keyboard shortcuts.
 - **F6** — Edit the working context budget and automatic compaction threshold. See [model settings](docs/models.md).
 - `/undo` — Review and restore files changed in the last turn.
-- `/worktree` — Move this session to a Git worktree or start an isolated one.
+- `/worktree` — Move this session to a Git worktree or start an isolated one. Before your first message, `--resume` lists the session under its branch name.
 
 ## Working with other sessions
 
