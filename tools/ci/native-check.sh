@@ -6,11 +6,15 @@ case "$(uname -s):$(uname -m)" in
         root=/Users/Shared/freehands-ci
         prefix=$root
         checksum=(shasum -a 256)
+        unpack=tar
         ;;
     MINGW*:x86_64|MSYS*:x86_64)
         root=/c/fhci
         prefix=$(cygpath -m "$root")
         checksum=(sha256sum)
+        # Git Bash tar emulates symlinks by copying. Rustup shims and Cygwin
+        # aliases can precede their targets, so use Windows' native bsdtar.
+        unpack="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
         export FREEHANDS_BASH
         FREEHANDS_BASH=$(cygpath -w "$(command -v bash)")
         ;;
@@ -27,7 +31,7 @@ printf 'Authorization: Bearer %s\n' "$token" | curl --fail --silent --show-error
 unset token
 echo "$TOOLCHAIN_SHA256  $archive" | "${checksum[@]}" -c -
 mkdir "$root"
-tar -xzf "$archive" -C "$root"
+"$unpack" -xzf "$archive" -C "$root"
 rm "$archive"
 export RUSTUP_HOME="$prefix/rustup" CARGO_HOME="$prefix/cargo"
 export FREEHANDS_OPAM_ROOT="$prefix/opam" RUSTUP_AUTO_INSTALL=0
