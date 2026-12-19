@@ -81,7 +81,7 @@ impl Ui {
                 .await??;
                 self.theme = theme;
                 #[cfg(feature = "gui")]
-                term.set_theme(theme);
+                term.set_theme(theme).await;
                 self.feed.line(format!("Theme · {}", theme.name()));
             }
             Slash::Usage => self.feed.line(format!(
@@ -137,9 +137,9 @@ impl Ui {
                 }
             }
             Slash::Rename => {
-                a.session.rename(arg)?;
+                a.session.rename_async(arg.to_owned()).await?;
                 #[cfg(feature = "gui")]
-                term.listen(a);
+                term.listen(a).await;
                 self.feed.line(format!("Renamed: {arg}"));
             }
             Slash::Export => {

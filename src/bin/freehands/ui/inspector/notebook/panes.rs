@@ -39,7 +39,9 @@ impl Book {
             let mut items: Vec<_> = state
                 .bindings
                 .iter()
-                .filter(|(kind, name, _)| kind == group && name.to_lowercase().contains(&query))
+                .filter(|(kind, name, _)| {
+                    kind == group && (query.is_empty() || name.to_lowercase().contains(&query))
+                })
                 .collect();
             if items.is_empty() {
                 continue;

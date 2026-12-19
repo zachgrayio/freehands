@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use crossterm::event::Event;
 use freehands::{auth::Settings, peer::PeerView, session::Meta};
-use freehands_gui::{Action, AgentState, Display, Tab};
+use freehands_gui::{Action, AgentState, Display, Tab, WindowInput};
 use ratatui::buffer::Buffer;
 use std::{
     collections::{HashMap, HashSet},
@@ -54,7 +54,7 @@ pub(super) struct Panel {
     cancel: CancellationToken,
     size: watch::Receiver<(u16, u16)>,
     frame: watch::Sender<Frame>,
-    updates: mpsc::UnboundedSender<(Id, Update)>,
+    updates: mpsc::Sender<(Id, Update)>,
     theme: watch::Receiver<Theme>,
 }
 struct Worker {
@@ -65,7 +65,7 @@ struct Worker {
     requests: mpsc::Sender<Request>,
     cancel: CancellationToken,
     prefix: String,
-    keys: Option<mpsc::UnboundedSender<Event>>,
+    keys: Option<mpsc::Sender<Event>>,
     frame: watch::Receiver<Frame>,
     session: Option<Box<Meta>>,
     opening: Option<String>,
@@ -73,10 +73,17 @@ struct Worker {
     state: AgentState,
 }
 impl Worker {
-    fn input(&self, event: Event) {
-        if let Some(keys) = &self.keys {
-            let _ = keys.send(event);
+    fn input(&self, event: Event) -> bool {
+        let Some(keys) = &self.keys else { return true };
+        if matches!(event, Event::Mouse(m) if matches!(m.kind, crossterm::event::MouseEventKind::Drag(_)))
+            && keys.capacity() < 32
+        {
+            return true;
         }
+        !matches!(
+            keys.try_send(event),
+            Err(mpsc::error::TrySendError::Full(_))
+        )
     }
     fn stop(&mut self) {
         // EOF follows the same graceful path as window close: cancel and join
@@ -93,14 +100,16 @@ struct Desktop {
     workers: HashMap<Id, Worker>,
     external: HashSet<String>,
     jobs: JoinSet<Result<()>>,
+    writes: JoinSet<Result<Option<Theme>>>,
     selected: Option<Id>,
     theme: watch::Sender<Theme>,
-    updates: mpsc::UnboundedSender<(Id, Update)>,
+    updates: mpsc::Sender<(Id, Update)>,
     settings: Settings,
     launch: PathBuf,
     options: crate::Options,
     model: String,
     effort: String,
+    paused: bool,
     error: String,
 }
 
@@ -116,13 +125,7 @@ impl Desktop {
     fn active(&self) -> Option<&Worker> {
         self.selected.and_then(|id| self.workers.get(&id))
     }
-    async fn peers_changed(&mut self) -> bool {
-        let home = self.settings.home.clone();
-        let Ok(Ok(mut live)) =
-            tokio::task::spawn_blocking(move || freehands::peer::live_sessions(&home)).await
-        else {
-            return false;
-        };
+    fn peers_changed(&mut self, mut live: HashSet<String>) -> bool {
         live.retain(|id| self.find(id).is_none());
         if self.external == live {
             return false;
@@ -133,8 +136,8 @@ impl Desktop {
 
     async fn serve(
         &mut self,
-        mut input: mpsc::UnboundedReceiver<Option<Event>>,
-        mut updates: mpsc::UnboundedReceiver<(Id, Update)>,
+        mut input: mpsc::Receiver<WindowInput>,
+        mut updates: mpsc::Receiver<(Id, Update)>,
     ) -> Result<()> {
         if self.options.latest || self.options.resume.is_some() || self.options.worktree.is_some() {
             self.start(self.launch.clone(), self.options.clone(), None);
@@ -142,18 +145,34 @@ impl Desktop {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut notebook_tick = tokio::time::interval(std::time::Duration::from_millis(200));
+        // The notebook timer is disabled off-tab. Don't replay missed paints.
+        notebook_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut poll = tokio::time::interval(std::time::Duration::from_secs(5));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        self.refresh().await?;
+        let mut size = self.display.dimensions();
+        let mut peers = JoinSet::new();
+        let mut scans = JoinSet::new();
+        let mut dirty = false;
+        self.refresh(&mut scans);
         loop {
             let watching = matches!(self.inspector.tab, Tab::Outbox | Tab::Processes);
             let selected = self.selected.and_then(|id| self.workers.get_mut(&id));
             tokio::select! {
                 event = input.recv() => {
-                    let Some(Some(event)) = event else { break };
-                    let before = self.selected;
-                    if !self.route(event) { break; }
-                    if self.selected == before { continue; }
+                    match event {
+                        Some(WindowInput::Event(event)) => {
+                            let before = self.selected;
+                            if !self.route(event) { break; }
+                            if self.selected == before { continue; }
+                        }
+                        Some(WindowInput::Overflow) => { self.paused = true; self.paint(); continue; }
+                        Some(WindowInput::Closed) | None => break,
+                    }
+                }
+                Ok(()) = size.changed() => {
+                    let (w,h) = *size.borrow_and_update();
+                    self.route(Event::Resize(w,h));
+                    continue;
                 }
                 _ = notebook_tick.tick(), if self.inspector.tab == Tab::Notebook && selected.as_ref().is_some_and(|w| w.state == AgentState::Working) => {
                     self.paint();
@@ -165,10 +184,39 @@ impl Desktop {
                     continue;
                 }
                 () = self.inspector.loaded() => { self.paint(); continue; }
-                _ = poll.tick() => {
-                    if !self.peers_changed().await { continue; }
+                _ = poll.tick(), if peers.is_empty() => {
+                    let home = self.settings.home.clone();
+                    peers.spawn_blocking(move || freehands::peer::live_sessions(&home));
+                    continue;
                 }
-                action = self.display.action() => {
+                Some(done) = peers.join_next() => {
+                    let Ok(Ok(live)) = done else { continue };
+                    if !self.peers_changed(live) { continue; }
+                }
+                Some(done) = scans.join_next() => {
+                    // If state changed during the scan, discard stale selection
+                    // and coalesce all requests into one new scan below.
+                    if !dirty {
+                        match done.map_err(anyhow::Error::from).and_then(|r| r) {
+                            Ok(groups) => self.apply_catalog(groups),
+                            Err(e) => {
+                                self.error = clean(&format!("Cannot refresh workspaces: {e:#}"));
+                                self.paint();
+                            }
+                        }
+                        continue;
+                    }
+                }
+                // Keep menu operations ordered (e.g. rename then resume), but
+                // service input, worker updates and window close during disk I/O.
+                Some(done) = self.writes.join_next() => {
+                    match done.map_err(anyhow::Error::from).and_then(|r| r) {
+                        Ok(Some(theme)) => { self.theme.send_replace(theme); }
+                        Ok(None) => {}
+                        Err(e) => self.error = clean(&format!("{e:#}")),
+                    }
+                }
+                action = self.display.action(), if self.writes.is_empty() => {
                     if let Action::View(tab) = action {
                         self.view(tab);
                         self.paint();
@@ -180,7 +228,9 @@ impl Desktop {
                 }
                 Some((id, update)) = updates.recv() => {
                     self.update(id, update);
-                    while let Ok((id, update)) = updates.try_recv() {
+                    // Keep a busy producer from starving input or cancellation.
+                    for _ in 1..128 {
+                        let Ok((id, update)) = updates.try_recv() else { break };
                         self.update(id, update);
                     }
                 }
@@ -199,12 +249,8 @@ impl Desktop {
                     continue;
                 }
             }
-            // A transient catalog read failure must not cancel unrelated agents.
-            if let Err(e) = self.refresh().await {
-                self.error = clean(&format!("Cannot refresh workspaces: {e:#}"));
-                self.display.status(self.theme.borrow().name(), true);
-                self.paint();
-            }
+            dirty = !scans.is_empty();
+            self.refresh(&mut scans);
         }
         Ok(())
     }
@@ -231,13 +277,14 @@ async fn run(
     model: String,
     effort: String,
     display: Display<PeerView>,
-    input: mpsc::UnboundedReceiver<Option<Event>>,
+    input: mpsc::Receiver<WindowInput>,
 ) -> Result<()> {
-    let theme = freehands::config(&settings.home)?["theme"]
+    let home = settings.home.clone();
+    let theme = tokio::task::spawn_blocking(move || freehands::config(&home)).await??["theme"]
         .as_str()
         .and_then(|s| Theme::from_str(s, true).ok())
         .unwrap_or_default();
-    let (updates, rx) = mpsc::unbounded_channel();
+    let (updates, rx) = mpsc::channel(128);
     let mut desk = Desktop {
         inspector: Inspector::default(),
         display,
@@ -251,11 +298,14 @@ async fn run(
         workers: HashMap::new(),
         external: HashSet::new(),
         jobs: JoinSet::new(),
+        writes: JoinSet::new(),
         selected: None,
+        paused: false,
         error: String::new(),
     };
     tokio::task::LocalSet::new()
         .run_until(async {
+            // serve owns the receiver: dropping it releases blocked producers before join.
             let result = desk.serve(input, rx).await;
             for worker in desk.workers.values_mut() {
                 worker.stop();
@@ -265,6 +315,14 @@ async fn run(
                 outcome = outcome.and(
                     job.context("Agent worker failed")
                         .and_then(|(id, result)| desk.finished(id, result)),
+                );
+            }
+            // A joined worker can enqueue a final trash operation.
+            while let Some(write) = desk.writes.join_next().await {
+                outcome = outcome.and(
+                    write
+                        .context("Desktop write failed")
+                        .and_then(|r| r.map(drop)),
                 );
             }
             outcome

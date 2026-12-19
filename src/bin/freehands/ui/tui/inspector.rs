@@ -27,6 +27,7 @@ pub(in crate::ui) async fn inspect(
     let peers = a.peer_view();
     let watching = matches!(tab, Tab::Outbox | Tab::Processes);
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.reset();
     let mut refresh = true;
     let draw = |browser: &mut Inspector, term: &mut Terminal| {
@@ -37,16 +38,11 @@ pub(in crate::ui) async fn inspect(
     };
     loop {
         if refresh {
-            let view = peers.as_ref().map(|rx| rx.borrow().clone());
             browser.load(
-                a.settings.home.clone(),
-                Some(a.session.meta.clone()),
-                if tab == Tab::Context {
-                    a.context_prefix()
-                } else {
-                    String::new()
-                },
-                view.as_ref(),
+                &a.settings.home,
+                Some(&a.session.meta),
+                || a.context_prefix(),
+                || peers.as_ref().map(|rx| rx.borrow().clone()),
             );
             refresh = false;
         }

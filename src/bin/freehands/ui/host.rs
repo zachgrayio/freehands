@@ -16,21 +16,21 @@ pub(super) enum Signal {
 }
 impl Terminal {
     #[cfg(feature = "gui")]
-    pub(super) fn listen(&self, agent: &freehands::agent::Agent) {
+    pub(super) async fn listen(&self, agent: &freehands::agent::Agent) {
         if let Self::Native { panel, .. } = self {
-            panel.listen(agent);
+            panel.listen(agent).await;
         }
     }
     #[cfg(feature = "gui")]
-    pub(super) fn working(&self, busy: bool) {
+    pub(super) async fn working(&self, busy: bool) {
         if let Self::Native { panel, .. } = self {
-            panel.working(busy);
+            panel.working(busy).await;
         }
     }
     #[cfg(feature = "gui")]
-    pub(super) fn set_theme(&self, theme: super::shared::theme::Theme) {
+    pub(super) async fn set_theme(&self, theme: super::shared::theme::Theme) {
         if let Self::Native { panel, .. } = self {
-            panel.set_theme(theme);
+            panel.set_theme(theme).await;
         }
     }
     pub(super) async fn idle_signal(&mut self) -> Signal {
@@ -61,8 +61,10 @@ impl Terminal {
                     *terminal = Some(next);
                 }
                 if let Some(term) = terminal {
-                    let Ok(frame) = term.draw(render);
-                    panel.present(frame.buffer.clone());
+                    // Native presentation consumes the complete grid. Don't diff
+                    // into TestBackend or clone every cell after rendering.
+                    render(&mut term.get_frame());
+                    panel.present(term.current_buffer_mut());
                 }
             }
         }

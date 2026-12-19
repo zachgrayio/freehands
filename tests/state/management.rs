@@ -112,7 +112,8 @@ async fn rename_by_prefix_preserves_history_and_respects_the_session_lock() -> a
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
     let mut s = Session::open(home, home, Mode::Local, "model".into(), "low".into(), None)?;
-    s.rename("Mine")?;
+    s.rename_async(" Mine ".into()).await?;
+    assert_eq!(s.meta.title, "Mine");
     s.save().await?;
     let id = s.meta.id.clone();
     let path = s.dir.join("transcript.json");

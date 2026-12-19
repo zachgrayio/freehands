@@ -218,24 +218,19 @@ struct Saved {
     stamp: (u64, Option<std::time::SystemTime>),
     rows: Vec<Arc<Node>>,
 }
-#[derive(Default, Clone)]
-pub(super) struct Cache(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Saved>>>);
+#[derive(Default)]
+pub(super) struct Cache(std::collections::HashMap<String, Saved>);
 impl Cache {
-    fn rows(&self, dir: &Path, id: &str) -> Result<Vec<Arc<Node>>> {
+    fn rows(&mut self, dir: &Path, id: &str) -> Result<&[Arc<Node>]> {
         let path = dir.join("events.jsonl");
         if !path.try_exists()? {
-            return Ok(Vec::new());
+            self.0.remove(id);
+            return Ok(&[]);
         }
         let info = path.symlink_metadata()?;
         let stamp = (info.len(), info.modified().ok());
-        let mut cache = self
-            .0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Cannot access process history cache"))?;
-        if let Some(saved) = cache.get(id)
-            && saved.stamp == stamp
-        {
-            return Ok(saved.rows.clone());
+        if self.0.get(id).is_some_and(|saved| saved.stamp == stamp) {
+            return Ok(&self.0[id].rows);
         }
         let mut calls = Vec::new();
         let mut stats = std::collections::HashMap::new();
@@ -257,33 +252,25 @@ impl Cache {
             let sample = stats.get(text(call, "output_file")).unwrap_or(&Value::Null);
             rows.push(Node::job(id, call, sample, Some((*ts, index))));
         }
-        cache.insert(
-            id.into(),
-            Saved {
-                stamp,
-                rows: rows.clone(),
-            },
-        );
-        Ok(rows)
+        self.0.insert(id.into(), Saved { stamp, rows });
+        Ok(&self.0[id].rows)
     }
 }
-pub(super) fn processes(home: &Path, cache: &Cache) -> Result<Page> {
+pub(super) fn processes(home: &Path, mut cache: Cache) -> Result<Page> {
     let mut page = Page::new("Processes".into());
     let active = freehands::shell::active_processes();
     let sessions = freehands::session::all(home)?;
-    let running = |id: &str| {
-        let id = id.to_owned();
-        active.iter().filter(move |r| {
-            Path::new(text(r, "output_file"))
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .is_some_and(|n| n == id.as_str())
-        })
-    };
     for m in sessions {
         let dir = home.join("sessions").join(&m.id);
-        let mut rows: Vec<_> = running(&m.id)
+        let mut rows: Vec<_> = active
+            .iter()
+            .filter(|r| {
+                Path::new(text(r, "output_file"))
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == m.id.as_str())
+            })
             .map(|current| Node::job(&m.id, current, current, None))
             .collect();
         let live = rows.len();
@@ -291,7 +278,7 @@ pub(super) fn processes(home: &Path, cache: &Cache) -> Result<Page> {
             Ok(history) => {
                 for saved in history {
                     if !rows[..live].iter().any(|job| job.key == saved.key) {
-                        rows.push(saved);
+                        rows.push(Arc::clone(saved));
                     }
                 }
             }
@@ -302,5 +289,6 @@ pub(super) fn processes(home: &Path, cache: &Cache) -> Result<Page> {
                 .push(Node::session(&m.id, &m.title, &m.cwd, rows));
         }
     }
+    page.processes = cache;
     Ok(page)
 }
