@@ -107,6 +107,72 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertNotIn('partial_tool_tail', row)
         self.assertNotIn('private', self.meter.ledger.read_text())
 
+    def test_reasoning_diagnostics_are_private_and_request_scoped(self):
+        meter = Meter(self.root, 'v0-self', 'fake-key', 1)
+        request = REQUEST | {'reasoning': {'effort': 'high', 'context': 'all_turns'},
+                             'previous_response_id': 'private id'}
+        meter.prepare(request)
+        removed = {'type': 'reasoning', 'action': 'removed', 'id': 'private item'}
+        transformations = [
+            removed | {'reason': 'prefix_mismatch'},
+            removed | {'reason': 'prefix_mismatch'},
+            removed | {'reason': 'turn_boundary'},
+            removed | {'reason': 'private unknown'},
+            removed | {'reason': ['malformed']},
+            removed | {'action': 'kept'},
+            removed | {'type': 'message'},
+            None,
+        ]
+        reported = {'reasoning': {'context': 'current_turn'},
+                    'input_transformations': transformations}
+        self.assertFalse(meter.account({'type': 'response.created', 'response': reported}))
+        meter.account({'type': 'response.incomplete',
+                       'response': COMPLETED['response'] | reported})
+        meter.prepare(REQUEST)
+        meter.account({'type': 'response.failed', 'response': COMPLETED['response'] | {
+            'reasoning': ['private'], 'input_transformations': {'private': 1}}})
+        first, second = map(json.loads, meter.ledger.read_text().splitlines())
+        self.assertEqual(first['requested_reasoning_context'], 'all_turns')
+        self.assertTrue(first['previous_response_id_used'])
+        self.assertEqual(first['reasoning_context'], 'current_turn')
+        self.assertEqual(first['input_transformations_count'], 8)
+        self.assertEqual(first['reasoning_removals'],
+                         {'prefix_mismatch': 2, 'turn_boundary': 1, 'other': 2})
+        self.assertIsNone(second['requested_reasoning_context'])
+        self.assertFalse(second['previous_response_id_used'])
+        self.assertIsNone(second['reasoning_context'])
+        self.assertIsNone(second['input_transformations_count'])
+        self.assertIsNone(second['reasoning_removals'])
+        self.assertNotIn('private', meter.ledger.read_text())
+        self.assertAlmostEqual(spent(self.root), 0.0024)
+
+    async def test_streamed_reasoning_context_is_observed_without_changing_sse(self):
+        created = {'type': 'response.created', 'response': {
+            'reasoning': {'context': 'all_turns'}, 'input_transformations': []}}
+        stream = ''.join(f'data: {json.dumps(e)}\n\n' for e in (created, COMPLETED))
+
+        async def upstream(req):
+            return web.Response(text=stream, content_type='text/event-stream')
+
+        app = web.Application()
+        app.router.add_post('/responses', upstream)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        port = await self.meter.start('127.0.0.1')
+        self.addAsyncCleanup(self.meter.runner.cleanup)
+        url = f'http://127.0.0.1:{port}/v1/responses'
+        headers = {'Authorization': 'Bearer ' + self.meter.token}
+        with patch('evals.pilot_meter.URL', str(server.make_url('/responses'))):
+            async with aiohttp.ClientSession() as client:
+                async with client.post(url, headers=headers, json=REQUEST | {'stream': True}) as res:
+                    self.assertEqual(await res.text(), stream)
+        row = json.loads(self.meter.ledger.read_text())
+        self.assertIsNone(row['requested_reasoning_context'])
+        self.assertEqual(row['reasoning_context'], 'all_turns')
+        self.assertEqual(row['input_transformations_count'], 0)
+        self.assertEqual(row['reasoning_removals'], {})
+
     def test_partial_is_not_a_complete_export(self):
         checks = Path(__file__).with_name('pilot-extended-controls.json')
         (self.root / 'extended-checks.json').write_bytes(checks.read_bytes())
@@ -121,6 +187,12 @@ class PilotTests(IsolatedAsyncioTestCase):
 
     async def test_proxy(self):
         received = []
+        completed = COMPLETED | {'response': COMPLETED['response'] | {
+            'reasoning': {'context': 'all_turns'},
+            'input_transformations': [
+                {'type': 'reasoning', 'action': 'removed', 'reason': 'model_mismatch'}
+            ],
+        }}
 
         async def upstream(req):
             ws = web.WebSocketResponse()
@@ -131,7 +203,7 @@ class PilotTests(IsolatedAsyncioTestCase):
                 if body.get('generate') is False:
                     await ws.send_json({'type': 'response.completed', 'response': {}})
                 else:
-                    await ws.send_json(COMPLETED)
+                    await ws.send_json(completed)
             return ws
 
         app = web.Application()
@@ -152,11 +224,14 @@ class PilotTests(IsolatedAsyncioTestCase):
                     await ws.receive_json()
                     self.assertFalse(self.meter.ledger.exists())
                     await ws.send_json(REQUEST)
-                    self.assertEqual(await ws.receive_json(), COMPLETED)
+                    self.assertEqual(await ws.receive_json(), completed)
                     await ws.send_json(REQUEST)
                     closed = await ws.receive()
                     self.assertEqual(closed.type, aiohttp.WSMsgType.CLOSE)
                     self.assertEqual(closed.data, 1008)
         self.assertEqual(received, [('Bearer fake-key', 32_768)] * 2)
+        row = json.loads(self.meter.ledger.read_text())
+        self.assertEqual(row['reasoning_context'], 'all_turns')
+        self.assertEqual(row['reasoning_removals'], {'model_mismatch': 1})
         self.assertAlmostEqual(spent(self.root), 0.0012)
         self.assertFalse(self.meter.pending.exists())
