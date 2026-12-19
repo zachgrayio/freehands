@@ -53,6 +53,7 @@ fn progress(e: &Value) -> bool {
 pub(super) struct Transport {
     socket: Option<(Socket, Instant)>,
     route: Option<[u8; 32]>,
+    pub http_fallback: bool,
     steer: Option<Steer>,
     pub status: Option<u16>,
     // A successor is not a commit. Keep every in-flight instruction across
@@ -172,15 +173,45 @@ impl Transport {
         self.streamed_text = false;
         let start = std::time::Instant::now();
         let url = settings.endpoint(&settings.base, "responses");
-        let http = plan && !settings.chatgpt_uses_websocket();
+        let prefer_ws = !plan || settings.chatgpt_uses_websocket();
+        if prefer_ws {
+            self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
+        }
+        self.incremental = self.select_input(settings, &mut body);
+        // Decide the wire format before encoding. Only a failed handshake can
+        // fall back, never a send or a read, nor a connection-bound request.
+        let socket = if prefer_ws && !(plan && self.http_fallback) {
+            let result = tokio::select! {
+                biased;
+                _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
+                result = self.connect(&url, &body.history.prompt_cache_key, token) => result,
+            };
+            match result {
+                Ok(ws) => Some(ws),
+                Err(_)
+                    if plan
+                        && !self.pending()
+                        && !self.incremental
+                        && matches!(
+                            self.status,
+                            None | Some(400 | 404 | 405 | 426 | 501 | 502 | 503 | 504)
+                        ) =>
+                {
+                    self.http_fallback = true;
+                    self.status = None;
+                    c.emit(Event::Line("WebSocket unavailable; using HTTP/2. Messages will queue for the next step.".into())).await;
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        let http = socket.is_none();
         ensure!(
             !http || !self.pending(),
             "Cannot switch transports mid-steer"
         );
-        if !http {
-            self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
-        }
-        self.incremental = self.select_input(settings, &mut body);
         self.results_only = self.pending();
         if let Some(s) = &self.steer {
             s.continue_with(&mut body)?;
@@ -231,11 +262,11 @@ impl Transport {
             start,
         };
         let send = async {
-            if http {
+            if let Some(ws) = socket {
+                self.websocket(ws, request, c).await
+            } else {
                 self.socket = None;
                 self.http(&settings.http, request, c).await
-            } else {
-                self.websocket(request, c).await
             }
         };
         let segments = tokio::select! {

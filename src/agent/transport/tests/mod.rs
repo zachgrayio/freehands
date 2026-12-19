@@ -90,6 +90,7 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
     let dir = tempfile::tempdir().expect("failed to create temp dir");
     let mut s =
         Settings::new(dir.path().into(), base, Auth::Api, None).expect("failed to create settings");
+    s.chatgpt_websocket = false;
     s.http = reqwest::Client::builder()
         .http2_prior_knowledge()
         .build()
@@ -124,6 +125,93 @@ async fn h2_stream_delivers_deltas_and_leaves_input_queued() {
     server.abort();
 }
 
+#[tokio::test]
+async fn chatgpt_falls_back_once_per_route_before_submission() -> Result<()> {
+    use axum::{Json, Router, http::StatusCode, routing::get};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings::new(
+        dir.path().into(),
+        format!("http://{}", listener.local_addr()?),
+        Auth::Api,
+        None,
+    )?;
+    settings.http = http_builder().http2_prior_knowledge().build()?;
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let count = upgrades.clone();
+    let app = Router::new().route(
+        "/responses",
+        get(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            StatusCode::UPGRADE_REQUIRED
+        })
+        .post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["stream"], true);
+            assert!(body.get("type").is_none());
+            assert!(body.get("previous_response_id").is_none());
+            format!(
+                "data: {}\n\n",
+                json!({"type":"response.completed","response":{"id":"ok"}})
+            )
+        }),
+    );
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let mut t = Transport::default();
+    let (c, _) = Control::new();
+    for (token, expected) in [("fake", 1), ("fake", 1), ("new", 2)] {
+        let body = Request::summary("id".into(), "model".into(), "low".into(), "hello".into());
+        let r = timeout(
+            Duration::from_secs(5),
+            t.request(&settings, true, token, body, &c),
+        )
+        .await??;
+        assert_eq!(r[0].response["id"], "ok");
+        assert_eq!(upgrades.load(Ordering::SeqCst), expected);
+        assert!(t.http_fallback && t.status.is_none());
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn chatgpt_never_falls_back_after_submission() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dir = tempfile::tempdir()?;
+    let settings = Settings::new(
+        dir.path().into(),
+        format!("http://{}", listener.local_addr()?),
+        Auth::Api,
+        None,
+    )?;
+    let server = tokio::spawn(async move {
+        let mut ws = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        let frame = ws.next().await.context("missing submission")??;
+        let body: Value = serde_json::from_str(frame.to_text()?)?;
+        assert_eq!(body["type"], "response.create");
+        assert!(body.get("stream_id").is_none());
+        ws.close(None).await?;
+        Ok::<_, anyhow::Error>(listener)
+    });
+    let mut t = Transport::default();
+    let body = Request::summary("id".into(), "model".into(), "low".into(), "hello".into());
+    let result = timeout(
+        Duration::from_secs(5),
+        t.request(&settings, true, "fake", body, &Control::new().0),
+    )
+    .await?;
+    assert_eq!(
+        result.err().context("expected disconnect")?.to_string(),
+        "WebSocket closed"
+    );
+    assert!(!t.http_fallback && !t.rejected);
+    server.await??;
+    Ok(())
+}
+
 mod continuation;
 mod reference;
 
@@ -150,6 +238,7 @@ async fn streamed_http_overflow_is_recoverable_only_before_progress() -> Result<
     let server = tokio::spawn(axum::serve(l, app).into_future());
     let dir = tempfile::tempdir()?;
     let mut settings = Settings::new(dir.path().into(), base.clone(), Auth::Api, None)?;
+    settings.chatgpt_websocket = false;
     settings.http = reqwest::Client::builder().http2_prior_knowledge().build()?;
     let mut transport = Transport::default();
     for stage in ["early", "late"] {
@@ -235,6 +324,7 @@ async fn h2_client_multiplexes_concurrent_and_sequential_requests_on_one_connect
     );
     let dir = tempfile::tempdir()?;
     let mut settings = Settings::new(dir.path().into(), base, Auth::Api, None)?;
+    settings.chatgpt_websocket = false;
     settings.http = http_builder().http2_prior_knowledge().build()?;
 
     let send = |id: &str| {
@@ -281,6 +371,7 @@ async fn premature_http_end_distinguishes_done_eof_and_truncated_frame() -> Resu
     let server = tokio::spawn(axum::serve(listener, app).into_future());
     let dir = tempfile::tempdir()?;
     let mut settings = Settings::new(dir.path().into(), base.clone(), Auth::Api, None)?;
+    settings.chatgpt_websocket = false;
     settings.http = reqwest::Client::builder().http2_prior_knowledge().build()?;
     for (path, _, reason) in cases {
         settings.base = format!("{base}/{path}");

@@ -48,8 +48,7 @@ pub struct Settings {
     pub max_turns: Option<std::num::NonZeroU64>,
     /// Use WebSockets for ChatGPT steering even without incremental history.
     pub chatgpt_websocket: bool,
-    /// Opt into WebSockets with ChatGPT login and allow connection-local SELF
-    /// continuation on OpenAI and loopback proxy endpoints.
+    /// Allow connection-local SELF continuation on OpenAI and loopback proxy endpoints.
     pub self_continuation: bool,
     /// Single tool exposed to the model. Library hosts default to Bash because
     /// only the Freehands executable embeds the notebook and can self-spawn it.
@@ -145,7 +144,7 @@ impl Settings {
             key: key.filter(|s| !s.is_empty()),
             context_window: None,
             max_turns: std::num::NonZeroU64::new(1_000),
-            chatgpt_websocket: false,
+            chatgpt_websocket: true,
             self_continuation: false,
             max_parallel_reads: 1,
             peering: true,
@@ -159,7 +158,7 @@ impl Settings {
             test_origin: None,
         })
     }
-    /// ChatGPT defaults to HTTP/2. Incremental SELF always needs a live socket.
+    /// Incremental SELF requires WebSockets even if steering was disabled.
     pub fn chatgpt_uses_websocket(&self) -> bool {
         self.chatgpt_websocket || self.self_continuation
     }

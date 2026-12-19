@@ -97,6 +97,11 @@ impl<R: shell::Runner> Agent<R> {
         }
     }
 
+    /// Whether ChatGPT requests use WebSockets on the current route.
+    pub fn chatgpt_uses_websocket(&self) -> bool {
+        self.settings.chatgpt_uses_websocket() && !self.transport.http_fallback
+    }
+
     /// Attach local TUI/ACP sessions only. Custom and isolated runners never auto-join.
     pub async fn join_workspace(&mut self) -> Result<()> {
         if self.settings.peering && self.peer.is_none() {

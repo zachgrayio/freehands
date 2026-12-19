@@ -65,8 +65,12 @@ struct Options {
         global = true
     )]
     memory: Mode,
-    /// Enable WebSocket steering with ChatGPT login (experimental).
-    #[arg(long, env = "FREEHANDS_CHATGPT_WEBSOCKET", global = true)]
+    /// Use WebSockets for ChatGPT steering. Set to false to use HTTP/2.
+    #[arg(
+        long, env = "FREEHANDS_CHATGPT_WEBSOCKET", global = true,
+        action = clap::ArgAction::Set, default_value_t = true,
+        num_args = 0..=1, require_equals = true, default_missing_value = "true"
+    )]
     chatgpt_websocket: bool,
     /// Use WebSockets with ChatGPT and reuse the latest SELF response (experimental).
     #[arg(long, env = "FREEHANDS_SELF_CONTINUATION", global = true)]
@@ -274,8 +278,22 @@ async fn start() -> Result<()> {
 }
 
 #[cfg(test)]
-mod parallel_options {
+mod options_tests {
     use super::*;
+    #[test]
+    fn chatgpt_websocket_default_and_opt_out() {
+        let cli = Cli::try_parse_from(["freehands"]).expect("defaults");
+        if std::env::var_os("FREEHANDS_CHATGPT_WEBSOCKET").is_none() {
+            assert!(cli.options.chatgpt_websocket);
+        }
+        let cli =
+            Cli::try_parse_from(["freehands", "--chatgpt-websocket", "acp"]).expect("bare flag");
+        assert!(cli.options.chatgpt_websocket);
+        let cli = Cli::try_parse_from(["freehands", "tui", "--chatgpt-websocket=false"])
+            .expect("opt out");
+        assert!(!cli.options.chatgpt_websocket);
+    }
+
     #[test]
     fn parallel_reads_limit() {
         let cli = Cli::try_parse_from(["freehands", "--parallel-reads", "acp"]).expect("bare flag");

@@ -24,10 +24,10 @@ freehands mcp --help               # Manage MCP servers and tools
 freehands acp                      # Launch command for an ACP-compatible editor
 ```
 
-ChatGPT login defaults to HTTP/2 and queues messages for the next step. Two experimental options are available:
+ChatGPT login defaults to WebSockets for live steering with full SELF history. If the WebSocket upgrade is unavailable, Freehands can fall back to HTTP/2 before submitting a request. It never retries over HTTP after sending a WebSocket request.
 
-- `freehands --chatgpt-websocket` enables live steering with full SELF history.
-- `freehands --self-continuation` uses WebSockets and sends only new SELF input when possible (ChatGPT or API key). The editable transcript stays local with `store: false`. Editing it or reconnecting sends full history again. If the provider rejects a steer, Freehands queues it for the next step.
+- `freehands --chatgpt-websocket=false` or `FREEHANDS_CHATGPT_WEBSOCKET=false` selects HTTP/2 and queues messages for the next step.
+- `freehands --self-continuation` (experimental) enables WebSockets even if disabled above and sends only new SELF input when possible (ChatGPT or API key). The editable transcript stays local with `store: false`. Editing it or reconnecting sends full history again. If the provider rejects a steer, Freehands queues it for the next step.
 
 ## OCaml mode
 
