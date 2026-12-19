@@ -1,6 +1,6 @@
 # Harbor comparison
 
-**Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
+**Native Linux pilots:** [24 OCaml pairs](#ocaml-pilot-results) · [26 Bash pairs](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
 
 `examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. Harbor defaults to Bash for historical comparisons. See [OCaml mode](#benchmark-the-embedded-ocaml-notebook) to select the notebook explicitly. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
 
@@ -149,6 +149,29 @@ OUT=$(mktemp -d "$RUNS/ocaml-high-XXXXXX")
 Freehands uses connection-local SELF deltas by default. Add `--no-self-continuation` to the pilot command for a full-history comparison. Use a fresh run directory. The plan records this setting; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
 
 Each Freehands checkpoint starts a fresh notebook. Cells run serially and share state within that checkpoint. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
+
+## OCaml pilot results
+
+[Per-task CSV](native-linux-ocaml-high.csv) · [Comparison table](../README.md#benchmarks)
+
+This single-agent run used Freehands SELF at `e29fabb` with the embedded OCaml notebook, Codex CLI 0.178.0 and Harbor 0.28.0 on Linux. Both agents used GPT-6.3-Astra at high reasoning effort. The Freehands build sent full history, before incremental SELF requests became the default. This run is separate from the earlier 26-pair Bash comparison.
+
+| Suite | Matched tasks | Freehands score | Codex score | Freehands cost | Codex cost |
+|---|---:|---:|---:|---:|---:|
+| Terminal-Bench | 5 | 4/5 | 3/5 | $13.82 | $13.20 |
+| SWE-bench Verified | 8 | 7/8 | 7/8 | $1.98 | $3.19 |
+| SWE-Gen Rust | 7 | 3/7 | 3/7 | $8.68 | $11.93 |
+| FeatureBench Lite | 2 | 1/2 | 1/2 | $4.08 | $4.40 |
+| SlopCodeBench | 2 | 71.37% | 71.37% | $10.62 | $12.78 |
+| **All tasks** | **24** | **68.45%** | **64.28%** | **$39.19** | **$45.50** |
+
+The table and CSV retain the original verifier scores. Each task contributes one score: `strict_pass_rate` for SlopCodeBench and binary `reward` otherwise. The overall score is the mean across tasks, not across suites. Costs use the [pilot meter](pilot_meter.py) and include only the 48 retained trials. Differences use unrounded totals. Time is summed agent execution across checkpoints, not end-to-end job time.
+
+- **Score differences:** Freehands passed Xarray #6938 and VBA UserForm Port where Codex did not. On Django #14493, the Freehands verifier failed to fetch a requirements file after the tests ran. An offline replay of the saved test logs produced identical successful reports for both agents (1 previously failing test and 36 regression tests). Changing only Freehands `v3` from 0 to 1 gives **72.61% vs. 64.28%**. No model was rerun for this correction.
+- **Exclusions:** Of the [26 selected tasks](pilot-extended-controls.json), Django #12143 (`v5`) was blocked by the provider and WDM Design (`t5`) failed at notebook startup. Both tasks were excluded for both agents, not scored as failures.
+- **Output limit:** Both Reqwest #547 trials and Codex's Xarray trial used an 8,192-token per-response ceiling. Freehands hit that limit on Xarray. Its interrupted attempt was excluded and retried after raising the ceiling to 32,768 for the rest of the run. The Xarray comparison therefore used different ceilings.
+
+Recompute paired resource differences offline with `python3 evals/pilot_deltas.py evals/native-linux-ocaml-high.csv --tasks`.
 
 ## Reproduce the measured deltas offline
 

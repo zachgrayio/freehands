@@ -1,0 +1,49 @@
+id,suite,task,arm,tool,version,model,effort,metric,score,checkpoints,execution_s,calls,input,cached,write,output,estimated_usd,flat_usd,edits
+t0,Terminal-Bench,terminal-bench/mvcc-lsm-compaction,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,72.7929,9,74460,60045,13919,3471,0.306016,0.377745,0
+t0,Terminal-Bench,terminal-bench/mvcc-lsm-compaction,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,73.7498,11,194553,171208,23283,3793,0.4535292,0.594308,
+t1,Terminal-Bench,terminal-bench/heat-pump-warranty,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,120.6471,27,1640805,1541471,97683,5214,1.8151864,2.795511,4
+t1,Terminal-Bench,terminal-bench/heat-pump-warranty,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,77.3772,20,723717,664837,58820,3936,1.0120548,1.450437,
+t2,Terminal-Bench,terminal-bench/pretrain-shard-corruption,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,180.7973,18,321558,287592,32911,4805,0.6447868,0.867502,0
+t2,Terminal-Bench,terminal-bench/pretrain-shard-corruption,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,204.7207,27,1087379,1033699,53508,6204,1.1980956,1.880699,
+t6,Terminal-Bench,terminal-bench/vba-userform-port,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,719.1265,47,2270294,2160390,106992,43983,3.716692,5.45858,4
+t6,Terminal-Bench,terminal-bench/vba-userform-port,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,551.2169,55,3571952,3467470,103833,33148,3.75643,6.16969,
+t7,Terminal-Bench,terminal-bench/sglang-qwen-burst,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,867.7219,95,7636082,7367307,262765,42847,7.3365328,12.197407,1
+t7,Terminal-Bench,terminal-bench/sglang-qwen-burst,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,495.9872,78,9357001,9156378,198770,27828,6.7781952,12.554008,
+v0,SWE-bench Verified,swe-bench/django__django-14672,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,41.3957,13,75832,66924,8169,1446,0.1722116,0.228304,0
+v0,SWE-bench Verified,swe-bench/django__django-14672,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,32.779,9,166905,144463,22386,1561,0.3445332,0.446933,
+v1,SWE-bench Verified,swe-bench/sphinx-doc__sphinx-10449,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,44.7008,12,127355,112000,14674,1770,0.267788,0.35405,0
+v1,SWE-bench Verified,swe-bench/sphinx-doc__sphinx-10449,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,43.3988,13,265209,240084,25036,2025,0.4281056,0.592584,
+v2,SWE-bench Verified,swe-bench/django__django-11299,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,45.8643,15,118961,105185,12912,1714,0.246666,0.328645,0
+v2,SWE-bench Verified,swe-bench/django__django-11299,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,34.7427,11,220434,195847,24504,1569,0.3868028,0.520167,
+v3,SWE-bench Verified,swe-bench/django__django-14493,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,40.1163,12,98538,86391,11468,1354,0.2088284,0.275561,0
+v3,SWE-bench Verified,swe-bench/django__django-14493,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,32.3456,8,146595,124083,22488,1295,0.3265052,0.413953,
+v4,SWE-bench Verified,swe-bench/django__django-11551,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,57.4983,18,127804,115977,10778,2362,0.2570428,0.352347,0
+v4,SWE-bench Verified,swe-bench/django__django-11551,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,87.5162,11,187385,166423,20900,2046,0.3579052,0.478343,
+v6,SWE-bench Verified,swe-bench/pydata__xarray-6938,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,70.2855,15,112898,100032,12001,2280,0.2581428,0.342692,0
+v6,SWE-bench Verified,swe-bench/pydata__xarray-6938,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,54.2976,13,249820,226023,23700,2110,0.4125852,0.569493,
+v7,SWE-bench Verified,swe-bench/django__django-15916,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,74.4515,16,150850,133327,16594,3305,0.3589028,0.473807,0
+v7,SWE-bench Verified,swe-bench/django__django-15916,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,95.373,18,436401,404216,32061,4181,0.6505284,0.935116,
+v8,SWE-bench Verified,swe-bench/django__django-12193,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,42.4837,13,97619,86211,10666,1708,0.2154004,0.285691,0
+v8,SWE-bench Verified,swe-bench/django__django-12193,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,25.9979,8,128593,109090,19450,1070,0.28136,0.35762,
+r0,SWE-Gen Rust,abundant/tokio-rs__tracing-2073,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,86.9953,18,245851,220564,24231,3309,0.4713436,0.638884,0
+r0,SWE-Gen Rust,abundant/tokio-rs__tracing-2073,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,78.6692,20,544917,510144,34542,3344,0.6850856,1.025074,
+r1,SWE-Gen Rust,abundant/seanmonstar__reqwest-547,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,365.5098,33,1099827,1039987,57848,16774,1.6813708,2.477087,0
+r1,SWE-Gen Rust,abundant/seanmonstar__reqwest-547,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,347.2873,56,3121559,3040171,80357,17112,2.7123664,4.709651,
+r2,SWE-Gen Rust,abundant/toml-rs__toml-862,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,171.508,28,647086,599729,45679,6093,0.9538256,1.377949,0
+r2,SWE-Gen Rust,abundant/toml-rs__toml-862,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,122.5131,29,1322747,1258824,63497,5876,1.3769476,2.191854,
+r4,SWE-Gen Rust,abundant/burntsushi__ripgrep-398,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,427.7012,39,2044548,1961271,80832,18248,2.3423084,3.706441,0
+r4,SWE-Gen Rust,abundant/burntsushi__ripgrep-398,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,246.6562,42,2271913,2195105,76340,12841,2.158826,3.605235,
+r5,SWE-Gen Rust,abundant/seanmonstar__reqwest-2249,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,216.1397,22,333394,303951,28140,4723,0.6023244,0.834531,0
+r5,SWE-Gen Rust,abundant/seanmonstar__reqwest-2249,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,163.0785,36,1299730,1249970,48989,8247,1.325926,2.15992,
+r6,SWE-Gen Rust,abundant/clap-rs__clap-5033,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,212.0017,26,560652,521904,37196,6359,0.8474976,1.227334,0
+r6,SWE-Gen Rust,abundant/clap-rs__clap-5033,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,194.6686,47,2090629,2029878,60327,9092,1.7822932,3.091988,
+r9,SWE-Gen Rust,abundant/serde-rs__serde-1015,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,294.1584,38,1388037,1322241,63485,15004,1.7823944,2.730401,0
+r9,SWE-Gen Rust,abundant/serde-rs__serde-1015,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,225.1827,35,1664442,1590251,73668,12765,1.8875644,2.970411,
+f0,FeatureBench Lite,featurebench/mwaskom__seaborn.7001ebe7.test_regression.ce8c62e2.lv1,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,0.0,1,470.1218,36,1381054,1300174,78698,20532,2.1457856,3.135574,0
+f0,FeatureBench Lite,featurebench/mwaskom__seaborn.7001ebe7.test_regression.ce8c62e2.lv1,codex,,0.178.0,gpt-6.3-astra,high,reward,0.0,1,295.3294,38,2330579,2250618,79687,16157,2.3455892,3.858078,
+f4,FeatureBench Lite,featurebench/pandas-dev__pandas.82fa2715.test_concat.ebe5de39.lv1,self,ocaml,0.1.0,gpt-6.3-astra,high,reward,1.0,1,301.672,39,1691646,1614632,74625,13147,1.9370948,3.042122,0
+f4,FeatureBench Lite,featurebench/pandas-dev__pandas.82fa2715.test_concat.ebe5de39.lv1,codex,,0.178.0,gpt-6.3-astra,high,reward,1.0,1,220.37,38,2134233,2055271,78584,11187,2.0584524,3.404241,
+s0,SlopCodeBench,gabeorlanski/etl_pipeline,self,ocaml,0.1.0,gpt-6.3-astra,high,strict_pass_rate,0.9715000967303604,5,595.201,53,562220,470059,89181,38396,2.6395136,3.311469,0
+s0,SlopCodeBench,gabeorlanski/etl_pipeline,codex,,0.178.0,gpt-6.3-astra,high,strict_pass_rate,0.9715000967303604,5,543.9265,74,1551506,1408660,142624,32744,3.30124,4.47432,
+s1,SlopCodeBench,gabeorlanski/eve_market_tools,self,ocaml,0.1.0,gpt-6.3-astra,high,strict_pass_rate,0.4559216589861751,4,1732.3363,151,5429054,5189444,230405,88097,7.9773476,11.990394,2
+s1,SlopCodeBench,gabeorlanski/eve_market_tools,codex,,0.178.0,gpt-6.3-astra,high,strict_pass_rate,0.4559216589861751,4,1337.1856,199,9900777,9629906,268552,72990,9.4756344,15.988116,

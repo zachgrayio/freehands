@@ -75,6 +75,24 @@ Use `/worktree` for an isolated checkout, in which case peering is not a factor 
 
 [How peering works](docs/peering.md) explains reservations, Git checkpoints, conflict detection and recovery.
 
+## Benchmarks
+
+Freehands (SELF with the OCaml notebook) and Codex CLI 0.178.0 ran the same **24 tasks across five suites** on Linux with GPT-6.3-Astra at high reasoning effort. Freehands cost less on 21 tasks and took longer on 20.
+
+| Metric | Freehands | Codex | Freehands vs. Codex |
+|---|---:|---:|---:|
+| Mean task score, as recorded | 68.45% | 64.28% | +4.17 pp |
+| Mean task score, after Django regrade | 72.61% | 64.28% | +8.33 pp |
+| Estimated API cost | $39.19 | $45.50 | −13.9% |
+| Agent execution time | 120.9 min | 93.1 min | +29.8% |
+| Input tokens (including cached) | 28.24M | 44.97M | −37.2% |
+| Output tokens (including reasoning) | 346,941 | 293,121 | +18.4% |
+| Model calls | 793 | 896 | −11.5% |
+
+Each task has equal weight in the mean score. Score differences are in percentage points (pp); other rows compare totals. The verifier lost network access after all 37 tests passed on Freehands’ Django #14493 patch. Regrading the saved log offline changed that task from 0 to 1. This is a small pilot, not a full leaderboard run.
+
+[Setup, exclusions and results by suite](evals/README.md#ocaml-pilot-results) · [Per-task data](evals/native-linux-ocaml-high.csv)
+
 ## Development
 
 Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, then run `cargo nt` for the test suite or `cargo nt --test acp` for one target. CI runs `cargo nt --all-targets` to include examples. Without Nextest, use `cargo test --locked --all-targets`.
