@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{path::PathBuf, time::Instant};
 
 struct Job {
@@ -80,6 +80,17 @@ impl<R: shell::Runner> Agent<R> {
             let first = match next {
                 Ok(job) => job,
                 Err((id, text)) => {
+                    if self.peer.is_some() {
+                        self.session
+                            .log(
+                                "peer_admission",
+                                json!({
+                                    "request": self.session.meta.calls, "commands": 1,
+                                    "outcome": "invalid_arguments", "started": 0,
+                                }),
+                            )
+                            .await?;
+                    }
                     tool_chars += text.chars().count();
                     self.session.push(tool_output(&id, text));
                     continue;
@@ -98,13 +109,34 @@ impl<R: shell::Runner> Agent<R> {
             let serial = !wave[0].read;
             let declared = args.editing.clone();
             let no_edits = declared.is_empty() && self.settings.advertise_editing;
+            let mut admission = None;
             let guard = if let Some(p) = &mut self.peer {
                 p.tool_phase(&self.session, &args.description, no_edits)
                     .await?;
-                match p.claim(&args.editing, c).await {
-                    Ok(guard) => Some(guard),
+                let kind = if no_edits && !p.solo() {
+                    "reader"
+                } else if p.solo() || !self.settings.advertise_editing {
+                    "workspace"
+                } else {
+                    "declared"
+                };
+                let start = Instant::now();
+                let result = p.claim(&args.editing, c).await;
+                let wait_s = start.elapsed().as_secs_f32();
+                match result {
+                    Ok(guard) => {
+                        if !p.solo() || guard.revalidated {
+                            admission = Some((kind, wait_s, guard.revalidated));
+                        }
+                        Some(guard)
+                    }
                     Err(e) => {
                         ensure!(!c.cancel.is_cancelled(), "Interrupted");
+                        self.session.log("peer_admission", json!({
+                            "request": self.session.meta.calls, "commands": commands,
+                            "kind": kind, "wait_s": wait_s, "started": 0,
+                            "outcome": "rejected", "reason": e.downcast_ref::<crate::peer::Rejection>(),
+                        })).await?;
                         let mut text = e.to_string();
                         if !text.starts_with("[conflict]") {
                             text = format!("Cannot reserve workspace: {text}");
@@ -144,7 +176,20 @@ impl<R: shell::Runner> Agent<R> {
                 _ => Ok(()),
             };
             let edits = diff.as_mut().and_then(|d| d.edits.take());
+            let started = done.len();
             let recorded = record(&mut self.session, done, c, edits).await;
+            if let Some((kind, wait_s, revalidated)) = admission {
+                self.session
+                    .log(
+                        "peer_admission",
+                        json!({
+                            "request": self.session.meta.calls, "commands": commands,
+                            "kind": kind, "wait_s": wait_s, "started": started,
+                            "outcome": if revalidated { "revalidated" } else { "admitted" },
+                        }),
+                    )
+                    .await?;
+            }
             if let (Some(w), Some(diff)) = (live.as_deref_mut(), diff) {
                 w.save(&self.session, c, diff, commands).await;
             }

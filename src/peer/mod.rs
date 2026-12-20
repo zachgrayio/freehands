@@ -12,6 +12,7 @@ pub(crate) mod paths;
 mod history;
 mod state;
 pub use history::{Activity, ActivityKind, History};
+pub(crate) use state::Rejection;
 mod view;
 pub use view::{Peer, PeerView};
 mod notes;
@@ -46,6 +47,7 @@ pub(crate) struct Peering {
     outbox: notes::Outbox,
     pub(crate) advisory: bool,
     advertise_editing: bool,
+    latest_reads: bool,
     #[cfg(windows)]
     notebook: bool,
 }
@@ -94,6 +96,7 @@ impl Peering {
             seen: None,
             advisory: false,
             advertise_editing: settings.advertise_editing,
+            latest_reads: settings.peer_latest_reads,
             #[cfg(windows)]
             notebook: settings.tool == crate::shell::ToolMode::Ocaml,
             outbox: notes::Outbox::new(s.dir.join("outbox.md")),
@@ -176,7 +179,7 @@ impl Peering {
     pub async fn prepare(&mut self, mode: Mode) -> Result<String> {
         let seen = self.handle.observe().await?;
         self.advisory |= !seen.alone();
-        self.seen = Some(seen);
+        self.seen = Some(seen.for_tools(self.latest_reads));
         self.pending = self.view.borrow().clone();
         self.advisory |= !self.pending.departures.is_empty();
         Ok(notes::digest(

@@ -4,7 +4,7 @@ use super::paths::Paths;
 use anyhow::{Context, Result, ensure};
 use iceoryx2::prelude::ZeroCopySend;
 
-pub(super) const PROTOCOL: u16 = 1;
+pub(super) const PROTOCOL: u16 = 2;
 const HISTORY: usize = 32;
 const PATHS: usize = 128;
 const BYTES: usize = 4096;
@@ -23,6 +23,10 @@ pub(super) struct Member {
 pub(super) struct Roster {
     pub epoch: u64,
     pub revision: u64,
+    // Sum of final generations of normally departed instances. Published
+    // with removal, never separately from it or on the normal edit path.
+    pub retired_generations: u64,
+    pub last_recovery_epoch: u64,
     pub workspace: [u8; 16],
     pub version: u16,
     pub(super) count: u8,
@@ -114,14 +118,46 @@ const _: () = assert!(
 pub(super) enum Decision {
     Clear,
     Wait,
-    Conflict,
+    Revalidated,
+    Conflict(Rejection),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Rejection {
+    MembershipChanged,
+    OwnerChanged,
+    DepartedWriter,
+    Recovery,
+    HistoryExpired,
+    OverlappingChange,
+    Timeout,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self {
+            Self::MembershipChanged => "membership changed",
+            Self::OwnerChanged => "session changed",
+            Self::DepartedWriter => "a departed peer published changes",
+            Self::Recovery => "workspace recovery",
+            Self::HistoryExpired => "change history expired",
+            Self::OverlappingChange => "overlapping changes",
+            Self::Timeout => return f.write_str("[conflict] Peer reservation timed out"),
+        };
+        write!(
+            f,
+            "[conflict] Peer changes invalidated this request ({reason}). Read the affected files again."
+        )
+    }
+}
+
+impl std::error::Error for Rejection {}
 
 #[derive(Clone, Copy)]
 pub(super) struct Observation {
-    epoch: u64,
-    instance: [u8; 16],
-    generation: u64,
+    pub instance: [u8; 16],
+    pub generation: u64,
 }
 
 impl PeerState {
@@ -222,34 +258,37 @@ impl PeerState {
     }
     pub fn observe(&self) -> Observation {
         Observation {
-            epoch: self.epoch,
             instance: self.instance,
             generation: self.generation,
         }
     }
 
-    pub fn check(&self, observed: Observation, request: &Paths) -> Decision {
-        if self.version != PROTOCOL
-            || observed.instance != self.instance
-            || observed.epoch != self.epoch
-            || !(self.evicted_through..=self.generation).contains(&observed.generation)
-        {
-            return Decision::Conflict;
+    pub fn check(&self, observed: Observation, request: &Paths, latest_reads: bool) -> Decision {
+        // The gate validates the live state's epoch against the current roster.
+        // History belongs to a physical instance and survives acknowledgement.
+        if self.version != PROTOCOL || observed.instance != self.instance {
+            return Decision::Conflict(Rejection::OwnerChanged);
         }
+        if !(self.evicted_through..=self.generation).contains(&observed.generation) {
+            return Decision::Conflict(Rejection::HistoryExpired);
+        }
+        let reader = request.is_reader();
+        let mut grant = Decision::Clear;
         for change in &self.changes[..(self.generation - observed.generation) as usize] {
             if request.overlaps(self.arena.keys(*change)) {
-                return Decision::Conflict;
+                // Never waive an unknown or workspace-wide change (e.g. a
+                // cancelled writer, failed verification or oversized batch).
+                if !reader || !latest_reads || self.arena.keys(*change).any(|k| k == b".") {
+                    return Decision::Conflict(Rejection::OverlappingChange);
+                }
+                grant = Decision::Revalidated;
             }
         }
-        if request.keys().eq([b".".as_slice(), b".\0read"])
-            && request.keys().eq(self.arena.keys(self.active))
-        {
-            return Decision::Clear;
-        }
-        if request.overlaps(self.arena.keys(self.active)) {
+        let shared = reader && request.keys().eq(self.arena.keys(self.active));
+        if !shared && request.overlaps(self.arena.keys(self.active)) {
             Decision::Wait
         } else {
-            Decision::Clear
+            grant
         }
     }
 
@@ -337,25 +376,37 @@ mod tests {
         let seen = idle.observe();
         let editing = idle.begin(1, &a)?;
         let reader = idle.begin(2, &Paths::reader())?;
-        assert_eq!(reader.check(seen, &Paths::reader()), Decision::Clear);
-        assert_eq!(reader.check(seen, &a), Decision::Wait);
-        assert_eq!(editing.check(seen, &Paths::reader()), Decision::Wait);
-        assert_eq!(editing.check(seen, &a), Decision::Wait);
-        assert_eq!(editing.check(seen, &b), Decision::Clear);
+        assert_eq!(reader.check(seen, &Paths::reader(), false), Decision::Clear);
+        assert_eq!(reader.check(seen, &a, false), Decision::Wait);
+        assert_eq!(editing.check(seen, &Paths::reader(), false), Decision::Wait);
+        assert_eq!(editing.check(seen, &a, false), Decision::Wait);
+        assert_eq!(editing.check(seen, &b, false), Decision::Clear);
         assert!(editing.complete(2, None).is_err());
-        assert_eq!(editing.complete(1, None)?.check(seen, &a), Decision::Clear);
+        assert_eq!(
+            editing.complete(1, None)?.check(seen, &a, false),
+            Decision::Clear
+        );
         let mut state = editing.complete(1, Some(&a))?;
-        assert_eq!(state.check(seen, &a), Decision::Conflict);
-        assert_eq!(state.check(seen, &b), Decision::Clear);
+        assert_eq!(
+            state.check(seen, &a, false),
+            Decision::Conflict(Rejection::OverlappingChange)
+        );
+        assert_eq!(state.check(seen, &b, false), Decision::Clear);
         let refresh = state.observe();
         for _ in 0..HISTORY {
             state = state.begin(2, &a)?.complete(2, Some(&a))?;
         }
         assert_eq!(state.evicted_through, 1);
-        assert_eq!(state.check(seen, &b), Decision::Conflict);
-        assert_eq!(state.check(refresh, &b), Decision::Clear);
+        assert_eq!(
+            state.check(seen, &b, false),
+            Decision::Conflict(Rejection::HistoryExpired)
+        );
+        assert_eq!(state.check(refresh, &b, false), Decision::Clear);
         state.instance = [9; 16];
-        assert_eq!(state.check(refresh, &b), Decision::Conflict);
+        assert_eq!(
+            state.check(refresh, &b, false),
+            Decision::Conflict(Rejection::OwnerChanged)
+        );
         Ok(())
     }
 
@@ -372,10 +423,15 @@ mod tests {
         let seen = idle.observe();
         let busy = idle.begin(2, &x)?.complete(2, Some(&full))?.begin(1, &x)?;
         assert_eq!(busy.evicted_through, 1);
-        assert_eq!(busy.check(seen, &x), Decision::Conflict);
         assert_eq!(
-            idle.begin(2, &x)?.complete(2, Some(&huge))?.check(seen, &x),
-            Decision::Conflict
+            busy.check(seen, &x, false),
+            Decision::Conflict(Rejection::HistoryExpired)
+        );
+        assert_eq!(
+            idle.begin(2, &x)?
+                .complete(2, Some(&huge))?
+                .check(seen, &x, false),
+            Decision::Conflict(Rejection::OverlappingChange)
         );
         assert_eq!(PeerState::fit(huge), Paths::workspace());
         Ok(())

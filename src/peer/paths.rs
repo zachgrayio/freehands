@@ -89,6 +89,9 @@ impl Paths {
     pub fn reader() -> Self {
         Self(vec![b".".to_vec(), b".\0read".to_vec()])
     }
+    pub fn is_reader(&self) -> bool {
+        self.keys().eq([b".".as_slice(), b".\0read"])
+    }
     pub fn workspace() -> Self {
         Self(vec![b".".to_vec()])
     }

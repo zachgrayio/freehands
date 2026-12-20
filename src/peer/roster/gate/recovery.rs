@@ -242,6 +242,8 @@ impl Participant {
         for &(i, _) in retired.iter().rev() {
             r.remove(i)?;
         }
+        // A crash may have left unreported writes, even at generation zero.
+        r.last_recovery_epoch = r.epoch;
         gate.publish()?;
         for (_, command) in retired {
             writers::retire(command);

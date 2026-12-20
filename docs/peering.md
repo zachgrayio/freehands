@@ -81,7 +81,8 @@ peer's `(instance, generation)`. Retries use that same observation:
 ```text
 paths = normalize(editing)                 # widen oversized claims to .
 with roster writer, or return WAIT:
-    if epoch or peer identities changed:                return STALE
+    if recovery invalidated this observation:          return STALE
+    if membership changed:                             revalidate (below)
     if members still owe acknowledgements:              return WAIT
     if needed history expired or newer changes overlap: return STALE
     if an active reservation overlaps:                  return WAIT
@@ -91,9 +92,39 @@ with roster writer:
     publish observed changes and clear my reservation in one update
 ```
 
+The original observation stays fixed. For model tools, check surviving peers from
+  their observed generation and newcomers from generation zero. On normal exit the
+  roster adds the departing instance's final generation to a running sum. Its
+  increase must equal the sum of the generations already observed for instances
+  that left. Any excess means unobserved work, even if a writer both joined and
+  exited during inference. Reject that request. Opening or closing an idle GUI
+  session alone no longer discards a tool call. Restore and worktree operations
+  still require an unchanged roster.
+
 - **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
 - [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
 - While peered with the default schema, omitted or empty `editing` takes a shared workspace read claim. Bash and OCaml readers can run together but not over a declared write. A write since the reader's observation invalidates that request. External editors and undeclared writes are not isolated from readers. Solo commands without declared paths reserve `.` in case a peer joins mid-command.
+
+### Experimental latest reads
+
+`--peer-latest-reads` or `FREEHANDS_PEER_LATEST_READS=true` opts a session into
+trusting the model's empty/omitted `editing` declaration when peers are present.
+After waiting for active writers, a read may proceed against newer verified
+file contents. It does **not** refresh the observation for any later write in
+that response. Declared writes, workspace-wide invalidations, missing history,
+unaccounted departures and crash recovery remain conservative. The option
+has no effect without the `editing` schema.
+
+This is not a sandbox. An undeclared write in a supposed read could overwrite
+newer work. The default is off. Neither mode expires a writer on a timer.
+
+`events.jsonl` records `peer_admission` for contested or peered tool waves,
+including the request number, command and start counts, outcome, and, when
+applicable, claim time (`wait_s`) and rejection reason. Invalid arguments are
+reported separately from conflicts. These diagnostics are not model input.
+
+The roster layout changed in protocol v2. Close older sessions in the same
+checkout before upgrading; incompatible participants cannot join the group.
 
 ## From Git objects to generations
 

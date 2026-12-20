@@ -61,6 +61,8 @@ pub struct Settings {
     pub peering: bool,
     /// Offer the optional write-intent field to workspace sessions.
     pub advertise_editing: bool,
+    /// Experimental: trust model-declared reads to use the latest workspace contents.
+    pub peer_latest_reads: bool,
     /// Allow explicit peer requests for recent excerpts.
     pub peer_share: bool,
     /// Maximum reservation wait.
@@ -171,6 +173,7 @@ impl Settings {
             peering: true,
             tool: crate::shell::ToolMode::Bash,
             advertise_editing: true,
+            peer_latest_reads: false,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),
             http,
