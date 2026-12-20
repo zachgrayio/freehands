@@ -65,8 +65,7 @@ struct Session {
 #[cfg(windows)]
 impl Drop for Session {
     fn drop(&mut self) {
-        self.lifecycle.1 =
-            crate::peer::roster::lifecycle_lock::acquire(&self.lifecycle.0, Instant::now()).ok();
+        self.lifecycle.1 = crate::peer::roster::lifecycle_lock::closing(&self.lifecycle.0).ok();
     }
 }
 
@@ -559,7 +558,15 @@ impl Driver {
             .stopped
             .get_mut()
             .map_err(|_| anyhow::anyhow!("IPC shutdown receiver poisoned"))?;
-        let deadline = Instant::now() + Duration::from_secs(6);
+        // On Windows an in-progress open can hold the lifecycle lock
+        // through JOIN_TIMEOUT. Do not detach a closing owner sooner.
+        let deadline = Instant::now()
+            + Duration::from_secs(6)
+            + if cfg!(windows) {
+                JOIN_TIMEOUT
+            } else {
+                Duration::ZERO
+            };
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             stopped.recv_timeout(CONTROL_RETRY)
         {

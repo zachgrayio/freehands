@@ -19,15 +19,37 @@ pub(super) fn path(node: &Node<Ipc>, name: &ServiceName) -> PathBuf {
 }
 
 pub(super) fn acquire(path: &Path, start: Instant) -> Result<File> {
+    lock(path, start, false)
+}
+
+// Last-close must exclude open, but independent sessions may close
+// together. Serializing teardown behind every other exiting process can
+// strand a retired instance's ports past its shutdown acknowledgement.
+pub(super) fn closing(path: &Path) -> Result<File> {
+    lock(path, Instant::now(), true)
+}
+
+fn lock(path: &Path, start: Instant, shared: bool) -> Result<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .context("Opening Windows IPC lifecycle lock")?;
     loop {
-        if let Some(file) =
-            crate::storage::try_lock(path).context("Locking Windows roster lifecycle")?
-        {
-            return Ok(file);
+        match if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        } {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            Err(std::fs::TryLockError::WouldBlock) => (),
         }
         ensure!(
             start.elapsed() < JOIN_TIMEOUT,
-            "Roster lifecycle lock timed out"
+            "IPC lifecycle lock timed out"
         );
         thread::sleep(
             (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
@@ -71,6 +93,20 @@ mod tests {
     use super::super::{node, open};
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn teardown_can_overlap_but_reopen_waits_for_every_owner() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("ports.lock");
+        let first = closing(&path)?;
+        let second = closing(&path)?;
+        assert!(crate::storage::try_lock(&path)?.is_none());
+        drop(first);
+        assert!(crate::storage::try_lock(&path)?.is_none());
+        drop(second);
+        let _opened = acquire(&path, Instant::now())?;
+        Ok(())
+    }
 
     #[test]
     fn last_close_races_reopen() -> Result<()> {
