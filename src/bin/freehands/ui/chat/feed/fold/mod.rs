@@ -21,7 +21,10 @@ pub(super) struct Fold {
 }
 
 enum Content {
-    Tasks(Vec<usize>),
+    Tasks {
+        rows: Vec<usize>,
+        count: usize,
+    },
     Diff(Diff),
     Tool {
         titled: bool,
@@ -54,14 +57,17 @@ const TOOL_HEADER: usize = 2;
 
 impl Fold {
     pub(super) fn is_group(&self) -> bool {
-        matches!(self.content, Content::Tasks(_))
+        matches!(self.content, Content::Tasks { .. })
     }
     pub(super) fn layout(&mut self, width: u16) -> usize {
         if self.hidden {
-            return 0;
+            return match &self.content {
+                Content::Diff(diff) => diff.peer_notices().count(),
+                _ => 0,
+            };
         }
         match &mut self.content {
-            Content::Tasks(_) => 1,
+            Content::Tasks { .. } => 1,
             Content::Diff(diff) => diff.layout(width),
             Content::Tool {
                 command, output, ..
@@ -92,6 +98,9 @@ impl Fold {
     }
 
     pub(super) fn action(&self, row: usize, x: u16, width: u16) -> Option<(&Action, bool)> {
+        if self.hidden {
+            return None;
+        }
         let Content::Diff(diff) = &self.content else {
             return None;
         };
@@ -113,8 +122,11 @@ impl Fold {
     }
     // Return the header to keep in sight, relative to the top of the fold.
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
+        if self.hidden {
+            return None;
+        }
         match &mut self.content {
-            Content::Tasks(_) => return None,
+            Content::Tasks { .. } => return None,
             Content::Diff(diff) => return diff.toggle(offset, x, width),
             Content::Tool {
                 command, output, ..
@@ -145,15 +157,24 @@ impl Fold {
     }
 
     pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
+        if self.hidden
+            && let Content::Diff(diff) = &self.content
+        {
+            for (notice, row) in diff.peer_notices().skip(cut).zip(rect.rows()) {
+                f.render_widget(
+                    Line::from(vec![" │  ".fg(p.edge), "┃ ".fg(p.good), notice.fg(p.good)]),
+                    row,
+                );
+            }
+            return;
+        }
         let (command, output, titled, status) = match &self.content {
-            Content::Tasks(rows) => {
+            Content::Tasks { count, .. } => {
                 let arrow = if self.open { "▾" } else { "▸" };
                 f.render_widget(
                     Line::from(vec![
                         " │  ".fg(p.edge),
-                        format!("{arrow} Tasks ({})", rows.len())
-                            .fg(p.accent)
-                            .bold(),
+                        format!("{arrow} Tasks ({count})").fg(p.accent).bold(),
                     ]),
                     rect,
                 );

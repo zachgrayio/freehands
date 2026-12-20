@@ -5,9 +5,24 @@ use freehands::shell::ToolMode;
 use std::sync::Arc;
 impl Feed {
     fn fold(&mut self, title: &str, content: Content, open: bool) {
+        let mut hidden = false;
+        if let Some(id) = self.active_tasks
+            && matches!(
+                &content,
+                Content::Tool { .. } | Content::Diff(Diff { inline: true, .. })
+            )
+        {
+            let header = &mut self.folds[id];
+            let Content::Tasks { rows, count } = &mut header.content else {
+                unreachable!()
+            };
+            rows.push(self.lines.len());
+            *count += usize::from(matches!(content, Content::Tool { .. }));
+            hidden = !header.open;
+        }
         self.push(Kind::Fold(self.folds.len()), "");
         self.folds.push(Fold {
-            hidden: false,
+            hidden,
             title: clean(title),
             open,
             content,
@@ -47,21 +62,17 @@ impl Feed {
         if tool == ToolMode::Ocaml {
             command.ocaml = Some(Box::default());
         }
-        let group = match self.active_tasks {
-            Some(id) => id,
-            None => {
-                let id = self.folds.len();
-                self.fold("Tasks", Content::Tasks(Vec::new()), true);
-                self.active_tasks = Some(id);
-                id
-            }
-        };
-        let header = &mut self.folds[group];
-        let Content::Tasks(rows) = &mut header.content else {
-            unreachable!()
-        };
-        rows.push(self.lines.len());
-        let hidden = !header.open;
+        if self.active_tasks.is_none() {
+            self.active_tasks = Some(self.folds.len());
+            self.fold(
+                "Tasks",
+                Content::Tasks {
+                    rows: Vec::new(),
+                    count: 0,
+                },
+                true,
+            );
+        }
         self.running.push((id, self.lines.len()));
         self.fold(
             title,
@@ -73,14 +84,12 @@ impl Feed {
             },
             false,
         );
-        self.folds.last_mut().expect("new task").hidden = hidden;
     }
-    // Only task rows are hidden. Interleaved messages and diffs retain their
-    // original row IDs, including any pending Undo or tool-result targets.
+    // Toggle in place so messages, peer changes and Undo targets keep their row IDs.
     pub(in crate::ui::chat::feed) fn toggle_tasks(&mut self, id: usize) {
         let (prefix, tasks) = self.folds.split_at_mut(id + 1);
         let header = &mut prefix[id];
-        let Content::Tasks(rows) = &header.content else {
+        let Content::Tasks { rows, .. } = &header.content else {
             unreachable!()
         };
         header.open = !header.open;
@@ -269,6 +278,13 @@ impl Feed {
             let row = self.lines.len() - 1;
             self.viewport.invalidate(row);
             if patch.is_empty() {
+                // Discard membership before another fold can reuse this row ID.
+                if let Some(group) = self.active_tasks
+                    && let Content::Tasks { rows, .. } = &mut self.folds[group].content
+                    && rows.last() == Some(&row)
+                {
+                    rows.pop();
+                }
                 self.lines.pop();
                 self.folds.pop();
                 self.viewport.reveal = None;

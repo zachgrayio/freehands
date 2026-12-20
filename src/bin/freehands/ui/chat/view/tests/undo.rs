@@ -71,12 +71,15 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     ui.feed.end_tools();
     let collapsed = snapshot(&mut ui, 80, 32);
     assert!(collapsed.contains("▸ Tasks (1)") && !collapsed.contains("RAM"));
-    assert_eq!(collapsed.matches("Undo").count(), 2);
+    assert_eq!(collapsed.matches("Undo").count(), 1);
     let plan = repo.preview(None).await?;
     repo.undo(&plan, false).await?;
     ui.rejected(&session, plan.rejection()).await;
     let screen = snapshot(&mut ui, 80, 32);
     assert!(screen.contains("0 files · +0 −0"), "{screen}");
+    assert_eq!(screen.matches("Rejected").count(), 2);
+    click(&mut ui, &screen, "▸ Tasks (1)");
+    let screen = snapshot(&mut ui, 80, 32);
     assert_eq!(screen.matches("Rejected").count(), 4);
     assert!(!screen.contains("Undo"));
     t.draw(|f| ui.render(f, None))?;

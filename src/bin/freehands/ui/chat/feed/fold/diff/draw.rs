@@ -41,6 +41,10 @@ impl Diff {
             let label = format!(" {title} ·").fg(p.text).bold();
             if line.width() + label.width() + stats.width() <= usize::from(width) {
                 line.push_span(label);
+            } else if self.peer && !self.git && title.starts_with("Peer ") {
+                let id = title.split(" · ").next().unwrap_or(title);
+                line.push_span(format!(" {id}").fg(p.good).bold());
+                return line;
             }
         }
         line.spans.extend(stats.spans);
@@ -134,6 +138,14 @@ impl Diff {
                 let line = Line::from(format!(" {label} ").fg(p.text).bold());
                 if counted {
                     stats.push_span(" ");
+                    if self.peer
+                        && !self.git
+                        && title.starts_with("Peer ")
+                        && line.width() + stats.width() > inner.width as usize
+                    {
+                        frame.render_widget(line, inner);
+                        continue;
+                    }
                     if stats.width() <= inner.width as usize {
                         let used = stats.width();
                         frame.render_widget(stats.right_aligned(), inner);

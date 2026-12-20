@@ -303,4 +303,70 @@ fn peer_turns_have_green_outlines_during_and_between_turns() {
     click(&mut ui, &opened, "8 files");
     let large = snapshot(&mut ui, 94, 40);
     assert!(large.contains("file-7.rs") && !large.contains("Undo"));
+    // Keep the author rather than anonymous totals on narrow screens.
+    let narrow = snapshot(&mut ui, 40, 60);
+    assert_eq!(narrow.matches("Peer a1b2c3d4").count(), 4);
+}
+
+#[test]
+fn task_toggle_preserves_peer_changes_messages_and_local_diff_order() {
+    let mut ui = Ui::default();
+    ui.feed.tool("First task", "edit a");
+    ui.feed.inline_diff(
+        "M first.rs +1 -0\n+first\nPeer 12345678 edited shared.rs\n"
+            .to_owned()
+            .into(),
+    );
+    ui.feed.tool_result("First task", "ok");
+    ui.feed.markdown("Progress report");
+    ui.feed.peer_diff(
+        "Peer a1b2c3d4 · Turn changes",
+        "A other.rs +1 -0\n+peer\n".to_owned().into(),
+    );
+    ui.event(Update::Steered("Adjust scope".into()));
+    ui.feed.tool("Second task", "edit b");
+    let live = snapshot(&mut ui, 90, 55);
+    click(&mut ui, &live, "▾ Tasks (2)");
+    ui.feed
+        .inline_diff("M temporary.rs +1 -0\n+temp\n".to_owned().into());
+    ui.feed.inline_diff(String::new().into());
+    ui.feed
+        .inline_diff("M second.rs +1 -0\n+second\n".to_owned().into());
+    ui.feed.end_tools();
+    ui.feed.diff(
+        "Turn changes",
+        "M final.rs +1 -0\n+final\n".to_owned().into(),
+        false,
+    );
+    let closed = snapshot(&mut ui, 90, 55);
+    assert!(!closed.contains("first.rs") && !closed.contains("second.rs"));
+    for label in [
+        "Peer 12345678 edited shared.rs",
+        "Progress report",
+        "Peer a1b2c3d4",
+        "other.rs",
+        "Adjust scope",
+        "final.rs",
+    ] {
+        assert!(closed.contains(label), "{label}");
+    }
+    click(&mut ui, &closed, "▸ Tasks (2)");
+    let open = snapshot(&mut ui, 90, 55);
+    let mut rest = open.as_str();
+    for label in [
+        "First task",
+        "first.rs",
+        "shared.rs",
+        "Progress report",
+        "other.rs",
+        "Adjust scope",
+        "Second task",
+        "second.rs",
+        "final.rs",
+    ] {
+        rest = rest.split_once(label).expect("chronological row").1;
+    }
+    assert!(!open.contains("temporary.rs"));
+    click(&mut ui, &open, "▾ Tasks (2)");
+    assert_eq!(snapshot(&mut ui, 90, 55), closed);
 }
