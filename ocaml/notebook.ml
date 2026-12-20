@@ -125,14 +125,18 @@ let redirect file dest =
 (* A synchronous subrequest on the existing private pipes. Ordinary stdout
    and stdin remain redirected, including in jobs and Shexp subprocesses. *)
 let notebook_rpc input reply =
-  let lock = Mutex.create () in
-  fun (request : string) -> Mutex.protect lock (fun () ->
+  (* Only the evaluator owns the request stream. A thread surviving a cell
+     could otherwise consume the next cell as its reply or interleave frames. *)
+  let owner = Thread.id (Thread.self ()) and pid = Unix.getpid () in
+  fun (request : string) ->
+    if Thread.id (Thread.self ()) <> owner || Unix.getpid () <> pid then
+      invalid_arg "Use job helpers on the notebook evaluation thread";
     if String.length request > 1_000_000 then invalid_arg "Job request too large";
     output_byte reply 3;
     output_binary_int reply (String.length request);
     output_string reply request;
     flush reply;
-    input_line input)
+    input_line input
 
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in

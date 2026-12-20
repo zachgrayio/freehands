@@ -122,7 +122,10 @@ async fn eval(ws: &mut Socket, id: &str, code: &str) -> Result<String> {
 
 async fn check_batch(ws: &mut Socket) -> Result<()> {
     let call = |id: &str, action: &str, code: &str| {
-        let args = json!({"action":action,"description":id,"code":code});
+        let mut args = json!({"action":action,"description":id,"code":code});
+        if id == "slow-inspect" {
+            args["timeout_s"] = json!(1);
+        }
         json!({"type":"function_call","name":"ocaml","call_id":id,"arguments":args.to_string()})
     };
     let probe = r#"let x = let start = Unix.gettimeofday () in Unix.sleepf 0.7; Printf.printf "interval %.6f %.6f\n" start (Unix.gettimeofday ()); 99;;"#;
@@ -130,6 +133,7 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
         call("define", "eval", "let x = 21;;"),
         call("a", "inspect", probe),
         call("b", "inspect", probe),
+        call("slow-inspect", "inspect", "Unix.sleep 10;;"),
         call("isolated", "inspect", "x;;"),
         call("after", "eval", "x + 1;;")
     ]);
@@ -147,12 +151,14 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
             .iter()
             .map(|v| v["call_id"].as_str().expect("call id"))
             .collect::<Vec<_>>(),
-        ["define", "a", "b", "isolated", "after"]
+        ["define", "a", "b", "slow-inspect", "isolated", "after"]
     );
     let text = |i: usize| outputs[i]["output"].as_str().expect("tool output");
     assert!(text(0).contains("val x : int = 21"));
-    assert!(text(3).contains("Unbound value"), "{}", text(3));
-    assert!(text(4).contains("int = 22"));
+    assert!(text(3).contains("inspect worker discarded"), "{}", text(3));
+    assert!(text(4).contains("Unbound value"), "{}", text(4));
+    assert!(text(5).contains("int = 22"));
+    assert_eq!(resets(&next), 0);
     let interval = |i| -> Result<(f64, f64)> {
         let mut times = text(i)
             .split_once("interval ")
@@ -237,6 +243,9 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
 #[tokio::test]
 async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    // Git runs shell aliases at the repository root. A temp directory may
+    // itself live under a checkout (for example, a tracked home directory).
+    git2::Repository::init(dir.path())?;
     let home = tempfile::tempdir()?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
@@ -316,6 +325,17 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
         text.contains("1:ok") && text.contains("ripgrep 16.0.0") && text.contains("int = 0"),
         "{text}"
     );
+    // A secondary thread must not be able to read the runner's control pipe.
+    let text = eval(
+        &mut ws,
+        "thread",
+        r#"let blocked = ref false in
+        Thread.join (Thread.create (fun () ->
+          try ignore (poll build) with Invalid_argument _ -> blocked := true) ());
+        assert !blocked;;"#,
+    )
+    .await?;
+    ensure!(text.contains("unit = ()"), "{text}");
     let text = eval(&mut ws, "stale", "poll build;;").await?;
     ensure!(text.contains("Unknown or collected job"), "{text}");
     let text = eval(
@@ -343,7 +363,14 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
         let text = submit(&mut ws, id, args).await?;
         ensure!(text.contains("use run instead"), "{text}");
     }
-    // An interrupted cell resets the notebook and stops even jobs it isn't awaiting.
+    // An interrupted await must stop both its own job and unrelated jobs.
+    let text = eval(
+        &mut ws,
+        "waiting",
+        r#"let waiting = spawn "git" ["-c"; "alias.slow=!sleep 20"; "slow"];;"#,
+    )
+    .await?;
+    ensure!(text.contains("val waiting : int"), "{text}");
     #[cfg(target_os = "linux")]
     {
         let text = eval(
@@ -353,25 +380,33 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
         )
         .await?;
         ensure!(text.contains("val active : int"), "{text}");
-        let text = submit(
-            &mut ws,
-            "timeout",
-            json!({"action":"eval", "timeout_s":1, "code":"Unix.sleep 5;;"}),
-        )
-        .await?;
-        ensure!(text.contains("notebook reset"), "{text}");
+    }
+    let text = submit(
+        &mut ws,
+        "timeout",
+        json!({"action":"eval", "timeout_s":1, "code":"await waiting;;"}),
+    )
+    .await?;
+    ensure!(text.contains("notebook reset"), "{text}");
+    #[cfg(target_os = "linux")]
+    {
         let pid: u32 = std::fs::read_to_string(dir.path().join("job.pid"))?
             .trim()
             .parse()?;
         let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
-        timeout(Duration::from_secs(3), async {
-            while proc.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .context("notebook reset left a job running")?;
+        ensure!(!proc.exists(), "notebook reset left a job running");
     }
+    let text = eval(
+        &mut ws,
+        "fresh",
+        r#"let j = spawn "git" ["--version"] in
+        assert (j <> 1); await j;;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("git version") && text.contains("int = 0"),
+        "{text}"
+    );
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())
@@ -477,8 +512,6 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     )
     .await?;
     ensure!(text.contains("Use eval for edits"), "{text}");
-    let text = submit(&mut ws, "slow-inspect", json!({"action":"inspect", "description":"Timeout", "timeout_s":1, "code":"Unix.sleep 10;;"})).await?;
-    ensure!(text.contains("inspect worker discarded"), "{text}");
     let text = submit(&mut ws,"edit",json!({"action":"eval","description":"Shadow x", "code":r#"let x = write "proof" "persist"; 100;;"#, "editing":["proof"]})).await?;
     ensure!(text.contains("100"), "{text}");
     let text = submit(
@@ -576,13 +609,13 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
                assert (rest = List.init 6 (fun _ -> (0, a)))
              | _ -> assert false);
             assert (parallel_capture [] = []);
-            parallel [missing; git];;"#,
+            parallel (missing :: git :: List.init 7 (fun _ -> missing));;"#,
     )
     .await?;
     ensure!(
         text.contains(
             "[1: exit 127]\nfreehands-no-such-command: command not found\n[2: exit 0]\ngit version"
-        ),
+        ) && text.contains("[9: exit 127]"),
         "{text}"
     );
     let text = eval(

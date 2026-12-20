@@ -213,7 +213,13 @@ fn sessions_quiet(sessions: &[i32], exclude: Option<i32>) -> io::Result<bool> {
         }
         let stat = match std::fs::read(entry.path().join("stat")) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            // Concurrent workers can exit between listing /proc, opening
+            // stat (ENOENT) and reading the already-open file (ESRCH).
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                continue;
+            }
             Err(e) => return Err(e),
         };
         let end = stat

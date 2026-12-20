@@ -86,6 +86,7 @@ struct Worker {
     child: Box<dyn ChildWrapper>,
     jobs: jobs::Jobs,
     ready: bool,
+    stopped: bool,
     #[cfg(windows)]
     initial_members: u32,
 }
@@ -95,7 +96,9 @@ impl Drop for Worker {
         if let Ok(mut view) = self.view.0.write() {
             *view = Arc::default();
         }
-        let _ = self.child.start_kill();
+        if !self.stopped {
+            let _ = self.child.start_kill();
+        }
     }
 }
 
@@ -119,10 +122,23 @@ impl Worker {
             view,
             child,
             ready: false,
+            stopped: false,
             jobs: jobs::Jobs::new(cwd, session, exe),
             #[cfg(windows)]
             initial_members: 0,
         })
+    }
+
+    async fn shutdown(&mut self) -> Result<()> {
+        self.stopped = self.child.start_kill().is_ok();
+        let (status, jobs) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(self.child.wait(), self.jobs.shutdown())
+        })
+        .await
+        .context("Timed out stopping notebook processes")?;
+        status?;
+        self.stopped = true;
+        jobs.context("Stopping notebook jobs")
     }
 
     async fn submit(
@@ -173,7 +189,9 @@ impl Worker {
                 .jobs
                 .handle(&data, allow_spawn)
                 .await
-                .unwrap_or_else(|e| serde_json::json!({"error": e.to_string()}));
+                .unwrap_or_else(|e| jobs::Reply::Error {
+                    error: e.to_string(),
+                });
             let mut response = serde_json::to_vec(&result)?;
             response.push(b'\n');
             self.child
@@ -260,8 +278,7 @@ impl Notebook {
         let state = self.state.get_mut();
         if let Some(mut worker) = state.worker.take() {
             state.reset = true;
-            worker.child.start_kill()?;
-            worker.child.wait().await?;
+            worker.shutdown().await?;
         }
         Ok(())
     }
@@ -279,16 +296,33 @@ impl Notebook {
     ) -> Result<(String, i32)> {
         let inspect = matches!(args.action, Some(super::cell::Action::Inspect));
         // Keep code-derived titles local: peer status only gets explicit descriptions.
-        let title = if args.description.trim().is_empty() {
+        let title = if inspect {
+            String::new()
+        } else if args.description.trim().is_empty() {
             crate::session::journal::tool_title(&args.command).collect::<String>()
         } else {
             args.description.clone()
         };
-        let mut request = serde_json::to_vec(&serde_json::json!({
-            "action": args.action, "description": title, "code": args.command,
-            "output": path.to_str().context("Non-UTF8 notebook output path")?,
-            "env": env.iter().map(|(key,value)| (*key, value.to_string_lossy())).collect::<Vec<_>>()
-        }))?;
+        // Serialize borrowed source directly, without a full JSON value tree
+        // for each worker in a read wave.
+        #[derive(serde::Serialize)]
+        struct Request<'a> {
+            action: Option<super::cell::Action>,
+            description: &'a str,
+            code: &'a str,
+            output: &'a str,
+            env: Vec<(&'a str, std::borrow::Cow<'a, str>)>,
+        }
+        let mut request = serde_json::to_vec(&Request {
+            action: args.action,
+            description: &title,
+            code: &args.command,
+            output: path.to_str().context("Non-UTF8 notebook output path")?,
+            env: env
+                .iter()
+                .map(|(key, value)| (*key, value.to_string_lossy()))
+                .collect(),
+        })?;
         request.push(b'\n');
         // OCaml's toplevel, working directory and stdout are process-global.
         // Never share them (or the live inspector/reset state) with another call.
@@ -315,8 +349,8 @@ impl Notebook {
             None => Worker::spawn(cwd, session, view.clone()).await?,
         };
         let started = Instant::now();
-        if let Ok(mut view) = view.0.write() {
-            Arc::make_mut(&mut view).running = Some((title.clone(), started));
+        if !inspect && let Ok(mut view) = view.0.write() {
+            Arc::make_mut(&mut view).running = Some((title.chars().take(256).collect(), started));
         }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
         let allow_spawn = (matches!(args.action, Some(super::cell::Action::Eval))
@@ -335,6 +369,8 @@ impl Notebook {
         };
         let (code, label, mut text) = match status {
             Ok((code, _, _)) if inspect => {
+                // Do not release a parallel slot while its worker is still exiting.
+                worker.shutdown().await?;
                 (code, "inspect".to_owned(), preview(path, 40_000).await?)
             }
             Ok((code, depth, bindings)) => {
@@ -354,6 +390,14 @@ impl Notebook {
                     })
                 });
                 if let Ok(mut view) = view.0.write() {
+                    // If a paint still owns the previous snapshot, only the
+                    // cell pointers survive this update, not the old bindings.
+                    if Arc::get_mut(&mut view).is_none() {
+                        *view = Arc::new(NotebookState {
+                            cells: view.cells.clone(),
+                            ..Default::default()
+                        });
+                    }
                     let view = Arc::make_mut(&mut view);
                     view.running = None;
                     view.live = true;
@@ -381,8 +425,7 @@ impl Notebook {
                 )
             }
             Err(error) => {
-                let _ = worker.child.start_kill();
-                tokio::time::timeout(Duration::from_secs(5), worker.child.wait()).await??;
+                worker.shutdown().await?;
                 (
                     124,
                     if inspect {

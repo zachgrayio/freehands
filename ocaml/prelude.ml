@@ -66,7 +66,7 @@ let run program args =
   Sh.eval (Sh.run_exit_code program args)
 let capture pipeline = Sh.eval (Sh.capture_unit [Sh.Std_io.Stdout] pipeline)
 (* Keep each command's output together, even when a search has no matches. *)
-let parallel_capture commands =
+let parallel_batch batch =
   let job = function
     | [] -> invalid_arg "parallel: empty command"
     | prog :: args ->
@@ -75,12 +75,19 @@ let parallel_capture commands =
         | None -> Sh.return (127, prog ^ ": command not found\n")
         | Some _ -> Sh.capture Sh.Std_io.[Stdout; Stderr] (Sh.run_exit_code prog args))
   in
-  Base.List.chunks_of commands ~length:8
-  |> List.concat_map (fun batch -> Sh.eval (Sh.fork_all (List.map job batch)))
+  Sh.eval (Sh.fork_all (List.map job batch))
+let parallel_capture commands =
+  Base.List.chunks_of commands ~length:8 |> List.concat_map parallel_batch
 let parallel commands =
-  parallel_capture commands |> List.iteri (fun i (code, text) ->
-    Printf.printf "[%d: exit %d]\n%s" (i + 1) code text;
-    if text <> "" && not (String.ends_with ~suffix:"\n" text) then print_newline ())
+  (* Release each batch's captured output before launching the next. *)
+  let index = ref 0 in
+  Base.List.chunks_of commands ~length:8 |> List.iter (fun batch ->
+    parallel_batch batch |> List.iter (fun (code, text) ->
+      incr index;
+      Printf.printf "[%d: exit %d]\n" !index code;
+      print_string text;
+      if text <> "" && not (String.ends_with ~suffix:"\n" text) then print_newline ());
+    flush stdout)
 (* The runner owns the process groups and their output, not the cell. *)
 let job_request request =
   let reply = Json.from_string (notebook_rpc (Json.to_string request)) in

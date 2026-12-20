@@ -181,6 +181,7 @@ handle. Collect or cancel all jobs before finishing. Up to eight handles can
 be outstanding. The optional `spawn ~timeout_s:120` deadline runs even between
 cells; a cell waiting in `await` still has its own timeout.
 
+Call job helpers on the notebook evaluation thread, not a background thread.
 Use only for commands without deliberate workspace edits. `spawn` is disabled
 in `inspect`, in cells declaring edits and under peer reservations: no command
 may continue writing after a reservation ends. Use `run` there. This is not a
