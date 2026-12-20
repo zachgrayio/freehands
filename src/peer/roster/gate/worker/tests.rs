@@ -404,20 +404,23 @@ async fn missed_control_wakes_do_not_strand_commands_or_shutdown() -> Result<()>
     let home = tempfile::tempdir()?;
     let worker = Worker::start(home.path()).await?;
     let sid = Uuid::new_v4();
+    // Registration can wait on filesystem and IPC setup under load. Time
+    // the missed wake itself, not the cost of creating the workspace.
+    let _watch = worker
+        .request(|r| Command::Join(home.path().to_owned(), sid, r))
+        .await?;
     tokio::time::sleep(CONTROL_RETRY).await;
-    // Deliberately queue a join without signaling the sleeping worker.
+    // Deliberately queue an observation without signaling the sleeping worker.
     let (tx, rx) = oneshot::channel();
     worker
         .queue
         .as_ref()
         .context("worker stopped")?
-        .try_send(Command::Join(home.path().to_owned(), sid, tx))
+        .try_send(Command::Observe(sid, tx))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let _watch = timeout(Duration::from_secs(4), worker.wait_reply(rx)).await??;
     assert!(
-        worker
-            .request(|r| Command::Observe(sid, r))
-            .await?
+        timeout(Duration::from_secs(4), worker.wait_reply(rx))
+            .await??
             .is_some()
     );
     tokio::time::sleep(CONTROL_RETRY).await;

@@ -52,7 +52,14 @@ impl Leases {
                     .reserve(
                         &seen,
                         Paths::workspace(),
-                        Duration::ZERO,
+                        // A join can race the final membership sweep. Reuse the
+                        // observation rather than starting another epoch on
+                        // every busy reply. Never wait holding a partial set.
+                        if set.0.is_empty() {
+                            Duration::from_millis(200)
+                        } else {
+                            Duration::ZERO
+                        },
                         &CancellationToken::new(),
                         || {},
                     )
