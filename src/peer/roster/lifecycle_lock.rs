@@ -55,8 +55,32 @@ impl Lifecycle {
     // the kernel rather than timing out and tearing down unlocked. This is
     // the dedicated owner thread; no other session dispatches work on it.
     pub(super) fn closing(&self) {
-        if let Err(error) = self.0.lock_shared() {
-            eprintln!("Cannot lock Windows IPC teardown: {error}");
+        self.close_with(|| self.0.lock_shared());
+    }
+
+    fn close_with(&self, mut shared: impl FnMut() -> std::io::Result<()>) {
+        // A failed lock is not permission to destroy live backing files.
+        // If shared locking fails, serialize this close with every other
+        // owner instead. Keep the pinned handle through field destruction.
+        let mut delay = Duration::from_millis(10);
+        loop {
+            match shared() {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    if let Err(exclusive) = self.0.lock() {
+                        if delay == Duration::from_millis(10) {
+                            eprintln!(
+                                "Waiting for Windows IPC teardown lock: {e}; exclusive: {exclusive}"
+                            );
+                        }
+                        thread::sleep(delay);
+                        delay = (delay * 2).min(Duration::from_secs(1));
+                    } else {
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -106,6 +130,18 @@ mod tests {
     use super::super::{node, open};
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn failed_shared_close_still_excludes_reopen() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("ports.lock");
+        let owner = Lifecycle::new(&path)?;
+        owner.close_with(|| Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert!(crate::storage::try_lock(&path)?.is_none());
+        drop(owner);
+        assert!(crate::storage::try_lock(&path)?.is_some());
+        Ok(())
+    }
 
     #[test]
     fn teardown_can_overlap_but_reopen_waits_for_every_owner() -> Result<()> {

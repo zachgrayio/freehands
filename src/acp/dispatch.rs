@@ -94,12 +94,12 @@ impl Dispatcher {
             "auth/status" => {
                 let _: AuthStatusRequest = params(args)?;
                 let defaults = self.defaults.clone();
-                self.background(id, None, move |_| management::auth_status(&defaults))?;
+                self.background(id, None, move |_, _| management::auth_status(&defaults))?;
             }
             "session/list" => {
                 let request: ListSessionsRequest = params(args)?;
                 let home = self.defaults.settings.home.clone();
-                self.background(id, None, move |_| management::list(&home, request))?;
+                self.background(id, None, move |_, _| management::list(&home, request))?;
             }
             "session/close" => {
                 let request: CloseSessionRequest = params(args)?;
@@ -128,7 +128,7 @@ impl Dispatcher {
                     return Err(busy(&sid));
                 }
                 let home = self.defaults.settings.home.clone();
-                self.background(id, None, move |_| {
+                self.background(id, None, move |_, _| {
                     if let Err(e) = session::trash(&home, &sid)
                         && e.downcast_ref::<AccessError>() != Some(&AccessError::Missing)
                     {
@@ -149,10 +149,15 @@ impl Dispatcher {
                 let sid = request.session_id.to_string();
                 let home = self.defaults.settings.home.clone();
                 errors::validate_id(&sid)?;
-                self.background(id, Some(&sid), move |agent| {
+                self.background(id, Some(&sid), move |agent, cancel| {
                     match agent {
-                        Some(agent) => agent.session.rename(&title),
-                        None => session::rename(&home, &request.session_id.0, &title),
+                        Some(agent) => agent.session.rename_checked(&title, Some(cancel)),
+                        None => session::rename_checked(
+                            &home,
+                            &request.session_id.0,
+                            &title,
+                            Some(cancel),
+                        ),
                     }
                     .map_err(|e| errors::storage(&request.session_id.0, &e))?;
                     Ok(json!({"title":title}))
@@ -161,10 +166,10 @@ impl Dispatcher {
             "session/set_config_option" => {
                 let request: SetSessionConfigOptionRequest = params(args)?;
                 let sid = request.session_id.to_string();
-                self.background(id, Some(&sid), move |agent| {
+                self.background(id, Some(&sid), move |agent, cancel| {
                     let agent = agent
                         .ok_or_else(|| Error::session_not_found(request.session_id.clone()))?;
-                    management::configure(&mut agent.session, request)
+                    management::configure(&mut agent.session, request, cancel)
                 })?;
             }
             "session/new" | "session/load" | "session/resume" => {
@@ -207,7 +212,9 @@ impl Dispatcher {
         &mut self,
         id: RequestId,
         sid: Option<&str>,
-        job: impl FnOnce(Option<&mut Lane>) -> Frame + Send + 'static,
+        job: impl FnOnce(Option<&mut Lane>, &tokio_util::sync::CancellationToken) -> Frame
+        + Send
+        + 'static,
     ) -> Result<(), Error> {
         if self.jobs.len() >= 128 {
             return Err(errors::capacity());
@@ -229,7 +236,12 @@ impl Dispatcher {
             let result = if cancel.is_cancelled() {
                 Err(Error::new(-32800, "Metadata request cancelled"))
             } else {
-                job(lane.as_mut())
+                match job(lane.as_mut(), &cancel) {
+                    Err(_) if cancel.is_cancelled() => {
+                        Err(Error::new(-32800, "Metadata request cancelled"))
+                    }
+                    result => result,
+                }
             };
             Finished {
                 id,

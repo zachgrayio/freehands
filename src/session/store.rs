@@ -93,7 +93,9 @@ impl Session {
         effort: String,
         resume: Option<&str>,
     ) -> Result<Self> {
-        let cfg = crate::config(home)?;
+        let config = crate::storage::read_config(home)?;
+        let has_config = config.is_some();
+        let cfg = config.unwrap_or_else(|| serde_json::json!({}));
         let mut meta = if let Some(prefix) = resume {
             super::discovery::find(home, cwd, prefix)?
         } else {
@@ -136,7 +138,9 @@ impl Session {
         }
         fs::create_dir_all(dir.join("outputs"))?;
         meta.models = super::models::Models::load(&cfg)?;
-        if cfg.get("compaction").is_some() {
+        // With no config file, preserve the session's pinned policy. An
+        // existing file is authoritative even after removing its override.
+        if resume.is_some() && has_config {
             meta.compaction = Policy::load(&cfg)?;
         }
         if meta.mode == Mode::Api {

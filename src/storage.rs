@@ -32,12 +32,22 @@ pub fn now() -> u64 {
 
 /// Serialize `data` as pretty JSON and atomically replace `path`.
 pub fn atomic(path: &Path, data: &impl serde::Serialize) -> Result<()> {
-    replace(path, |file| {
-        let mut writer = std::io::BufWriter::new(file);
+    atomic_checked(path, data, None)
+}
+
+pub(crate) fn atomic_checked(
+    path: &Path,
+    data: &impl serde::Serialize,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<()> {
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().context("Path has no parent directory")?)?;
+    {
+        let mut writer = std::io::BufWriter::new(tmp.as_file_mut());
         serde_json::to_writer_pretty(&mut writer, data)?;
         writer.flush()?;
-        Ok(())
-    })
+    }
+    publish_checked(path, tmp, cancel)
 }
 
 pub(crate) fn replace(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
@@ -47,11 +57,25 @@ pub(crate) fn replace(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<(
     publish(path, tmp)
 }
 
-pub(crate) fn publish(path: &Path, mut tmp: tempfile::NamedTempFile) -> Result<()> {
+pub(crate) fn publish(path: &Path, tmp: tempfile::NamedTempFile) -> Result<()> {
+    publish_checked(path, tmp, None)
+}
+
+fn publish_checked(
+    path: &Path,
+    mut tmp: tempfile::NamedTempFile,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<()> {
     tmp.as_file().sync_all()?;
     // Windows scanners/readers can briefly deny replacement. Retry the same
     // staged file, never the OAuth exchange that produced its contents.
     for attempt in 1..=5 {
+        // The rename is the commit point. Never claim cancellation after
+        // it succeeds, even if a cancellation raced the syscall.
+        anyhow::ensure!(
+            !cancel.is_some_and(|c| c.is_cancelled()),
+            "Metadata request cancelled"
+        );
         match tmp.persist(path) {
             Ok(_) => break,
             Err(e)
@@ -71,11 +95,14 @@ pub(crate) fn publish(path: &Path, mut tmp: tempfile::NamedTempFile) -> Result<(
 
 /// Load `$FREEHANDS_HOME/config.json`, returning an empty JSON object if absent.
 pub fn config(home: &Path) -> Result<Value> {
-    let file = home.join("config.json");
-    if !file.try_exists()? {
-        return Ok(serde_json::json!({}));
+    Ok(read_config(home)?.unwrap_or_else(|| serde_json::json!({})))
+}
+pub(crate) fn read_config(home: &Path) -> Result<Option<Value>> {
+    match fs::read(home.join("config.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
-    Ok(serde_json::from_slice(&fs::read(file)?)?)
 }
 /// Acquire an exclusive non-blocking OS lock on `path`.
 pub fn lock(path: &Path) -> Result<fs::File> {
@@ -100,4 +127,25 @@ pub fn configure(home: &Path, update: impl FnOnce(&mut Value)) -> Result<()> {
     let mut data = config(home)?;
     update(&mut data);
     atomic(&home.join("config.json"), &data)
+}
+
+#[cfg(test)]
+#[test]
+fn cancellation_during_serialization_keeps_original_metadata() -> Result<()> {
+    use tokio_util::sync::CancellationToken;
+    struct CancelOnWrite(CancellationToken);
+    impl serde::Serialize for CancelOnWrite {
+        fn serialize<S: serde::Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+            self.0.cancel();
+            out.serialize_str("new")
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.json");
+    atomic(&path, &"original")?;
+    let cancel = CancellationToken::new();
+    assert!(atomic_checked(&path, &CancelOnWrite(cancel.clone()), Some(&cancel)).is_err());
+    assert_eq!(fs::read_to_string(path)?, r#""original""#);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
 }

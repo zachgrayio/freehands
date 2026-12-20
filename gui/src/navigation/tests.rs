@@ -43,3 +43,12 @@ fn filter_matches_path_or_title_without_losing_selection() {
     assert_eq!(filtered(&group, "ion 7"), group.sessions[7..]);
     assert!(filtered(&group, "unmatched").is_empty());
 }
+
+#[test]
+fn full_menu_reports_rejection_without_replacing_prior_click() {
+    let (tx, mut rx) = mpsc::channel(1);
+    assert!(enqueue(&tx, Action::View(Tab::Chat)).is_ok());
+    assert!(enqueue(&tx, Action::Delete("test".into())).is_err());
+    assert!(matches!(rx.try_recv(), Ok(Action::View(Tab::Chat))));
+    assert!(enqueue(&tx, Action::View(Tab::Processes)).is_ok());
+}

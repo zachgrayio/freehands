@@ -228,8 +228,25 @@ impl Snapshots {
                 })?;
             }
             Version::Object { .. } => {
-                self.git(&["--literal-pathspecs", "checkout", source, "--", &step.path])
-                    .await?;
+                // Checkout can unlink the old file *before* reading its blob.
+                // Materialize it on the same filesystem, including Git's mode,
+                // symlink and line-ending handling. Publish only on success.
+                let parent = target.parent().context("Missing restore parent")?;
+                let existing = parent
+                    .ancestors()
+                    .find(|p| p.is_dir())
+                    .context("Missing workspace")?;
+                let stage = tempfile::tempdir_in(existing)?;
+                super::git::run(
+                    stage.path(),
+                    Some(self),
+                    &["--literal-pathspecs", "checkout", source, "--", &step.path],
+                )
+                .await
+                .with_context(|| format!("Restore checkout failed for {}", step.path))?;
+                self.check_path(&step.path)?;
+                fs::create_dir_all(parent)?;
+                fs::rename(stage.path().join(&step.path), &target)?;
             }
         }
         Ok(())
