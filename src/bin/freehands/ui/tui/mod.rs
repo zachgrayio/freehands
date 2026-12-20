@@ -19,6 +19,11 @@ impl Drop for TerminalGuard {
             crossterm::terminal::SetTitle(""),
             crossterm::style::Print("\x1b[23;0t")
         );
+        #[cfg(not(windows))]
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::event::PopKeyboardEnhancementFlags
+        );
         ratatui::restore();
     }
 }
@@ -44,6 +49,15 @@ pub(super) async fn start(
         crossterm::style::Print("\x1b[22;0t"),
         EnableBracketedPaste,
         mouse
+    )?;
+    // Windows reports modifiers natively; its legacy console rejects
+    // keyboard enhancement commands. ANSI terminals can opt in here.
+    #[cfg(not(windows))]
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::PushKeyboardEnhancementFlags(
+            crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        )
     )?;
     let agent = chat::drive(
         settings,

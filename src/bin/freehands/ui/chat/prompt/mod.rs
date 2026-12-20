@@ -82,6 +82,7 @@ pub enum Input {
     Quit,
     Cancel,
     Submit(String),
+    Steer(String),
     Scroll(Scroll),
     Recall,
     None,

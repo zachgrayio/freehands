@@ -7,11 +7,14 @@ use super::{
 
 mod plan;
 pub(super) use plan::same_folder;
+mod partial;
 mod selective;
 
 /// Selective undo handle targeting one file at a command or turn checkpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Restore {
+    #[serde(default)]
+    pub(super) local_only: bool,
     pub(super) turn: String,
     pub(super) before: String,
     pub(super) after: String,

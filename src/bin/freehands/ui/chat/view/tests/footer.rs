@@ -203,3 +203,20 @@ fn banner_mark_aligns_with_the_three_launch_lines() {
     assert!(narrow.contains("Freehands"));
     assert!(!narrow.contains("⣼⣿"));
 }
+
+#[test]
+fn main_checkout_shows_current_branch_even_before_first_commit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = git2::Repository::init(dir.path())?;
+    let mut ui = Ui::default();
+    for branch in ["trunk", "feat/test"] {
+        repo.set_head(&format!("refs/heads/{branch}"))?;
+        ui.show_workspace(dir.path());
+        assert!(
+            ui.project.ends_with(&format!(" · {branch}")),
+            "{}",
+            ui.project
+        );
+    }
+    Ok(())
+}
