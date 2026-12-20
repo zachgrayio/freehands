@@ -16,6 +16,7 @@ fn path(dir: &Path, instance: [u8; 16]) -> PathBuf {
 pub(crate) struct Wake {
     fd: FileDescriptor,
     socket: UnixDatagram,
+    sender: UnixDatagram,
     path: PathBuf,
 }
 impl FileDescriptorBased for Wake {
@@ -34,16 +35,25 @@ impl Wake {
         // short_root verifies owner and mode 0700; the node instance is
         // unique even across concurrent reopens of the same session.
         let path = path(&super::short_root()?, instance);
+        // Keep senders separate from the sockets being polled. Otherwise
+        // concurrent A -> B and B -> A sends contend on both receive sockets.
+        let sender = UnixDatagram::unbound()?;
+        sender.set_nonblocking(true)?;
         let socket = UnixDatagram::bind(&path)?;
         // SAFETY: fd is a non-owning view, dropped before socket.
         let fd = unsafe { FileDescriptor::non_owning_new_unchecked(socket.as_raw_fd()) };
-        let wake = Self { fd, socket, path };
+        let wake = Self {
+            fd,
+            socket,
+            sender,
+            path,
+        };
         wake.socket.set_nonblocking(true)?;
         Ok(wake)
     }
     pub(crate) fn send(&self, instance: [u8; 16], id: usize) -> io::Result<()> {
         let target = path(self.path.parent().expect("absolute wake path"), instance);
-        self.socket.send_to(&[id as u8], target).map(|_| ())
+        self.sender.send_to(&[id as u8], target).map(|_| ())
     }
     pub(crate) fn drain(&self, mut observe: impl FnMut(usize)) -> io::Result<()> {
         let mut buf = [0];
