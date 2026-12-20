@@ -30,7 +30,26 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         event(libc::SIGTERM as usize, libc::EVFILT_SIGNAL, 0),
         event(libc::SIGHUP as usize, libc::EVFILT_SIGNAL, 0),
     ];
-    let mut count = changes.len() as i32;
+    // Register before testing the interrupt flag. Otherwise a signal
+    // between the flag check and kevent could leave an idle worker asleep.
+    // SAFETY: no output events requested; changes remains live throughout.
+    if unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            changes.as_ptr(),
+            changes.len() as _,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    } < 0
+    {
+        let error = io::Error::last_os_error();
+        if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
+            return Ok(false);
+        }
+        return Err(error);
+    }
     loop {
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
             return Ok(false);
@@ -47,8 +66,8 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         let n = unsafe {
             libc::kevent(
                 queue.as_raw_fd(),
-                changes.as_ptr(),
-                count,
+                std::ptr::null(),
+                0,
                 events.as_mut_ptr(),
                 events.len() as _,
                 timeout
@@ -63,7 +82,6 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
             }
             return Err(e);
         }
-        count = 0;
         if n == 0 {
             return Ok(true);
         }

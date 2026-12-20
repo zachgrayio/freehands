@@ -218,17 +218,24 @@ impl Dispatcher {
             return Err(busy(sid));
         }
         let mut lane = sid.and_then(|sid| self.ready.remove(sid));
-        if let Some(agent) = &lane {
-            self.busy
-                .insert(agent.session.meta.id.clone(), self.out.closed.child_token());
+        let cancel = self.out.closed.child_token();
+        let opening = sid.map(ToOwned::to_owned).filter(|_| lane.is_none());
+        if let Some(sid) = sid {
+            self.busy.insert(sid.to_owned(), cancel.clone());
         }
         self.jobs.spawn_blocking(move || {
-            let result = job(lane.as_mut());
+            // A queued job can be cancelled up to its commit point. Never
+            // drop a session lock while a metadata write is in progress.
+            let result = if cancel.is_cancelled() {
+                Err(Error::new(-32800, "Metadata request cancelled"))
+            } else {
+                job(lane.as_mut())
+            };
             Finished {
                 id,
                 lane,
                 result,
-                opening: None,
+                opening,
             }
         });
         Ok(())

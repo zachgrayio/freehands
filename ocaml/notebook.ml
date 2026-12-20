@@ -165,6 +165,9 @@ let serve () =
   let null = Unix.openfile Filename.null [Unix.O_RDONLY] 0 in
   dup2 null Unix.stdin; Unix.close null;
   let cwd = Sys.getcwd () in
+  (* Startup failures must use a bounded, framed diagnostic rather than
+     disappearing into the detached worker's null stderr. *)
+  let startup () =
   initialize ();
   (* Publish a typed binding before compiling the prelude. Like pop, install
      its actual runtime value in the toplevel's table, not in user source. *)
@@ -172,7 +175,14 @@ let serve () =
     then failwith "Cannot initialize notebook RPC";
   Toploop.setvalue "notebook_rpc" (Obj.repr (notebook_rpc input reply));
   if not (execute ~show:false (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
-  let initial = Env.summary !Toploop.toplevel_env in
+  Env.summary !Toploop.toplevel_env in
+  let initial = try startup () with exn ->
+    let message = try Format.asprintf "%a" Location.report_exception exn
+      with _ -> Printexc.to_string exn in
+    let length = min (String.length message) 8192 in
+    output_byte reply 4; output_binary_int reply length;
+    output_substring reply message 0 length; flush reply; exit 1
+  in
   output_byte reply 2; flush reply;
   try while true do
     let request = Yojson.Safe.from_string (input_line input) in
@@ -180,10 +190,14 @@ let serve () =
     redirect path Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
     Sys.chdir cwd;
-    Yojson.Safe.Util.(member "env" request |> to_list |> List.iter (function
-      | `List [`String key; `String value] -> Unix.putenv key value
-      | _ -> failwith "Invalid command environment"));
-    let ok = try handle initial request with exn -> report exn; false in
+    let overrides = Yojson.Safe.Util.(member "env" request |> to_list |> List.map (function
+      | `List [`String key; `String value] -> key,value,Sys.getenv_opt key
+      | _ -> failwith "Invalid command environment")) in
+    let ok = Fun.protect ~finally:(fun () ->
+      List.iter (fun (key,_,old) -> Unix.putenv key (Option.value old ~default:"")) overrides)
+      (fun () ->
+        List.iter (fun (key,value,_) -> Unix.putenv key value) overrides;
+        try handle initial request with exn -> report exn; false) in
     Format.pp_print_flush Format.std_formatter ();
     Format.pp_print_flush Format.err_formatter ();
     flush_all ();

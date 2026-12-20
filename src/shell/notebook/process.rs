@@ -160,7 +160,15 @@ impl Launch {
                 anyhow::ensure!(status.success(), "Job supervisor failed: {status}");
                 return Ok(124);
             }
-            result = group.leader() => result?,
+            result = group.leader() => match result {
+                Err(e) if stop.is_cancelled() && e.downcast_ref::<std::io::Error>().is_some_and(|io|io.kind()==std::io::ErrorKind::UnexpectedEof) => {
+                    drop(group.lease.take());
+                    let status=group.child.inner_mut().wait().await?;
+                    anyhow::ensure!(status.success(),"Job supervisor failed: {status}");
+                    return Ok(124);
+                }
+                other=>other?,
+            },
         };
         #[cfg(windows)]
         let leader = group.child.id().context("Missing job leader")?;

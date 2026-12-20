@@ -93,7 +93,7 @@ with roster writer:
 
 - **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
 - [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
-- While peered with the default schema, omitted or empty `editing` takes no claim. The Bash parser only groups safe parallel reads. External editors and undeclared writes bypass reservations. Solo commands without declared paths reserve `.` in case a peer joins mid-command.
+- While peered with the default schema, omitted or empty `editing` takes a shared workspace read claim. Bash and OCaml readers can run together but not over a declared write. A write since the reader's observation invalidates that request. External editors and undeclared writes are not isolated from readers. Solo commands without declared paths reserve `.` in case a peer joins mid-command.
 
 ## From Git objects to generations
 

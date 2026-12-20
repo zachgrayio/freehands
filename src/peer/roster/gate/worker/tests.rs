@@ -2,6 +2,81 @@ use super::*;
 use tokio::time::timeout;
 
 #[tokio::test]
+async fn readers_share_but_wait_for_writers_and_reject_stale_reads() -> Result<()> {
+    use tokio_util::sync::CancellationToken;
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let worker = Worker::start(root).await?;
+    let mut a = worker.join(root, Uuid::new_v4()).await?;
+    let mut b = worker.join(root, Uuid::new_v4()).await?;
+    let seen = a.observe().await?;
+    let old = b.observe().await?;
+    let cancel = CancellationToken::new();
+    let wait = Duration::from_secs(3);
+    let first = a
+        .reserve(&seen, Paths::reader(), wait, &cancel, || {})
+        .await?;
+    b.reserve(&old, Paths::reader(), wait, &cancel, || {})
+        .await?
+        .complete(None)
+        .await?;
+    first.complete(None).await?;
+    let writer = a
+        .reserve(&seen, Paths::workspace(), wait, &cancel, || {})
+        .await?;
+    let (waiting, queued) = oneshot::channel();
+    let claim = b.reserve(&old, Paths::reader(), wait, &cancel, || {
+        let _ = waiting.send(());
+    });
+    let release = async {
+        queued.await?;
+        writer.complete(Some(Paths::workspace())).await
+    };
+    let (read, released) = tokio::join!(claim, release);
+    released?;
+    assert!(
+        read.err()
+            .is_some_and(|e| e.to_string().contains("invalidated"))
+    );
+    a.leave().await?;
+    b.leave().await?;
+    worker.shutdown().await
+}
+
+#[tokio::test]
+async fn abandoned_grant_invalidates_then_releases() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let worker = Worker::start(root).await?;
+    let mut a = worker.join(root, Uuid::new_v4()).await?;
+    let mut b = worker.join(root, Uuid::new_v4()).await?;
+    let seen = a.observe().await?;
+    let old = b.observe().await?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let wait = Duration::from_secs(4);
+    let grant = a
+        .reserve(&seen, Paths::workspace(), wait, &cancel, || {})
+        .await?;
+    drop(grant);
+    let stale = b
+        .reserve(&old, Paths::workspace(), wait, &cancel, || {})
+        .await;
+    assert!(
+        stale
+            .err()
+            .is_some_and(|e| e.to_string().contains("invalidated"))
+    );
+    let fresh = b.observe().await?;
+    b.reserve(&fresh, Paths::workspace(), wait, &cancel, || {})
+        .await?
+        .complete(None)
+        .await?;
+    a.leave().await?;
+    b.leave().await?;
+    worker.shutdown().await
+}
+
+#[tokio::test]
 async fn no_samples_shutdown() -> Result<()> {
     let home = tempfile::tempdir()?;
     let worker = Worker::start(home.path()).await?;
@@ -383,6 +458,7 @@ async fn same_batch_leave_and_rejoin_releases_cached_readers() -> Result<()> {
     let home = tempfile::tempdir()?;
     let root = home.path();
     let mut owner = Owner {
+        abandoned: std::sync::mpsc::channel().1,
         home: root.to_owned(),
         sessions: HashMap::new(),
         next_sweep: None,

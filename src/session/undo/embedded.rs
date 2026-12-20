@@ -1,5 +1,5 @@
 //! Fast path for Bash command checkpoints. Turn creation still uses Git to
-//! initialize the private repository and import the project's objects/index.
+//! initialize the private repository independently of the project index.
 use super::{Context, Path, Result, Snapshots, ensure, fs, git};
 use git2::{Delta, FileMode, Index, Oid, Repository, RepositoryOpenFlags, Signature, Tree};
 
@@ -35,31 +35,38 @@ impl Snapshots {
         );
         let lock = self.lock().await?;
         let snapshots = self.clone();
-        // The blocking worker owns the lock until native I/O ends, even on
-        // cancellation. Return it to the caller for CLI fallback and diff.
+        // Preparation writes immutable objects only. Keep the lock on the
+        // caller, and never publish an abandoned index or advance HEAD.
+        // git2::Index is thread-affine. Send the lock (not the index) to
+        // that same worker only once preparation has met its deadline.
+        let (ready, prepared) = tokio::sync::oneshot::channel();
+        let (publish, permit) = tokio::sync::oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
-            let result = snapshots.prepare_tree().ok().map(|p| p.publish(&phase));
-            (lock, phase, result)
+            let tree = snapshots.prepare_tree().ok();
+            ready.send(()).ok()?;
+            let lock = permit.blocking_recv().ok()?;
+            let result = tree.map(|p| p.publish(&phase));
+            Some((lock, phase, result))
         });
-        let (lock, phase, result) = tokio::time::timeout(git::TIMEOUT, worker)
+        tokio::time::timeout(git::TIMEOUT, prepared)
             .await
             .inspect_err(|_| {
                 self.timeouts.fetch_add(1, Relaxed);
             })
             .context("Snapshot took longer than 30s")??;
+        publish
+            .send(lock)
+            .map_err(|_| anyhow::anyhow!("Snapshot worker stopped"))?;
+        let (lock, phase, result) = worker.await?.context("Snapshot preparation stopped")?;
         self.timeouts.store(0, Relaxed);
-        // Unsupported staging (e.g. a nested repo) can fall back before index
-        // or HEAD publication. Never retry a failed write to the private repo.
-        let id = match result {
-            Some(id) => id?.to_string(),
-            None => {
-                if let Some(label) = phase.label() {
-                    self.commit(label).await?
-                } else {
-                    self.stage().await?;
-                    self.git(&["write-tree"]).await?.trim().to_owned()
-                }
-            }
+        if let Some(id) = result {
+            return Ok((lock, id?.to_string()));
+        }
+        let id = if let Some(label) = phase.label() {
+            self.commit(label).await?
+        } else {
+            self.stage().await?;
+            self.git(&["write-tree"]).await?.trim().to_owned()
         };
         Ok((lock, id))
     }

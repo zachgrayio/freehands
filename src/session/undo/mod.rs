@@ -270,6 +270,30 @@ impl Snapshots {
             self.timeouts.store(0, Relaxed);
         }
         let start = result?;
+        // The fresh tree is a lower bound for *future* attribution. Once
+        // per damaged history, record this verified boundary for inactive
+        // peers. Never infer a crash time from a checkpoint's file mtime.
+        if let Some(parent) = self.session.parent() {
+            for dir in fs::read_dir(parent)?.flatten().map(|e| e.path()) {
+                let file = dir.join("snapshots.json");
+                if dir == self.session || !file.is_file() || !restore::same_folder(&dir, &self.root)
+                {
+                    continue;
+                }
+                let marker = dir.join("verified-until.json");
+                if let Ok(recorded) = marker.metadata().and_then(|m| m.modified())
+                    && file.metadata()?.modified()? <= recorded
+                {
+                    continue;
+                }
+                if entries(&dir).is_ok_and(|v| v.iter().all(|e| e.end_time.is_some())) {
+                    continue;
+                }
+                if let Ok(_inactive) = crate::session::discovery::lock_session(&dir) {
+                    storage::atomic(&marker, &now())?;
+                }
+            }
+        }
         let mut list = entries(&self.session)?;
         list.push(Entry {
             commit: start.clone(),

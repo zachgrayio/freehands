@@ -201,20 +201,39 @@ impl Layout {
         home: &Path,
         name: &str,
         base: Option<&str>,
-    ) -> Result<Checkout> {
+    ) -> Result<(Checkout, Leases)> {
         let commit = self.validate_start(name, base)?;
         let path = self.destination(home, name)?;
-        project_git(
-            &self.current,
-            &["worktree", "add", "-b", name, "--", text(&path)?, &commit],
-        )
-        .await?;
-        Ok(Checkout {
-            root: path,
-            branch: name.into(),
-            tip: commit,
-            installed: BTreeMap::new(),
-        })
+        // Reserve the empty directory before Git creates a checkout or
+        // branch. On contention remove only the still-empty directory.
+        fs::create_dir(&path)?;
+        let target = match Leases::acquire(home, &[&path]).await {
+            Ok(lease) => lease,
+            Err(e) => {
+                let _ = fs::remove_dir(&path);
+                return Err(e.context("Reserving worktree destination"));
+            }
+        };
+        let setup = async {
+            target.exclusive(&path, None).await?;
+            let args = ["worktree", "add", "-b", name, "--", text(&path)?, &commit];
+            target.track(project_git(&self.current, &args)).await
+        }
+        .await;
+        if let Err(e) = setup {
+            let _ = fs::remove_dir(&path);
+            target.release(&[], "").await?;
+            return Err(e);
+        }
+        Ok((
+            Checkout {
+                root: path,
+                branch: name.into(),
+                tip: commit,
+                installed: BTreeMap::new(),
+            },
+            target,
+        ))
     }
 }
 
@@ -231,11 +250,8 @@ pub async fn add(
     let leases = Leases::acquire(home, &[&layout.current]).await?;
     let result = leases
         .track(async {
-            let mut checkout = layout.create(home, name.unwrap_or(&auto), base).await?;
+            let (mut checkout, target) = layout.create(home, name.unwrap_or(&auto), base).await?;
             let path = checkout.root.clone();
-            let target = Leases::acquire(home, &[&path])
-                .await
-                .with_context(|| format!("Created {} but could not reserve it", path.display()))?;
             let setup = async {
                 target.exclusive(&path, None).await?;
                 checkout.includes(&layout.current).await?;

@@ -38,18 +38,16 @@ impl Snapshots {
                 .unwrap_or(0.);
             let list = match entries(&dir) {
                 Ok(list) => list,
-                Err(_)
-                    if verified > 0.
-                        && verified <= since
-                        && fs::metadata(dir.join("snapshots.json"))?
-                            .modified()?
-                            .duration_since(std::time::UNIX_EPOCH)?
-                            .as_secs_f64()
-                            <= verified =>
-                {
+                Err(e) => {
+                    let modified = fs::metadata(dir.join("snapshots.json"))?
+                        .modified()?
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_secs_f64();
+                    if modified > verified || verified > since {
+                        return Err(e);
+                    }
                     continue;
                 }
-                Err(e) => return Err(e),
             };
             for other in list {
                 if other.end_time.is_none() && other.time <= verified && verified <= since {

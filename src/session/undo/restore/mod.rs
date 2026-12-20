@@ -4,7 +4,6 @@ use super::{
     Context, Deserialize, Diff, Entry, HashMap, Path, Result, Serialize, Session, Snapshots,
     ensure, entries, fs, now, resolved, storage, valid_id,
 };
-use std::collections::BTreeMap;
 
 mod plan;
 pub(super) use plan::same_folder;
@@ -170,38 +169,67 @@ impl Snapshots {
                 .await
                 .context("Files changed while preparing undo. Review again.")?;
         }
-        let mut checkout = BTreeMap::<&str, Vec<&str>>::new();
+        let mut written = Vec::new();
         for step in &plan.steps {
-            let target = self.root.join(&step.path);
-            match &step.result {
-                Version::Missing => {
-                    fs::remove_file(&target)?;
-                    for parent in target.ancestors().skip(1) {
-                        if parent == self.root || fs::remove_dir(parent).is_err() {
-                            break;
-                        }
+            if let Err(error) = self.install(step, &step.result, &step.source).await {
+                // Never restore unrelated paths. Compensate in reverse order,
+                // using the preflight tree rather than the undo target.
+                let mut failed = Vec::new();
+                for previous in written.into_iter().rev() {
+                    let previous: &Step = previous;
+                    let rollback = async {
+                        self.check_path(&previous.path)?;
+                        let path = self.root.join(&previous.path);
+                        let unchanged = match &previous.result {
+                            Version::Missing => matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+                            Version::Merged(data) => path.symlink_metadata()?.is_file() && fs::read(&path)?==*data,
+                            Version::Object{..} => self.git(&["--literal-pathspecs","diff-files","--quiet","--no-ext-diff","--no-textconv","--",&previous.path]).await.is_ok(),
+                        };
+                        ensure!(unchanged,"Concurrent change");
+                        self.install(previous,&previous.current,&plan.now).await
+                    }.await;
+                    if let Err(e) = rollback {
+                        failed.push(format!("{}: {e}", previous.path));
                     }
                 }
-                Version::Merged(bytes) => {
-                    use std::io::Write;
-                    let mode = target.symlink_metadata()?;
-                    ensure!(mode.is_file(), "Not a regular file");
-                    storage::replace(&target, |f| {
-                        f.write_all(bytes)?;
-                        f.set_permissions(mode.permissions())?;
-                        Ok(())
-                    })?;
+                if !failed.is_empty() {
+                    return Err(error.context(format!(
+                        "Incomplete rollback; recovery snapshot {}: {}",
+                        plan.now,
+                        failed.join(", ")
+                    )));
                 }
-                Version::Object { .. } => {
-                    checkout.entry(&step.source).or_default().push(&step.path)
+                return Err(error);
+            }
+            written.push(step);
+        }
+        Ok(())
+    }
+
+    async fn install(&self, step: &Step, version: &Version, source: &str) -> Result<()> {
+        let target = self.root.join(&step.path);
+        match version {
+            Version::Missing => {
+                fs::remove_file(&target)?;
+                for parent in target.ancestors().skip(1) {
+                    if parent == self.root || fs::remove_dir(parent).is_err() {
+                        break;
+                    }
                 }
             }
-        }
-        for (id, paths) in checkout {
-            for chunk in paths.chunks(200) {
-                let mut args = vec!["--literal-pathspecs", "checkout", id, "--"];
-                args.extend_from_slice(chunk);
-                self.git(&args).await?;
+            Version::Merged(bytes) => {
+                use std::io::Write;
+                let mode = target.symlink_metadata()?;
+                ensure!(mode.is_file(), "Not a regular file");
+                storage::replace(&target, |f| {
+                    f.write_all(bytes)?;
+                    f.set_permissions(mode.permissions())?;
+                    Ok(())
+                })?;
+            }
+            Version::Object { .. } => {
+                self.git(&["--literal-pathspecs", "checkout", source, "--", &step.path])
+                    .await?;
             }
         }
         Ok(())

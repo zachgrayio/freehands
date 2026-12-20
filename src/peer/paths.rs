@@ -48,7 +48,7 @@ impl Paths {
                         path.push(part);
                         match path.symlink_metadata() {
                             Ok(m) => ensure!(
-                                !is_alias(&m)
+                                !is_alias(&path, &m)
                                     || (observed && m.is_symlink() && components.peek().is_none()),
                                 "Ambiguous editing path: {name}"
                             ),
@@ -122,12 +122,34 @@ fn covers(parent: &[u8], child: &[u8]) -> bool {
 }
 
 #[cfg(windows)]
-fn is_alias(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT includes junctions
+fn is_alias(path: &Path, m: &std::fs::Metadata) -> bool {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW},
+    };
+    if m.file_attributes() & 0x400 == 0 {
+        return false;
+    }
+    let name = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    // SAFETY: terminated path and writable result. Always close a valid
+    // enumeration handle. Only name-surrogate tags redirect path lookup.
+    unsafe {
+        let mut data = WIN32_FIND_DATAW::default();
+        let handle = FindFirstFileW(name.as_ptr(), &mut data);
+        if handle == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        FindClose(handle);
+        data.dwReserved0 & 0x2000_0000 != 0
+    }
 }
 #[cfg(not(windows))]
-fn is_alias(m: &std::fs::Metadata) -> bool {
+fn is_alias(_path: &Path, m: &std::fs::Metadata) -> bool {
     m.is_symlink()
 }
 

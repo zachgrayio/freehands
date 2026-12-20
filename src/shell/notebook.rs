@@ -190,6 +190,21 @@ impl Worker {
                 .context("Missing notebook output")?
                 .read_u8()
                 .await?;
+            if ready == 4 {
+                let reply = self
+                    .child
+                    .stdout()
+                    .as_mut()
+                    .context("Missing startup diagnostic")?;
+                let len = reply.read_u32().await? as usize;
+                ensure!(len <= 8192, "Oversized startup diagnostic");
+                let mut message = vec![0; len];
+                reply.read_exact(&mut message).await?;
+                anyhow::bail!(
+                    "Notebook initialization failed: {}",
+                    String::from_utf8_lossy(&message)
+                );
+            }
             ensure!(ready == 2, "Invalid notebook greeting");
             self.ready = true;
         }

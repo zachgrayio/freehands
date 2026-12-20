@@ -68,16 +68,10 @@ impl Agent {
             let peers = leases.other_sessions(root, &self.session.meta.id).await?;
             let head = worktree::head(root)?;
             let plan = from.transfer(head.clone(), policy, peers).await?;
-            let mut checkout = layout
+            let (mut checkout,target) = layout
                 .create(&home, name, Some(base.unwrap_or(&head)))
                 .await?;
             let dest = checkout.root.clone();
-            let target = Leases::acquire(&home, &[&dest]).await.with_context(|| {
-                format!(
-                    "Created {} but could not reserve it; source unchanged",
-                    dest.display()
-                )
-            })?;
             let staged = async {
                 target.exclusive(&dest, None).await?;
                 ensure!(!worktree::dirty(&dest)?, "New worktree is not clean");
@@ -156,7 +150,9 @@ impl Agent {
                 format!("{report}, but session remains at {}", old.display())
             })?;
             report.push_str(&format!(" and moved session back to {}", main.display()));
-            self.leave_workspace().await?;
+            if let Some(p)=self.peer.take() && let Err(e)=p.depart(main).await {
+                report.push_str(&format!("; old peer departure failed: {e}"));
+            }
             let removal = async {
                 leases.exclusive(old, None).await?;
                 ensure!(worktree::active(&home, old)?.is_empty(), "Worktree in use");

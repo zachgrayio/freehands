@@ -368,6 +368,12 @@ async fn preview(path: &Path, limit: usize) -> Result<String> {
     let mut buf = vec![];
     (&mut file).take(bound as u64).read_to_end(&mut buf).await?;
     use std::fmt::Write;
+    if bytes > bound as u64
+        && let Err(error) = std::str::from_utf8(&buf)
+        && error.error_len().is_none()
+    {
+        buf.truncate(error.valid_up_to());
+    }
     let head = String::from_utf8(buf)
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     let mut end = Vec::new();
@@ -376,7 +382,12 @@ async fn preview(path: &Path, limit: usize) -> Result<String> {
         file.seek(std::io::SeekFrom::End(-((bound / 2) as i64)))
             .await?;
         file.take((bound / 2) as u64).read_to_end(&mut end).await?;
-        tail = String::from_utf8_lossy(&end);
+        let offset = end
+            .iter()
+            .take(3)
+            .take_while(|b| **b & 0xc0 == 0x80)
+            .count();
+        tail = String::from_utf8_lossy(&end[offset..]);
         (tail.as_ref(), String::from("middle"))
     } else {
         let count = head.chars().count();

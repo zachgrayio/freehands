@@ -27,8 +27,8 @@ pub(in crate::peer) struct PeerHandle {
     _detach: WakeOnDetach,
     worker: Worker,
     sid: Uuid,
-    // Windows names the observation job by session, not command. A persistent
-    // notebook remains in that job across separately admitted evaluations.
+    // A persistent notebook remains in the session's original pair of
+    // observation jobs across separately admitted evaluations.
     #[cfg(windows)]
     pub(in crate::peer) notebook_job: Option<Writers>,
 }
@@ -240,6 +240,9 @@ impl Drop for ReservationGuard {
         };
         // Keep the mapping alive through verification. Never release a
         // different command, or infer quiescence from a disconnected client.
-        let _ = self.worker.enqueue(Command::Abandon(self.sid, writers));
+        // Release cannot share the bounded activity queue. A full queue
+        // must never make an owner forget its last active reservation.
+        let _ = self.worker.abandon.send((self.sid, writers));
+        let _ = self.worker.notifier.notify();
     }
 }

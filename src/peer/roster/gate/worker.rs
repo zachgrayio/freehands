@@ -35,7 +35,6 @@ enum Command {
     Join(PathBuf, Uuid, Reply<watch::Receiver<u64>>),
     Observe(Uuid, Reply<Option<Watermark>>),
     Admit(Uuid, Watermark, u64, Paths, Reply<Decision>),
-    Abandon(Uuid, crate::shell::writers::Writers),
     Complete(Uuid, u64, Option<Paths>, Reply<bool>),
     Fence(Uuid, Option<Uuid>, Reply<()>),
     Leave(Uuid, Reply<bool>),
@@ -52,6 +51,19 @@ struct Session {
     updates: watch::Sender<u64>,
 }
 
+fn listener(
+    factory: &iceoryx2::service::port_factory::event::PortFactory<Ipc>,
+) -> Result<Listener<Ipc>> {
+    // Darwin has no CLONE_FS. At minimum serialize the dependency's
+    // umask save/restore pairs so two IPC owners cannot leave it changed.
+    #[cfg(target_os = "macos")]
+    static BIND: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "macos")]
+    let _mask = BIND
+        .lock()
+        .map_err(|_| anyhow::anyhow!("IPC socket setup failed"))?;
+    Ok(factory.listener_builder().create()?)
+}
 impl Session {
     fn new(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
         let peer = Participant::open(home, root, sid)?;
@@ -67,7 +79,7 @@ impl Session {
             .notifier_dropped_event(EventId::new(LEFT))
             .notifier_dead_event(EventId::new(DEAD))
             .open_or_create()?;
-        let listener = wake.listener_builder().create()?;
+        let listener = listener(&wake)?;
         let notifier = wake.notifier_builder().create()?;
         let (updates, _) = watch::channel(0);
         Ok(Self {
@@ -91,6 +103,7 @@ struct Owner {
     home: PathBuf,
     sessions: HashMap<Uuid, Session>,
     next_sweep: Option<Instant>,
+    abandoned: std::sync::mpsc::Receiver<(Uuid, crate::shell::writers::Writers)>,
 }
 
 impl Owner {
@@ -161,13 +174,6 @@ impl Owner {
                     }));
                 }
             }
-            Command::Abandon(sid, writers) => {
-                if let Ok(s) = self.session(sid)
-                    && s.peer.state.command() == writers.id
-                {
-                    s.abandoned = Some(writers);
-                }
-            }
             Command::Complete(sid, command, changes, reply) => {
                 let result = self.session(sid).and_then(|s| {
                     let settled = s.peer.complete(command, changes.as_ref())?;
@@ -208,6 +214,13 @@ impl Owner {
         let mut dirty = HashSet::new();
         let mut scopes = HashMap::<Id, (Uuid, bool)>::new();
         let mut retry = false;
+        for (sid, writers) in self.abandoned.try_iter() {
+            if let Some(s) = self.sessions.get_mut(&sid)
+                && s.peer.state.command() == writers.id
+            {
+                s.abandoned = Some(writers);
+            }
+        }
         let mut interrupted = false;
         self.sessions.retain(|sid, s| {
             if let Some(writers) = &s.abandoned {
@@ -339,7 +352,7 @@ impl Owner {
             .max_notifiers(1)
             .max_listeners(1)
             .create()?;
-        let control = ctl.listener_builder().create()?;
+        let control = listener(&ctl)?;
         let wait = node
             .waitset_builder()
             .signal_handling_mode(SignalHandlingMode::Disabled)
@@ -360,6 +373,12 @@ impl Owner {
                         // All clients are gone. Concurrent exits contend for
                         // the same writer; keep our ports alive until removal.
                         let deadline = Instant::now() + Duration::from_secs(2);
+                        self.refresh()?;
+                        while self.sessions.values().any(|s| s.abandoned.is_some()) {
+                            ensure!(Instant::now() < deadline, "Abandoned writer still active");
+                            thread::sleep(Duration::from_millis(5));
+                            self.refresh()?;
+                        }
                         for s in self.sessions.values_mut() {
                             while !s.peer.leave()? {
                                 ensure!(Instant::now() < deadline, "Roster busy on shutdown");
@@ -401,6 +420,7 @@ impl std::ops::Deref for Worker {
 }
 struct Driver {
     queue: Option<mpsc::Sender<Command>>,
+    abandon: std::sync::mpsc::Sender<(Uuid, crate::shell::writers::Writers)>,
     notifier: Notifier<Ipc>,
     handle: Option<thread::JoinHandle<Result<()>>>,
     stopped: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
@@ -408,7 +428,9 @@ struct Driver {
 
 impl Worker {
     async fn start(home: &FsPath) -> Result<Self> {
+        let (abandon, abandoned) = std::sync::mpsc::channel();
         let owner = Owner {
+            abandoned,
             home: home.to_path_buf(),
             sessions: HashMap::new(),
             next_sweep: None,
@@ -428,6 +450,7 @@ impl Worker {
             anyhow::bail!("IPC worker exited during startup");
         };
         Ok(Self(Arc::new(Driver {
+            abandon,
             queue: Some(queue),
             notifier,
             handle: Some(handle),

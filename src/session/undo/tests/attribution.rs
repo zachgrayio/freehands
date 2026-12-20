@@ -46,6 +46,44 @@ async fn interrupted_publication_does_not_grant_ownership() -> Result<()> {
 }
 
 #[tokio::test]
+async fn corrupt_closed_sibling_does_not_poison_new_checkpoints() -> Result<()> {
+    let p = Project::new()?;
+    let other = p.peer().await?;
+    fs::write(other.dir.join("snapshots.json"), "[")?;
+    drop(other);
+    let turn = p.coordinated().await?;
+    let before = turn.boundary().await?;
+    p.write("new", "mine");
+    turn.verified(&before, true, Some(&["new".into()])).await?;
+    assert!(turn.finish().await?.actions.contains_key("A new"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_crash_does_not_poison_new_checkpoints() -> Result<()> {
+    let p = Project::new()?;
+    let other = p.peer().await?;
+    let id = uuid::Uuid::parse_str(&other.meta.id)?;
+    let open = Snapshots::new(&other)?
+        .checkpoint_for("crashed", true)
+        .await?;
+    p.write("before", "preserved");
+    drop(open);
+    drop(other);
+    Snapshots::reverify(p._tmp.path(), &p.repo.root, id).await?;
+    let turn = p.coordinated().await?;
+    let before = turn.boundary().await?;
+    p.write("after", "mine");
+    turn.verified(&before, true, Some(&["after".into()]))
+        .await?;
+    let diff = turn.finish().await?;
+    assert!(diff.actions.contains_key("A after"));
+    p.repo.undo(&p.repo.preview(None).await?, false).await?;
+    assert_eq!(p.read("before"), "preserved");
+    Ok(())
+}
+
+#[tokio::test]
 async fn subsequent_unfinished_peer_blocks_existing_actions() -> Result<()> {
     let p = Project::new()?;
     let t = p.coordinated().await?;

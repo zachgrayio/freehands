@@ -350,7 +350,7 @@ async fn worktree_late_editor_blocks_cleanup_and_rollback() -> Result<()> {
         .transfer(worktree::head(&r.root)?, Policy::Auto, false)
         .await?;
     let layout = Layout::discover(&r.root)?;
-    let mut checkout = layout.create(r.home.path(), "race", None).await?;
+    let (mut checkout, lease) = layout.create(r.home.path(), "race", None).await?;
     a.session.meta.cwd.clone_from(&checkout.root);
     let to = Snapshots::new(&a.session)?;
     plan.write(&from, &to, &mut checkout)?;
@@ -360,7 +360,6 @@ async fn worktree_late_editor_blocks_cleanup_and_rollback() -> Result<()> {
     assert_eq!(fs::read(r.root.join("nested.txt"))?, b"from agent");
     let wt = &checkout.root;
     fs::write(wt.join("a"), "saved in linked")?;
-    let lease = Leases::acquire(r.home.path(), &[wt]).await?;
     let failed: Result<()> = Err(anyhow::anyhow!("simulated failed publication"));
     let err = checkout
         .resolve(r.home.path(), &r.root, &lease, failed)
