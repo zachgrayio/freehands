@@ -43,7 +43,11 @@ impl Dialog {
             },
             detail: restore.action().into(),
             paths: clean(&restore.path),
-            note: "This may include external edits.",
+            note: if restore.local_only() {
+                "If edits overlap, nothing will be restored."
+            } else {
+                "This may include external edits."
+            },
             yes: false,
             buttons: Default::default(),
             pressed: None,

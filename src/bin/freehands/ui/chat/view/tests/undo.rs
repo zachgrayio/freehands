@@ -33,7 +33,7 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     });
     ui.feed.inline_diff(inline.text);
     ui.feed.checkpoints(inline.actions);
-    ui.feed.diff("Turn changes", summary.text, false);
+    ui.feed.diff("Turn edits", summary.text, false);
     ui.feed.checkpoints(summary.actions);
     ui.rejected(&session, undo.apply(&session).await?).await;
     let screen = snapshot(&mut ui, 80, 32);
@@ -41,7 +41,7 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     assert_eq!(screen.matches("Undo").count(), 2);
     assert!(
         screen
-            .split_once("╭─ Turn changes")
+            .split_once("╭─ Turn edits")
             .expect("turn changes section")
             .1
             .contains("1 file · +1 −0"),
@@ -64,7 +64,7 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
             let status = cell(left.chars().count() as u16);
             assert_eq!(status.fg, p.muted);
             assert!(!status.modifier.contains(Modifier::UNDERLINED));
-        } else if row.contains("b.txt") || row.contains("╭─ Turn changes") {
+        } else if row.contains("b.txt") || row.contains("╭─ Turn edits") {
             assert_eq!(cell(6).fg, p.warn);
         }
     }
@@ -85,7 +85,7 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     t.draw(|f| ui.render(f, None))?;
     let y = screen
         .lines()
-        .position(|s| s.contains("╭─ Turn changes"))
+        .position(|s| s.contains("╭─ Turn edits"))
         .expect("turn changes row");
     assert_eq!(t.backend().buffer()[(6, y as u16)].fg, p.muted);
     Ok(())
@@ -129,7 +129,7 @@ async fn undoing_a_delete_can_bring_a_canceled_addition_back_into_the_turn_summa
             journal::record_diff(
                 "diff",
                 &session,
-                "Turn changes".into(),
+                "Turn edits".into(),
                 full.text,
                 full.actions,
             )
@@ -145,9 +145,9 @@ async fn undoing_a_delete_can_bring_a_canceled_addition_back_into_the_turn_summa
         let mut resumed = Ui::default();
         history::replay(&mut resumed.feed, &session.dir, &Default::default())?;
         assert_eq!(snapshot(&mut resumed, 80, 32), screen);
-        assert_eq!(screen.matches("╭─ Turn changes").count(), 1);
+        assert_eq!(screen.matches("╭─ Turn edits").count(), 1);
         let (inline, end) = screen
-            .split_once("╭─ Turn changes")
+            .split_once("╭─ Turn edits")
             .expect("turn changes section");
         assert!(inline.contains("Rejected"));
         assert!(
@@ -181,8 +181,34 @@ async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyho
         std::fs::write(dir.path().join(format!("item-{i}.txt")), "test\n")?;
     }
     let changes = turn.finish().await?;
+    let mut mixed = Ui::default();
+    mixed.feed.diff(
+        "Turn edits",
+        "A item-0.txt +1 -0\n+local\nShared: item-1.txt\nA item-1.txt +1 -0\n+shared content\n"
+            .to_owned()
+            .into(),
+        false,
+    );
+    mixed.feed.checkpoints(changes.actions.clone());
+    let screen = snapshot(&mut mixed, 88, 30);
+    assert_eq!(screen.matches("item-1.txt").count(), 1);
+    let local = screen
+        .lines()
+        .find(|r| r.contains("item-0.txt"))
+        .expect("local file");
+    let shared = screen
+        .lines()
+        .find(|r| r.contains("item-1.txt"))
+        .expect("shared file");
+    assert!(local.contains("Undo") && !shared.contains("Undo"));
+    assert!(
+        screen.contains("Other changes") && !screen.contains("Shared:") && shared.contains("+1 −0")
+    );
+    assert_eq!(local.find("+1 −0"), shared.find("+1 −0"));
+    click(&mut mixed, &screen, "item-1.txt");
+    assert!(snapshot(&mut mixed, 88, 30).contains("+shared content"));
     let mut ui = Ui::default();
-    ui.feed.diff("Turn changes", changes.text, false);
+    ui.feed.diff("Turn edits", changes.text, false);
     ui.feed.checkpoints(changes.actions);
     let files = snapshot(&mut ui, 88, 36);
     assert!(files.contains("8 files · +8 −0"));
@@ -207,7 +233,7 @@ async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyho
         .expect("active undo");
     assert!(!inline);
     let undo = restore.clone();
-    click(&mut ui, &files, "Turn changes");
+    click(&mut ui, &files, "Turn edits");
     ui.rejected(&session, undo.apply(&session).await?).await;
     assert!(!dir.path().join("item-3.txt").exists());
     let after = snapshot(&mut ui, 88, 36);
@@ -220,5 +246,50 @@ async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyho
             .lines()
             .any(|s| s.contains("item-3.txt") && s.contains("Rejected"))
     );
+    Ok(())
+}
+
+#[test]
+fn mixed_undo_button_has_its_own_hit_target_and_aligned_counts() -> anyhow::Result<()> {
+    let mut ui = Ui::default();
+    ui.feed.diff(
+        "Turn edits",
+        "Shared: mixed\nM mixed +1 -1\n-old\n+new\nM local +1 -1\n-old\n+local\n"
+            .to_owned()
+            .into(),
+        false,
+    );
+    let mut saved = freehands::session::undo::Checkpoints::new();
+    for path in ["mixed", "local"] {
+        let action = serde_json::from_value(serde_json::json!({
+            "turn": "test", "before": "test", "after": "test2", "status": "M",
+            "path": path, "local_only": path == "mixed"
+        }))?;
+        saved.insert(format!("M {path}"), action);
+    }
+    ui.feed.checkpoints(saved);
+    let screen = snapshot(&mut ui, 80, 26);
+    let (y, mixed) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, row)| row.contains("Undo ours"))
+        .expect("selective action");
+    let local = screen
+        .lines()
+        .find(|row| row.contains("M local"))
+        .expect("local");
+    assert!(local.contains("Undo") && !local.contains("ours"));
+    assert_eq!(local.find("+1 −1"), mixed.find("+1 −1"));
+    let x = mixed
+        .split_once("Undo ours")
+        .expect("button")
+        .0
+        .chars()
+        .count();
+    let (action, inline) = ui
+        .feed
+        .click(ratatui::layout::Position::new(x as u16, y as u16))
+        .expect("click");
+    assert!(action.local_only() && !inline && action.path == "mixed");
     Ok(())
 }

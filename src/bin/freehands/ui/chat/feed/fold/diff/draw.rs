@@ -64,6 +64,13 @@ impl Diff {
         };
         let bottom = last.row + last.height();
         let files = self.file_count();
+        let action_width = self
+            .files
+            .iter()
+            .filter_map(|file| file.action.as_ref())
+            .map(|action| action.label().len() as u16)
+            .max()
+            .unwrap_or(0);
         let counted = files > 0 && self.files.iter().any(|f| f.counts.is_some());
         for (i, row) in (cut..).zip(rect.rows()) {
             frame.render_widget(" │".fg(p.edge), row);
@@ -110,7 +117,9 @@ impl Diff {
                 frame.render_widget("│".fg(border), at(w - 1, 1));
             }
             let inner = at(2, w - 4);
-            if i == self.header_row() {
+            if self.other_row == Some(i) {
+                frame.render_widget(" Other changes".fg(p.muted).bold(), inner);
+            } else if i == self.header_row() {
                 let n = if self.inline {
                     files
                 } else {
@@ -122,10 +131,13 @@ impl Diff {
                     stats.push_span(format!(" {n} {noun} · ").fg(p.muted));
                     self.total.append(&mut stats, p);
                 }
-                let label = if self.peer || !counted || matches!(title, "Changes" | "Last turn") {
+                let label = if self.peer
+                    || (!counted && title != "Turn changes")
+                    || matches!(title, "Changes" | "Last turn")
+                {
                     title
                 } else {
-                    "Turn changes"
+                    "Turn edits"
                 };
                 if self.grouped() {
                     frame.render_widget(self.group_header(label, stats, inner.width, p), inner);
@@ -155,27 +167,12 @@ impl Diff {
                     }
                 }
                 frame.render_widget(line, inner);
-            } else if i == bottom && (self.has_preview() || self.grouped() || counted) {
-                let mut available = inner.width;
+            } else if i == bottom {
                 if let Some((button, label)) = self.collapse_button(inner) {
                     frame.render_widget(label.fg(p.accent).underlined(), button);
-                    available = available.saturating_sub(button.width + 2);
-                }
-                if self.inline || self.peer {
-                    continue;
-                }
-                for note in [
-                    "May include edits from other processes ",
-                    "May include external edits ",
-                    "External edits possible ",
-                ] {
-                    if note.len() <= usize::from(available) {
-                        frame.render_widget(Line::from(note.fg(p.muted)).right_aligned(), inner);
-                        break;
-                    }
                 }
             } else if let Some(file) = file {
-                file.draw(frame, inner, i, p);
+                file.draw(frame, inner, i, p, action_width);
             }
         }
     }
@@ -189,10 +186,19 @@ impl Counts {
 }
 
 impl File {
-    fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette) {
+    fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette, action_width: u16) {
         if let Some(kind) = self.notice {
-            let color = if kind == Notice::Peer { p.good } else { p.warn };
-            frame.render_widget(Line::from(self.name().fg(color)), row);
+            let color = if kind == Notice::Peer {
+                p.good
+            } else if self.other {
+                p.text
+            } else {
+                p.warn
+            };
+            // Path-only notices lack both the disclosure and the Git status (" ▸ M ").
+            let mut line = Line::raw(if self.other { "     " } else { "" });
+            preview_line(&mut line, self.name(), row.width, color);
+            frame.render_widget(line, row);
             return;
         }
         let offset = i - self.row;
@@ -201,11 +207,13 @@ impl File {
             line.push_span(if self.open { " ▾ " } else { " ▸ " }.fg(p.accent));
             if let (Some(action), Some(button)) = (&self.action, self.button(row)) {
                 let label = match action {
-                    Action::Undo(_) => "Undo".fg(p.accent).underlined(),
-                    Action::Rejected => "Rejected".fg(p.muted).bold(),
+                    Action::Undo(_) => action.label().fg(p.accent).underlined(),
+                    Action::Rejected => action.label().fg(p.muted).bold(),
                 };
                 frame.render_widget(label, button);
-                row.width -= button.width + 2;
+            }
+            if action_width > 0 && row.width >= 18 {
+                row.width -= action_width + 2;
             }
             let mut width = row.width;
             if let Some(counts) = self.counts

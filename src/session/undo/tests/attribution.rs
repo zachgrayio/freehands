@@ -484,3 +484,78 @@ async fn ignored_targets_are_path_only_for_local_and_peer_views() -> Result<()> 
     assert_eq!(patch, inline.text);
     Ok(())
 }
+
+#[tokio::test]
+async fn selective_undo_preserves_unclaimed_and_later_edits() -> Result<()> {
+    for undeclared in [false, true] {
+        let p = Project::new()?;
+        p.write("file", "base\n2\n3\n4\n5\n6\n7\n");
+        let turn = p.coordinated().await?;
+        let start = turn.boundary().await?;
+        p.write("file", "ours\n2\n3\n4\n5\n6\n7\n");
+        turn.verified(&start, true, Some(&["file".into()])).await?;
+        let gap = turn.boundary().await?;
+        p.write("file", "ours\n2\n3\n4\n5\n6\nexternal\n");
+        if undeclared {
+            turn.verified(&gap, true, Some(&[])).await?;
+        }
+        p.write("other", "unrelated\n");
+        let diff = turn.finish().await?;
+        assert!(diff.text.contains("+external") && diff.text.contains("+unrelated"));
+        assert_eq!(diff.actions.len(), 1);
+        let restore = &diff.actions["M file"];
+        assert!(restore.local_only());
+        assert!(p.repo.preview(None).await?.steps.is_empty());
+        p.write("file", "later\n2\n3\n4\n5\n6\nexternal\n");
+        assert!(restore.apply(&p.session).await.is_err());
+        assert!(p.read("file").starts_with("later"));
+        p.write("file", "ours\n2\n3\nlater\n5\n6\nexternal\n");
+        let event = restore.apply(&p.session).await?;
+        let remaining = event.remaining.context("remaining external patch")?;
+        assert!(remaining.text.contains("+external") && !remaining.text.contains("later"));
+        assert!(remaining.actions.is_empty());
+        assert_eq!(p.read("file"), "base\n2\n3\nlater\n5\n6\nexternal\n");
+        assert!(restore.apply(&p.session).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn selective_undo_refuses_overlapping_turn_edits() -> Result<()> {
+    let p = Project::new()?;
+    p.write("file", "base\n");
+    let turn = p.coordinated().await?;
+    let before = turn.boundary().await?;
+    p.write("file", "ours\n");
+    turn.verified(&before, true, Some(&["file".into()])).await?;
+    p.write("file", "external\n");
+    let diff = turn.finish().await?;
+    assert!(diff.actions.is_empty());
+    assert_eq!(p.read("file"), "external\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_undo_rechecks_peers_and_reverses_multiple_local_intervals() -> Result<()> {
+    let p = Project::new()?;
+    p.write("file", "base\n2\n3\n4\n5\n6\n7\n");
+    let t = p.coordinated().await?;
+    for version in ["one", "two"] {
+        let from = t.boundary().await?;
+        p.write("file", format!("{version}\n2\n3\n4\n5\n6\n7\n"));
+        t.verified(&from, true, Some(&["file".into()])).await?;
+    }
+    p.write("file", "two\n2\n3\n4\n5\n6\nother\n");
+    let summary = t.finish().await?;
+    let saved = serde_json::to_vec(&summary.actions)?;
+    let reopened: Checkpoints = serde_json::from_slice(&saved)?;
+    let action = &reopened["M file"];
+    let other = p.peer().await?;
+    let peer = Snapshots::new(&other)?.checkpoint_for("read", true).await?;
+    assert!(action.apply(&p.session).await.is_err());
+    assert!(p.read("file").starts_with("two"));
+    peer.finish().await?;
+    action.apply(&p.session).await?;
+    assert_eq!(p.read("file"), "base\n2\n3\n4\n5\n6\nother\n");
+    Ok(())
+}

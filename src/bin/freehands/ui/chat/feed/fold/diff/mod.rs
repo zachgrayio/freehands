@@ -18,6 +18,7 @@ pub(super) struct Diff {
     files: Vec<File>,
     total: Counts,
     notices: usize,
+    other_row: Option<usize>,
     rejected: usize,
     // Independent of each file disclosure so hiding the list preserves review state.
     list_open: bool,
@@ -30,6 +31,7 @@ struct File {
     body: Range<usize>,
     counts: Option<Counts>,
     notice: Option<Notice>,
+    other: bool,
     row: usize,
     open: bool,
     more: bool,
@@ -40,6 +42,16 @@ struct File {
 pub(in crate::ui::chat::feed) enum Action {
     Undo(Restore),
     Rejected,
+}
+
+impl Action {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Undo(r) if r.local_only() => "Undo ours",
+            Self::Undo(_) => "Undo",
+            Self::Rejected => "Rejected",
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -118,9 +130,25 @@ impl Diff {
                 if let Some(prev) = files.last_mut() {
                     prev.body.end = pos;
                 }
+                // The journal can prefix a local patch with a separate ownership
+                // notice. Only combine adjacent records for the exact same path.
+                let annotated = counts.is_some()
+                    && files.last().is_some_and(|prev| {
+                        prev.notice == Some(Notice::Caution)
+                            && prev.body.is_empty()
+                            && prev.other
+                            && prev.name() == &name[2..]
+                    });
+                if annotated {
+                    files.pop();
+                }
+                let other_name = ["Shared: ", "Unknown: ", "External: "]
+                    .iter()
+                    .find_map(|prefix| name.strip_prefix(prefix));
                 files.push(File {
+                    other: annotated || other_name.is_some(),
                     patch: patch.clone(),
-                    name: pos..pos + name.len(),
+                    name: pos + name.len() - other_name.unwrap_or(name).len()..pos + name.len(),
                     body: pos + line.len()..patch.len(),
                     counts,
                     notice,
@@ -137,6 +165,10 @@ impl Diff {
             }
             pos += line.len();
         }
+        if files.iter().any(|file| file.other) {
+            files = combine_command_patches(files);
+            files.sort_by_key(|file| file.other);
+        }
         // Even /diff should first reveal a list, not every body in a large patch.
         if open && files.len() <= PREVIEW_FILES {
             for file in &mut files {
@@ -145,6 +177,7 @@ impl Diff {
         }
         Self {
             list_open: false,
+            other_row: None,
             git: false,
             pending: None,
             peer: !files.is_empty() && files.iter().all(|f| f.notice == Some(Notice::Peer)),
@@ -202,7 +235,7 @@ impl Diff {
             let name = file.name();
             file.action = saved
                 .remove(name)
-                .filter(|r| name.get(2..) == Some(&r.path))
+                .filter(|r| name.get(2..) == Some(&r.path) && file.other == r.local_only())
                 .map(Action::Undo);
         }
     }
@@ -231,6 +264,7 @@ impl Diff {
                 // This file originally had no net change at the end of the turn.
                 self.files.push(next);
             }
+            self.files.sort_by_key(|file| file.other);
             self.total = Counts::sum(&self.files);
             return true;
         }
@@ -264,6 +298,42 @@ impl Diff {
     }
 }
 
+// When a net diff cannot be attributed, the journal stores a single ownership
+// notice followed by the verified command patches for that path. Combine these
+// before grouping or pagination; never promote a continuation to a local edit.
+fn combine_command_patches(files: Vec<File>) -> Vec<File> {
+    let mut result = Vec::with_capacity(files.len());
+    let mut records = files.into_iter().peekable();
+    while let Some(mut file) = records.next() {
+        if file.other
+            && let Some(mut counts) = file.counts
+        {
+            let mut joined = None;
+            while let Some(next) = records
+                .next_if(|next| next.counts.is_some() && next.name()[2..] == file.name()[2..])
+            {
+                let text = joined.get_or_insert_with(|| {
+                    let mut text = file.name().to_owned();
+                    text.push_str(&file.patch[file.body.clone()]);
+                    text
+                });
+                text.push_str(&next.patch[next.body]);
+                let delta = next.counts.expect("command patch");
+                counts.plus += delta.plus;
+                counts.minus += delta.minus;
+            }
+            if let Some(text) = joined {
+                file.name = 0..file.name.len();
+                file.body = file.name.end..text.len();
+                file.patch = Arc::new(text);
+                file.counts = Some(counts);
+            }
+        }
+        result.push(file);
+    }
+    result
+}
+
 impl Counts {
     fn sum(files: &[File]) -> Self {
         let mut total = Self::default();
@@ -290,10 +360,7 @@ impl File {
         1 + self.starts.len() + usize::from(self.open || self.more)
     }
     fn button(&self, row: Rect) -> Option<Rect> {
-        let width = match self.action.as_ref()? {
-            Action::Undo(_) => 4,
-            Action::Rejected => 8,
-        };
+        let width = self.action.as_ref()?.label().len() as u16;
         (row.width >= 18).then(|| Rect::new(row.right() - width + 1, row.y, width, 1))
     }
 }

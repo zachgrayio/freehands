@@ -60,7 +60,7 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
             diff.actions = journal::record_diff(
                 "diff",
                 &agent.session,
-                "Turn changes".into(),
+                "Turn edits".into(),
                 diff.text.clone(),
                 diff.actions,
             )
@@ -295,7 +295,7 @@ impl Ui {
                     }
                     if !diff.text.is_empty() {
                         self.peer_turns.displayed(&diff);
-                        self.feed.diff("Turn changes", diff.text, false);
+                        self.feed.diff("Turn edits", diff.text, false);
                         self.feed.checkpoints(diff.actions);
                     }
                 }
