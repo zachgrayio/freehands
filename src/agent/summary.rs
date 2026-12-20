@@ -9,27 +9,68 @@ use anyhow::{Result, bail, ensure};
 use std::time::Instant;
 
 impl<R: shell::Runner> Agent<R> {
-    async fn summarize(&mut self, c: &Control, prompt: String, window: u64) -> Result<String> {
-        let cap = compaction::summary_cap(&prompt, window)?;
-        let credentials = self.credentials(Mode::Local, None, c).await?;
-        let meta = &self.session.meta;
-        let mut body = Request::summary(
-            meta.id.clone(),
-            meta.model.clone(),
-            meta.effort.clone(),
-            prompt,
-        );
-        // ChatGPT sign-in rejects max_output_tokens. Still check that the prompt fits.
-        if !credentials.plan {
-            body.max_output_tokens = Some(cap);
-        }
-        // Never deliver summary deltas to the UI or let a steer target this request.
-        let (quiet, _) = Control::new();
+    async fn summarize(
+        &mut self,
+        c: &Control,
+        mut source: compaction::Prompt,
+        window: u64,
+    ) -> Result<String> {
+        let limit = if window == 0 {
+            256 << 10
+        } else {
+            window.saturating_sub(1400).saturating_mul(2).min(1 << 20) as usize
+        };
+        let mut limit = limit.max(1024);
+        let mut reductions = 0;
         let start = Instant::now();
-        let mut segments = tokio::select! {
-            biased;
-            _=c.cancel.cancelled()=>bail!("Interrupted"),
-            r=self.transport.request(&self.settings,credentials.plan,&credentials.token,body,&quiet)=>r?,
+        let mut rejected = None;
+        let mut segments = loop {
+            source.shrink(limit);
+            let prompt = &source.text;
+            let cap = compaction::summary_cap(prompt, window)?;
+            let credentials = self
+                .credentials(Mode::Local, rejected.as_deref(), c)
+                .await?;
+            let meta = &self.session.meta;
+            let mut body = Request::summary(
+                meta.id.clone(),
+                meta.model.clone(),
+                meta.effort.clone(),
+                prompt.clone(),
+            );
+            // ChatGPT sign-in rejects max_output_tokens. Still check that the prompt fits.
+            if !credentials.plan {
+                body.max_output_tokens = Some(cap);
+            }
+            // Never deliver summary deltas to the UI or let a steer target this request.
+            let (quiet, _) = Control::new();
+            let result = tokio::select! {
+                biased;
+                _=c.cancel.cancelled()=>bail!("Interrupted"),
+                r=self.transport.request(&self.settings,credentials.plan,&credentials.token,body,&quiet)=>r,
+            };
+            if result.is_err()
+                && credentials.plan
+                && rejected.is_none()
+                && self.transport.refresh_reason.is_some()
+            {
+                rejected = Some(credentials.token);
+                continue;
+            }
+            // Byte estimates can still miss the provider's tokenizer. Only
+            // shrink and resubmit a clean rejection, never partial output.
+            if let Err(error) = &result
+                && self.transport.rejected
+                && compaction::overflow(self.transport.status, &error.to_string())
+                && prompt.len() > 2048
+                && prompt.len() / 2 < limit
+                && reductions < 3
+            {
+                reductions += 1;
+                limit = prompt.len() / 2;
+                continue;
+            }
+            break result?;
         };
         ensure!(segments.len() == 1, "Unexpected summary response count");
         let Some(segment) = segments.pop() else {

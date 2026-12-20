@@ -50,7 +50,7 @@ impl<'a> Block<'a> {
         else {
             return false;
         };
-        if saved.environment == self.environment {
+        if saved.environment == self.environment && saved.mcp == self.mcp {
             return false;
         }
         let updated = format!(

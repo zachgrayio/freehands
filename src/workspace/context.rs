@@ -15,6 +15,27 @@ pub struct Context {
     pub commands: BTreeMap<String, String>,
 }
 impl Context {
+    /// Startup hints from the notebook's workspace and PATH. Do not execute
+    /// tools, expose their paths or load project configuration to probe them.
+    pub fn notebook_environment(cwd: &Path) -> String {
+        let git = if super::root(cwd).join(".git").exists() {
+            "present"
+        } else {
+            "absent"
+        };
+        let path = crate::shell::notebook_path();
+        let (found, missing): (Vec<_>, Vec<_>) = [
+            "git", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm", "go",
+        ]
+        .into_iter()
+        .partition(|name| which::which_in(name, path.as_ref(), cwd).is_ok());
+        format!(
+            "tool: OCaml notebook\nAvailable via helpers: rg\n.git in cwd or ancestors: {git}\nOn PATH: {}\nNot on PATH: {}",
+            found.join(", "),
+            missing.join(", ")
+        )
+    }
+
     /// Discover workspace instructions, skills, and custom commands for `cwd`.
     pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
         Self::discover_for(home, cwd, trusted, ToolMode::Bash)
@@ -33,14 +54,16 @@ impl Project {
     }
     /// Render environment and MCP guidance without changing user instructions.
     pub fn context_for(&self, home: &Path, cwd: &Path, mode: ToolMode) -> Result<Context> {
+        let canonical = crate::session::undo::resolved(cwd)?;
+        let cwd = canonical.as_path();
         let project = self.root.as_path();
         let trusted = self.trusted == Some(true);
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
         let mut ctx = Context::default();
         let shell = match mode {
-            ToolMode::Bash if cfg!(windows) => "shell: Git Bash (bash -c)",
-            ToolMode::Bash => "shell: bash -lc",
-            ToolMode::Ocaml => "tool: OCaml notebook",
+            ToolMode::Bash if cfg!(windows) => "shell: Git Bash (bash -c)".into(),
+            ToolMode::Bash => "shell: bash -lc".into(),
+            ToolMode::Ocaml => Context::notebook_environment(cwd),
         };
         ctx.block = format!(
             "<context>\n<environment>cwd: {}\nos: {}\n{shell}</environment>\n",
@@ -83,9 +106,15 @@ impl Project {
             }
         }
         ctx.block.push_str("<skills>\n");
+        let skill_end = ctx.block.len() + 96000;
         for (paths, is_skill) in [(skills, true), (commands, false)] {
             let mut seen = std::collections::HashSet::new();
             for dir in paths.iter().filter(|p| seen.insert(p.as_path())) {
+                if dir.starts_with(project)
+                    && !crate::session::undo::resolved(dir).is_ok_and(|p| p.starts_with(project))
+                {
+                    continue;
+                }
                 let Ok(entries) = fs::read_dir(dir) else {
                     continue;
                 };
@@ -98,6 +127,12 @@ impl Project {
                         entry
                     };
                     if path.extension().is_none_or(|e| e != "md") || !path.is_file() {
+                        continue;
+                    }
+                    if path.starts_with(project)
+                        && !crate::session::undo::resolved(&path)
+                            .is_ok_and(|p| p.starts_with(project))
+                    {
                         continue;
                     }
                     let Some(text) = read(&path, 128000) else {
@@ -131,10 +166,21 @@ impl Project {
                             && meta["model_invocation"] != false
                         {
                             let description = meta["description"].as_str().unwrap_or_default();
-                            ctx.block.push_str(&format!(
-                                "- {name}: {description} ({})\n",
-                                path.display()
-                            ))
+                            let escape = |s: &str| {
+                                s.replace('&', "&amp;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;")
+                                    .replace(['\n', '\r'], " ")
+                            };
+                            let row = format!(
+                                "- {}: {} ({})\n",
+                                escape(name),
+                                escape(description),
+                                escape(&path.to_string_lossy())
+                            );
+                            if ctx.block.len() + row.len() <= skill_end {
+                                ctx.block.push_str(&row);
+                            }
                         }
                         format!(
                             "Read {} and follow the skill instructions. $ARGUMENTS",
@@ -167,4 +213,25 @@ impl Project {
         ctx.block.push_str("</context>");
         Ok(ctx)
     }
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn linked_project_guidance_cannot_import_external_files() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir()?;
+    let checkout = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let root = checkout.path();
+    let text = "external-only-marker-5a7a";
+    fs::write(
+        outside.path().join("SKILL.md"),
+        format!("---\nname: external\ndescription: {text}\n---\n"),
+    )?;
+    symlink(outside.path().join("SKILL.md"), root.join("AGENTS.md"))?;
+    fs::create_dir_all(root.join(".agents/skills"))?;
+    symlink(outside.path(), root.join(".agents/skills/escape"))?;
+    let context = Context::discover(home.path(), root, true)?;
+    assert!(!context.block.contains(text));
+    Ok(())
 }

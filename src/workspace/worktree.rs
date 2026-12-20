@@ -67,6 +67,11 @@ impl Layout {
         };
         Ok(Self { current, main })
     }
+    /// Match the repository's actual checkout even when the shell used
+    /// an alias (notably an 8.3 temporary directory on Windows).
+    pub fn at_root(&self, cwd: &Path) -> Result<bool> {
+        Ok(resolved(cwd)? == self.current)
+    }
     /// Short branch label for the active linked checkout only.
     pub fn badge(&self) -> Option<String> {
         (self.main != self.current)
@@ -201,20 +206,39 @@ impl Layout {
         home: &Path,
         name: &str,
         base: Option<&str>,
-    ) -> Result<Checkout> {
+    ) -> Result<(Checkout, Leases)> {
         let commit = self.validate_start(name, base)?;
         let path = self.destination(home, name)?;
-        project_git(
-            &self.current,
-            &["worktree", "add", "-b", name, "--", text(&path)?, &commit],
-        )
-        .await?;
-        Ok(Checkout {
-            root: path,
-            branch: name.into(),
-            tip: commit,
-            installed: BTreeMap::new(),
-        })
+        // Reserve the empty directory before Git creates a checkout or
+        // branch. On contention remove only the still-empty directory.
+        fs::create_dir(&path)?;
+        let target = match Leases::acquire(home, &[&path]).await {
+            Ok(lease) => lease,
+            Err(e) => {
+                let _ = fs::remove_dir(&path);
+                return Err(e.context("Reserving worktree destination"));
+            }
+        };
+        let setup = async {
+            target.exclusive(&path, None).await?;
+            let args = ["worktree", "add", "-b", name, "--", text(&path)?, &commit];
+            target.track(project_git(&self.current, &args)).await
+        }
+        .await;
+        if let Err(e) = setup {
+            let _ = fs::remove_dir(&path);
+            target.release(&[], "").await?;
+            return Err(e);
+        }
+        Ok((
+            Checkout {
+                root: path,
+                branch: name.into(),
+                tip: commit,
+                installed: BTreeMap::new(),
+            },
+            target,
+        ))
     }
 }
 
@@ -231,11 +255,8 @@ pub async fn add(
     let leases = Leases::acquire(home, &[&layout.current]).await?;
     let result = leases
         .track(async {
-            let mut checkout = layout.create(home, name.unwrap_or(&auto), base).await?;
+            let (mut checkout, target) = layout.create(home, name.unwrap_or(&auto), base).await?;
             let path = checkout.root.clone();
-            let target = Leases::acquire(home, &[&path])
-                .await
-                .with_context(|| format!("Created {} but could not reserve it", path.display()))?;
             let setup = async {
                 target.exclusive(&path, None).await?;
                 checkout.includes(&layout.current).await?;
@@ -417,7 +438,7 @@ impl Checkout {
     pub async fn includes(&mut self, from: &Path) -> Result<()> {
         let to = &self.root;
         use ignore::gitignore::GitignoreBuilder;
-        use std::io::Write;
+        use std::io::Read;
         let file = from.join(".worktreeinclude");
         match file.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -477,7 +498,16 @@ impl Checkout {
             let mut tmp = tempfile::NamedTempFile::new_in(
                 dest.parent().context("Invalid include destination")?,
             )?;
-            let bytes = fs::read(&src)?;
+            let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                let mut bytes = Vec::new();
+                fs::File::open(src)?
+                    .take((32 << 20) + 1)
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= 32 << 20, "Worktree include exceeds 32 MiB");
+                Ok(bytes)
+            })
+            .await??;
+            use std::io::Write;
             tmp.write_all(&bytes)?;
             tmp.persist_noclobber(&dest)?;
             self.installed.insert(

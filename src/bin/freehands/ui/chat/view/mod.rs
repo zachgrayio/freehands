@@ -235,7 +235,7 @@ impl Ui {
                 ("F4", "Search chat"),
                 ("PgUp/Dn", "Scroll"),
                 ("Ctrl+End", "Latest"),
-                ("Ctrl+C", "Stop / 2× quit"),
+                ("Ctrl+C", "Stop, then 2× quit"),
                 ("Ctrl+Q", "Quit"),
                 ("?", "Hide shortcuts"),
             ];

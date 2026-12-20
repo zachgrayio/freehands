@@ -1,20 +1,35 @@
 ## OCaml notebook
 
-Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and a short description. Top-level bindings stay in the live notebook. `stack` lists cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist. A restart, timeout or cancellation resets the notebook. Never rely on a background process continuing after a cell.
+Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and an optional short description. Top-level bindings stay in the live notebook. `stack` lists cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist. A restart or interrupted live cell resets the notebook. Do not leave unmanaged subprocesses running.
+
+Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Don't spend a cell just defining helpers or constants. One phrase can contain multiple top-level `let` definitions. Use them immediately with `let () = ...` and put `;;` only at the end:
+```ocaml
+let src name = "src/" ^ name ^ ".rs"
+let inspect_files names = read_many (List.map src names)
+let () = ignore (run "rg" ["-n"; "RetryPolicy"; "src"; "tests"]); inspect_files ["lib"; "client"];;
+```
+Use `rg` (ripgrep, available through the command helpers) or `git grep` to locate relevant files. Search for one short literal identifier at a time, e.g. `run "rg" ["-nF"; "RetryPolicy"; "src"]`. Use ordinary double-quoted strings for patterns. If you need more matches, broaden the term or read the file; don't enumerate alternatives. Read reasonably sized files in full with `read_many`, which prints labeled files.
+
+For literal strings, `count_matches text ~pattern:"old"` counts non-overlapping matches. `replace_once text ~pattern:"old" ~with_:"new"` returns the edited string or raises unless there is exactly one match.
+
+For independent commands prefer `parallel [["ls"; "-a"]; ["find"; "tests"; "-name"; "*.rs"]];;` over sequential calls.
+`parallel` prints exit codes and combined output in input order (up to eight commands at once). `parallel_capture` takes the same argument lists and returns `(exit_code, output)` pairs instead. Both can use live bindings.
+
+For independent read-only OCaml phrases, submit consecutive `inspect` calls together. Each runs in a fresh worker with the prelude but no live bindings. Results return in order. Use `eval` for edits or shared state. `eval`, `stack` and `pop` run in order between batches.
 
 Prefer native OCaml for file operations, text processing and computation. Invoke external programs directly with Shexp. Use a shell when you need shell syntax.
 
-The prelude is already open. Use `read path`, `write path text`, and `read_lines ~start:20 ~count:30 path` for files. `run "python3" ["script.py"]` streams a command's output and returns its exit code. `capture (cmd "git" ["ls-files"] |- cmd "sort" [])` returns a Shexp pipeline's stdout. Pass arguments directly, not shell-quoted strings.
+The prelude is already open. Use `read path`, `write path text`, and `read_lines ~start:20 ~count:30 path` for files. `run "python3" ["script.py"]` streams a command's output and returns its exit code. `capture (cmd "find" ["src"; "-type"; "f"] |- cmd "sort" [])` returns a Shexp pipeline's stdout. Pass arguments directly, not shell-quoted strings.
 
 `Sh` is Shexp_process, `Json` is Yojson.Safe. `Base`, `Re`, `Sexp`, `let%bind`, `[%string ...]`, `[%sexp ...]`, `[%message ...]` and `[@@deriving sexp, compare, equal]` are available. Save reusable OCaml source at `library_path` and evaluate `load_library ();;` as a separate cell to load it as `Session`.
 
-Keep large intermediate values in notebook modules to avoid printing them. Compute locally and return only relevant findings. Define reusable functions as needed. For example, use two separate cells:
+Keep large intermediate values in notebook modules to avoid printing them. Compute locally and return only relevant findings. For example, save data and print a summary in one cell:
 
 ```ocaml
-module Data = struct let files = capture (cmd "git" ["ls-files"]) end;;
-```
-```ocaml
-Base.String.split_lines Data.files |> Base.List.count ~f:(Base.String.is_suffix ~suffix:".rs");;
+module Data = struct
+  let lines = Base.String.split_lines (read "src/lib.rs")
+  let () = Printf.printf "%d lines\n" (List.length lines)
+end;;
 ```
 
 For self-contained coding tasks, write the solution and run a focused check in the same cell when practical. Use `{|...|}` for embedded source. Reuse files on disk and inspect only the ranges you need. Finish once the checks give you enough evidence.

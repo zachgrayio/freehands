@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) struct Transfer {
+    head: String,
     base: String,
     now: String,
     pub copy: Vec<String>,
@@ -19,7 +20,7 @@ pub(crate) struct Transfer {
 }
 
 fn changed(db: &Repository, base: &str, now: &str) -> Result<Vec<String>> {
-    let tree = |id: &str| db.find_commit(Oid::from_str(id)?)?.tree();
+    let tree = |id: &str| db.find_commit(super::oid(id)?)?.tree();
     let diff = db.diff_tree_to_tree(Some(&tree(base)?), Some(&tree(now)?), None)?;
     diff.deltas()
         .map(|d| {
@@ -44,6 +45,7 @@ impl Snapshots {
     ) -> Result<Transfer> {
         let (_lock, now) = self.command_tree(super::Boundary::Before).await?;
         let mut plan = Transfer {
+            head: base.clone(),
             base,
             now,
             copy: vec![],
@@ -54,20 +56,39 @@ impl Snapshots {
             return Ok(plan);
         }
         let db = Repository::open_bare(&self.git)?;
+        // Materialize only the current project tree. A synthetic root
+        // checkpoint needs neither the project's history nor an alternate.
+        let repo = Repository::open(&self.root)?;
+        let head = repo.find_commit(super::oid(&plan.head)?)?;
+        copy_objects(repo.path(), &self.git, &HashSet::from([head.tree_id()]))?;
+        let signature = git2::Signature::now("Freehands", "snapshot@localhost")?;
+        plan.base = db
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "worktree base",
+                &db.find_tree(head.tree_id())?,
+                &[],
+            )?
+            .to_string();
         let history = entries(&self.session)?;
         // A peer may already have finished before our first turn. Its WIP
         // must not become eligible for --move-all when that peer exits.
-        let others = self.competing(0.)?;
+        self.verify_inactive()?;
+        let (others, uncertain) = self.competing(0.)?;
         let first = history.first().map_or(plan.now.as_str(), |e| &e.commit);
         let wip = changed(&db, &plan.base, first)?
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let alone = !peered
+        // Never claim pre-session WIP left by a crash. Later cleanly
+        // attributed files can still move independently.
+        let alone = uncertain == 0.
+            && !peered
             && others.is_empty()
             && history
                 .iter()
                 .all(|e| e.end.is_some() && e.evidence.is_some());
-        let repo = Repository::open(&self.root)?;
         let mut staged = git2::Status::INDEX_NEW
             | git2::Status::INDEX_MODIFIED
             | git2::Status::INDEX_DELETED
@@ -96,6 +117,7 @@ impl Snapshots {
                 };
                 last = version(&db, end, &path)?;
                 if before != last {
+                    ambiguous |= e.time < uncertain;
                     if e.evidence
                         .as_ref()
                         .is_some_and(|v| v.eligible(&path) && v.claimed(&path))
@@ -205,7 +227,7 @@ impl Transfer {
         let copy = Repository::open_bare(&to.git)?;
         let repo = Repository::open(&from.root)?;
         ensure!(
-            repo.head()?.peel_to_commit()?.id().to_string() == self.base,
+            repo.head()?.peel_to_commit()?.id().to_string() == self.head,
             "Source HEAD changed"
         );
         let index = repo.index()?;
@@ -250,13 +272,13 @@ impl Snapshots {
     fn references(&self) -> Result<HashSet<Oid>> {
         let mut roots = HashSet::new();
         for e in entries(&self.session)? {
-            roots.insert(Oid::from_str(&e.commit)?);
+            roots.insert(super::oid(&e.commit)?);
             if let Some(end) = e.end {
-                roots.insert(Oid::from_str(&end)?);
+                roots.insert(super::oid(&end)?);
             }
             if let Some(ev) = e.evidence {
                 for id in ev.references() {
-                    roots.insert(Oid::from_str(id)?);
+                    roots.insert(super::oid(id)?);
                 }
             }
         }
@@ -281,7 +303,7 @@ impl Snapshots {
                     serde_json::from_str(&header)?;
                 for (_, a) in actions.unwrap_or_default() {
                     for id in [&a.turn, &a.before, &a.after] {
-                        roots.insert(Oid::from_str(id)?);
+                        roots.insert(super::oid(id)?);
                     }
                 }
             }
@@ -328,7 +350,7 @@ impl Snapshots {
 }
 
 fn copy_objects(source: &Path, target: &Path, roots: &HashSet<Oid>) -> Result<()> {
-    let src = Repository::open_bare(source)?;
+    let src = Repository::open(source)?;
     let dst = Repository::open_bare(target)?;
     let input = src.odb()?;
     let output = dst.odb()?;

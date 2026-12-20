@@ -17,10 +17,13 @@ fn interrupt_then_quit_survives_turn_cleanup() {
     assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Cancel));
     assert!(p.menu.is_empty() && p.quit_armed());
     assert_eq!(p.area.lines(), &["/he"]);
+    p.stopping = Some("Build".into());
     p.set("restored draft");
     for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
         assert!(matches!(p.input(ctrl(kind)), Input::None));
     }
+    assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Cancel));
+    assert!(p.stopping.is_none() && p.quit_armed());
     assert!(matches!(p.input(ctrl(KeyEventKind::Press)), Input::Quit));
 }
 #[tokio::test]

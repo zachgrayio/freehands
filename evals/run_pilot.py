@@ -1,4 +1,4 @@
-"""Preflight or run the frozen native Linux pairs. Invoke with python -m evals.run_pilot."""
+"""Preflight or run the frozen native Linux comparisons. Invoke with python -m evals.run_pilot."""
 
 import argparse
 import asyncio
@@ -8,7 +8,6 @@ import json
 import math
 import os
 import random
-import subprocess
 import sys
 import warnings
 from pathlib import Path
@@ -17,8 +16,8 @@ import harbor
 from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
-from .export_pilot import ARMS, extract
-from .notebook import binaries, cargo_worker
+from .export_pilot import arms_for, extract
+from .pilot_meter import cargo_binary, gateway
 from .pilot_meter import EFFORT, MODEL, Meter, spent
 from .pinned_codex import FILES
 
@@ -55,21 +54,19 @@ def preflight(args):
     for name, expected in FILES.items():
         if digest(args.codex / name) != expected:
             raise SystemExit(f'Wrong Codex distribution: {name}')
-    if not os.access(args.worker, os.X_OK) or not args.worker.is_file():
-        raise SystemExit('Build the Harbor worker first')
-    checks['self_continuation'] = args.self_continuation
-    if args.tool == 'ocaml':
-        checks['tool'] = args.tool
-        for binary in binaries(args.worker.resolve()):
-            if not binary.is_file() or not os.access(binary, os.X_OK):
-                raise SystemExit(f'Build the notebook binary first: {binary}')
-            checks[f'{binary.name}_sha256'] = digest(binary)
-    bridge = subprocess.check_output(
-        ['docker', 'network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}'],
-        text=True,
-    ).strip()
+    if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
+        raise SystemExit('Build the Freehands CLI first')
+    checks.update(tool=args.tool, self_continuation=args.self_continuation,
+                  freehands_sha256=digest(args.binary), transport='exec')
+    checks['override_cpus'] = args.override_cpus
+    bridge = gateway()
     print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) vs Codex 0.178.0, Docker bridge {bridge}')
-    print(len(checks['selected']), 'pairs:', *checks['selected'], flush=True)
+    if args.include_python:
+        from .pinned_freehand import VERSION
+
+        checks['python_freehand_version'] = VERSION
+        print('Including Python Freehand', VERSION)
+    print(len(checks['selected']), 'tasks:', *checks['selected'], flush=True)
     return checks, bridge
 
 
@@ -77,8 +74,7 @@ async def launch(args, key, bridge, task, arm):
     root = args.run
     job = f'{task}-{arm}'
     meter = Meter(root, job, key, args.budget)
-    host = '127.0.0.1' if arm == 'self' else bridge
-    port = await meter.start(host)
+    port = await meter.start(bridge)
     try:
         # Do not pass the provider credential (or other host auth) to Harbor.
         env = {
@@ -87,19 +83,21 @@ async def launch(args, key, bridge, task, arm):
             'PYTHONPATH': str(REPO),
             'DOCKER_CONFIG': str(root / 'docker'),
             'PILOT_CODEX': str(args.codex.resolve()),
-            'FREEHANDS_WORKER': str(args.worker.resolve()),
-            'FREEHANDS_METER_PORT': str(port),
+            'FREEHANDS_BINARY': str(args.binary.resolve()),
             'FREEHANDS_METER_TOKEN': meter.token,
             'OPENAI_API_KEY': meter.token,
-            'OPENAI_BASE_URL': f'http://{host}:{port}/v1',
+            'OPENAI_BASE_URL': f'http://{bridge}:{port}/v1',
         }
         if arm == 'self':
             env['FREEHANDS_SELF_CONTINUATION'] = '1' if args.self_continuation else '0'
-        agent = (
-            ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
-            if arm == 'self'
-            else ['evals.pinned_codex:PinnedCodex']
-        )
+            agent = ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
+        elif arm == 'python':
+            import freehand
+
+            env['PYTHONPATH'] += os.pathsep + str(Path(freehand.__file__).resolve().parents[1])
+            agent = ['evals.pinned_freehand:PinnedFreehand']
+        else:
+            agent = ['evals.pinned_codex:PinnedCodex']
         cmd = [
             HARBOR,
             'run',
@@ -120,6 +118,8 @@ async def launch(args, key, bridge, task, arm):
             '-a',
             *agent,
         ]
+        if args.override_cpus is not None:
+            cmd += ['--override-cpus', str(args.override_cpus)]
         print('Starting', job, flush=True)
         with (root / f'{job}.log').open('x') as log:
             proc = await asyncio.create_subprocess_exec(
@@ -154,10 +154,10 @@ async def run(args, checks, bridge, key):
     with (root / 'pilot.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         plan = root / 'extended-checks.json'
-        checks.update(worker_sha256=digest(args.worker), model=MODEL, effort=EFFORT)
+        checks.update(model=MODEL, effort=EFFORT)
         if plan.exists():
             if json.loads(plan.read_text()) != checks:
-                raise SystemExit('Different run settings or worker; choose a new directory')
+                raise SystemExit('Different run settings or binary; choose a new directory')
         else:
             if any(p.name != 'pilot.lock' for p in root.iterdir()):
                 raise SystemExit('Expected an empty run directory')
@@ -169,7 +169,7 @@ async def run(args, checks, bridge, key):
         tasks = checks['selected'].copy()
         random.Random(42).shuffle(tasks)
         for task in tasks:
-            arms = list(ARMS)
+            arms = list(arms_for(checks))
             random.Random('42:' + task).shuffle(arms)
             for arm in arms:
                 job = f'{task}-{arm}'
@@ -199,21 +199,25 @@ def main():
     parser.add_argument(
         '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
     )
-    parser.add_argument('--tool', choices=('bash', 'ocaml'), default='bash')
+    parser.add_argument('--include-python', action='store_true', help='Add freehand-ai 0.1.6 to each task')
+    parser.add_argument('--tool', choices=('bash', 'ocaml'), default='ocaml')
     parser.add_argument(
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',
     )
-    parser.add_argument('--worker', type=Path)
+    parser.add_argument('--binary', type=Path)
+    parser.add_argument('--override-cpus', type=int, help='CPU quota per agent (default: task specification)')
     parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
     parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')
     parser.add_argument(
         '--budget', type=float, help='Estimated USD stop threshold for the whole run'
     )
     args = parser.parse_args()
+    if args.override_cpus is not None and args.override_cpus < 1:
+        parser.error('--override-cpus must be positive')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         parser.error('--run requires a finite positive --budget')
-    args.worker = args.worker or cargo_worker()
+    args.binary = args.binary or cargo_binary()
     checks, bridge = preflight(args)
     if args.run:
         key = os.getenv('OPENAI_API_KEY') or dotenv_values(REPO / '.env').get('OPENAI_API_KEY')

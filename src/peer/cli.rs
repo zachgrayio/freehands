@@ -128,7 +128,11 @@ pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
             vec![select(&members, id)?]
         }
     };
+    #[cfg(target_os = "macos")]
+    let wake = super::roster::darwin::Wake::bind(instance)?;
+    #[cfg(not(target_os = "macos"))]
     let wake_owner = super::roster::wake_node(&home, "fh-wake-cli")?;
+    #[cfg(not(target_os = "macos"))]
     let wake = wake_owner
         .service_builder(&format!("{scope}/wake").as_str().try_into()?)
         .event()
@@ -170,6 +174,9 @@ pub fn run(home: &FsPath, cwd: &FsPath, command: Command) -> Result<String> {
         let mut loan = client.loan_slice(bytes.len())?;
         loan.payload_mut().copy_from_slice(&bytes);
         let pending = loan.send()?;
+        #[cfg(target_os = "macos")]
+        wake.send(m.instance, super::roster::gate::worker::exchange::REQUEST)?;
+        #[cfg(not(target_os = "macos"))]
         wake.notify_with_custom_event_id(EventId::new(
             super::roster::gate::worker::exchange::REQUEST,
         ))?;

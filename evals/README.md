@@ -2,9 +2,9 @@
 
 **Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
 
-`examples/harbor.rs` runs the Rust agent on the host. `harbor_agent.py` is the Python API adapter for Harbor 0.28.0, not an alternative implementation of the agent. Model commands only run via `environment.exec` in the task container. Harbor defaults to Bash for historical comparisons. See [OCaml mode](#benchmark-the-embedded-ocaml-notebook) to select the notebook explicitly. For local memory, the bridge copies the transcript into the container and checks the hash after each command. The Rust worker keeps logs on the host. Do not publish raw session or trial directories. The worker defaults to 1,000 model steps per task. Pass a positive integer as the Harbor agent argument `max_turns` to change this limit.
+[The Harbor 0.28 adapter](harbor_agent.py) installs the production `freehands` executable in the task image and runs `freehands exec --json` as the task user, once per checkpoint. As with `codex exec`, the prompt is passed on stdin. The CLI owns model requests, workspace discovery, tools, memory and logs. No host tool worker, private runner or transcript synchronization is involved. OCaml is the default. `--ak tool=bash` selects Bash and `--ak max_turns=N` overrides the 1,000-step limit. Do not publish raw trial directories.
 
-To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (default) or `FREEHANDS_PARALLEL_READS=4` before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Both runs use the same Bash schema and prompt.
+To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (Bash default) or `FREEHANDS_PARALLEL_READS=4` (OCaml default) before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Changing the limit does not change the selected tool schema or prompt.
 
 ## Review the recorded run (offline)
 
@@ -18,10 +18,10 @@ The report counts setup and runtime exceptions as failures. It excludes them fro
 
 ## Repeat the Rust trials (paid, requires Docker)
 
-Use a dedicated Linux host with Docker, Rust, Harbor 0.28.0 and the same local `terminal-bench-sample@2.0` files. Activate the environment containing Harbor. Set `HARBOR` to its executable and `DATASET` to the dataset directory. Set `RUNS` to the directory containing the baseline runs. Put `OPENAI_API_KEY` in the checkout's ignored `.env` file. This worker only supports API key auth. Do not mount the repo or `.env` inside the task environment.
+Use a dedicated Linux host with Docker, Rust, Harbor 0.28.0 and the same local `terminal-bench-sample@2.0` files. Activate the environment containing Harbor. Set `HARBOR` to its executable and `DATASET` to the dataset directory. Set `RUNS` to the directory containing the baseline runs. For this legacy script, supply your own Responses proxy via `OPENAI_BASE_URL` and `FREEHANDS_METER_TOKEN` (a scoped proxy credential, **not** your provider key). For the built-in meter use `evals.run_pilot` below. Do not mount the repo or `.env` inside the task environment.
 
 ```sh
-# Offline bridge tests with the installed Harbor library
+# Offline adapter tests with the installed Harbor library
 python -m unittest evals.test_harbor
 
 # Two Rust arms x nine tasks. Use a new output path each time.
@@ -95,7 +95,7 @@ Use a dedicated Linux x86-64 Docker host with the local Harbor 0.28.0 Python 3.1
 
 - `--tasks` contains the ID links (`v0`, `t0`, etc.) pointing at the extracted task directories from [the frozen draw](selection.json). Directory checksums must match both [recorded controls](pilot-extended-controls.json). Preflight does not download datasets, rerun controls or verify Docker image availability.
 - `--codex` contains `bin/codex`, `bin/codex-code-mode-host` and `codex-path/rg` from `@openai/codex@0.178.0-linux-x64` (`vendor/x86_64-unknown-linux-musl`). All three SHA-256 hashes are checked. The system `codex` is not used.
-- Set `OPENAI_API_KEY` in the environment or the checkout's ignored `.env`. The host meter uses the real key; Harbor gets a temporary token. Codex containers must be able to reach the host's Docker bridge gateway. Keep raw runs outside Git.
+- Set `OPENAI_API_KEY` in the environment or the checkout's ignored `.env`. The host meter uses the real key; Harbor gets a temporary token. Both containers must be able to reach the host's Docker bridge gateway. Both use the same ephemeral HTTP meter on an isolated host. `exec --allow-private-http --auth api` permits a literal private IPv4 address for this purpose; never send a provider key over plaintext. Keep raw runs outside Git.
 
 From the repository root, in Bash:
 
@@ -104,7 +104,7 @@ From the repository root, in Bash:
 RUNS="${RUNS:-$HOME/benchmark-runs}"
 mkdir -p "$RUNS"
 pilot=(python -m evals.run_pilot --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
-cargo build --locked --example harbor --target-dir target
+cargo build --locked --release --no-default-features --bin freehands --target-dir target
 python -m unittest evals.test_harbor evals.test_pilot
 "${pilot[@]}"  # preflight only; no model requests
 
@@ -120,23 +120,27 @@ echo "$OUT"
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
 
-The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input. Both arms now have a 32,768-token output ceiling per response, including reasoning. Lower requested limits are preserved. Each new `usage.jsonl` entry records the meter ceiling as `output_cap`; earlier runs used 8,192. Both task order and within-pair order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
+For a three-way comparison, install `freehand-ai==0.1.6` in the Harbor environment and pass `--include-python` to preflight and execution. This adds one trial per task under the **same** spending threshold. Python uses its upstream Harbor runtime and nonstreaming Responses API, with the actual task working directory, a fresh session for each checkpoint, and the same temporary meter credentials. The selection and version are recorded in the run plan. The exporter requires all three results per task and compares Rust against each control by task ID.
 
-To resume **between** trials, reuse the same `--run` path, selection and worker. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
+The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input. All arms have a 32,768-token output ceiling per response, including reasoning. Lower requested limits are preserved. Each new `usage.jsonl` entry records the meter ceiling as `output_cap` and provider-reported `reasoning_tokens` (null if unavailable); earlier runs used 8,192. For incomplete or failed responses with usage, the private ledger also records `incomplete_reason` and, if returned, the last unfinished tool input's character count and final 500 characters. Keep this ledger private; the CSV exporter excludes these diagnostics. Both task order and within-task agent order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
+
+For reasoning diagnostics, the private ledger records `requested_reasoning_context` (null if omitted), the effective `reasoning_context` reported by the provider, and `previous_response_id_used` (boolean, not the ID). `input_transformations_count` counts all reported transformations. `reasoning_removals` counts only removed reasoning items by reason, grouping unknown reasons under `other`. No raw transformations or reasoning content are logged. Missing reports are `null`, not evidence of zero removals; `{}` means a transformation list was supplied but contained no reported reasoning removals. A successful continuation or cache hit alone does not prove reasoning was rendered.
+
+To resume **between** trials, reuse the same `--run` path, selection and binary. Start a fresh run for the in-container CLI; old host-worker runs are not resumable with this adapter. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
 
 ## Benchmark the embedded OCaml notebook
 
-Use the same Linux host, pinned Codex, tasks and Harbor venv as above. Build all three targets together. Keep Cargo's layout: `examples/harbor` runs on the host; the adapter uploads `freehands` and `examples/harbor_notebook` to the task. The latter runs the standard `Local` runner as the task user. It launches the notebook **embedded in `freehands`**, not a separate OCaml installation. The task image needs compatible Linux libraries, Bash, coreutils and an executable `/tmp`.
+Use the same Linux host, pinned Codex, tasks and Harbor venv as above. Build the production terminal binary without the GUI so task images do not need desktop libraries. The notebook is embedded; the task needs compatible Linux libraries, Bash and coreutils, not an OCaml installation.
 
 ```bash
-cargo build --locked --release --target-dir target --bin freehands --example harbor --example harbor_notebook
-export FREEHANDS_WORKER="$PWD/target/$(rustc --print host-tuple)/release/examples/harbor"
+cargo build --locked --release --no-default-features --target-dir target --bin freehands
+export FREEHANDS_BINARY="$PWD/target/$(rustc --print host-tuple)/release/freehands"
 # No provider calls: exercise persistence, stack, pop and timeout/reset on a local image.
 FREEHANDS_TEST_IMAGE=ubuntu:24.04 python -m unittest evals.test_notebook
 # Scripted local Responses server, real Harbor task, no grader or API key.
 python -m evals.check_self_edit --tool ocaml "$TASKS/t7"
 
-pilot=(python -m evals.run_pilot --tool ocaml --worker "$FREEHANDS_WORKER" \
+pilot=(python -m evals.run_pilot --tool ocaml --binary "$FREEHANDS_BINARY" \
        --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
 "${pilot[@]}"  # preflight only
 
@@ -146,9 +150,11 @@ OUT=$(mktemp -d "$RUNS/ocaml-high-XXXXXX")
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
 
+Use `--override-cpus 8` to give both agents eight CPUs per task instead of the task defaults. The run manifest records this override and rejects changes on resume.
+
 Freehands uses connection-local SELF deltas by default. Add `--no-self-continuation` to the pilot command for a full-history comparison. Use a fresh run directory. The plan records this setting; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
 
-Each Freehands checkpoint starts a fresh notebook. Cells run serially and share state within that checkpoint. The host sees a bounded preview; full cell output stays in the task. Transcript edits still round-trip in SELF mode. Notebook installation and shutdown are included in agent execution time. The plan pins the tool and all three binary hashes. The exporter checks checkpoint metadata and adds a `tool` column for notebook runs. `self` denotes the memory mode, **not** Bash. The Codex arm is unchanged.
+Each Freehands checkpoint starts a fresh notebook. The normal Freehands [notebook startup](../docs/ocaml_mode.md#what-changes-in-the-prompt) discovers tool paths as the task user. Harbor does not activate any Python environment or choose an interpreter. Cells still run directly, without shell wrappers. Live cells run in order and share state within that checkpoint. Consecutive `inspect` calls can overlap in disposable interpreters. Harbor collects the CLI's session logs under `agent/rust/sessions/`. Setup installs the CLI before the timed execution phase. The plan pins the selected tool and binary digest. Use `--tool bash` for a Bash comparison. `self` denotes the memory mode, **not** Bash. Previous published timings used the old adapter; keep new results separate.
 
 ## Reproduce the measured deltas offline
 

@@ -27,8 +27,8 @@ pub(in crate::peer) struct PeerHandle {
     _detach: WakeOnDetach,
     worker: Worker,
     sid: Uuid,
-    // Windows names the observation job by session, not command. A persistent
-    // notebook remains in that job across separately admitted evaluations.
+    // A persistent notebook remains in the session's original pair of
+    // observation jobs across separately admitted evaluations.
     #[cfg(windows)]
     pub(in crate::peer) notebook_job: Option<Writers>,
 }
@@ -50,23 +50,36 @@ impl Worker {
     }
 }
 
+// Hold the potentially last reference across awaits. On cancellation the
+// owner thread still needs to be joined, never on the executor thread.
+struct Retire<T: Send + 'static>(Option<T>);
+impl<T: Send + 'static> Drop for Retire<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            tokio::task::spawn_blocking(move || drop(value));
+        }
+    }
+}
 impl PeerHandle {
     pub async fn connect(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
-        use super::{Driver, HashMap, PathBuf, Weak};
-        use std::sync::{Arc, LazyLock};
-        static WORKERS: LazyLock<tokio::sync::Mutex<HashMap<PathBuf, Weak<Driver>>>> =
-            LazyLock::new(Default::default);
-        let mut pool = WORKERS.lock().await;
-        pool.retain(|_, v| v.strong_count() > 0);
-        let worker = if let Some(v) = pool.get(home).and_then(Weak::upgrade) {
-            Worker(v)
-        } else {
-            let w = Worker::start(home).await?;
-            pool.insert(home.into(), Arc::downgrade(&w.0));
-            w
-        };
-        drop(pool);
-        worker.join(root, sid).await
+        // A join can perform blocking crash verification. Give each live
+        // session its own owner so neither recovery nor a failed transport
+        // can stall or poison sibling ACP/GUI sessions.
+        let mut guard = Retire(Some(Worker::start(home).await?));
+        let result = guard
+            .0
+            .as_ref()
+            .context("Missing worker")?
+            .join(root, sid)
+            .await;
+        if result.is_err()
+            && let Some(worker) = guard.0.take()
+        {
+            tokio::task::spawn_blocking(move || drop(worker)).await?;
+        }
+        // On success the new peer holds another reference.
+        drop(guard.0.take());
+        result
     }
     pub async fn fence(&self, own: Option<Uuid>) -> Result<()> {
         self.worker
@@ -96,6 +109,7 @@ impl PeerHandle {
             worker: self.worker.clone(),
             sid: self.sid,
             writers: None,
+            armed: false,
         }
     }
 
@@ -141,23 +155,26 @@ impl PeerHandle {
         #[cfg(unix)]
         let writers = Writers::new(self.sid)?;
         let command = writers.id;
+        let mut guard = ReservationGuard {
+            worker: self.worker.clone(),
+            sid: self.sid,
+            writers: Some(writers),
+            armed: false,
+        };
         let mut report = Some(waiting);
         loop {
             ensure!(!cancel.is_cancelled(), "Interrupted");
             // Arm before the check to cover a release racing the reply. Never
             // cancel an in-flight admission: settle a raced grant explicitly.
             self.updates.borrow_and_update();
+            guard.armed = true;
             let decision = self
                 .worker
                 .request(|r| Command::Admit(self.sid, seen.clone(), command, paths.clone(), r))
                 .await?;
+            guard.armed = decision == Decision::Clear;
             match decision {
                 Decision::Clear => {
-                    let guard = ReservationGuard {
-                        worker: self.worker.clone(),
-                        sid: self.sid,
-                        writers: Some(writers),
-                    };
                     if cancel.is_cancelled() {
                         guard.complete(None).await?;
                         anyhow::bail!("Interrupted");
@@ -189,21 +206,25 @@ impl PeerHandle {
 
     pub(in crate::peer) async fn leave(self) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
-        while !self.worker.request(|r| Command::Leave(self.sid, r)).await? {
+        let mut guard = Retire(Some(self));
+        let peer = guard.0.as_ref().context("Missing peer")?;
+        while !peer.worker.request(|r| Command::Leave(peer.sid, r)).await? {
             ensure!(Instant::now() < deadline, "Peer departure gate timeout");
             sleep(Duration::from_millis(5)).await;
         }
+        let peer = guard.0.take();
+        tokio::task::spawn_blocking(move || drop(peer)).await?;
         Ok(())
     }
 }
 
-/// Dropping this token cannot prove that all child processes have stopped.
-/// Leave the session busy until explicit completion after verification.
+/// On abandonment retain the writer evidence and invalidate conservatively.
 #[must_use = "complete the reservation after child settlement and final observation"]
 pub(crate) struct ReservationGuard {
     worker: Worker,
     sid: Uuid,
     pub(crate) writers: Option<Writers>,
+    armed: bool,
 }
 
 impl ReservationGuard {
@@ -213,7 +234,7 @@ impl ReservationGuard {
 
     /// None means verified unchanged or never launched. Invalidate the whole
     /// workspace when a final observation could not be verified.
-    pub async fn complete(self, changes: Option<Paths>) -> Result<()> {
+    pub async fn complete(mut self, changes: Option<Paths>) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
         let command = self.writers.as_ref().map_or(0, |w| w.id);
         if command == 0 && changes.is_none() {
@@ -230,6 +251,24 @@ impl ReservationGuard {
             );
             sleep(Duration::from_millis(5)).await;
         }
+        self.armed = false;
         Ok(())
+    }
+}
+
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(writers) = self.writers.take() else {
+            return;
+        };
+        // Keep the mapping alive through verification. Never release a
+        // different command, or infer quiescence from a disconnected client.
+        // Release cannot share the bounded activity queue. A full queue
+        // must never make an owner forget its last active reservation.
+        let _ = self.worker.abandon.send((self.sid, writers));
+        let _ = self.worker.notifier.notify();
     }
 }

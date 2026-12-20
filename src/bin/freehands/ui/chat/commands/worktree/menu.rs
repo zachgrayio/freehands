@@ -31,7 +31,7 @@ pub(super) async fn pick(
     let layout = Layout::discover(cwd)?;
     let branches = layout.branches()?;
     let linked = layout.current != layout.main;
-    let at_root = freehands::workspace::root(cwd) == cwd;
+    let at_root = layout.at_root(cwd)?;
     let others: Vec<_> = branches
         .iter()
         .filter(|(p, _)| **p != layout.main && **p != layout.current)

@@ -85,13 +85,14 @@ pub async fn serve_at(
         releases: JoinSet::new(),
         jobs: JoinSet::new(),
     };
+    let mut failure = None;
     loop {
         tokio::select! {
             biased;
             _=d.out.closed.cancelled()=>break,
             Some(done)=d.jobs.join_next(),if !d.jobs.is_empty()=>{
-                let Ok(done)=done else {break;};
-                d.out.reply(done.id,done.result);
+                let done = match done {Ok(v)=>v,Err(e)=>{failure=Some(e);break;}};
+                d.out.reply(done.id,done.result).await;
                 if let Some(agent)=done.lane {
                     let sid=agent.session.meta.id.clone();
                     d.busy.remove(&sid);
@@ -105,16 +106,16 @@ pub async fn serve_at(
                     }
                 } else if let Some(sid) = done.opening {
                     d.busy.remove(&sid);
-                    d.closed(&sid);
+                    d.closed(&sid).await;
                 }
             }
             Some(done)=d.releases.join_next(),if !d.releases.is_empty()=> {
-                let Ok(sid)=done else {break;};
-                d.closed(&sid);
+                let sid = match done {Ok(v)=>v,Err(e)=>{failure=Some(e);break;}};
+                d.closed(&sid).await;
             }
             frame=input.recv()=>match frame {
                 None=>break,
-                Some(frame)=>d.receive(frame),
+                Some(frame)=>d.receive(frame).await,
             }
         }
     }
@@ -123,11 +124,16 @@ pub async fn serve_at(
     // Let the normal interruption path reap subprocesses and repair/save history.
     let drain = async {
         while let Some(done) = d.jobs.join_next().await {
-            if let Ok(Finished {
-                lane: Some(agent), ..
-            }) = done
-            {
-                d.ready.insert(agent.session.meta.id.clone(), agent);
+            match done {
+                Ok(Finished {
+                    lane: Some(agent), ..
+                }) => {
+                    d.ready.insert(agent.session.meta.id.clone(), agent);
+                }
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+                _ => {}
             }
         }
     };
@@ -138,18 +144,29 @@ pub async fn serve_at(
         d.jobs.shutdown().await;
     }
     tokio::join!(release(d.ready.drain().map(|(_, agent)| agent)), async {
-        while d.releases.join_next().await.is_some() {}
+        while let Some(done) = d.releases.join_next().await {
+            if let Err(e) = done {
+                failure.get_or_insert(e);
+            }
+        }
     });
     drop(d);
     tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
+    if let Some(e) = failure {
+        return Err(e.into());
+    }
     Ok(())
 }
 
 async fn release(agents: impl Iterator<Item = Lane>) {
     // Drop the agents and their locks before waiting on idle MCP servers.
-    let clients: Vec<_> = agents
-        .flat_map(|agent| agent.into_runner().bindings.clients())
-        .collect();
+    let mut clients = Vec::new();
+    for mut agent in agents {
+        if let Err(error) = agent.leave_workspace().await {
+            eprintln!("ACP workspace departure failed: {error}");
+        }
+        clients.extend(agent.into_runner().bindings.clients());
+    }
     let close = stream::iter(clients).for_each_concurrent(32, |client| async move {
         let _ = client.cancel().await;
     });

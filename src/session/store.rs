@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 fn read_items(path: &Path) -> Result<Vec<Value>> {
-    parse_items(&fs::read(path)?)
+    parse_items(&document::read(path)?)
 }
 pub(super) fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
     Ok(parse_document(bytes)?.0)
@@ -38,7 +38,7 @@ fn parse_document(bytes: &[u8]) -> Result<(Vec<Value>, bool)> {
 fn load_transcript(dir: &Path) -> Result<Transcript> {
     use sha2::{Digest, Sha256};
     let recovery = dir.join("last_good.json");
-    let live = fs::read(dir.join("transcript.json"))
+    let live = document::read(dir.join("transcript.json"))
         .ok()
         .and_then(|bytes| {
             let items = parse_items(&bytes).ok()?;
@@ -93,7 +93,9 @@ impl Session {
         effort: String,
         resume: Option<&str>,
     ) -> Result<Self> {
-        let cfg = crate::config(home)?;
+        let config = crate::storage::read_config(home)?;
+        let has_config = config.is_some();
+        let cfg = config.unwrap_or_else(|| serde_json::json!({}));
         let mut meta = if let Some(prefix) = resume {
             super::discovery::find(home, cwd, prefix)?
         } else {
@@ -136,6 +138,11 @@ impl Session {
         }
         fs::create_dir_all(dir.join("outputs"))?;
         meta.models = super::models::Models::load(&cfg)?;
+        // With no config file, preserve the session's pinned policy. An
+        // existing file is authoritative even after removing its override.
+        if resume.is_some() && has_config {
+            meta.compaction = Policy::load(&cfg)?;
+        }
         if meta.mode == Mode::Api {
             if meta.clean.is_some() {
                 meta.clean_context.get_or_insert(meta.context);
@@ -157,9 +164,10 @@ impl Session {
             previous: meta.clean.clone(),
             tool: None,
             meta,
-            lock: Arc::new(super::SessionLock(guard)),
+            lock: Arc::new(super::SessionLock(guard, Default::default())),
             snapshot_timeouts: Default::default(),
             transcript,
+            transcript_edits: 0,
         })
     }
     // Both JSONL files share the timestamp envelope. Only the blocking task
@@ -169,6 +177,24 @@ impl Session {
         file: &str,
         content: T,
     ) -> Result<T> {
+        super::EventLog {
+            path: self.dir.join(file),
+            lock: self.lock.clone(),
+        }
+        .append(content)
+        .await
+    }
+
+    pub(crate) fn event_log(&self) -> super::EventLog {
+        super::EventLog {
+            path: self.dir.join("events.jsonl"),
+            lock: self.lock.clone(),
+        }
+    }
+}
+
+impl super::EventLog {
+    async fn append<T: Serialize + Send + 'static>(self, content: T) -> Result<T> {
         #[derive(Serialize)]
         struct Record<T> {
             ts: u64,
@@ -176,10 +202,11 @@ impl Session {
             content: T,
         }
         let row = Record { ts: now(), content };
-        let path = self.dir.join(file);
-        let guard = Arc::clone(&self.lock);
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+            // Multiple supervisors can finish during a foreground append. One
+            // JSON line may span several writes, so O_APPEND alone is not enough.
+            let _guard = self.lock.1.lock().expect("session journal");
+            let path = self.path;
             let file = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -193,6 +220,22 @@ impl Session {
         .await?
     }
 
+    pub(crate) async fn background(self, data: Value) -> Result<()> {
+        #[derive(Serialize)]
+        struct Background {
+            kind: &'static str,
+            data: Value,
+        }
+        self.append(Background {
+            kind: "notebook_job",
+            data,
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+impl Session {
     pub(crate) async fn commit_summary(
         &mut self,
         plan: Plan,
@@ -203,7 +246,7 @@ impl Session {
         let (archive, new) = tokio::task::spawn_blocking(move || -> Result<_> {
             let path = dir.join("transcript.json");
             let archive = dir.join(format!("outputs/compaction-{}.json", Uuid::new_v4()));
-            let bytes = fs::read(path)?;
+            let bytes = document::read(path)?;
             let archived = parse_items(&bytes)?;
             ensure!(
                 archived == *snapshot,
@@ -296,21 +339,38 @@ impl Session {
             Err(e) => return Err(e.into()),
         };
         match crate::runtime::cpu(move || {
-            let v = parse_items(&bytes)?;
+            let mut v = parse_items(&bytes)?;
             if v == items[..prefix] {
                 return Ok(None);
             }
-            // Check the edited prefix and the in-memory tool batch as one history.
+            // The editor sees the last complete input, not the response running
+            // this tool. Append new messages *after* that response and its
+            // results. Inserting them before it invalidates encrypted reasoning.
+            // Keep the same batch in the rollback prefix if the edit is rejected.
+            let pending = &items[prefix..];
+            let mut through = prefix;
+            if pending.iter().any(|x| x["type"] == "function_call_output")
+                && v.starts_with(&items[..prefix])
+                && v[prefix..].iter().all(|x| {
+                    x.get("type").is_none_or(|kind| kind == "message")
+                        && matches!(x["role"].as_str(), Some("developer" | "user"))
+                })
+            {
+                v.splice(prefix..prefix, pending.iter().cloned());
+                through = items.len();
+            }
             ensure!(
-                super::ToolPairs::valid(v.iter().chain(&items[prefix..])),
+                super::ToolPairs::valid(v.iter().chain(&items[through..])),
                 "Unpaired tool history"
             );
-            Ok(Some(v))
+            Ok(Some((v, through)))
         })
         .await?
         {
-            Ok(Some(v)) => {
+            Ok(Some((v, through))) => {
+                t.saved_len = through;
                 t.adopt(v);
+                self.transcript_edits += 1;
                 Ok(Some("Loaded edited transcript"))
             }
             Ok(None) => Ok(None),

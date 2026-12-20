@@ -1,0 +1,174 @@
+//! Darwin keeps the group leader waitable while we drain its group. Never
+//! reap it on receipt of NOTE_EXIT: its PID protects against group ID reuse.
+use super::*;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+fn event(ident: usize, filter: i16, fflags: u32) -> libc::kevent {
+    libc::kevent {
+        ident,
+        filter,
+        flags: libc::EV_ADD
+            | libc::EV_ENABLE
+            | if filter == libc::EVFILT_READ {
+                libc::EV_CLEAR
+            } else {
+                0
+            },
+        fflags,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    }
+}
+
+pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
+    // SAFETY: take ownership of the new descriptor exactly once.
+    let fd = unsafe { libc::kqueue() };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: kqueue returned a new, non-negative descriptor.
+    let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+    // Edge-triggered: stdin may also carry interpreter requests. Only the
+    // interpreter consumes them. Cancellation and parent death deliver EOF.
+    let changes = [
+        event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT),
+        event(0, libc::EVFILT_READ, 0),
+        event(libc::SIGINT as usize, libc::EVFILT_SIGNAL, 0),
+        event(libc::SIGTERM as usize, libc::EVFILT_SIGNAL, 0),
+        event(libc::SIGHUP as usize, libc::EVFILT_SIGNAL, 0),
+    ];
+    // Register before testing the interrupt flag. Otherwise a signal
+    // between the flag check and kevent could leave an idle worker asleep.
+    // SAFETY: no output events requested; changes remains live throughout.
+    if unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            changes.as_ptr(),
+            changes.len() as _,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    } < 0
+    {
+        let error = io::Error::last_os_error();
+        if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
+            return Ok(false);
+        }
+        return Err(io::Error::other(format!(
+            "registering exit events: {error}"
+        )));
+    }
+    loop {
+        if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
+            return Ok(false);
+        }
+        let timeout = deadline.map(|end| {
+            let d = end.saturating_duration_since(Instant::now());
+            libc::timespec {
+                tv_sec: d.as_secs() as _,
+                tv_nsec: d.subsec_nanos() as _,
+            }
+        });
+        let mut events = changes;
+        // SAFETY: both arrays have five entries, timeout lives through call.
+        let n = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                events.as_mut_ptr(),
+                events.len() as _,
+                timeout
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
+            )
+        };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+        for ev in &events[..n as usize] {
+            if ev.flags & libc::EV_ERROR != 0 {
+                if exited(pid)? {
+                    return Ok(false);
+                }
+                return Err(io::Error::from_raw_os_error(ev.data as i32));
+            }
+            if ev.filter == libc::EVFILT_SIGNAL
+                || ev.flags & libc::EV_EOF != 0
+                || (ev.filter == libc::EVFILT_PROC
+                    && ev.ident == pid as usize
+                    && ev.fflags & libc::NOTE_EXIT != 0)
+            {
+                return Ok(false);
+            }
+        }
+    }
+}
+
+// Fetch actual bytes, not the padded size estimate returned by a null
+// sysctl query. The unreaped leader is necessarily in its own group; the
+// group must contain exactly one kernel record before we can release it.
+fn records(kind: i32, pid: i32, buf: &mut Vec<u8>) -> io::Result<usize> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, kind, pid];
+    loop {
+        let mut len = buf.len();
+        // SAFETY: four selectors, writable byte buffer, no new value.
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                4,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0
+        {
+            if len == 0 {
+                return Err(io::Error::other("Missing unreaped group leader"));
+            }
+            return Ok(len);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if e.raw_os_error() != Some(libc::ENOMEM) || buf.len() >= 64 << 20 {
+            return Err(e);
+        }
+        buf.resize(buf.len() * 2, 0);
+    }
+}
+
+pub(super) fn drain_group(pid: i32) -> io::Result<()> {
+    let mut buf = vec![0; 4096];
+    // Size a single record using our own live process. The group query
+    // below still includes the zombie, but a PID-only query may not.
+    let one = records(libc::KERN_PROC_PID, std::process::id() as i32, &mut buf)?;
+    let mut denied_since = None;
+    while records(libc::KERN_PROC_PGRP, pid, &mut buf)? != one {
+        match signal(-pid, libc::SIGKILL) {
+            Ok(()) => denied_since = None,
+            // A killed descendant is still counted until launchd reaps it.
+            // No live target means killpg can return EPERM during that gap.
+            // Retry the census, never infer success from the signal result.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                if denied_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2)
+                {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}

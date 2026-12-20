@@ -116,10 +116,9 @@ struct Desktop {
 impl Desktop {
     fn find(&self, session: &str) -> Option<Id> {
         self.workers.iter().find_map(|(&id, w)| {
-            w.session
-                .as_ref()
-                .is_some_and(|m| m.id == session)
-                .then_some(id)
+            (w.opening.as_deref() == Some(session)
+                || w.session.as_ref().is_some_and(|m| m.id == session))
+            .then_some(id)
         })
     }
     fn active(&self) -> Option<&Worker> {
@@ -152,9 +151,11 @@ impl Desktop {
         let mut size = self.display.dimensions();
         let mut peers = JoinSet::new();
         let mut scans = JoinSet::new();
+        let mut actions = std::collections::VecDeque::new();
         let mut dirty = false;
         self.refresh(&mut scans);
         loop {
+            let writable = self.writes.is_empty();
             let watching = matches!(self.inspector.tab, Tab::Outbox | Tab::Processes);
             let selected = self.selected.and_then(|id| self.workers.get_mut(&id));
             tokio::select! {
@@ -216,10 +217,18 @@ impl Desktop {
                         Err(e) => self.error = clean(&format!("{e:#}")),
                     }
                 }
-                action = self.display.action(), if self.writes.is_empty() => {
+                action = async {
+                    if writable && let Some(next)=actions.pop_front() {return next;}
+                    self.display.action().await
+                } => {
                     if let Action::View(tab) = action {
                         self.view(tab);
                         self.paint();
+                        continue;
+                    }
+                    if !self.writes.is_empty() {
+                        if actions.len() >= 128 {self.error="Menu queue full; retry after saving".into();self.paint();}
+                        else {actions.push_back(action);}
                         continue;
                     }
                     if let Err(e) = self.action(action) {

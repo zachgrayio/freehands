@@ -12,13 +12,20 @@ pub(super) use body::Request;
 const NOTEBOOK: &str = include_str!("ocaml.txt");
 
 impl<R: shell::Runner> Agent<R> {
+    fn notebook_instructions(&self) -> &'static str {
+        if self.peer.is_some() {
+            NOTEBOOK
+        } else {
+            concat!(include_str!("ocaml.txt"), "\n", include_str!("jobs.txt"))
+        }
+    }
     // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
     pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
             tool = match self.settings.tool {
-                shell::ToolMode::Bash => "Tool: bash.",
-                shell::ToolMode::Ocaml => concat!(include_str!("ocaml.txt"), "\n## Context"),
+                shell::ToolMode::Bash => "Tool: bash.".into(),
+                shell::ToolMode::Ocaml => format!("{}\n## Context", self.notebook_instructions()),
             },
             transcript_path = self.runner.transcript(&self.session.dir).display(),
             image_part = "an input_image part",
@@ -35,6 +42,13 @@ impl<R: shell::Runner> Agent<R> {
             },
         )
     }
+    fn workspace_body(&self, c: &Control, tail: &str) -> Request {
+        let mut body = self.body();
+        if c.workspace.is_some() || self.peer.as_ref().is_some_and(|p| p.advisory) {
+            body.workspace(tail, self.settings.advertise_editing);
+        }
+        body
+    }
     fn body(&self) -> Request {
         let s = &self.session;
         let runner = self.runner.instructions();
@@ -43,7 +57,8 @@ impl<R: shell::Runner> Agent<R> {
             // Stored sessions have no editable file.
             Mode::Api if self.settings.tool == shell::ToolMode::Ocaml => (
                 format!(
-                    "You are a coding assistant. When done, answer without a tool call.\n\n{NOTEBOOK}{runner}"
+                    "You are a coding assistant. When done, answer without a tool call.\n\n{}{runner}",
+                    self.notebook_instructions()
                 ),
                 "",
             ),
@@ -95,6 +110,9 @@ impl<R: shell::Runner> Agent<R> {
             && self.settings.tool == shell::ToolMode::Ocaml
             && self.runner.take_notebook_reset()
         {
+            if mode == Mode::Api {
+                self.notes.push(super::NOTEBOOK_RESET.to_owned());
+            }
             self.session
                 .push(message("developer", super::NOTEBOOK_RESET));
         }
@@ -103,6 +121,29 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             String::new()
         };
+        if !eligible {
+            // Continue on the authenticated socket. connect() refuses to
+            // reconnect or fall back to HTTP for a pending steer.
+            let body = self.workspace_body(c, &tail);
+            c.emit(Event::Waiting).await;
+            let result = self
+                .transport
+                .request(&self.settings, self.plan_digest.is_some(), "", body, c)
+                .await;
+            if let Err(error) = &result {
+                self.session
+                    .log_event(LogEvent::ApiError {
+                        status: self.transport.status,
+                        error: error.to_string(),
+                    })
+                    .await?;
+                if c.cancel.is_cancelled() {
+                    bail!("Interrupted");
+                }
+            }
+            return result;
+        }
+        let mut backoff = 0;
         let mut recovered = false;
         let mut replayed = false;
         let mut retry: Option<(String, &'static str)> = None;
@@ -133,10 +174,7 @@ impl<R: shell::Runner> Agent<R> {
                     .await?;
             }
             c.emit(Event::Waiting).await;
-            let mut body = self.body();
-            if c.workspace.is_some() || self.peer.as_ref().is_some_and(|p| p.advisory) {
-                body.workspace(&tail, self.settings.advertise_editing);
-            }
+            let body = self.workspace_body(c, &tail);
             let result = self
                 .transport
                 .request(&self.settings, plan, &token, body, c)
@@ -173,6 +211,19 @@ impl<R: shell::Runner> Agent<R> {
                         .await;
                         continue;
                     }
+                    if self.transport.rejected
+                        && matches!(status, Some(429 | 500..=599))
+                        && backoff < 2
+                    {
+                        let delay = std::time::Duration::from_millis(500 << backoff);
+                        backoff += 1;
+                        c.emit(Event::Retry("Temporary API rejection; retrying.".into()))
+                            .await;
+                        tokio::select! {
+                            _ = c.cancel.cancelled() => bail!("Interrupted"),
+                            _ = tokio::time::sleep(delay) => continue,
+                        }
+                    }
                     if !self.transport.rejected
                         || status.is_some_and(|code| !(400..500).contains(&code))
                     {
@@ -186,7 +237,13 @@ impl<R: shell::Runner> Agent<R> {
                         return Err(e);
                     }
                     match (status, self.transport.refresh_reason) {
-                        (Some(code @ (400 | 422)), _) if self.session.rollback() => {
+                        (Some(code @ (400 | 422)), reason)
+                            if (!plan
+                                || reason.is_none()
+                                || (*refreshed && reason == Some("400_bad_request_empty")))
+                                && !self.transport.upgrade_failed
+                                && self.session.rollback() =>
+                        {
                             let note = format!(
                                 "[harness] HTTP {code}: transcript edit rejected. Restored the unedited history with recent work."
                             );

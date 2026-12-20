@@ -262,3 +262,37 @@ fn concurrent_calls_complete_in_their_original_rows() {
             < done.find("second completed").expect("second row")
     );
 }
+
+#[test]
+fn replay_matches_reverse_completion_samples_to_repeated_commands() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("journal.jsonl"),
+        r#"{"role":"tool","text":"First","command":"pwd"}
+{"role":"tool","text":"Second","command":"pwd"}
+{"role":"tool","text":"Third","command":"pwd"}
+"#,
+    )?;
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        r#"{"kind":"resources","data":{"output_file":"b","cpu":13,"ram":29}}
+{"kind":"resources","data":{"output_file":"a","cpu":42,"ram":17}}
+{"kind":"tool_call","data":{"command":"pwd","output_file":"a"}}
+{"kind":"tool_call","data":{"command":"pwd","output_file":"b"}}
+{"kind":"tool_call","data":{"command":"pwd","output_file":"c"}}
+"#,
+    )?;
+    let mut ui = Ui::default();
+    crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
+    let screen = snapshot(&mut ui, 96, 24);
+    for (title, cpu, ram) in [("First", "42.0%", "17.0%"), ("Second", "13.0%", "29.0%")] {
+        let row = screen
+            .lines()
+            .find(|line| line.contains(title))
+            .expect("replayed command");
+        assert!(row.contains(cpu) && row.contains(ram), "{row}");
+    }
+    assert_eq!(screen.matches("CPU").count(), 2);
+    assert_eq!(screen.matches("RAM").count(), 2);
+    Ok(())
+}

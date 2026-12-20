@@ -91,9 +91,9 @@ impl Model {
             ensure!(tail.chars().count() <= 2000, "peer digest exceeded budget");
             if read {
                 // Session-local Markdown writes must run serially in this agent,
-                // but must not contend for a workspace reservation.
-                let args = json!({"description":"read while reserved", "editing":[],
-                    "command": r#"cat own-0.txt && echo 'Read under claim' > "$FREEHANDS_SESSION/outbox.md""#});
+                // but shared reader claims can overlap across agents.
+                let args = json!({"description":"read after release", "editing":[],
+                    "command": r#"cat own-0.txt && echo 'Read after release' > "$FREEHANDS_SESSION/outbox.md""#});
                 self.reply(json!({"type":"function_call","id":"fc_read","call_id":"read","name":"bash","arguments":args.to_string()})).await?;
                 let followup = self.request().await?;
                 ensure!(
@@ -105,7 +105,7 @@ impl Model {
                             && v["output"].as_str().is_some_and(
                                 |text| text.starts_with("done") && text.contains("exit 0")
                             ))),
-                    "read did not complete under a live claim"
+                    "read did not complete after release"
                 );
             }
             if let Some(g) = contention {

@@ -351,6 +351,9 @@ pub(super) struct Editor {
     pub local: shell::Local,
 }
 impl shell::Runner for Editor {
+    async fn finish_turn(&mut self) -> anyhow::Result<()> {
+        self.local.finish_turn().await
+    }
     fn take_notebook_reset(&self) -> bool {
         self.local.take_notebook_reset()
     }
@@ -383,7 +386,9 @@ impl shell::Runner for Editor {
             .status(ToolCallStatus::InProgress)
             .raw_input(match args.action {
                 None => json!({"command":args.command}),
-                Some(shell::cell::Action::Eval) => json!({"action":"eval", "code":args.command}),
+                Some(action @ (shell::cell::Action::Eval | shell::cell::Action::Inspect)) => {
+                    json!({"action":action, "code":args.command})
+                }
                 Some(action) => json!({"action":action}),
             });
         self.updates

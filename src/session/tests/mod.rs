@@ -281,3 +281,51 @@ async fn context_browser_never_overwrites_external_edits() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn appended_image_keeps_reasoning_prefix_and_resume_rollback() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut s = local(home.path());
+    let user = message("user", "inspect");
+    s.push(user.clone());
+    s.save().await?;
+    let image = user_message("IMG-1".into(), vec!["data:image/png;base64,abc".into()]);
+    let path = s.dir.join("transcript.json");
+    s.accept(
+        "resp",
+        [
+            json!({"type":"message","role":"assistant","phase":"commentary","content":[]}),
+            json!({"type":"reasoning","encrypted_content":"opaque"}),
+            json!({"type":"function_call","call_id":"a"}),
+            json!({"type":"function_call","call_id":"b"}),
+        ],
+        false,
+    );
+    s.save_before_tools().await?;
+    atomic(&path, &json!({"items":[user,image]}))?;
+    s.push(tool_output("a", "done"));
+    s.push(tool_output("b", "done"));
+    let original = s.items().to_vec();
+    assert_eq!(s.edits().await?, Some("Loaded edited transcript"));
+    assert!(
+        s.items().starts_with(&original),
+        "append changed the reasoning prefix"
+    );
+    assert_eq!(s.items().last(), Some(&image));
+    let note = message("developer", "loaded");
+    s.push(note.clone());
+    s.save().await?;
+    drop(s);
+    let mut s = Session::open(
+        home.path(),
+        home.path(),
+        Mode::Local,
+        String::new(),
+        String::new(),
+        Some(""),
+    )?;
+    assert_eq!(s.items()[original.len()], image);
+    assert!(s.rollback(), "expected a pending edit on resume");
+    assert_eq!(s.items(), [original, vec![note]].concat());
+    Ok(())
+}

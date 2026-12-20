@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn shared_objects_leave_project_staged_and_dirty_files_alone() -> Result<()> {
+async fn private_objects_leave_project_staged_and_dirty_files_alone() -> Result<()> {
     let p = Project::new()?;
     let root = &p.repo.root;
     init(root).await?;
@@ -13,17 +13,10 @@ async fn shared_objects_leave_project_staged_and_dirty_files_alone() -> Result<(
     let head = project_git(root, &["rev-parse", "HEAD"]).await?;
     let one = p.start().await?;
     one.finish().await?;
-    let alt = fs::read_to_string(p.repo.git.join("objects/info/alternates"))?;
-    assert_eq!(resolved(Path::new(alt.trim_end()))?, p.path(".git/objects"));
+    assert!(!p.repo.git.join("objects/info/alternates").exists());
     let blob = project_git(root, &["rev-parse", "HEAD:tracked"]).await?;
-    assert!(
-        !p.repo
-            .git
-            .join("objects")
-            .join(&blob[..2])
-            .join(blob[2..].trim())
-            .exists()
-    );
+    let db = git2::Repository::open_bare(&p.repo.git)?;
+    assert!(db.odb()?.exists(git2::Oid::from_str(blob.trim())?));
     let s = Session::open(
         p._tmp.path(),
         root,
@@ -104,6 +97,12 @@ async fn ignore_rules_large_literals_and_unborn_nested_repos() -> Result<()> {
     assert!(!p.path("data 1.bin").exists());
     assert_eq!(p.read("code"), "v1");
     assert_eq!(p.read("fresh/draft"), "preserve");
+    let next = p.start().await?;
+    assert_eq!(
+        p.repo.git(&["show", "HEAD:data [1].bin"]).await?,
+        "small now"
+    );
+    next.finish().await?;
     assert_eq!(p.read("docs/notes"), "edited");
     Ok(())
 }
@@ -248,5 +247,89 @@ async fn later_ignore_rules_retire_private_entries_without_deleting_files() -> R
     assert_eq!(p.read(local), "new window layout");
     assert_eq!(p.read(shared), "staged configuration");
     assert_eq!(fs::read(p.path(".git/index"))?, index);
+    Ok(())
+}
+
+#[tokio::test]
+async fn historical_blob_survives_project_prune() -> Result<()> {
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    commit_file(root, "old body").await?;
+    let id = project_git(root, &["rev-parse", "HEAD:tracked"]).await?;
+    let turn = p.start().await?;
+    p.write("tracked", "replacement");
+    turn.finish().await?;
+    project_git(root, &["add", "tracked"]).await?;
+    project_git(root, &["commit", "--amend", "--no-edit"]).await?;
+    project_git(root, &["reflog", "expire", "--expire=now", "--all"]).await?;
+    project_git(root, &["gc", "--prune=now"]).await?;
+    let oid = git2::Oid::from_str(id.trim())?;
+    assert!(!git2::Repository::open(root)?.odb()?.exists(oid));
+    assert!(git2::Repository::open_bare(&p.repo.git)?.odb()?.exists(oid));
+    p.undo().await?;
+    assert_eq!(p.read("tracked"), "old body");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_checkout_does_not_run_custom_hook_or_filter() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    commit_file(root, "base").await?;
+    p.write(".gitattributes", "tracked filter=localtest\n");
+    project_git(
+        root,
+        &["config", "filter.localtest.smudge", "touch filter-ran; cat"],
+    )
+    .await?;
+    p.write(".git/hooks/post-checkout", "#!/bin/sh\ntouch hook-ran\n");
+    fs::set_permissions(
+        root.join(".git/hooks/post-checkout"),
+        fs::Permissions::from_mode(0o755),
+    )?;
+    fs::remove_file(root.join("tracked"))?;
+    git::project_git(root, &["checkout", "HEAD", "--", "tracked"]).await?;
+    assert_eq!(p.read("tracked"), "base");
+    assert!(!root.join("hook-ran").exists());
+    assert!(!root.join("filter-ran").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_merge_disables_signing_and_custom_drivers() -> Result<()> {
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    p.write(".gitattributes", "tracked merge=project\n");
+    project_git(root, &["add", ".gitattributes"]).await?;
+    commit_file(root, "base").await?;
+    project_git(root, &["checkout", "-qb", "side"]).await?;
+    commit_file(root, "side").await?;
+    project_git(root, &["checkout", "-qb", "ours", "HEAD~1"]).await?;
+    commit_file(root, "ours").await?;
+    project_git(
+        root,
+        &["config", "merge.project.driver", "echo called > driver-ran"],
+    )
+    .await?;
+    project_git(root, &["config", "commit.gpgsign", "true"]).await?;
+    project_git(root, &["config", "gpg.program", "missing-program"]).await?;
+    for (name, value) in [
+        ("user.name", "fixture"),
+        ("user.email", "fixture@example.invalid"),
+    ] {
+        project_git(root, &["config", name, value]).await?;
+    }
+    git::project_git(root, &["commit", "--allow-empty", "-qm", "unsigned"]).await?;
+    assert!(
+        git::project_git(root, &["merge", "--no-edit", "side"])
+            .await
+            .is_err()
+    );
+    assert!(!p.path("driver-ran").exists());
     Ok(())
 }

@@ -14,7 +14,7 @@ mod store;
 mod tests;
 pub mod undo;
 
-pub(crate) use discovery::{AccessError, active_under, inventory};
+pub(crate) use discovery::{AccessError, active_under, inventory, rename_checked};
 pub use discovery::{all, browse, browse_paths, list, remove, rename, resolve, trash};
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
@@ -167,7 +167,14 @@ pub fn tool_output(id: &str, text: impl Into<String>) -> Value {
 // A concurrent fork can keep the open file description alive until exec.
 // Unlock when the last session or publishing worker drops its guard, rather
 // than relying on the last OS descriptor to close at that exact point.
-struct SessionLock(fs::File);
+struct SessionLock(fs::File, std::sync::Mutex<()>);
+
+/// A background job can publish telemetry without holding the transcript.
+#[derive(Clone)]
+pub(crate) struct EventLog {
+    path: PathBuf,
+    lock: Arc<SessionLock>,
+}
 impl Drop for SessionLock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -183,6 +190,8 @@ pub struct Session {
     lock: Arc<SessionLock>,
     snapshot_timeouts: Arc<std::sync::atomic::AtomicU8>,
     transcript: Transcript,
+    /// External transcript replacements accepted since the session was opened.
+    pub transcript_edits: u64,
     previous: Option<String>,
     tool: Option<crate::shell::ToolMode>,
 }

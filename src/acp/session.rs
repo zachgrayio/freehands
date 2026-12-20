@@ -147,9 +147,12 @@ pub(super) async fn turn(
         .turn_with_images(input.text, input.images, &control)
         .await;
     if let Some(turn) = turn {
-        let diff = turn.finish().await.map_err(|_| Error::internal_error())?;
-        if notices && !diff.external.is_empty() {
-            super::notices::external(&agent.runner().updates, &diff.external);
+        match turn.finish().await {
+            Ok(diff) if notices && !diff.external.is_empty() => {
+                super::notices::external(&agent.runner().updates, &diff.external)
+            }
+            Ok(_) => (),
+            Err(e) => eprintln!("ACP checkpoint failed: {e}"),
         }
     }
     let reason = if c.cancel.is_cancelled() {

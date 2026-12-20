@@ -200,6 +200,10 @@ fn first_line(dir: &Path) -> String {
 // mover takes it exclusively until the now-closed directory is in trash.
 #[cfg(windows)]
 pub(super) fn move_gate(home: &Path, moving: bool) -> Result<fs::File> {
+    move_gate_checked(home, moving, None)
+}
+#[cfg(windows)]
+fn move_gate_checked(home: &Path, moving: bool, cancel: Cancellation<'_>) -> Result<fs::File> {
     let gate = fs::File::options()
         .read(true)
         .write(true)
@@ -208,6 +212,17 @@ pub(super) fn move_gate(home: &Path, moving: bool) -> Result<fs::File> {
         .open(home.join("sessions.lock"))?;
     if moving {
         gate.lock()?;
+    } else if let Some(cancel) = cancel {
+        loop {
+            ensure!(!cancel.is_cancelled(), "Metadata request cancelled");
+            match gate.try_lock_shared() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+            }
+        }
     } else {
         gate.lock_shared()?;
     }
@@ -225,31 +240,47 @@ fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File)> {
     Ok((dir, guard))
 }
 
-fn write_title(dir: &Path, title: &str) -> Result<()> {
+type Cancellation<'a> = Option<&'a tokio_util::sync::CancellationToken>;
+
+fn write_title(dir: &Path, title: &str, cancel: Cancellation<'_>) -> Result<()> {
     ensure!(!title.trim().is_empty(), "Expected a title");
     let path = dir.join("session.json");
     let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     data["title"] = title.trim().into();
-    crate::atomic(&path, &data)
+    crate::storage::atomic_checked(&path, &data, cancel)
 }
 
 /// Rename a closed session by full UUID after acquiring its session lock.
 pub fn rename(home: &Path, id: &str, title: &str) -> Result<()> {
-    #[cfg(windows)]
-    let _gate = move_gate(home, false)?;
-    let (dir, _lock) = locked(home, id)?;
-    write_title(&dir, title)
+    rename_checked(home, id, title, None)
 }
 
-fn persist_title(dir: &Path, title: &str, initial: impl FnOnce() -> Meta) -> Result<()> {
+pub(crate) fn rename_checked(
+    home: &Path,
+    id: &str,
+    title: &str,
+    cancel: Cancellation<'_>,
+) -> Result<()> {
+    #[cfg(windows)]
+    let _gate = move_gate_checked(home, false, cancel)?;
+    let (dir, _lock) = locked(home, id)?;
+    write_title(&dir, title, cancel)
+}
+
+fn persist_title(
+    dir: &Path,
+    title: &str,
+    cancel: Cancellation<'_>,
+    initial: impl FnOnce() -> Meta,
+) -> Result<()> {
     ensure!(!title.is_empty(), "Usage: /rename <title>");
     let path = dir.join("session.json");
     if path.try_exists()? {
-        write_title(dir, title)
+        write_title(dir, title, cancel)
     } else {
         let mut meta = initial();
         meta.title = title.into();
-        crate::atomic(&path, &meta)
+        crate::storage::atomic_checked(&path, &meta, cancel)
     }
 }
 
@@ -257,8 +288,11 @@ impl Session {
     /// The current session already owns its lock. Do not rewrite the editable
     /// transcript or update the conversation time just to change a title.
     pub fn rename(&mut self, title: &str) -> Result<()> {
+        self.rename_checked(title, None)
+    }
+    pub(crate) fn rename_checked(&mut self, title: &str, cancel: Cancellation<'_>) -> Result<()> {
         let title = title.trim();
-        persist_title(&self.dir, title, || self.meta.clone())?;
+        persist_title(&self.dir, title, cancel, || self.meta.clone())?;
         self.meta.title = title.into();
         Ok(())
     }
@@ -269,7 +303,7 @@ impl Session {
         let (dir, meta, lock) = (self.dir.clone(), self.meta.clone(), self.lock.clone());
         self.meta.title = tokio::task::spawn_blocking(move || -> Result<String> {
             let _lock = lock;
-            persist_title(&dir, title.trim(), || meta)?;
+            persist_title(&dir, title.trim(), None, || meta)?;
             Ok(if title.len() == title.trim().len() {
                 title
             } else {

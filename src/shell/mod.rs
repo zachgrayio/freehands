@@ -8,6 +8,8 @@ use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
 pub use cell::Cell;
 mod notebook;
+pub(crate) use notebook::login::path as notebook_path;
+pub use notebook::login::prepare_notebook;
 pub use notebook::{NotebookCell, NotebookState, NotebookView};
 
 /// The model sees exactly one tool, selected at launch.
@@ -50,9 +52,13 @@ pub struct Args {
     pub command: String,
     #[serde(skip)]
     pub(crate) action: Option<cell::Action>,
-    /// Human-readable description. Required by the schema; older calls may omit it.
+    /// Optional human-readable description.
     #[serde(default)]
-    #[schemars(!default, description = include_str!("description.txt").trim_end())]
+    #[schemars(
+        default,
+        skip_serializing_if = "String::is_empty",
+        description = include_str!("description.txt").trim_end()
+    )]
     pub description: String,
     /// Relative workspace paths this command intends to create, modify, rename, or delete.
     /// Name individual files for deliberate writes even if Git ignores them.
@@ -84,6 +90,10 @@ pub trait Runner: Sync {
     /// Maximum number of simultaneous read commands. Serial unless explicitly enabled.
     fn max_concurrency(&self) -> usize {
         1
+    }
+    /// Stop and join outstanding work before returning control to the user.
+    fn finish_turn(&mut self) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
     }
     /// Report a lost notebook once, before the next full model request.
     fn take_notebook_reset(&self) -> bool {
@@ -118,6 +128,9 @@ pub struct Local {
 }
 
 impl Runner for Local {
+    async fn finish_turn(&mut self) -> Result<()> {
+        self.notebook.finish_turn().await
+    }
     fn take_notebook_reset(&self) -> bool {
         self.notebook.take_reset()
     }
@@ -143,6 +156,14 @@ pub(crate) const MCP_BRIDGE: &str = "FREEHANDS_ACP_BRIDGE";
 /// stdio alone still allows a child to access the console or open `/dev/tty`.
 /// Callers opt into files or pipes and explicit environment overrides as needed.
 pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
+    let mut cmd = isolated_command(program);
+    cmd.wrap(KillOnDrop);
+    cmd
+}
+
+// A Unix job supervisor must survive the runner long enough to kill and
+// reap its descendants. Its stdin lease replaces KillOnDrop.
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     let mut cmd = CommandWrap::with_new(program, |c| {
         c.env_remove("OPENAI_API_KEY")
             .env_remove(MCP_BRIDGE)
@@ -159,7 +180,6 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     }
     #[cfg(unix)]
     cmd.wrap(ProcessSession); // setsid also creates the group used for cancellation.
-    cmd.wrap(KillOnDrop);
     writers::attach(&mut cmd);
     cmd
 }
@@ -199,6 +219,17 @@ async fn run(
     Local::default()
         .run_with_env(args, cwd, dir, path, cancel, &[])
         .await
+}
+
+// A library embedder's executable need not implement the private command
+// protocol. Only the CLI registers itself, before serving any sessions.
+#[cfg(unix)]
+static SUPERVISOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn register_supervisor() -> Result<()> {
+    let _ = SUPERVISOR.set(std::env::current_exe()?);
+    Ok(())
 }
 
 impl Local {
@@ -260,18 +291,54 @@ impl Local {
         }
         let executable = self.executable().await?;
         let file = tokio::fs::File::create(path).await?.into_std().await;
-        let err = file.try_clone()?;
-        let mut cmd = executable.command();
-        cmd.command_mut()
-            .arg(if cfg!(windows) { "-c" } else { "-lc" })
-            .arg(&args.command)
+        let direct = |file: std::fs::File| -> Result<CommandWrap> {
+            let mut cmd = executable.command();
+            cmd.command_mut().stdout(file.try_clone()?).stderr(file);
+            Ok(cmd)
+        };
+        #[cfg(unix)]
+        let supervisor = SUPERVISOR.get();
+        #[cfg(unix)]
+        let mut cmd = match supervisor {
+            Some(exe) => notebook::process::command(exe, &executable.path, secs, file)?,
+            None => direct(file)?,
+        };
+        #[cfg(windows)]
+        let mut cmd = direct(file)?;
+        let shell = cmd.command_mut();
+        if is_parallel_read_safe(&args.command) {
+            shell.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        shell.arg(if cfg!(windows) { "-c" } else { "-lc" });
+        // Check for rg after login files set PATH. Failure to locate our own
+        // executable should never prevent an unrelated Bash command running.
+        if let Ok(exe) = std::env::current_exe() {
+            let init = include_str!("../../ocaml/rg.bash");
+            shell
+                .env("FREEHANDS_EXE", exe)
+                .arg(format!("{init}{}", args.command));
+        } else {
+            shell.arg(&args.command);
+        }
+        shell
             .current_dir(cwd)
             .env("FREEHANDS_SESSION", dir)
             .env("FREEHAND_SESSION", dir) // Commands in imported transcripts.
             .env("ASSISTANT_SESSION", dir)
-            .envs(env.iter().copied())
-            .stdout(file)
-            .stderr(err);
+            .envs(env.iter().copied());
+        #[cfg(unix)]
+        if supervisor.is_some() {
+            let (code, label) = notebook::process::foreground(
+                cmd,
+                self.monitor.as_ref(),
+                path,
+                &args.command,
+                cancel,
+                secs,
+            )
+            .await?;
+            return command_output(path, code, label).await;
+        }
         let stop = cancel.clone();
         let mut child = tokio::task::spawn_blocking(move || -> Result<_> {
             ensure!(!stop.is_cancelled(), "Interrupted");
@@ -279,8 +346,15 @@ impl Local {
         })
         .await??;
         let status = {
-            let sample =
-                monitor::observe(self.monitor.as_ref(), path, &args.command, &*child, true);
+            let sample = monitor::observe(
+                self.monitor.as_ref(),
+                path,
+                &args.command,
+                &*child,
+                #[cfg(unix)]
+                None,
+                true,
+            );
             tokio::select! {
                 // The wrapper waits for the entire group. A compiler cache or other
                 // background helper may outlive a successful foreground command.
@@ -290,16 +364,20 @@ impl Local {
                 never = sample => match never {},
             }
         };
-        let (code, label) = if let Some(s) = status {
-            // Keep the leader's status, but don't leave its helpers behind.
-            #[cfg(windows)]
-            drop(child); // closing the job with KillOnDrop terminates remaining members
+        // Keep the leader's status but drain helpers before verification,
+        // including on normal exit. Racing process exit is already success.
+        if let Err(e) = child.start_kill() {
             #[cfg(unix)]
-            let _ = child.start_kill();
+            if e.raw_os_error() != Some(libc::ESRCH) {
+                return Err(e.into());
+            }
+            #[cfg(windows)]
+            return Err(e.into());
+        }
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+        let (code, label) = if let Some(s) = status {
             (s.code().unwrap_or(-1), "exit")
         } else {
-            child.start_kill()?;
-            tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
             (
                 124,
                 if cancel.is_cancelled() {
@@ -309,11 +387,15 @@ impl Local {
                 },
             )
         };
-        let mut out = preview(path, 40_000).await?;
-        use std::fmt::Write;
-        write!(out, "\n[{label} {code}]")?;
-        Ok((out, code))
+        command_output(path, code, label).await
     }
+}
+
+async fn command_output(path: &Path, code: i32, label: &str) -> Result<(String, i32)> {
+    let mut out = preview(path, 40_000).await?;
+    use std::fmt::Write;
+    write!(out, "\n[{label} {code}]")?;
+    Ok((out, code))
 }
 
 // Keep both ends without reading an arbitrarily large file into memory.
@@ -324,6 +406,12 @@ async fn preview(path: &Path, limit: usize) -> Result<String> {
     let mut buf = vec![];
     (&mut file).take(bound as u64).read_to_end(&mut buf).await?;
     use std::fmt::Write;
+    if bytes > bound as u64
+        && let Err(error) = std::str::from_utf8(&buf)
+        && error.error_len().is_none()
+    {
+        buf.truncate(error.valid_up_to());
+    }
     let head = String::from_utf8(buf)
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     let mut end = Vec::new();
@@ -332,7 +420,12 @@ async fn preview(path: &Path, limit: usize) -> Result<String> {
         file.seek(std::io::SeekFrom::End(-((bound / 2) as i64)))
             .await?;
         file.take((bound / 2) as u64).read_to_end(&mut end).await?;
-        tail = String::from_utf8_lossy(&end);
+        let offset = end
+            .iter()
+            .take(3)
+            .take_while(|b| **b & 0xc0 == 0x80)
+            .count();
+        tail = String::from_utf8_lossy(&end[offset..]);
         (tail.as_ref(), String::from("middle"))
     } else {
         let count = head.chars().count();

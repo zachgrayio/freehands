@@ -69,8 +69,9 @@ fn trust_is_scoped_to_repository_and_unknown_values_prompt_again() {
         workspace::trust(home, &cwd).expect("trust lookup at subdir should succeed"),
         Some(false)
     );
+    let key = workspace::root(&root);
     freehands::configure(home, |v| {
-        v["projects"][root.to_str().expect("repo root path should be valid UTF-8")] = json!("oops")
+        v["projects"][key.to_str().expect("repo root path should be valid UTF-8")] = json!("oops")
     })
     .expect("configuring invalid trust value should succeed");
     assert_eq!(

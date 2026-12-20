@@ -1,10 +1,17 @@
 use super::*;
 
 async fn fixture(count: usize) -> Result<Project> {
+    fixture_format(count, false).await
+}
+async fn fixture_format(count: usize, sha256: bool) -> Result<Project> {
     let mut p = Project::new()?;
     p.session.save().await?;
     let dir = &p.repo.root;
-    init(dir).await?;
+    if sha256 {
+        project_git(dir, &["init", "-q", "--object-format=sha256"]).await?;
+    } else {
+        init(dir).await?;
+    }
     commit_file(dir, "old\n").await?;
     project_git(dir, &["branch", "base"]).await?;
     for i in 1..count {
@@ -165,7 +172,8 @@ async fn mixed_fast_forward_keeps_independent_edits_and_withholds_ambiguous_over
         .verified(&before, true, Some(&["tracked".into(), "separate".into()]))
         .await?;
     assert_eq!(obs.edited, ["separate"]);
-    assert!(!inline.text.contains("tracked"));
+    assert!(inline.text.contains("Unknown: tracked") && inline.text.contains("+ambiguous"));
+    assert!(!inline.actions.contains_key("M tracked"));
     let summary = turn.finish().await?;
     assert_eq!(summary.actions.len(), 2);
     assert!(!summary.text.contains("added-") && !summary.text.contains("ambiguous"));
@@ -177,6 +185,24 @@ async fn mixed_fast_forward_keeps_independent_edits_and_withholds_ambiguous_over
     Ok(())
 }
 
+#[tokio::test]
+async fn staged_merge_plus_edit_shows_read_only_mixed_patch() -> Result<()> {
+    let p = fixture(3).await?;
+    let turn = p.repo.clone().checkpoint_for("mixed", true).await?;
+    let before = turn.boundary().await?;
+    project_git(
+        &p.repo.root,
+        &["merge", "--no-ff", "--no-commit", "incoming"],
+    )
+    .await?;
+    p.write("tracked", "extra\n");
+    let (inline, obs) = turn
+        .verified(&before, true, Some(&["tracked".into()]))
+        .await?;
+    assert!(inline.text.contains("Unknown: tracked") && inline.text.contains("+extra"));
+    assert!(inline.actions.is_empty() && obs.edited.is_empty());
+    Ok(())
+}
 #[tokio::test]
 async fn staged_merge_survives_checks_and_only_rebases_incoming_changes() -> Result<()> {
     let p = fixture(31).await?;
@@ -212,7 +238,16 @@ async fn staged_merge_survives_checks_and_only_rebases_incoming_changes() -> Res
 
 #[tokio::test]
 async fn staged_merge_recognizes_auto_merged_content_from_both_parents() -> Result<()> {
-    let p = fixture(3).await?;
+    staged_merge(false).await
+}
+
+#[tokio::test]
+async fn staged_merge_sha256() -> Result<()> {
+    staged_merge(true).await
+}
+
+async fn staged_merge(sha256: bool) -> Result<()> {
+    let p = fixture_format(3, sha256).await?;
     let dir = &p.repo.root;
     commit_file(dir, "old\n2\n3\n4\n5\n6\nours\n").await?;
     // Diverge from a common multiline file, so the result matches neither parent.
@@ -230,6 +265,11 @@ async fn staged_merge_recognizes_auto_merged_content_from_both_parents() -> Resu
     let summary = turn.finish().await?;
     assert_eq!(summary.git_updates.len(), 1);
     assert!(summary.text.is_empty() && summary.actions.is_empty());
+    let turn = p.start().await?;
+    p.write("tracked", "post-merge edit\n");
+    turn.finish().await?;
+    p.undo().await?;
+    assert_eq!(p.read("tracked"), "theirs\n2\n3\n4\n5\n6\nnew bottom\n");
     Ok(())
 }
 

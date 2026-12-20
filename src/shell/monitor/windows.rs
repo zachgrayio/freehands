@@ -80,7 +80,45 @@ impl Sampler {
     }
 }
 
-fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>) -> Option<u64> {
+pub(in crate::shell) fn totals(child: &dyn ChildWrapper) -> Option<super::Totals> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    };
+    let job = (child as &dyn Any)
+        .downcast_ref::<JobObjectChild>()?
+        .job_handle()
+        .as_handle()
+        .as_raw_handle();
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: the owned job remains open after exit. Both output buffers
+    // match the query class and size and contain no borrowed pointers.
+    unsafe {
+        if QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+            null_mut(),
+        ) == 0
+            || QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of_val(&limits) as u32,
+                null_mut(),
+            ) == 0
+        {
+            return None;
+        }
+    }
+    Some(super::Totals {
+        cpu_seconds: (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7,
+        peak_bytes: limits.PeakJobMemoryUsed as u64,
+    })
+}
+
+fn pids(job: HANDLE, active: usize) -> Option<Vec<usize>> {
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then a variable ULONG_PTR
     // array. Leave room for processes created between the two queries.
     const HEADER: usize = 8 / size_of::<usize>();
@@ -100,9 +138,80 @@ fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>)
         }
         (*list).NumberOfProcessIdsInList as usize
     };
+    buf.truncate(HEADER + count);
+    buf.drain(..HEADER);
+    Some(buf)
+}
+
+// Compare identities, not counts: the console host can start or exit
+// between cells. Only exempt the actual system executable, never a basename.
+pub(in crate::shell) fn notebook_members(
+    child: &dyn ChildWrapper,
+    terminate: bool,
+) -> Option<Vec<String>> {
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemDirectoryW,
+        Threading::{PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess},
+    };
+    let leader = child.id()? as usize;
+    let job = (child as &dyn Any)
+        .downcast_ref::<JobObjectChild>()?
+        .job_handle()
+        .as_handle()
+        .as_raw_handle();
+    let mut path = [0u16; 1024];
+    // SAFETY: capacity is in UTF-16 code units.
+    let n = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+    if n == 0 || n >= path.len() {
+        return None;
+    }
+    let console = format!(r"{}\conhost.exe", String::from_utf16_lossy(&path[..n]));
+    let ids = pids(job, 256)?;
+    if !ids.contains(&leader) {
+        return None;
+    }
+    let mut extra = Vec::new();
+    for pid in ids.into_iter().filter(|&p| p != leader) {
+        let mut member = 0;
+        let mut len = path.len() as u32;
+        let handle;
+        // SAFETY: the query handle is uniquely owned and membership is
+        // rechecked before accessing image information. Fail closed on races.
+        unsafe {
+            let rights = if terminate { PROCESS_TERMINATE } else { 0 };
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | rights, 0, pid as u32);
+            if h.is_null() {
+                return None;
+            }
+            handle = OwnedHandle::from_raw_handle(h);
+            if IsProcessInJob(h, job, &mut member) == 0
+                || member == 0
+                || QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) == 0
+            {
+                return None;
+            }
+        }
+        let image = String::from_utf16_lossy(&path[..len as usize]);
+        if !image.eq_ignore_ascii_case(&console) {
+            if terminate {
+                // SAFETY: use the same open handle we verified against this
+                // worker's private job. Never reopen a potentially reused PID.
+                // Termination is asynchronous; the caller rechecks membership
+                // even if the process raced us to exit.
+                unsafe {
+                    TerminateProcess(handle.as_raw_handle(), 1);
+                }
+            }
+            extra.push(format!("{} ({pid})", image.rsplit('\\').next()?));
+        }
+    }
+    Some(extra)
+}
+
+fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>) -> Option<u64> {
     let mut total = 0;
     let mut found = false;
-    for &pid in buf.get(HEADER..HEADER + count)? {
+    for pid in pids(job, active)? {
         let mut stats = PROCESS_MEMORY_COUNTERS::default();
         let mut member = 0;
         // SAFETY: own each successful OpenProcess once. Check for PID reuse

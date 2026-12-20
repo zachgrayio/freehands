@@ -1,10 +1,19 @@
 use super::*;
 #[test]
+fn only_reset_inherits_theme() {
+    let color = |c| normalize(c, Ink::Rgb(1, 2, 3));
+    assert_eq!(color(Ink::Reset), Ink::Rgb(1, 2, 3));
+    assert_eq!(color(Ink::LightBlue), Ink::Rgb(92, 92, 255));
+    assert_eq!(color(Ink::Indexed(12)), color(Ink::LightBlue));
+    assert_eq!(color(Ink::Indexed(196)), Ink::Rgb(255, 0, 0));
+    assert_eq!(color(Ink::Indexed(255)), Ink::Rgb(238, 238, 238));
+}
+#[test]
 fn bundled_fonts_resolve_regular_and_bold() {
     let mut fonts = fonts();
     for face in [Face::JetBrains, Face::Plex] {
         for bold in [false, true] {
-            let text = shape(&mut fonts, face, "A", bold);
+            let text = shape(&mut fonts, face, "A", usize::from(bold));
             let id = text.layout_runs().next().unwrap().glyphs[0].font_id;
             let actual = fonts.db().face(id).unwrap();
             assert_eq!(actual.families[0].0, face.label());
@@ -121,4 +130,14 @@ fn wide_cells_do_not_shift_the_next_column() {
             (0., 21., "t")
         ]
     );
+}
+
+#[test]
+fn empty_grid_and_strikethrough_are_safe() {
+    let empty = Grid::empty(ratatui::layout::Rect::new(0, 0, 0, 1));
+    assert!(backgrounds(&empty, 1., Ink::Reset).is_empty());
+    assert_eq!(symbols(&empty, 1.).count(), 0);
+    let mut grid = Grid::empty(ratatui::layout::Rect::new(0, 0, 4, 1));
+    grid.set_string(0, 0, "done", ratatui::style::Style::default().crossed_out());
+    assert_eq!(backgrounds(&grid, 1., Ink::Reset).len(), 1);
 }

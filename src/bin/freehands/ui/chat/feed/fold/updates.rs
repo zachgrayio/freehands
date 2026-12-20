@@ -58,6 +58,24 @@ impl Feed {
             false,
         );
     }
+    pub fn replay_tool(
+        &mut self,
+        title: &str,
+        command: &str,
+        tool: ToolMode,
+        output: &str,
+        sample: (Option<f64>, Option<f64>),
+    ) {
+        self.start_tool(String::new(), title, command, tool, None);
+        self.tool_result(title, output);
+        if let Some(Fold {
+            content: Content::Tool { status, .. },
+            ..
+        }) = self.folds.last_mut()
+        {
+            *status = super::Status::Frozen(sample);
+        }
+    }
     pub fn tool_result(&mut self, summary: &str, output: &str) {
         self.finish_tool("", summary, output);
     }

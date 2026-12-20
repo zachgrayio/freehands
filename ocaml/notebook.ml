@@ -17,9 +17,27 @@ let phrase lexbuf =
   | Parsetree.Ptop_dir _ -> failwith "Toplevel directives are not supported"
   | Ptop_def items -> items
 
+(* Expand a top-level library load before typing so the rest of the same
+   phrase can refer to Session. Never match strings or nested function bodies. *)
+let expand_library item =
+  let open Parsetree in
+  let load = function
+    | { pexp_desc = Pexp_apply ({ pexp_desc = Pexp_ident {txt = Lident "load_library"; _}; _ },
+          [Nolabel, { pexp_desc = Pexp_construct ({txt = Lident "()"; _}, None); _ }]); _ } -> true
+    | _ -> false in
+  let library () =
+    let path = Filename.concat (Sys.getenv "FREEHANDS_SESSION") "session.ml" in
+    let contents = In_channel.with_open_bin path In_channel.input_all in
+    phrase (Lexing.from_string ("module Session = struct\n" ^ contents ^ "\nend;;")) in
+  match item.pstr_desc with
+  | Pstr_eval (expr, []) when load expr -> library ()
+  | Pstr_eval ({pexp_desc = Pexp_sequence (first, rest); _}, attrs) when load first ->
+    library () @ [Ast_helper.Str.eval ~attrs rest]
+  | _ -> [item]
+
 let parse source =
-    let items = phrase (Lexing.from_string source) in
-    let open Ppxlib.Selected_ast in
+    let items = phrase (Lexing.from_string source) |> List.concat_map expand_library in
+  let open Ppxlib.Selected_ast in
     Parsetree.Ptop_def (items |> of_ocaml Structure |> Ppxlib.Driver.map_structure |> to_ocaml Structure)
 
 let execute ~show source = Toploop.execute_phrase show Format.std_formatter (parse source)
@@ -27,24 +45,35 @@ let execute ~show source = Toploop.execute_phrase show Format.std_formatter (par
 (* Toploop stores ordinary values by name, not identifier. Save the values as
    well as the typing environment so a pop restores shadowed bindings. Never
    replay cells or roll back file writes and mutations of pre-existing objects. *)
-let bindings env =
+let bindings initial env =
+  (* Ordinary modules and exceptions usually have unique runtime keys. An
+     include or recursive definition can instead reuse an earlier key. Do
+     not look up absent module aliases or persistent compilation units. *)
+  let rec runtime acc = function
+    | summary when summary == initial -> acc
+    | Env.Env_empty -> acc
+    | Env_module (prev, id, Types.Mp_present, _)
+    | Env_extension (prev, id, _) | Env_class (prev, id, _) ->
+      let key = Translmod.toplevel_name id in
+      runtime ((key, Toploop.getvalue key) :: acc) prev
+    | Env_value (prev, _, _) | Env_module (prev, _, _, _) | Env_type (prev, _, _)
+    | Env_modtype (prev, _, _) | Env_cltype (prev, _, _) | Env_open (prev, _)
+    | Env_functor_arg (prev, _) | Env_constraints (prev, _) | Env_copy_types prev
+    | Env_persistent (prev, _) | Env_value_unbound (prev, _, _)
+    | Env_module_unbound (prev, _, _) -> runtime acc prev
+  in
   Env.fold_values (fun _ path desc acc -> match path, desc.Types.val_kind with
     | Path.Pident id, Types.Val_reg ->
       let key = Translmod.toplevel_name id in
       (key, Toploop.getvalue key) :: acc
-    | _ -> acc) None env []
+    | _ -> acc) None env (runtime [] (Env.summary env))
 
 let stack = ref []
-let evaluate description code =
+
+let evaluate initial description code =
   let env = !Toploop.toplevel_env in
-  let values = bindings env in
-  let source = match String.trim code with
-    | "load_library ();;" ->
-      let path = Filename.concat (Sys.getenv "FREEHANDS_SESSION") "session.ml" in
-      "module Session = struct\n" ^ In_channel.with_open_bin path In_channel.input_all ^ "\nend;;"
-    | _ -> code
-  in
-  let ok = execute ~show:true source in
+  let values = bindings initial env in
+  let ok = execute ~show:true code in
   if ok then stack := (description, env, values) :: !stack;
   ok
 
@@ -59,7 +88,12 @@ let environment initial =
     if not (Hashtbl.mem seen key) then begin
       Hashtbl.add seen key ();
       let info = try detail () with _ -> "" in
-      let clip s = if String.length s > 160 then String.sub s 0 157 ^ "..." else s in
+      let clip s =
+        if String.length s <= 160 then s else
+        let rec boundary i =
+          if i > 0 && Char.code s.[i] land 0xc0 = 0x80 then boundary (i-1) else i
+        in String.sub s 0 (boundary 157) ^ "..."
+      in
       rows := `List [`String group; `String (clip name); `String (clip info)] :: !rows
     end
   in
@@ -89,11 +123,13 @@ let environment initial =
   Printtyp.wrap_printing_env ~error:true env (fun () -> walk (Env.summary env));
   Yojson.Safe.to_string (`List !rows)
 
-let handle request =
+let handle initial request =
   let open Yojson.Safe.Util in
   let field name = member name request |> to_string in
   match field "action" with
-  | "eval" -> evaluate (field "description") (field "code")
+  (* Disposable workers need neither pop history nor inspector snapshots. *)
+  | "inspect" -> execute ~show:true (field "code")
+  | "eval" -> evaluate initial (field "description") (field "code")
   | "stack" ->
     List.iteri (fun i (title, _, _) -> Printf.printf "#%d %s\n" (i+1) title) (List.rev !stack);
     Printf.printf "%d cells\n" (List.length !stack); true
@@ -112,38 +148,139 @@ let report exn =
 
 (* Reserve the original pipes for control messages. Evaluated code and Shexp
    children see null stdin and the same per-call output file as a Bash call. *)
+(* Register the prelude's C primitive in the linked bytecode table. *)
+external ripgrep : string -> bool = "freehands_search"
 external dup2 : Unix.file_descr -> Unix.file_descr -> unit = "freehands_redirect"
 
 let redirect file dest =
   let fd = Unix.openfile file [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
   dup2 fd dest; Unix.close fd
 
+(* A synchronous subrequest on the existing private pipes. Ordinary stdout
+   and stdin remain redirected, including in jobs and Shexp subprocesses. *)
+let notebook_rpc input reply =
+  (* Only the evaluator owns the request stream. A thread surviving a cell
+     could otherwise consume the next cell as its reply or interleave frames. *)
+  let owner = Thread.id (Thread.self ()) and pid = Unix.getpid () in
+  fun (request : string) ->
+    if Thread.id (Thread.self ()) <> owner || Unix.getpid () <> pid then
+      invalid_arg "Use job helpers on the notebook evaluation thread";
+    if String.length request > 1_000_000 then invalid_arg "Job request too large";
+    output_byte reply 3;
+    output_binary_int reply (String.length request);
+    output_string reply request;
+    flush reply;
+    input_line input
+
+(* Unix.putenv cannot remove a variable. Restore absence as well as values,
+   including changes made by a failed cell, not just harness overrides. *)
+external unsetenv : string -> unit = "freehands_unsetenv"
+let environment_vars () =
+  let vars = Hashtbl.create 64 in
+  Array.iter (fun entry -> match String.index_opt entry '=' with
+    | None | Some 0 -> () (* Windows drive pseudo-variables *)
+    | Some i ->
+      let name = String.sub entry 0 i in
+      let key = if Sys.win32 then String.uppercase_ascii name else name in
+      Hashtbl.replace vars key (name, String.sub entry (i+1) (String.length entry-i-1)))
+    (Unix.environment ());
+  vars
+
+let restore_vars baseline =
+  let current = environment_vars () in
+  Hashtbl.iter (fun key (name,_) ->
+    if not (Hashtbl.mem baseline key) then unsetenv name) current;
+  Hashtbl.iter (fun key (name,value) ->
+    match Hashtbl.find_opt current key with
+    | Some (_,v) when value = v -> ()
+    | _ -> Unix.putenv name value) baseline
+
+(* Only foreground commands descend from this isolated worker. Managed
+   builds run under separate supervisors and are never waited for here. *)
+let rec children_alive () =
+  match Unix.waitpid [Unix.WNOHANG] (-1) with
+  | 0, _ -> true
+  | _ -> children_alive ()
+  | exception Unix.Unix_error (Unix.ECHILD, _, _) -> false
+  | exception Unix.Unix_error (Unix.EINTR, _, _) -> children_alive ()
+
+let drain_helpers () =
+  (* setsid before exec makes the worker PID its private group ID. Never
+     signal individual PIDs from a stale census, or the caller's group. *)
+  let pid = Unix.getpid () in
+  if pid <= 1 then failwith "Invalid notebook process group";
+  let previous = Sys.signal Sys.sigterm Sys.Signal_ignore in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm previous)
+    (fun () -> Unix.kill (-pid) Sys.sigterm);
+  let rec reap attempts =
+    if children_alive () then begin
+      if attempts = 0 then failwith "Notebook helper did not exit";
+      Unix.sleepf 0.01; reap (attempts - 1)
+    end in
+  reap 25
+
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
   let reply = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
   let null = Unix.openfile Filename.null [Unix.O_RDONLY] 0 in
   dup2 null Unix.stdin; Unix.close null;
-  let cwd = Sys.getcwd () in
+  let cwd = Sys.getcwd () and baseline = environment_vars () in
+  (* Startup failures must use a bounded, framed diagnostic rather than
+     disappearing into the detached worker's null stderr. *)
+  dup2 Unix.stderr Unix.stdout;
+  let diagnostics = Buffer.create 256 in
+  let preload source =
+    let fmt = Format.formatter_of_buffer diagnostics in
+    let ok = Toploop.execute_phrase false fmt (parse source) in
+    Format.pp_print_flush fmt ();
+    ok in
+  let startup () =
   initialize ();
-  if not (execute ~show:false (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
-  let initial = Env.summary !Toploop.toplevel_env in
+  (* Publish a typed binding before compiling the prelude. Like pop, install
+     its actual runtime value in the toplevel's table, not in user source. *)
+  if not (preload "let notebook_rpc : string -> string = fun _ -> failwith \"No runner\";;")
+    then failwith "Cannot initialize notebook RPC";
+  Toploop.setvalue "notebook_rpc" (Obj.repr (notebook_rpc input reply));
+  if not (preload (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
+  Env.summary !Toploop.toplevel_env in
+  let initial = try startup () with exn ->
+    let message = try Format.asprintf "%a" Location.report_exception exn
+      with _ -> Printexc.to_string exn in
+    let message = Buffer.contents diagnostics ^ message in
+    let length = min (String.length message) 8192 in
+    output_byte reply 4; output_binary_int reply length;
+    output_substring reply message 0 length; flush reply; exit 1
+  in
   output_byte reply 2; flush reply;
   try while true do
-    let request = Yojson.Safe.from_string (input_line input) in
+    let rec next () =
+      match input_line input with
+      | "drain" when not Sys.win32 ->
+        (* Darwin reparents orphans outside the worker. The supervisor's
+           group census can still find them after waitpid reports ECHILD. *)
+        drain_helpers (); output_byte reply 5; flush reply; next ()
+      | line -> Yojson.Safe.from_string line in
+    let request = next () in
     let path = Yojson.Safe.Util.(member "output" request |> to_string) in
     redirect path Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
     Sys.chdir cwd;
-    Yojson.Safe.Util.(member "env" request |> to_list |> List.iter (function
-      | `List [`String key; `String value] -> Unix.putenv key value
-      | _ -> failwith "Invalid command environment"));
-    let ok = try handle request with exn -> report exn; false in
+    let overrides = Yojson.Safe.Util.(member "env" request |> to_list |> List.map (function
+      | `List [`String key; `String value] -> key,value
+      | _ -> failwith "Invalid command environment")) in
+    let ok = Fun.protect ~finally:(fun () -> restore_vars baseline)
+      (fun () ->
+        List.iter (fun (key,value) -> Unix.putenv key value) overrides;
+        try handle initial request with exn -> report exn; false) in
     Format.pp_print_flush Format.std_formatter ();
     Format.pp_print_flush Format.err_formatter ();
     flush_all ();
     redirect Filename.null Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
-    let snapshot = try environment initial with _ -> "[]" in
+    let snapshot =
+      if Yojson.Safe.Util.member "action" request = `String "inspect" then "[]"
+      else try environment initial with _ -> "[]" in
+    if not Sys.win32 && children_alive () then drain_helpers ();
     output_byte reply (if ok then 0 else 1);
     output_binary_int reply (List.length !stack);
     output_binary_int reply (String.length snapshot);

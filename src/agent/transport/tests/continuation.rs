@@ -238,6 +238,41 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
 }
 
 #[tokio::test]
+async fn transient_incremental_error_retries_with_full_input() -> Result<()> {
+    let (_dir, l, mut agent) = setup(true).await?;
+    let c = Control::new().0;
+    let server = async {
+        let mut ws = accept_async(l.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("parent")).await;
+        assert_eq!(recv(&mut ws).await["previous_response_id"], "parent");
+        send(
+            &mut ws,
+            json!({"type":"error","status":429,"error":{"message":"busy"}}),
+        )
+        .await;
+        drop(ws);
+        let mut ws = accept_async(l.accept().await?.0).await?;
+        let replay = recv(&mut ws).await;
+        assert!(replay.get("previous_response_id").is_none());
+        assert_eq!(
+            replay["input"].as_array().and_then(|a| a.last()),
+            Some(&message("user", "second"))
+        );
+        send(&mut ws, done("fresh")).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        agent.turn("first", &c).await?;
+        agent.turn("second", &c).await
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
+}
+#[tokio::test]
 async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() -> Result<()> {
     let mut wrong = done("wrong");
     wrong["response"]["previous_response_id"] = json!("foreign");

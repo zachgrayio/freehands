@@ -172,7 +172,8 @@ impl Meta {
                 "Budget must be below auto compaction"
             );
         }
-        let _guard = super::SessionLock(crate::lock(&home.join("config.lock"))?);
+        let _guard =
+            super::SessionLock(crate::lock(&home.join("config.lock"))?, Default::default());
         let mut data = crate::config(home)?;
         let models = data
             .as_object_mut()

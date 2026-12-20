@@ -12,6 +12,9 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Evidence {
     version: u8,
+    // Inline only: expose compound Git changes, never grant restore rights.
+    #[serde(skip)]
+    mixed_git: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) git_base: Option<String>,
     intervals: Vec<Interval>,
@@ -37,7 +40,7 @@ enum Owner {
 }
 
 pub(super) fn version(db: &Repository, commit: &str, path: &str) -> Result<Option<(Oid, i32)>> {
-    let tree = db.find_commit(Oid::from_str(commit)?)?.tree()?;
+    let tree = db.find_commit(super::oid(commit)?)?.tree()?;
     match tree.get_path(Path::new(path)) {
         Ok(e) => Ok(Some((e.id(), e.filemode_raw()))),
         Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
@@ -48,7 +51,7 @@ fn links_commands(db: &Repository, peer: &Interval, local: &Interval, path: &str
     let after = version(db, &peer.after, path)?;
     Ok(after != version(db, &peer.before, path)?
         && after == version(db, &local.before, path)?
-        && db.graph_descendant_of(Oid::from_str(&local.before)?, Oid::from_str(&peer.after)?)?)
+        && db.graph_descendant_of(super::oid(&local.before)?, super::oid(&peer.after)?)?)
 }
 
 #[derive(Default)]
@@ -62,6 +65,7 @@ impl Evidence {
     pub fn new() -> Self {
         Self {
             version: 1,
+            mixed_git: Default::default(),
             git_base: None,
             intervals: vec![],
             ownership: BTreeMap::new(),
@@ -138,10 +142,11 @@ impl Evidence {
         let mut attribution = Attribution::default();
         self.display_only.clear();
         let db = Repository::open_bare(&repo.git)?;
-        let others = repo.competing(since)?;
+        let (others, uncertain) = repo.competing(since)?;
         // An unfinished turn can have an empty interval list even if a child
         // changed this file. Persist uncertainty, not an exclusive action.
-        let unresolved = self.version != 1
+        let unresolved = since < uncertain
+            || self.version != 1
             || others.iter().any(|o| {
                 o.end.is_none()
                     || o.end_time.is_none()
@@ -256,7 +261,11 @@ impl Evidence {
             // A wait or read may observe only a fragment of a peer write.
             // Keep it for freshness, not as an inline edit on this command.
             let local = self.version == 1 && self.claimed(p);
-            if inline && !local && !matches!(display[p], Owner::Peer(_)) {
+            if inline
+                && !local
+                && !matches!(display[p], Owner::Peer(_))
+                && !self.mixed_git.contains(p)
+            {
                 continue;
             }
             let path = p.escape_debug();
@@ -411,13 +420,20 @@ impl Turn {
                 let record = turn.evidence.get_or_insert_with(Evidence::new);
                 ensure!(record.version == 1, "Unsupported attribution format");
                 let mut paths = self.declared_paths(&diff, declared);
-                paths.retain(|path, _| !movement.affected.contains(path));
+                paths.retain(|path, declared| {
+                    if movement.mixed.contains(path) {
+                        *declared = false;
+                        return true;
+                    }
+                    !movement.affected.contains(path)
+                });
                 edited = diff
                     .paths
                     .iter()
                     .filter(|p| paths.get(*p) == Some(&true))
                     .cloned()
                     .collect();
+                command.mixed_git = movement.mixed;
                 command.intervals.push(Interval {
                     before: from.into(),
                     after: end.clone(),

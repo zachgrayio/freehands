@@ -21,15 +21,16 @@ fn params<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::invalid_params())
 }
 impl Dispatcher {
-    pub(super) fn receive(&mut self, frame: Frame) {
+    pub(super) async fn receive(&mut self, frame: Frame) {
         let mut msg = match frame {
             Ok(m) if m["jsonrpc"] == "2.0" && m["method"].is_string() => m,
             Ok(_) => {
                 return self
                     .out
-                    .reply(RequestId::Null, Err(Error::invalid_request()));
+                    .reply(RequestId::Null, Err(Error::invalid_request()))
+                    .await;
             }
-            Err(e) => return self.out.reply(RequestId::Null, Err(e)),
+            Err(e) => return self.out.reply(RequestId::Null, Err(e)).await,
         };
         let args = msg["params"].take();
         if msg.get("id").is_none() {
@@ -44,16 +45,18 @@ impl Dispatcher {
         let Ok(id) = params::<RequestId>(msg["id"].take()) else {
             return self
                 .out
-                .reply(RequestId::Null, Err(Error::invalid_request()));
+                .reply(RequestId::Null, Err(Error::invalid_request()))
+                .await;
         };
         let Some(method) = msg["method"].as_str() else {
             return self
                 .out
-                .reply(RequestId::Null, Err(Error::invalid_request()));
+                .reply(RequestId::Null, Err(Error::invalid_request()))
+                .await;
         };
         let result = self.dispatch(id.clone(), method, args);
         if let Some(reply) = result.transpose() {
-            self.out.reply(id, reply);
+            self.out.reply(id, reply).await;
         }
     }
     fn dispatch(
@@ -91,12 +94,12 @@ impl Dispatcher {
             "auth/status" => {
                 let _: AuthStatusRequest = params(args)?;
                 let defaults = self.defaults.clone();
-                self.background(id, None, move |_| management::auth_status(&defaults))?;
+                self.background(id, None, move |_, _| management::auth_status(&defaults))?;
             }
             "session/list" => {
                 let request: ListSessionsRequest = params(args)?;
                 let home = self.defaults.settings.home.clone();
-                self.background(id, None, move |_| management::list(&home, request))?;
+                self.background(id, None, move |_, _| management::list(&home, request))?;
             }
             "session/close" => {
                 let request: CloseSessionRequest = params(args)?;
@@ -125,7 +128,7 @@ impl Dispatcher {
                     return Err(busy(&sid));
                 }
                 let home = self.defaults.settings.home.clone();
-                self.background(id, None, move |_| {
+                self.background(id, None, move |_, _| {
                     if let Err(e) = session::trash(&home, &sid)
                         && e.downcast_ref::<AccessError>() != Some(&AccessError::Missing)
                     {
@@ -146,10 +149,15 @@ impl Dispatcher {
                 let sid = request.session_id.to_string();
                 let home = self.defaults.settings.home.clone();
                 errors::validate_id(&sid)?;
-                self.background(id, Some(&sid), move |agent| {
+                self.background(id, Some(&sid), move |agent, cancel| {
                     match agent {
-                        Some(agent) => agent.session.rename(&title),
-                        None => session::rename(&home, &request.session_id.0, &title),
+                        Some(agent) => agent.session.rename_checked(&title, Some(cancel)),
+                        None => session::rename_checked(
+                            &home,
+                            &request.session_id.0,
+                            &title,
+                            Some(cancel),
+                        ),
                     }
                     .map_err(|e| errors::storage(&request.session_id.0, &e))?;
                     Ok(json!({"title":title}))
@@ -158,10 +166,10 @@ impl Dispatcher {
             "session/set_config_option" => {
                 let request: SetSessionConfigOptionRequest = params(args)?;
                 let sid = request.session_id.to_string();
-                self.background(id, Some(&sid), move |agent| {
+                self.background(id, Some(&sid), move |agent, cancel| {
                     let agent = agent
                         .ok_or_else(|| Error::session_not_found(request.session_id.clone()))?;
-                    management::configure(&mut agent.session, request)
+                    management::configure(&mut agent.session, request, cancel)
                 })?;
             }
             "session/new" | "session/load" | "session/resume" => {
@@ -204,7 +212,9 @@ impl Dispatcher {
         &mut self,
         id: RequestId,
         sid: Option<&str>,
-        job: impl FnOnce(Option<&mut Lane>) -> Frame + Send + 'static,
+        job: impl FnOnce(Option<&mut Lane>, &tokio_util::sync::CancellationToken) -> Frame
+        + Send
+        + 'static,
     ) -> Result<(), Error> {
         if self.jobs.len() >= 128 {
             return Err(errors::capacity());
@@ -215,17 +225,29 @@ impl Dispatcher {
             return Err(busy(sid));
         }
         let mut lane = sid.and_then(|sid| self.ready.remove(sid));
-        if let Some(agent) = &lane {
-            self.busy
-                .insert(agent.session.meta.id.clone(), self.out.closed.child_token());
+        let cancel = self.out.closed.child_token();
+        let opening = sid.map(ToOwned::to_owned).filter(|_| lane.is_none());
+        if let Some(sid) = sid {
+            self.busy.insert(sid.to_owned(), cancel.clone());
         }
         self.jobs.spawn_blocking(move || {
-            let result = job(lane.as_mut());
+            // A queued job can be cancelled up to its commit point. Never
+            // drop a session lock while a metadata write is in progress.
+            let result = if cancel.is_cancelled() {
+                Err(Error::new(-32800, "Metadata request cancelled"))
+            } else {
+                match job(lane.as_mut(), &cancel) {
+                    Err(_) if cancel.is_cancelled() => {
+                        Err(Error::new(-32800, "Metadata request cancelled"))
+                    }
+                    result => result,
+                }
+            };
             Finished {
                 id,
                 lane,
                 result,
-                opening: None,
+                opening,
             }
         });
         Ok(())
@@ -245,10 +267,10 @@ impl Dispatcher {
         });
     }
 
-    pub(super) fn closed(&mut self, sid: &str) {
+    pub(super) async fn closed(&mut self, sid: &str) {
         if let Some(waiters) = self.closing.remove(sid) {
             for id in waiters {
-                self.out.reply(id, Ok(json!({})));
+                self.out.reply(id, Ok(json!({}))).await;
             }
         }
     }
@@ -286,8 +308,9 @@ impl Dispatcher {
         if existing.is_none() && self.ready.len() + self.jobs.len() + self.releases.len() >= 64 {
             return Err(errors::capacity());
         }
+        let cancel = self.out.closed.child_token();
         if let Some(sid) = &resume {
-            self.busy.insert(sid.clone(), self.out.closed.child_token());
+            self.busy.insert(sid.clone(), cancel.clone());
         }
         let defaults = self.defaults.clone();
         let out = self.out.clone();
@@ -301,12 +324,11 @@ impl Dispatcher {
                         "MCP bindings changed; close the session before reopening it",
                     ))
                 } else if replay {
-                    agent
-                        .runner()
-                        .updates
-                        .replay(&agent.session.dir)
-                        .await
-                        .map(|()| management::config(&agent.session.meta))
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(Error::new(-32800, "Open cancelled")),
+                        result=agent.runner().updates.replay(&agent.session.dir)=>result.map(|()| management::config(&agent.session.meta)),
+                    }
                 } else {
                     Ok(management::config(&agent.session.meta))
                 };
@@ -317,7 +339,12 @@ impl Dispatcher {
                     result,
                 };
             }
-            match open(defaults, cwd, servers, resume.clone(), replay, out).await {
+            let opening = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(Error::new(-32800, "Open cancelled")),
+                result = open(defaults, cwd, servers, resume.clone(), replay, out) => result,
+            };
+            match opening {
                 Ok(agent) => {
                     let mut result = management::config(&agent.session.meta);
                     if resume.is_none() {

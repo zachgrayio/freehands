@@ -22,10 +22,11 @@ impl Transport {
         // Every submission, even a summary or a steer, consumes the old parent.
         let previous = std::mem::take(&mut self.continuation);
         if !settings.self_continuation
-            // Harbor meters requests through a loopback WebSocket proxy.
-            || !(settings.base == BASE || reqwest::Url::parse(&settings.base).is_ok_and(|url| {
-                matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-            }))
+            || !(settings.custom_continuation
+                || settings.base == BASE
+                || reqwest::Url::parse(&settings.base).is_ok_and(|url| {
+                    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                }))
             || self.pending()
             || !body.history.can_resume()
         {

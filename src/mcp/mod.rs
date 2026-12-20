@@ -123,7 +123,11 @@ async fn print(cmd: &Command, mut data: Value) -> Result<()> {
                 for part in parts {
                     if let Some(encoded) = part["data"].as_str() {
                         use base64::Engine;
-                        let path = format!("mcp-{}.bin", uuid::Uuid::new_v4());
+                        let dir = std::env::var_os("FREEHANDS_SESSION")
+                            .map(|s| std::path::PathBuf::from(s).join("outputs"))
+                            .unwrap_or_else(std::env::temp_dir);
+                        tokio::fs::create_dir_all(&dir).await?;
+                        let path = dir.join(format!("mcp-{}.bin", uuid::Uuid::new_v4()));
                         tokio::fs::write(
                             &path,
                             base64::engine::general_purpose::STANDARD.decode(encoded)?,

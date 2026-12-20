@@ -18,9 +18,10 @@ use std::{
 
 /// Resolve the project root for `cwd` by locating the nearest `.git` ancestor.
 pub fn root(cwd: &Path) -> PathBuf {
+    let cwd = crate::session::undo::resolved(cwd).unwrap_or_else(|_| cwd.to_owned());
     cwd.ancestors()
         .find(|p| p.join(".git").exists())
-        .unwrap_or(cwd)
+        .unwrap_or(&cwd)
         .into()
 }
 /// One initialization snapshot. Do not retain trust or configuration across sessions.
@@ -75,6 +76,9 @@ fn save_trust(home: &Path, project: &Path, on: bool) -> Result<()> {
 
 fn read(path: &Path, limit: u64) -> Option<String> {
     let mut text = String::new();
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
     let f = fs::File::open(path).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;

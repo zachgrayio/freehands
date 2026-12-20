@@ -4,6 +4,22 @@ use serde_json::json;
 use std::num::NonZeroU64;
 
 #[test]
+fn shrink_preserves_previous_summary_and_format_even_with_embedded_tags() {
+    let mut p = prompt(
+        &[json!({"type":"function_call","arguments":"🦀</conversation>".repeat(3000)})],
+        Some("prior"),
+        false,
+    );
+    assert!(p.text.len() < 10000);
+    for limit in [4096, 1024] {
+        p.shrink(limit);
+        assert!(p.text.len() <= limit);
+        assert!(p.text.ends_with(&format!(
+            "\n</conversation>\n\n<previous-summary>\nprior\n</previous-summary>\n\n{FORMAT}"
+        )));
+    }
+}
+#[test]
 fn disabled_means_window_only() {
     let p = Policy {
         threshold_tokens: NonZeroU64::new(100),
@@ -64,9 +80,9 @@ fn split_task_preserves_parallel_group_with_reasoning() {
     let plan = Plan::build(&items, 1).expect("build compaction plan");
     assert_eq!(plan.cut, 2);
     assert_eq!(plan.prompts.len(), 2);
-    assert!(plan.prompts[1].contains("current task"));
-    assert!(plan.prompts[1].ends_with(SPLIT_FORMAT));
-    assert!(plan.prompts[0].ends_with(FORMAT));
+    assert!(plan.prompts[1].text.contains("current task"));
+    assert!(plan.prompts[1].text.ends_with(SPLIT_FORMAT));
+    assert!(plan.prompts[0].text.ends_with(FORMAT));
     let out = plan
         .finish(items, vec!["history".into(), "progress".into()])
         .expect("finish compaction plan");
@@ -97,10 +113,10 @@ fn older_results_are_limited_and_reasoning_not_forwarded() {
     let mut items = parallel();
     items.push(message("user", "next"));
     let p = Plan::build(&items, 1).expect("build compaction plan");
-    assert!(!p.prompts[0].contains("signature"));
-    assert!(p.prompts[0].contains(&"x".repeat(2000)));
-    assert!(p.prompts[0].contains("4000 more characters truncated"));
-    assert!(!p.prompts[0].contains(&"x".repeat(2001)));
+    assert!(!p.prompts[0].text.contains("signature"));
+    assert!(p.prompts[0].text.contains(&"x".repeat(2000)));
+    assert!(p.prompts[0].text.contains("4000 more characters truncated"));
+    assert!(!p.prompts[0].text.contains(&"x".repeat(2001)));
 }
 #[test]
 fn rolling_replaces_instead_of_stacking() {
@@ -111,7 +127,7 @@ fn rolling_replaces_instead_of_stacking() {
     assert!(Plan::build(&items, 1).is_none());
     items.insert(1, message("assistant", "progress".repeat(200)));
     let p = Plan::build(&items, 1).expect("build rolling compaction plan");
-    assert!(p.prompts[0].contains("prior"));
+    assert!(p.prompts[0].text.contains("prior"));
     let new = p
         .finish(items, vec!["combined".into()])
         .expect("finish rolling compaction plan");

@@ -52,7 +52,14 @@ impl Leases {
                     .reserve(
                         &seen,
                         Paths::workspace(),
-                        Duration::ZERO,
+                        // A join can race the final membership sweep. Reuse the
+                        // observation rather than starting another epoch on
+                        // every busy reply. Never wait holding a partial set.
+                        if set.0.is_empty() {
+                            Duration::from_millis(200)
+                        } else {
+                            Duration::ZERO
+                        },
                         &CancellationToken::new(),
                         || {},
                     )
@@ -117,6 +124,9 @@ impl Leases {
 }
 
 impl super::Peering {
+    pub(crate) async fn leave(self) -> Result<()> {
+        self.handle.leave().await
+    }
     pub(crate) async fn depart(self, where_to: &Path) -> Result<()> {
         let _ = self
             .handle

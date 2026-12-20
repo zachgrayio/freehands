@@ -12,6 +12,11 @@ const EVENTS: &str = "events.jsonl";
 #[derive(Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum LogEvent {
+    /// Managed jobs failed to settle after the turn.
+    JobCleanupFailed {
+        /// Cleanup error chain.
+        error: String,
+    },
     /// Active turn stopped early due to cancellation or error.
     TurnInterrupted {
         /// Human-readable error or interruption reason.

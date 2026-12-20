@@ -128,7 +128,7 @@ impl Agent {
         };
         let start = Instant::now();
         let _samples = self.watch_process();
-        let tracking = shell::track(&path, code);
+        let tracking = shell::track(&path, code, Some(self.session.event_log()));
         let run = self.runner.execute(
             &args,
             &self.session.meta.cwd,
@@ -280,6 +280,12 @@ impl<R: shell::Runner> Agent<R> {
     pub(crate) fn runner(&self) -> &R {
         &self.runner
     }
+    pub(crate) async fn leave_workspace(&mut self) -> Result<()> {
+        if let Some(peer) = self.peer.take() {
+            peer.leave().await?;
+        }
+        Ok(())
+    }
     pub(crate) fn into_runner(self) -> R {
         self.runner
     }
@@ -300,7 +306,34 @@ impl<R: shell::Runner> Agent<R> {
         if let Some(p) = &mut self.peer {
             p.phase(&self.session, "running", Some("")).await?;
         }
-        let r = self.run(text, images, c).await;
+        // Preserve jobs across model requests, never across user turns. A
+        // dropped turn also signals its jobs without cancelling the caller.
+        let mut turn = c.clone();
+        turn.cancel = c.cancel.child_token();
+        let _guard = turn.cancel.clone().drop_guard();
+        let r = self.run(text, images, &turn).await;
+        let cleanup = self.runner.finish_turn().await;
+        if let Err(error) = &cleanup
+            && let Err(e) = self
+                .session
+                .log_event(LogEvent::JobCleanupFailed {
+                    error: format!("{error:#}"),
+                })
+                .await
+        {
+            eprintln!("Job cleanup failed: {error:#}; logging failed: {e:#}");
+        }
+        let r = match (r, cleanup) {
+            (result, Ok(())) => result,
+            (Ok(answer), Err(cleanup)) => {
+                c.emit(Event::Line(format!("Job cleanup failed: {cleanup:#}")))
+                    .await;
+                Ok(answer)
+            }
+            (Err(error), Err(cleanup)) => {
+                Err(error.context(format!("Job cleanup failed: {cleanup:#}")))
+            }
+        };
         if let Some(p) = &mut self.peer
             && let Err(e) = p.phase(&self.session, "idle", None).await
         {
@@ -313,7 +346,7 @@ impl<R: shell::Runner> Agent<R> {
             self.session.save().await?;
             self.session
                 .log_event(LogEvent::TurnInterrupted {
-                    error: e.to_string(),
+                    error: format!("{e:#}"),
                 })
                 .await?;
         }
@@ -333,13 +366,15 @@ impl<R: shell::Runner> Agent<R> {
         self.edits(c).await?;
         self.session.begin_turn(&self.context, self.settings.tool);
         let (text, images) = self.session.record_user(text, images).await?;
-        for note in self.notes.drain(..) {
+        for note in &self.notes {
             self.session.push(message("developer", note));
+        }
+        if self.session.meta.mode != crate::session::Mode::Api {
+            self.notes.clear();
         }
         self.session.push(user_message(text, images));
         self.session.save().await?;
         let mut empty_count = 0;
-        let mut refreshed = false;
         let mut steps = 0;
         let mut live = None;
         let mut gate = c.workspace.clone();
@@ -352,9 +387,13 @@ impl<R: shell::Runner> Agent<R> {
             steps += 1;
             let t = Instant::now();
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
+            let mut refreshed = false;
             let segments = self.request(c, &mut refreshed).await?;
             match self.record_reply(segments, t, c).await? {
-                Step::Finished(outcome) => return Ok(outcome),
+                Step::Finished(outcome) => {
+                    self.notes.clear();
+                    return Ok(outcome);
+                }
                 Step::RetryEmpty => {
                     empty_count += 1;
                     ensure!(
@@ -369,7 +408,10 @@ impl<R: shell::Runner> Agent<R> {
                 Step::Tools(calls) => {
                     empty_count = 0;
                     if let Some(mut rx) = gate.take() {
-                        let _ = rx.changed().await;
+                        tokio::select! {
+                            _ = rx.changed() => {},
+                            _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
+                        }
                         let snapshot = rx.borrow().clone();
                         if let Some(turn) = snapshot {
                             live = Some(live::Live::new(&self.session, turn).await);

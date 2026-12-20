@@ -207,6 +207,14 @@ impl PeerState {
         self.generation
     }
     pub fn paths(&self) -> Vec<String> {
+        // Shared read markers are a wire detail, not user edit targets.
+        if self
+            .arena
+            .keys(self.active)
+            .eq([b".".as_slice(), b".\0read"])
+        {
+            return vec![];
+        }
         self.arena
             .keys(self.active)
             .map(|k| String::from_utf8_lossy(k).replace('\0', "/"))
@@ -232,6 +240,11 @@ impl PeerState {
             if request.overlaps(self.arena.keys(*change)) {
                 return Decision::Conflict;
             }
+        }
+        if request.keys().eq([b".".as_slice(), b".\0read"])
+            && request.keys().eq(self.arena.keys(self.active))
+        {
+            return Decision::Clear;
         }
         if request.overlaps(self.arena.keys(self.active)) {
             Decision::Wait
@@ -323,6 +336,10 @@ mod tests {
         let idle = PeerState::idle([1; 16], [2; 16], [3; 16], 1);
         let seen = idle.observe();
         let editing = idle.begin(1, &a)?;
+        let reader = idle.begin(2, &Paths::reader())?;
+        assert_eq!(reader.check(seen, &Paths::reader()), Decision::Clear);
+        assert_eq!(reader.check(seen, &a), Decision::Wait);
+        assert_eq!(editing.check(seen, &Paths::reader()), Decision::Wait);
         assert_eq!(editing.check(seen, &a), Decision::Wait);
         assert_eq!(editing.check(seen, &b), Decision::Clear);
         assert!(editing.complete(2, None).is_err());

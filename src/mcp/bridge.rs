@@ -69,7 +69,8 @@ pub(super) async fn forward(name: &str, cmd: &Command) -> Result<Option<Value>> 
             .next()
             .await
             .context("Editor server busy or unavailable")??;
-        Ok(Some(serde_json::from_str(&reply)?))
+        let result: std::result::Result<Value, String> = serde_json::from_str(&reply)?;
+        Ok(Some(result.map_err(anyhow::Error::msg)?))
     })
     .await?
 }

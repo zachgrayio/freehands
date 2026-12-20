@@ -25,7 +25,9 @@ impl Paths {
                 "Invalid editing path"
             );
             ensure!(
-                !name.starts_with('/') && !name.contains(':'),
+                !name.starts_with('/')
+                    && !name.as_bytes().get(1..3).is_some_and(|s| s == b":/")
+                    && (!cfg!(windows) || !name.contains(':')),
                 "Expected a workspace-relative path"
             );
             let mut path = root.to_owned();
@@ -46,7 +48,7 @@ impl Paths {
                         path.push(part);
                         match path.symlink_metadata() {
                             Ok(m) => ensure!(
-                                !is_alias(&m)
+                                !is_alias(&path, &m)
                                     || (observed && m.is_symlink() && components.peek().is_none()),
                                 "Ambiguous editing path: {name}"
                             ),
@@ -55,7 +57,9 @@ impl Paths {
                         }
                         if cfg!(windows) {
                             ensure!(
-                                !part.ends_with([' ', '.']) && !part.contains('~'),
+                                !part.ends_with([' ', '.'])
+                                    && !part.match_indices('~').any(|(i, _)| part[i + 1..]
+                                        .starts_with(|c: char| c.is_ascii_digit())),
                                 "Ambiguous Windows path"
                             );
                         }
@@ -80,6 +84,11 @@ impl Paths {
         Ok(Self(keys))
     }
 
+    // The leading workspace key fences older clients too. The second key
+    // is impossible to spell as a normalized path and marks a shared read.
+    pub fn reader() -> Self {
+        Self(vec![b".".to_vec(), b".\0read".to_vec()])
+    }
     pub fn workspace() -> Self {
         Self(vec![b".".to_vec()])
     }
@@ -113,12 +122,34 @@ fn covers(parent: &[u8], child: &[u8]) -> bool {
 }
 
 #[cfg(windows)]
-fn is_alias(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT includes junctions
+fn is_alias(path: &Path, m: &std::fs::Metadata) -> bool {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW},
+    };
+    if m.file_attributes() & 0x400 == 0 {
+        return false;
+    }
+    let name = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    // SAFETY: terminated path and writable result. Always close a valid
+    // enumeration handle. Only name-surrogate tags redirect path lookup.
+    unsafe {
+        let mut data = WIN32_FIND_DATAW::default();
+        let handle = FindFirstFileW(name.as_ptr(), &mut data);
+        if handle == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        FindClose(handle);
+        data.dwReserved0 & 0x2000_0000 != 0
+    }
 }
 #[cfg(not(windows))]
-fn is_alias(m: &std::fs::Metadata) -> bool {
+fn is_alias(_path: &Path, m: &std::fs::Metadata) -> bool {
     m.is_symlink()
 }
 
@@ -156,6 +187,8 @@ mod tests {
         assert_eq!(paths(&["-leading", ".", "x"])?, Paths::workspace());
         assert!(paths(&[".", "../outside"]).is_err());
         assert!(paths(&["C:/outside"]).is_err());
+        #[cfg(windows)]
+        assert!(paths(&["A~B~1.TXT"]).is_err());
         assert!(paths(&["x\0y"]).is_err());
         Ok(())
     }

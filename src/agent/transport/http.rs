@@ -72,7 +72,10 @@ impl Transport {
             self.rejected = true;
             self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
             if self.refresh_reason.is_some() {
-                bail!("HTTP {status}: ChatGPT authentication failed")
+                bail!(
+                    "HTTP {status}: ChatGPT authentication failed: {}",
+                    body.chars().take(1200).collect::<String>()
+                )
             }
             bail!(
                 "HTTP {status}: {}",
@@ -120,12 +123,12 @@ impl Transport {
                             return Ok(vec![Segment {
                                 response: e["response"].take(),
                                 before: None,
+                                streamed: self.streamed_text,
                             }]);
                         }
                         Some("response.incomplete") => return Err(incomplete(&e)),
                         Some("error" | "response.failed") => {
-                            self.rejected =
-                                initial && super::input_overflow(&e) && super::no_generation(&e);
+                            self.rejection(&e, initial, false);
                             bail!("Response failed: {}", failure(&e))
                         }
                         _ => (),

@@ -143,6 +143,7 @@ pub(super) struct Navigation {
     rename_id: RwSignal<String>,
     title: RwSignal<String, LocalStorage>,
     actions: RwSignal<mpsc::Sender<Action>>,
+    action_error: RwSignal<Option<&'static str>>,
 
     focus: NodeRef,
     pub face: RwSignal<Face>,
@@ -165,6 +166,7 @@ impl Navigation {
             theme: RwSignal::new_local(theme),
             scheme: RwSignal::new_local(scheme),
             actions: RwSignal::new(tx),
+            action_error: RwSignal::new(None),
 
             focus,
         };
@@ -182,6 +184,9 @@ impl Navigation {
         nav
     }
     pub fn heading(self) -> String {
+        if let Some(error) = self.action_error.get() {
+            return error.into();
+        }
         self.state
             .with(|s| s.current.clone().unwrap_or_else(|| "Workspaces".into()))
     }
@@ -193,12 +198,18 @@ impl Navigation {
     }
     fn request(self, action: Action) {
         if self.state.with_untracked(|s| s.ready) {
-            self.actions.with_untracked(|tx| {
-                let _ = tx.try_send(action);
-            });
+            let error = self.actions.with_untracked(|tx| enqueue(tx, action).err());
+            self.action_error.set(error);
         }
         self.focus.focus();
     }
+}
+
+fn enqueue(tx: &mpsc::Sender<Action>, action: Action) -> Result<(), &'static str> {
+    tx.try_send(action).map_err(|error| match error {
+        mpsc::error::TrySendError::Full(_) => "Menu busy — action not sent. Please retry.",
+        mpsc::error::TrySendError::Closed(_) => "Session closed — action not sent.",
+    })
 }
 
 const SWATCH: IconData = IconData::new(

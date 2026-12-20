@@ -293,7 +293,7 @@ pub fn run<T: Clone + Send + Sync + 'static>(
     });
     let invalidate = SurfaceInvalidator::new();
     let (chrome, state) = watch::channel(Chrome::default());
-    let (actions_tx, actions) = mpsc::channel(1);
+    let (actions_tx, actions) = mpsc::channel(128);
     let display = Display {
         chrome,
         actions,

@@ -120,3 +120,28 @@ async fn write_during_restore_planning_stops_the_whole_plan() -> Result<()> {
     assert_eq!(p.read("b"), "later save from another program");
     Ok(())
 }
+
+#[tokio::test]
+async fn missing_restore_blob_preserves_failing_file_and_rolls_back_previous() -> Result<()> {
+    let p = Project::new()?;
+    p.write("a", "before a");
+    p.write("b", "before b");
+    let turn = p.start().await?;
+    p.write("a", "edited a");
+    p.write("b", "edited b");
+    turn.finish().await?;
+    let plan = p.repo.preview(None).await?;
+    let _lock = p.repo.lock().await?;
+    let id = git2::Oid::hash_object(git2::ObjectType::Blob, b"before b")?.to_string();
+    let blob = p.repo.git.join("objects").join(&id[..2]).join(&id[2..]);
+    fs::rename(blob, p.path("missing-blob"))?;
+    let error = p
+        .repo
+        .apply(&plan, false)
+        .await
+        .expect_err("checkout must fail");
+    assert!(error.to_string().contains("checkout"), "{error:#}");
+    assert_eq!(p.read("a"), "edited a");
+    assert_eq!(p.read("b"), "edited b");
+    Ok(())
+}

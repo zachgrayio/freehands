@@ -71,6 +71,17 @@ impl Entry {
             .unwrap_or(&self.commit)
     }
 }
+// Persisted IDs are full hashes. Oid::from_str always assumes SHA-1,
+// even when the repository was opened with SHA-256 support.
+fn oid(id: &str) -> Result<git2::Oid, git2::Error> {
+    let format = match id.len() {
+        40 => git2::ObjectFormat::Sha1,
+        64 => git2::ObjectFormat::Sha256,
+        _ => return Err(git2::Error::from_str("Expected full Git object ID")),
+    };
+    git2::Oid::from_str_ext(id, format)
+}
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -103,6 +114,12 @@ fn valid_id(id: &str) -> Result<()> {
         "Invalid checkpoint ID"
     );
     Ok(())
+}
+fn verified_until(dir: &Path) -> f64 {
+    fs::read(dir.join("verified-until.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<f64>(&b).ok())
+        .unwrap_or_default()
 }
 fn entries(session: &Path) -> Result<Vec<Entry>> {
     let file = session.join("snapshots.json");
@@ -165,6 +182,11 @@ impl Snapshots {
             Ok(repo) => {
                 let _lock = repo.lock().await?;
                 repo.commit("verify interrupted workspace edit").await?;
+                // Bound uncertainty only for checkpoints taken after verified
+                // recovery. Do not synthesize a completed turn or authorship.
+                if repo.session.is_dir() {
+                    storage::atomic(&repo.session.join("verified-until.json"), &now())?;
+                }
             }
             Err(_) => {
                 // Respect disabled snapshots: inspect without creating a private repository.
@@ -236,6 +258,50 @@ impl Snapshots {
             session,
         })
     }
+    // Call only with the workspace lock held and a fresh tree. Never date a
+    // crash by mtime: it can precede the last write by an arbitrary interval.
+    fn verify_inactive(&self) -> Result<()> {
+        for (root, archive) in [
+            (
+                self.session
+                    .parent()
+                    .context("Missing sessions directory")?
+                    .to_owned(),
+                false,
+            ),
+            (self.git.join("departures"), true),
+        ] {
+            if archive && !root.try_exists()? {
+                continue;
+            }
+            for item in fs::read_dir(root)? {
+                let dir = item?.path();
+                let file = dir.join("snapshots.json");
+                if dir == self.session
+                    || !file.is_file()
+                    || (!archive && !restore::same_folder(&dir, &self.root))
+                {
+                    continue;
+                }
+                let marker = dir.join("verified-until.json");
+                if let Ok(recorded) = marker.metadata().and_then(|m| m.modified())
+                    && file.metadata()?.modified()? <= recorded
+                {
+                    continue;
+                }
+                if entries(&dir).is_ok_and(|v| v.iter().all(|e| e.end_time.is_some())) {
+                    continue;
+                }
+                // Departure archives are immutable between migrations under this lock.
+                if archive {
+                    storage::atomic(&marker, &now())?;
+                } else if let Ok(_inactive) = crate::session::discovery::lock_session(&dir) {
+                    storage::atomic(&marker, &now())?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn save(&self, entries: &[Entry]) -> Result<()> {
         storage::atomic(&self.session.join("snapshots.json"), &entries)
     }
@@ -265,6 +331,7 @@ impl Snapshots {
             self.timeouts.store(0, Relaxed);
         }
         let start = result?;
+        self.verify_inactive()?;
         let mut list = entries(&self.session)?;
         list.push(Entry {
             commit: start.clone(),

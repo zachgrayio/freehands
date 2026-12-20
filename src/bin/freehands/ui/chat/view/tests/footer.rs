@@ -7,6 +7,8 @@ fn quit_hint_takes_priority_even_on_narrow_terminals() {
     for width in [32, 80] {
         assert!(snapshot(&mut ui, width, 24).contains(QUIT_HINT));
     }
+    ui.prompt.stopping = Some("Build".into());
+    assert!(snapshot(&mut ui, 80, 24).contains("Ctrl+C twice to quit · Stopping Build"));
     ui.prompt.quit_until = Some(tokio::time::Instant::now());
     assert!(!snapshot(&mut ui, 80, 24).contains(QUIT_HINT));
 }

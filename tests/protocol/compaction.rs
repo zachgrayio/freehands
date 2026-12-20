@@ -105,6 +105,34 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
     assert!(s.input().to_string().contains("handoff"));
 }
 #[tokio::test]
+async fn rejected_summary_shrinks_without_replaying_the_turn() {
+    let (_temp, listener, mut agent) = seeded().await;
+    agent.settings.context_window = Some(17000);
+    let server = tokio::spawn(async move {
+        let mut ws = connect(&listener).await;
+        let first = recv(&mut ws).await;
+        assert_eq!(first["tools"], json!([]));
+        send(&mut ws, json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded"}}})).await;
+        let mut ws = connect(&listener).await;
+        let shorter = recv(&mut ws).await;
+        assert_eq!(shorter["tools"], json!([]));
+        assert!(shorter.to_string().len() < first.to_string().len());
+        assert!(shorter.to_string().contains("Middle omitted"));
+        send(&mut ws, done("summary", say("handoff"))).await;
+        assert!(recv(&mut ws).await.to_string().contains("handoff"));
+        send(&mut ws, done("answer", say("done"))).await;
+    });
+    timeout(
+        Duration::from_secs(10),
+        agent.turn("current request", &Control::new().0),
+    )
+    .await
+    .expect("summary timed out")
+    .expect("summary retry failed");
+    server.await.expect("mock server task panicked");
+}
+
+#[tokio::test]
 async fn overflow_after_tool_retries_only_request() {
     for incremental in [true, false] {
         for id in [None, Some("resp_rejected")] {
@@ -355,7 +383,7 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
             .contains("compaction_start")
     );
     assert!(
-        !fs::read_to_string(dir.join("session.json"))
+        fs::read_to_string(dir.join("session.json"))
             .expect("failed to read session.json")
             .contains("compaction_usage")
     );

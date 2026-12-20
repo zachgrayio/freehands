@@ -2,6 +2,96 @@ use super::*;
 use tokio::time::timeout;
 
 #[tokio::test]
+async fn immediate_rejoin_with_an_independent_reader() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let mut a = client::PeerHandle::connect(root, root, Uuid::new_v4()).await?;
+    let sid = Uuid::new_v4();
+    for _ in 0..3 {
+        let mut b = client::PeerHandle::connect(root, root, sid).await?;
+        b.observe().await?;
+        a.observe().await?;
+        b.leave().await?;
+    }
+    a.leave().await
+}
+
+#[tokio::test]
+async fn readers_share_but_wait_for_writers_and_reject_stale_reads() -> Result<()> {
+    use tokio_util::sync::CancellationToken;
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let worker = Worker::start(root).await?;
+    let mut a = worker.join(root, Uuid::new_v4()).await?;
+    let mut b = worker.join(root, Uuid::new_v4()).await?;
+    let seen = a.observe().await?;
+    let old = b.observe().await?;
+    let cancel = CancellationToken::new();
+    let wait = Duration::from_secs(3);
+    let first = a
+        .reserve(&seen, Paths::reader(), wait, &cancel, || {})
+        .await?;
+    b.reserve(&old, Paths::reader(), wait, &cancel, || {})
+        .await?
+        .complete(None)
+        .await?;
+    first.complete(None).await?;
+    let writer = a
+        .reserve(&seen, Paths::workspace(), wait, &cancel, || {})
+        .await?;
+    let (waiting, queued) = oneshot::channel();
+    let claim = b.reserve(&old, Paths::reader(), wait, &cancel, || {
+        let _ = waiting.send(());
+    });
+    let release = async {
+        queued.await?;
+        writer.complete(Some(Paths::workspace())).await
+    };
+    let (read, released) = tokio::join!(claim, release);
+    released?;
+    assert!(
+        read.err()
+            .is_some_and(|e| e.to_string().contains("invalidated"))
+    );
+    a.leave().await?;
+    b.leave().await?;
+    worker.shutdown().await
+}
+
+#[tokio::test]
+async fn abandoned_grant_invalidates_then_releases() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let worker = Worker::start(root).await?;
+    let mut a = worker.join(root, Uuid::new_v4()).await?;
+    let mut b = worker.join(root, Uuid::new_v4()).await?;
+    let seen = a.observe().await?;
+    let old = b.observe().await?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let wait = Duration::from_secs(4);
+    let grant = a
+        .reserve(&seen, Paths::workspace(), wait, &cancel, || {})
+        .await?;
+    drop(grant);
+    let stale = b
+        .reserve(&old, Paths::workspace(), wait, &cancel, || {})
+        .await;
+    assert!(
+        stale
+            .err()
+            .is_some_and(|e| e.to_string().contains("invalidated"))
+    );
+    let fresh = b.observe().await?;
+    b.reserve(&fresh, Paths::workspace(), wait, &cancel, || {})
+        .await?
+        .complete(None)
+        .await?;
+    a.leave().await?;
+    b.leave().await?;
+    worker.shutdown().await
+}
+
+#[tokio::test]
 async fn no_samples_shutdown() -> Result<()> {
     let home = tempfile::tempdir()?;
     let worker = Worker::start(home.path()).await?;
@@ -191,9 +281,11 @@ async fn one_control_event_drains_more_than_one_batch() -> Result<()> {
         for rx in replies {
             ensure!(rx.await??.is_some());
         }
-        peer.leave().await
+        Ok::<_, anyhow::Error>(())
     })
     .await??;
+    // Shutdown has its own deadline and is not part of queue dispatch.
+    peer.leave().await?;
     worker.shutdown().await
 }
 
@@ -312,20 +404,23 @@ async fn missed_control_wakes_do_not_strand_commands_or_shutdown() -> Result<()>
     let home = tempfile::tempdir()?;
     let worker = Worker::start(home.path()).await?;
     let sid = Uuid::new_v4();
+    // Registration can wait on filesystem and IPC setup under load. Time
+    // the missed wake itself, not the cost of creating the workspace.
+    let _watch = worker
+        .request(|r| Command::Join(home.path().to_owned(), sid, r))
+        .await?;
     tokio::time::sleep(CONTROL_RETRY).await;
-    // Deliberately queue a join without signaling the sleeping worker.
+    // Deliberately queue an observation without signaling the sleeping worker.
     let (tx, rx) = oneshot::channel();
     worker
         .queue
         .as_ref()
         .context("worker stopped")?
-        .try_send(Command::Join(home.path().to_owned(), sid, tx))
+        .try_send(Command::Observe(sid, tx))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let _watch = timeout(Duration::from_secs(4), worker.wait_reply(rx)).await??;
     assert!(
-        worker
-            .request(|r| Command::Observe(sid, r))
-            .await?
+        timeout(Duration::from_secs(4), worker.wait_reply(rx))
+            .await??
             .is_some()
     );
     tokio::time::sleep(CONTROL_RETRY).await;
@@ -383,6 +478,7 @@ async fn same_batch_leave_and_rejoin_releases_cached_readers() -> Result<()> {
     let home = tempfile::tempdir()?;
     let root = home.path();
     let mut owner = Owner {
+        abandoned: std::sync::mpsc::channel().1,
         home: root.to_owned(),
         sessions: HashMap::new(),
         next_sweep: None,

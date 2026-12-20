@@ -88,6 +88,8 @@ async fn renamed_checkout_keeps_session_and_undo() -> Result<()> {
     drop(s);
     let store = snapshot_dir(&old, &cwd)?;
     let alt = store.join("objects/info/alternates");
+    // Recreate a legacy shared database. New stores never write alternates.
+    fs::write(&alt, format!("{}\n", cwd.join(".git/objects").display()))?;
     let original = fs::read(&alt)?;
     fs::rename(&before, &after)?;
     let root = freehands::workspace::worktree::Layout::discover(&after)?.current;

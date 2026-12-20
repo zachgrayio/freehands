@@ -82,7 +82,11 @@ pub(super) fn config(meta: &Meta) -> Value {
     ]})
 }
 
-pub(super) fn configure(session: &mut Session, request: SetSessionConfigOptionRequest) -> Frame {
+pub(super) fn configure(
+    session: &mut Session,
+    request: SetSessionConfigOptionRequest,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Frame {
     let value = request
         .value
         .as_value_id()
@@ -99,7 +103,8 @@ pub(super) fn configure(session: &mut Session, request: SetSessionConfigOptionRe
         _ => return Err(Error::invalid_params()),
     }
     // Only metadata changed. Do not overwrite user edits in transcript.json.
-    crate::atomic(&session.dir.join("session.json"), &meta).map_err(|_| Error::internal_error())?;
+    crate::storage::atomic_checked(&session.dir.join("session.json"), &meta, Some(cancel))
+        .map_err(|_| Error::internal_error())?;
     session.meta = meta;
     Ok(config(&session.meta))
 }

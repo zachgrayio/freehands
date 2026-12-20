@@ -78,9 +78,12 @@ impl Transport {
                 // Preserve auth rejection for token refresh; a failed upgrade
                 // says nothing about transcript validity.
                 let status = response.status().as_u16();
+                self.upgrade_failed = true;
                 self.status = Some(status);
-                if status == 401 {
-                    self.refresh_reason = crate::auth::refresh_reason(status, "");
+                let body = response.body().as_deref().unwrap_or_default();
+                self.refresh_reason =
+                    crate::auth::refresh_reason(status, &String::from_utf8_lossy(body));
+                if self.refresh_reason.is_some() || matches!(status, 429 | 500..=599) {
                     self.rejected = true;
                 }
                 bail!("WebSocket upgrade failed: HTTP {status}")
@@ -214,6 +217,7 @@ impl Transport {
                     segments.push(Segment {
                         response: e["response"].take(),
                         before: before.take(),
+                        streamed: std::mem::take(&mut self.streamed_text),
                     });
                     active = None;
                     if !self.pending() {
@@ -221,12 +225,7 @@ impl Transport {
                     }
                 }
                 Some("error" | "response.failed") => {
-                    // A structured, pre-generation context overflow can compact
-                    // local history even for a delta. Never replay after progress.
-                    self.rejected = initial
-                        && super::no_generation(&e)
-                        && (super::input_overflow(&e) || (!self.incremental && id.is_none()));
-                    self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
+                    self.rejection(&e, initial, !self.incremental && id.is_none());
                     bail!("Response failed: {}", failure(&e))
                 }
                 _ => (),

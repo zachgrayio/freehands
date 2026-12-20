@@ -17,8 +17,42 @@ pub(in crate::session::undo) fn same_folder(dir: &Path, root: &Path) -> bool {
         })
 }
 
+// An unreadable history cannot establish ownership. Preserve a conservative
+// horizon rather than throwing away the entire diff or fabricating a peer.
+fn peer_history(dir: &Path, uncertain: &mut f64) -> Vec<Entry> {
+    let verified = super::super::verified_until(dir);
+    match entries(dir) {
+        Ok(mut list) => {
+            list.retain(|e| {
+                if e.end_time.is_none() && e.time <= verified {
+                    *uncertain = uncertain.max(verified);
+                    false
+                } else {
+                    true
+                }
+            });
+            list
+        }
+        Err(_) => {
+            let covered = fs::metadata(dir.join("snapshots.json"))
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| {
+                    fs::metadata(dir.join("verified-until.json"))
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|recorded| modified <= recorded)
+                });
+            *uncertain = if covered && verified > 0. {
+                uncertain.max(verified)
+            } else {
+                f64::INFINITY
+            };
+            vec![]
+        }
+    }
+}
 impl Snapshots {
-    pub(in crate::session::undo) fn competing(&self, since: f64) -> Result<Vec<Entry>> {
+    pub(in crate::session::undo) fn competing(&self, since: f64) -> Result<(Vec<Entry>, f64)> {
+        let mut uncertain = 0.;
         let mut peers = vec![];
         let sessions_dir = self
             .session
@@ -32,7 +66,7 @@ impl Snapshots {
             {
                 continue;
             }
-            for other in entries(&dir)? {
+            for other in peer_history(&dir, &mut uncertain) {
                 if Some(other.owner.as_ref()) == dir.file_name()
                     && !other.end_time.is_some_and(|t| t <= since)
                 {
@@ -54,7 +88,7 @@ impl Snapshots {
                 if Some(id.as_os_str()) == self.session.file_name() {
                     continue;
                 }
-                for other in entries(&mover.path())? {
+                for other in peer_history(&mover.path(), &mut uncertain) {
                     if other.owner.as_str() == id
                         && !other.end_time.is_some_and(|t| t <= since)
                         && seen.insert((other.owner.clone(), other.commit.clone()))
@@ -64,14 +98,19 @@ impl Snapshots {
                 }
             }
         }
-        Ok(peers)
+        Ok((peers, uncertain))
     }
     fn check_overlap(&self, range: &[Entry], paths: &BTreeSet<String>) -> Result<()> {
         let end = range
             .last()
             .and_then(|e| e.end_time)
             .context("Missing turn end time")?;
-        for other in self.competing(range[0].time)? {
+        let (others, uncertain) = self.competing(range[0].time)?;
+        ensure!(
+            paths.is_empty() || range[0].time >= uncertain,
+            "Cannot verify ownership across a damaged peer checkpoint"
+        );
+        for other in others {
             if range.iter().any(|e| e.commit == other.commit) {
                 continue;
             }

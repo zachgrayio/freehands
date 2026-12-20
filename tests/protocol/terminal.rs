@@ -272,7 +272,7 @@ async fn peer_inspector_keeps_plans_and_edits_while_closed() -> anyhow::Result<(
 }
 
 #[tokio::test]
-async fn double_ctrl_c_prints_resume_command_for_interrupted_session() -> anyhow::Result<()> {
+async fn triple_ctrl_c_prints_resume_command_for_interrupted_session() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
     let (server, mut term) = launch(dir.path(), home.path()).await?;
@@ -282,6 +282,8 @@ async fn double_ctrl_c_prints_resume_command_for_interrupted_session() -> anyhow
     let rows = freehands::session::browse(home.path(), None)?;
     assert_eq!(rows.len(), 1);
     let prefix = &rows[0].id[..8];
+    term.type_keys("\x03");
+    term.until("Ctrl+C twice to quit").await;
     term.type_keys("\x03");
     term.until("Press Ctrl+C again").await;
     term.type_keys("\x03");

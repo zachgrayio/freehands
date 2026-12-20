@@ -5,6 +5,9 @@ import hmac
 import json
 import os
 import secrets
+import subprocess
+from collections import Counter
+from pathlib import Path
 
 import aiohttp
 import zstandard
@@ -17,11 +20,46 @@ LIMIT = 32 << 20
 OUTPUT_CAP = 32_768
 
 
+def cargo_binary():
+    if binary := os.getenv('FREEHANDS_BINARY'):
+        return Path(binary)
+    root = Path(__file__).resolve().parents[1]
+    target = Path(os.getenv('CARGO_TARGET_DIR', root / 'target'))
+    host = subprocess.check_output(['rustc', '--print', 'host-tuple'], cwd=root, text=True).strip()
+    return target / host / 'release/freehands'
+
+
+def gateway():
+    return subprocess.check_output(
+        ['docker', 'network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}'],
+        text=True,
+    ).strip()
+
+
 def spent(root):
     ledger = root / 'usage.jsonl'
     if not ledger.exists():
         return 0
     return sum(json.loads(line)['usd'] for line in ledger.read_text().splitlines())
+
+
+def reasoning_context(obj):
+    reasoning = obj.get('reasoning')
+    value = reasoning.get('context') if isinstance(reasoning, dict) else None
+    return value if value in ('auto', 'current_turn', 'all_turns') else None
+
+
+def reasoning_removals(transformations):
+    # Keep only counts, never opaque items, item IDs or provider-supplied text.
+    known = ('prefix_mismatch', 'turn_boundary', 'end_user_mismatch',
+             'model_mismatch', 'organization_mismatch')
+    counts = Counter()
+    for item in transformations:
+        if (isinstance(item, dict) and item.get('type') == 'reasoning'
+                and item.get('action') == 'removed'):
+            reason = item.get('reason')
+            counts[reason if reason in known else 'other'] += 1
+    return dict(counts)
 
 
 class Meter:
@@ -34,6 +72,7 @@ class Meter:
         self.ledger = root / 'usage.jsonl'
         self.remaining = budget - spent(root)
         self.active = True
+        self.diagnostics = {}
 
     def prepare(self, obj):
         if not self.active or self.pending.exists() or self.remaining <= 0:
@@ -53,18 +92,39 @@ class Meter:
         obj['max_output_tokens'] = min(obj.get('max_output_tokens') or OUTPUT_CAP, OUTPUT_CAP)
         if obj.get('service_tier') == 'auto':
             obj['service_tier'] = 'default'
+        # Both transports hold the meter lock for the entire request/response.
+        # Reset on every request, including Codex's unbilled socket warmup.
+        self.diagnostics = {
+            'requested_reasoning_context': reasoning_context(obj),
+            'previous_response_id_used': bool(obj.get('previous_response_id')),
+            'reasoning_context': None,
+            'input_transformations_count': None,
+            'reasoning_removals': None,
+        }
         with self.pending.open('x') as f:
             f.write(self.job)
         return json.dumps(obj, ensure_ascii=False)
 
     def account(self, event, *, warmup=False):
+        # A stream may provide diagnostics on creation, completion or both.
+        # Use the latest snapshot, never sum repeated reports of the same input.
+        response = event.get('response')
+        if isinstance(response, dict):
+            context = reasoning_context(response)
+            if context is not None:
+                self.diagnostics['reasoning_context'] = context
+            transformations = response.get('input_transformations')
+            if isinstance(transformations, list):
+                self.diagnostics['input_transformations_count'] = len(transformations)
+                self.diagnostics['reasoning_removals'] = reasoning_removals(transformations)
         if event.get('type') not in (
             'response.completed',
             'response.incomplete',
             'response.failed',
         ):
             return False
-        u = (event.get('response') or {}).get('usage')
+        response = response or {}
+        u = response.get('usage')
         # Codex can probe the socket with generate=false before its first turn.
         if (
             warmup
@@ -85,7 +145,23 @@ class Meter:
             + o * (60 if i > 272000 else 40)
         ) / 1e6
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
+        row.update(self.diagnostics)
         row['output_cap'] = OUTPUT_CAP
+        row['reasoning_tokens'] = (u.get('output_tokens_details') or {}).get('reasoning_tokens')
+        if event['type'] != 'response.completed':
+            row['incomplete_reason'] = (response.get('incomplete_details') or {}).get('reason')
+            # Only the last unfinished tool call, never messages or reasoning content.
+            for item in reversed(response.get('output') or []):
+                if not isinstance(item, dict) or item.get('status') == 'completed':
+                    continue
+                field = {'function_call': 'arguments', 'custom_tool_call': 'input'}.get(
+                    item.get('type')
+                )
+                text = item.get(field) if field else None
+                if isinstance(text, str):
+                    row['partial_tool_chars'] = len(text)
+                    row['partial_tool_tail'] = text[-500:]
+                    break
         with self.ledger.open('a') as f:
             print(json.dumps(row), file=f, flush=True)
             os.fsync(f.fileno())
@@ -149,14 +225,22 @@ class Meter:
             if blob.startswith(b'\x28\xb5\x2f\xfd'):
                 blob = zstandard.ZstdDecompressor().decompress(blob, max_output_size=LIMIT)
             obj = json.loads(blob)
-            if not obj.get('stream'):
-                raise web.HTTPBadRequest()
             async with self.lock:
                 payload = self.prepare(obj)
                 headers['Content-Type'] = 'application/json'
                 async with client.post(
                     URL, data=payload.encode(), headers=headers, allow_redirects=False
                 ) as res:
+                    # Python Freehand's upstream Harbor runtime requests plain JSON.
+                    if not obj.get('stream'):
+                        data = await res.read()
+                        if res.status != 200:
+                            raise web.HTTPBadGateway()
+                        result = json.loads(data)
+                        event = {'type': 'response.' + result['status'], 'response': result}
+                        if not self.account(event):
+                            raise web.HTTPBadGateway()
+                        return web.Response(body=data, content_type='application/json')
                     response = web.StreamResponse(
                         status=res.status,
                         headers={

@@ -240,7 +240,9 @@ impl Cache {
             }
             let data = v["data"].take();
             match text(&v, "kind") {
-                "tool_call" => calls.push((v["ts"].as_u64().unwrap_or_default(), data)),
+                "tool_call" | "notebook_job" => {
+                    calls.push((v["ts"].as_u64().unwrap_or_default(), data))
+                }
                 "resources" => {
                     stats.insert(text(&data, "output_file").to_owned(), data);
                 }
@@ -249,7 +251,7 @@ impl Cache {
         })?;
         let mut rows = Vec::with_capacity(calls.len());
         for (index, (ts, call)) in calls.iter().enumerate().rev() {
-            let sample = stats.get(text(call, "output_file")).unwrap_or(&Value::Null);
+            let sample = stats.get(text(call, "output_file")).unwrap_or(call);
             rows.push(Node::job(id, call, sample, Some((*ts, index))));
         }
         self.0.insert(id.into(), Saved { stamp, rows });

@@ -41,6 +41,9 @@ Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge
 build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
 create a draft GitHub release.
 
+Each application step reports its own GitHub commit status. Follow its link
+to the private job log for detailed diagnostics.
+
 ## GitHub releases
 
 Before enabling **Build tags** in the pipeline's GitHub provider settings:

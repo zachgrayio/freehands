@@ -22,8 +22,8 @@ impl Head {
             // worktree's MERGE_HEAD lives in its own Git directory.
             merge: std::fs::read_to_string(project.path().join("MERGE_HEAD"))
                 .ok()
-                .filter(|s| s.trim().len() == 40)
-                .and_then(|s| Oid::from_str(s.trim()).ok()),
+                .filter(|s| matches!(s.trim().len(), 40 | 64))
+                .and_then(|s| super::oid(s.trim()).ok()),
             branch: head
                 .is_branch()
                 .then(|| head.shorthand().ok().map(str::to_owned))
@@ -60,9 +60,11 @@ impl PendingMerge {
         external: bool,
     ) -> Result<(Self, Movement)> {
         let db = Repository::open_bare(&repo.git)?;
-        // Run the three-way merge in the private object store, which has the
-        // project's objects as alternates. Generated blobs stay private. The
-        // project index alone isn't proof: it may include hand edits.
+        // Temporary, read-only access only for this merge calculation.
+        // Never persist alternates in the snapshot database.
+        let objects = project.commondir().join("objects");
+        db.odb()?
+            .add_disk_alternate(objects.to_str().context("Invalid project object path")?)?;
         let ours = db.find_commit(parents.0)?;
         let theirs = db.find_commit(parents.1)?;
         let expected = db.merge_commits(&ours, &theirs, None)?;
@@ -96,6 +98,10 @@ impl PendingMerge {
                 && index_item(&index, &full) == merged
             {
                 paths.push(path.to_owned());
+            } else if !conflict && item(&staged, path)? != merged {
+                change
+                    .mixed
+                    .insert(path.to_str().context("Non-UTF8 path")?.to_owned());
             }
         }
         change.git_only = !paths.is_empty() && paths.len() == delta.deltas().len();
@@ -212,6 +218,9 @@ impl Tracker {
             if a != b {
                 // A compound operation or dirty overlap must not grant Undo.
                 change.affected.insert(name.to_owned());
+                if item(&after, path)? != b {
+                    change.mixed.insert(name.to_owned());
+                }
                 if completing.is_none()
                     && item(&before, path)? == a
                     && item(&after, path)? == b
@@ -278,11 +287,12 @@ impl Tracker {
 #[derive(Default)]
 pub(super) struct Movement {
     pub affected: BTreeSet<String>,
+    pub mixed: BTreeSet<String>,
     pub git_only: bool,
 }
 
 fn tree<'a>(db: &'a Repository, id: &str) -> Result<Tree<'a>> {
-    Ok(db.find_commit(Oid::from_str(id)?)?.tree()?)
+    Ok(db.find_commit(super::oid(id)?)?.tree()?)
 }
 fn item(t: &Tree<'_>, path: &Path) -> Result<Option<(Oid, i32)>> {
     match t.get_path(path) {
@@ -301,10 +311,10 @@ fn overlay(
     after: &Tree<'_>,
     paths: &[std::path::PathBuf],
 ) -> Result<String> {
-    let parent = db.find_commit(Oid::from_str(base)?)?;
-    let mut index = Index::new()?;
+    let parent = db.find_commit(super::oid(base)?)?;
+    let mut index = Index::new_ext(db.object_format())?;
     index.read_tree(&parent.tree()?)?;
-    let mut src = Index::new()?;
+    let mut src = Index::new_ext(db.object_format())?;
     src.read_tree(after)?;
     for path in paths {
         if index.get_path(path, 0).is_some() {

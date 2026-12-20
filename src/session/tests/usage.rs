@@ -63,6 +63,35 @@ async fn missing_usage_does_not_move_the_measured_prefix() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn removing_compaction_from_live_config_resets_policy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.json");
+    atomic(
+        &path,
+        &json!({"compaction":{"enabled":true,"reserve_tokens":123}}),
+    )?;
+    let mut s = local(dir.path());
+    assert!(s.meta.compaction.enabled);
+    s.save().await?;
+    drop(s);
+    atomic(&path, &json!({}))?;
+    let resumed = Session::open(
+        dir.path(),
+        dir.path(),
+        Mode::Local,
+        "".into(),
+        "".into(),
+        Some(""),
+    )?;
+    assert!(!resumed.meta.compaction.enabled);
+    assert_eq!(
+        resumed.meta.compaction.reserve_tokens,
+        compaction::Policy::default().reserve_tokens
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn config_pinned_across_restart() {
     let dir = tempfile::tempdir().expect("create tempdir");
     let path = dir.path().join("config.json");

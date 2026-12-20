@@ -60,7 +60,29 @@ async fn validation_and_token_limit_errors_do_not_rotate() -> Result<()> {
 }
 
 #[tokio::test]
-async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
+async fn explicit_auth_failure_preserves_transcript_edits() -> Result<()> {
+    let mut f = Fixture::new(vec![(
+        400,
+        r#"{"error":{"message":"Access token expired"}}"#,
+    )])
+    .await?;
+    let s = &mut f.agent.session;
+    s.push(crate::session::message("user", "original"));
+    s.save().await?;
+    atomic(
+        &s.dir.join("transcript.json"),
+        &json!({"items":[crate::session::message("user","edited")]}),
+    )?;
+    f.agent.turn("continue", &Control::new().0).await?;
+    let h = f.log.lock().expect("history lock poisoned");
+    assert_eq!(h.bearers, ["Bearer access-0", "Bearer access-1"]);
+    assert_eq!(h.inputs[0], h.inputs[1]);
+    assert_eq!(h.inputs[1][1]["content"][0]["text"], "edited");
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_400_retries_auth_before_restoring_edited_transcript() -> Result<()> {
     let mut f = Fixture::new(vec![(400, ""), (400, "")]).await?;
     let s = &mut f.agent.session;
     s.push(crate::session::message("user", "original"));
@@ -73,20 +95,21 @@ async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
     let h = f.log.lock().expect("history lock poisoned");
     assert_eq!(
         h.bearers,
-        ["Bearer access-0", "Bearer access-0", "Bearer access-1"]
+        ["Bearer access-0", "Bearer access-1", "Bearer access-1"]
     );
-    assert_eq!(h.inputs[0][0], h.inputs[1][0]);
+    assert_eq!(h.inputs[0], h.inputs[1]);
+    assert_eq!(h.inputs[0][0], h.inputs[2][0]);
     assert_eq!(h.inputs[0][0]["role"], "developer");
     assert_eq!(h.inputs[0][1]["content"][0]["text"], "edited");
-    assert_eq!(h.inputs[1][1]["content"][0]["text"], "original");
+    assert_eq!(h.inputs[2][1]["content"][0]["text"], "original");
     assert!(
-        h.inputs[1]
+        h.inputs[2]
             .as_array()
             .expect("replayed input should be an array")
             .iter()
             .any(|item| item["role"] == "user" && item["content"][0]["text"] == "continue")
     );
-    assert_eq!(h.inputs[1], h.inputs[2]);
+    assert_eq!(h.refreshes, ["refresh-0"]);
     Ok(())
 }
 

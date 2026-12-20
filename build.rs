@@ -38,13 +38,20 @@ fn bootstrap() {
     lock.lock().expect("Lock OCaml build cache");
     // Windows' bash.exe alias launches WSL. Use the native Git installation.
     #[cfg(windows)]
-    let bash = PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
-        .ancestors()
-        .nth(3)
-        .expect("Git for Windows installation")
-        .join("bin/bash.exe");
+    let bash = env::var_os("FREEHANDS_BASH")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
+                .ancestors()
+                .nth(3)
+                .expect("Git for Windows installation")
+                .join("bin/bash.exe")
+        });
     #[cfg(not(windows))]
-    let bash = "bash";
+    let bash = env::var_os("FREEHANDS_BASH")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "bash".into());
     let status = Command::new(bash)
         .arg("ocaml/bootstrap.sh")
         .env("OPAMROOT", cache)
@@ -61,6 +68,7 @@ fn bootstrap() {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=FREEHANDS_BASH");
     println!("cargo:rerun-if-changed=build.rs");
     assert_eq!(
         env::var("HOST"),
@@ -84,7 +92,13 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    for file in ["pack.ml", "notebook.ml", "prelude.ml", "redirect.c"] {
+    for file in [
+        "pack.ml",
+        "notebook.ml",
+        "prelude.ml",
+        "rg.bash",
+        "redirect.c",
+    ] {
         fs::copy(format!("ocaml/{file}"), out.join(file)).expect("copy notebook source");
     }
     let stdlib = run(Command::new("ocamlc").arg("-where"));

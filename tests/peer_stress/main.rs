@@ -263,27 +263,27 @@ impl Group {
             .await
             .context("disjoint admission")?;
         self.barrier("verified").await?;
-        // A read of a reserved path must not wait for the owner. Make the
-        // owner wait for all readers to finish before dropping the claim.
+        // A reader may observe a writer's claim, but must not execute
+        // until it has a fresh observation after the write is published.
         if i == 0 {
             agent
                 .restore(vec![file.clone()], async |_| {
                     self.barrier("holding").await?;
-                    self.barrier("read-while-held").await?;
-                    timeout(
-                        WAIT,
-                        view.wait_for(|v| {
-                            v.peers.len() == self.n - 1
-                                && v.peers.iter().all(|p| {
-                                    p.markdown.trim() == "Read under claim" && p.paths.is_empty()
-                                })
-                        }),
-                    )
-                    .await
-                    .context("missing plan during reservation")??;
-                    Ok(())
+                    self.barrier("claim-observed").await
                 })
                 .await?;
+            self.barrier("readable").await?;
+            timeout(
+                WAIT,
+                view.wait_for(|v| {
+                    v.peers.len() == self.n - 1
+                        && v.peers.iter().all(|p| {
+                            p.markdown.trim() == "Read after release" && p.paths.is_empty()
+                        })
+                }),
+            )
+            .await
+            .context("missing plan after release")??;
         } else {
             self.barrier("holding").await?;
             timeout(
@@ -291,8 +291,9 @@ impl Group {
                 view.wait_for(|v| v.peers.iter().any(|p| p.paths == ["own-0.txt"])),
             )
             .await??;
+            self.barrier("claim-observed").await?;
+            self.barrier("readable").await?;
             model.read(&mut agent).await?;
-            self.barrier("read-while-held").await?;
         }
         self.barrier("released").await?;
         model.turn(&mut agent, Some(self)).await?;

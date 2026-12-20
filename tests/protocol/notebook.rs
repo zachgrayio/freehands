@@ -76,7 +76,12 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         writeln!(input, "{request}")?;
         let mut header = [0; 9];
         output.read_exact(&mut header)?;
-        assert_eq!(header[0], status);
+        assert_eq!(
+            header[0],
+            status,
+            "{code}: {}",
+            std::fs::read_to_string(dir.path().join("output"))?
+        );
         assert_eq!(u32::from_be_bytes(header[1..5].try_into()?), depth);
         let size = u32::from_be_bytes(header[5..9].try_into()?) as usize;
         ensure!(size < 4096);
@@ -86,6 +91,56 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].1, "x");
         assert_eq!(bindings[0].2, expected);
+    }
+    std::fs::write(dir.path().join("session.ml"), "let answer = 42")?;
+    for (action, code, expected) in [
+        (
+            "eval",
+            r#"Unix.putenv "FH_CELL_ONLY" "temporary"; Unix.putenv "FREEHANDS_SESSION" "wrong";;"#,
+            "unit",
+        ),
+        ("eval", r#"Sys.getenv_opt "FH_CELL_ONLY";;"#, "None"),
+        (
+            "inspect",
+            "load_library (* comment *) (); print_int Session.answer;;",
+            "42",
+        ),
+        ("eval", "load_library();;", "module Session"),
+        (
+            "eval",
+            "module Data = struct let s = \"hi\" let n = 1 end;;",
+            "module Data",
+        ),
+        (
+            "eval",
+            "module Data = struct let s = 42 end;;",
+            "module Data",
+        ),
+        ("pop", "", "Removed"),
+        ("eval", "Data.s, Data.n;;", "\"hi\", 1"),
+        (
+            "eval",
+            "include struct module M = struct let n = 7 end end;;",
+            "module M",
+        ),
+        (
+            "eval",
+            "include struct module M = struct let n = 42 end end;;",
+            "module M",
+        ),
+        ("pop", "", "Removed"),
+        ("eval", "M.n;;", "int = 7"),
+    ] {
+        let path = dir.path().join("output");
+        let request =
+            json!({"action":action,"code":code,"description":"test","env":[],"output":path});
+        writeln!(input, "{request}")?;
+        let mut header = [0; 9];
+        output.read_exact(&mut header)?;
+        let mut data = vec![0; u32::from_be_bytes(header[5..9].try_into()?) as usize];
+        output.read_exact(&mut data)?;
+        let text = std::fs::read_to_string(path)?;
+        ensure!(header[0] == 0 && text.contains(expected), "{code}: {text}");
     }
     drop(input);
     ensure!(child.wait()?.success());
@@ -120,12 +175,332 @@ async fn eval(ws: &mut Socket, id: &str, code: &str) -> Result<String> {
     .await
 }
 
+async fn check_batch(ws: &mut Socket) -> Result<()> {
+    let call = |id: &str, action: &str, code: &str| {
+        let mut args = json!({"action":action,"description":id,"code":code});
+        if id == "slow-inspect" {
+            args["timeout_s"] = json!(1);
+        }
+        json!({"type":"function_call","name":"ocaml","call_id":id,"arguments":args.to_string()})
+    };
+    let probe = r#"let x = assert (Sys.getenv "GIT_OPTIONAL_LOCKS" = "0"); let start = Unix.gettimeofday () in Unix.sleepf 0.7; Printf.printf "interval %.6f %.6f\n" start (Unix.gettimeofday ()); 99;;"#;
+    let calls = json!([
+        call("define", "eval", "let x = 21;;"),
+        call("a", "inspect", probe),
+        call("b", "inspect", probe),
+        call("slow-inspect", "inspect", "Unix.sleep 10;;"),
+        call("isolated", "inspect", "x;;"),
+        call("after", "eval", "x + 1;;")
+    ]);
+    send(ws, done("batch", calls)).await;
+    let next = recv(ws).await;
+    assert_eq!(next["previous_response_id"], "batch");
+    let outputs: Vec<_> = next["input"]
+        .as_array()
+        .context("input")?
+        .iter()
+        .filter(|v| v["type"] == "function_call_output")
+        .collect();
+    assert_eq!(
+        outputs
+            .iter()
+            .map(|v| v["call_id"].as_str().expect("call id"))
+            .collect::<Vec<_>>(),
+        ["define", "a", "b", "slow-inspect", "isolated", "after"]
+    );
+    let text = |i: usize| outputs[i]["output"].as_str().expect("tool output");
+    assert!(text(0).contains("val x : int = 21"));
+    assert!(text(3).contains("inspect worker discarded"), "{}", text(3));
+    assert!(text(4).contains("Unbound value"), "{}", text(4));
+    assert!(text(5).contains("int = 22"));
+    assert_eq!(resets(&next), 0);
+    let interval = |i| -> Result<(f64, f64)> {
+        let mut times = text(i)
+            .split_once("interval ")
+            .context(text(i).to_owned())?
+            .1
+            .split_whitespace();
+        Ok((
+            times.next().context("start")?.parse()?,
+            times.next().context("end")?.parse()?,
+        ))
+    };
+    let (a, b) = interval(1)?;
+    let (c, d) = interval(2)?;
+    let overlap = b.min(d) - a.max(c);
+    eprintln!("Two 700 ms inspections overlapped by {overlap:.3}s");
+    ensure!(overlap > 0.0, "inspections serialized");
+    Ok(())
+}
+
+#[test]
+fn ripgrep_subcommand_owns_flags_and_skips_agent_startup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut rg = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
+    rg.current_dir(dir.path())
+        .env("FREEHANDS_TOOL", "not-an-agent-tool")
+        .env("FREEHANDS_HOME", dir.path().join("unused"))
+        .env("TMPDIR", dir.path().join("absent"))
+        .env("RIPGREP_CONFIG_PATH", dir.path().join("config"))
+        .arg("rg");
+    std::fs::write(dir.path().join("config"), "--ignore-case\n")?;
+    std::fs::write(dir.path().join("a file"), "One\nTwo\n")?;
+    let output = rg.args(["-n", "--", "two", "a file"]).output()?;
+    ensure!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout)?.trim(), "2:Two");
+    assert!(!dir.path().join("unused").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    // Force an empty search path *after* shell startup, even on CI with rg installed.
+    std::fs::write(dir.path().join("init.bash"), "PATH=$PWD\n")?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .args(["--auth", "api", "--tool", "bash", "exec", "search"])
+        .env("OPENAI_API_KEY", "test-key")
+        .env(
+            "OPENAI_BASE_URL",
+            format!("http://{}/v1", server.local_addr()?),
+        )
+        .env("FREEHANDS_HOME", dir.path().join("home"))
+        .env("BASH_ENV", "./init.bash")
+        .env_remove("RIPGREP_CONFIG_PATH")
+        .current_dir(dir.path())
+        .kill_on_drop(true)
+        .spawn()?;
+    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    let _ = recv(&mut ws).await;
+    let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
+    let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
+    send(&mut ws, done("search", calls)).await;
+    let next = recv(&mut ws).await;
+    let input = next["input"].as_array().context("No model input")?;
+    ensure!(
+        input.iter().any(|item| item["call_id"] == "rg"
+            && item["output"]
+                .as_str()
+                .is_some_and(|out| out.contains("2:a b$") && out.contains("[exit 0]"))),
+        "{input:?}"
+    );
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+mod jobs;
+
+async fn job_session(
+    tool: &str,
+) -> Result<(
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tokio::process::Child,
+    Socket,
+)> {
+    let dir = tempfile::tempdir()?;
+    // Git runs shell aliases at the repository root. A temp directory may
+    // itself live under a checkout (for example, a tracked home directory).
+    git2::Repository::init(dir.path())?;
+    let home = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .args([
+            "--auth",
+            "api",
+            "--memory",
+            "self",
+            "--tool",
+            tool,
+            "--self-continuation=true",
+            "exec",
+            "run notebook",
+        ])
+        .env("OPENAI_API_KEY", "test-key")
+        .env(
+            "OPENAI_BASE_URL",
+            format!("http://{}/v1", server.local_addr()?),
+        )
+        .env("FREEHANDS_HOME", home.path())
+        .env("FREEHANDS_TREE_FIXTURE", "1")
+        .current_dir(dir.path())
+        .kill_on_drop(true)
+        .spawn()?;
+    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    let first = recv(&mut ws).await;
+    ensure!(first["tools"][0]["name"] == tool);
+    if tool == "ocaml" {
+        ensure!(first["input"][0].to_string().contains("await job"));
+        ensure!(
+            first["input"]
+                .to_string()
+                .contains("Available via helpers: rg")
+        );
+    }
+    Ok((dir, home, child, ws))
+}
+
+#[tokio::test]
+async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
+    let (_dir, _home, mut child, mut ws) = job_session("ocaml").await?;
+    // Git's shell aliases work with Git for Windows too. The job cannot
+    // finish until a later cell signals it: no timing assumption about polling.
+    let code = r#"let build = spawn "git" ["-c"; "alias.probe=!echo early; while test ! -f go; do sleep 0.05; done; echo late >&2; exit 7"; "probe"];;"#;
+    let text = submit(&mut ws, "start", json!({"action":"eval", "code":code})).await?;
+    ensure!(
+        text.contains("val build : int") && !text.contains("early"),
+        "{text}"
+    );
+    let text = submit(&mut ws, "history", json!({"action":"stack"})).await?;
+    ensure!(text.contains("#1 let build = spawn"), "{text}");
+    let text = eval(
+        &mut ws,
+        "signal",
+        r#"assert (not (poll build)); write "go" "ok";;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("unit = ()") && !text.contains("early"),
+        "{text}"
+    );
+    let text = eval(&mut ws, "collect", "await build;;").await?;
+    ensure!(
+        text.contains("early") && text.contains("late") && text.contains("int = 7"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "ripgrep",
+        r#"
+        let path = Sys.getenv "PATH" in
+        Fun.protect ~finally:(fun () -> Unix.putenv "PATH" path) (fun () ->
+        Unix.putenv "PATH" (Sys.getcwd ());
+        assert (Sh.eval (Sh.find_executable "rg") = None);
+        assert (run "rg" ["-nF"; "ok"; "go"] = 0);
+        assert (run "rg" ["-q"; "missing"; "go"] = 1);
+        assert (run "rg" ["-q"; "("; "go"] = 2);
+        assert (String.trim (capture (cmd "rg" ["--files"; "-g"; "go"])) = "go");
+        parallel [["rg"; "--version"]];
+        if not Sys.win32 then
+          assert (run "/bin/bash" ["-c"; "printf 'ok\n' | rg -q ok"] = 0);
+        await (spawn "rg" ["-l"; "ok"; "go"]));;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("1:ok") && text.contains("ripgrep 16.0.0") && text.contains("int = 0"),
+        "{text}"
+    );
+    // A secondary thread must not be able to read the runner's control pipe.
+    let text = eval(
+        &mut ws,
+        "thread",
+        r#"let blocked = ref false in
+        Thread.join (Thread.create (fun () ->
+          try ignore (poll build) with Invalid_argument _ -> blocked := true) ());
+        assert !blocked;;"#,
+    )
+    .await?;
+    ensure!(text.contains("unit = ()"), "{text}");
+    let text = eval(&mut ws, "stale", "poll build;;").await?;
+    ensure!(text.contains("Unknown or collected job"), "{text}");
+    let text = eval(
+        &mut ws,
+        "kill",
+        r#"let j = spawn "git" ["-c"; "alias.slow=!sleep 20"; "slow"] in cancel j;;"#,
+    )
+    .await?;
+    ensure!(text.contains("unit = ()"), "{text}");
+    let text = eval(
+        &mut ws,
+        "deadline",
+        r#"let j = spawn ~timeout_s:1 "git" ["-c"; "alias.slow=!sleep 20"; "slow"] in await j;;"#,
+    )
+    .await?;
+    ensure!(text.contains("int = 124"), "{text}");
+    let code = r#"spawn "git" ["--version"];;"#;
+    for (id, args) in [
+        ("isolated", json!({"action":"inspect", "code":code})),
+        (
+            "editing",
+            json!({"action":"eval", "editing":["file"], "code":code}),
+        ),
+    ] {
+        let text = submit(&mut ws, id, args).await?;
+        ensure!(text.contains("use run instead"), "{text}");
+    }
+    // An interrupted await must stop both its own job and unrelated jobs.
+    let text = eval(
+        &mut ws,
+        "waiting",
+        r#"let waiting = spawn "git" ["-c"; "alias.slow=!sleep 20"; "slow"];;"#,
+    )
+    .await?;
+    ensure!(text.contains("val waiting : int"), "{text}");
+    #[cfg(target_os = "linux")]
+    {
+        let text = eval(
+            &mut ws,
+            "pending",
+            r#"let active = spawn "sh" ["-c"; "echo $$ > job.pid; exec sleep 60"];;"#,
+        )
+        .await?;
+        ensure!(text.contains("val active : int"), "{text}");
+    }
+    let text = submit(
+        &mut ws,
+        "timeout",
+        json!({"action":"eval", "timeout_s":1, "code":"await waiting;;"}),
+    )
+    .await?;
+    ensure!(text.contains("notebook reset"), "{text}");
+    #[cfg(target_os = "linux")]
+    {
+        let pid: u32 = std::fs::read_to_string(_dir.path().join("job.pid"))?
+            .trim()
+            .parse()?;
+        let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+        ensure!(!proc.exists(), "notebook reset left a job running");
+    }
+    let text = eval(
+        &mut ws,
+        "fresh",
+        r#"let j = spawn "git" ["--version"] in
+        assert (j <> 1); await j;;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("git version") && text.contains("int = 0"),
+        "{text}"
+    );
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (server, mut term) =
-        pty::launch_terminal(dir.path(), home.path(), &["--parallel-reads"]).await?;
+    let sample = dir.path().join("sample");
+    std::fs::create_dir(&sample)?;
+    std::fs::write(sample.join(".hidden"), "Retry hidden")?;
+    std::fs::write(sample.join("a"), b"\0Retry binary")?;
+    std::fs::write(sample.join("b"), "first\nRetry one\nBackoff two")?;
+    std::fs::write(sample.join(".gitignore"), "c\n")?;
+    std::fs::write(sample.join("c"), "Retry ignored")?;
+    let (server, mut term) = pty::launch_terminal(dir.path(), home.path(), &[]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -136,12 +511,9 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     let tools = request["tools"].as_array().context("tools")?;
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "ocaml");
-    assert_eq!(
-        tools[0]["parameters"]["required"],
-        json!(["action", "description"])
-    );
+    assert_eq!(tools[0]["parameters"]["required"], json!(["action"]));
     assert!(tools[0]["parameters"]["properties"]["editing"].is_object());
-    assert_eq!(request["parallel_tool_calls"], false);
+    assert_eq!(request["parallel_tool_calls"], true);
     assert!(request.get("instructions").is_none());
     assert_eq!(request["input"][0]["role"], "developer");
     let prompt = request["input"][0]["content"][0]["text"]
@@ -150,13 +522,85 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     assert!(
         prompt.contains("OCaml notebook")
             && prompt.contains("Prefer native OCaml")
+            && prompt.contains("parallel [[")
+            && prompt.contains("parallel_capture")
+            && prompt.contains("`rg` (ripgrep")
+            && prompt.contains("read_many")
             && prompt.contains("module Data = struct")
             && prompt.contains("large intermediate values in notebook modules")
             && prompt.contains("transcript.json")
             && !prompt.contains("Tool: bash")
     );
-    let text = eval(&mut ws, "define", "let x = 21;;").await?;
-    ensure!(text.contains("val x : int = 21"), "{text}");
+    let context = request["input"].to_string();
+    ensure!(context.contains(".git in cwd or ancestors:") && context.contains("On PATH: git"));
+    check_batch(&mut ws).await?;
+    #[cfg(windows)]
+    {
+        let result = eval(
+            &mut ws,
+            "path_lookup",
+            r#"
+          Sys.mkdir "first" 0o700; Sys.mkdir "second" 0o700;
+          write "first/probe.cmd" ""; write "second/probe.exe" "";
+          Unix.putenv "PATH" "first;second"; Unix.putenv "PATHEXT" ".EXE;.CMD";
+          assert (run "./missing" [] = 127);
+          assert (List.map fst (parallel_capture [["./missing.exe"];[".\\missing"]]) = [127;127]);
+          Filename.basename (Option.get (Sh.eval (Sh.find_executable "probe")));;"#,
+        )
+        .await?;
+        ensure!(result.contains("probe.cmd"), "{result}");
+    }
+    ensure!(!prompt.contains("await job"));
+    let text = eval(&mut ws, "reserved", r#"spawn "git" ["--version"];;"#).await?;
+    ensure!(text.contains("use run instead"), "{text}");
+    let text = submit(
+        &mut ws,
+        "literal",
+        json!({"action":"eval", "description":"  ", "code": r#"
+        let edit text = replace_once text ~pattern:"aa" ~with_:"x" in
+        assert (count_matches "aaaaa" ~pattern:"aa" = 2);
+        List.iter (fun s -> match edit s with
+          | exception Invalid_argument _ -> () | _ -> assert false) [""; "aaa"; "aa-aa"];
+        edit "baac";;"#}),
+    )
+    .await?;
+    ensure!(text.contains("\"bxc\""), "{text}");
+    let text = eval(
+        &mut ws,
+        "discovery",
+        r#"search "(?i)^retry|^Backoff" ["sample"]; read_many ["missing"; "sample/c"];;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("b:2:Retry one")
+            && text.contains("b:3:Backoff two")
+            && !text.contains("c:1:Retry ignored")
+            && !text.contains("Retry hidden")
+            && !text.contains("Retry binary")
+            && text.contains("--- missing ---")
+            && text.contains("--- sample/c ---\nRetry ignored\n"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
+        "limit",
+        r#"search ~limit:1 "Retry|Backoff" ["sample/b"; "sample/c"];;"#,
+    )
+    .await?;
+    ensure!(
+        text.lines().filter(|s| s.starts_with("sample")).count() == 1
+            && text.matches("[search limited to 1 matches]").count() == 1,
+        "{text}"
+    );
+    let text = eval(&mut ws, "regex", r#"search "(" ["sample"];;"#).await?;
+    ensure!(text.contains("regex parse error"), "{text}");
+    let text = submit(
+        &mut ws,
+        "invalid-inspect",
+        json!({"action":"inspect", "description":"No edits", "editing":["proof"], "code":"();;"}),
+    )
+    .await?;
+    ensure!(text.contains("Use eval for edits"), "{text}");
     let text = submit(&mut ws,"edit",json!({"action":"eval","description":"Shadow x", "code":r#"let x = write "proof" "persist"; 100;;"#, "editing":["proof"]})).await?;
     ensure!(text.contains("100"), "{text}");
     let text = submit(
@@ -244,17 +688,33 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     ensure!(text.contains("git version"), "{text}");
     let text = eval(
         &mut ws,
+        "parallel",
+        r#"let git = ["git"; "--version"] in
+            let missing = ["freehands-no-such-command"] in
+            let results = parallel_capture (git :: missing :: ["git"; "--invalid"] :: List.init 6 (fun _ -> git)) in
+            (match results with
+             | (0, a) :: (127, _) :: (code, err) :: rest ->
+               assert (a <> "" && code <> 0 && err <> "");
+               assert (rest = List.init 6 (fun _ -> (0, a)))
+             | _ -> assert false);
+            assert (parallel_capture [] = []);
+            parallel (missing :: git :: List.init 7 (fun _ -> missing));;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains(
+            "[1: exit 127]\nfreehands-no-such-command: command not found\n[2: exit 0]\ngit version"
+        ) && text.contains("[9: exit 127]"),
+        "{text}"
+    );
+    let text = eval(
+        &mut ws,
         "save",
         r#"write library_path {|let answer = 42|};;"#,
     )
     .await?;
     ensure!(text.contains("unit = ()"), "{text}");
-    let text = submit(
-        &mut ws,
-        "history",
-        json!({"action":"stack","description":"Inspect bindings"}),
-    )
-    .await?;
+    let text = submit(&mut ws, "history", json!({"action":"stack"})).await?;
     ensure!(
         text.contains("#1 define") && !text.contains("Shadow x") && !text.contains("bad"),
         "{text}"
@@ -319,6 +779,48 @@ fn resets(body: &Value) -> usize {
                     .contains("OCaml notebook was reset")
         })
         .count()
+}
+
+#[tokio::test]
+async fn api_reset_survives_interruption_after_the_first_tool_request() -> Result<()> {
+    let (root, listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = freehands::shell::ToolMode::Ocaml;
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("clean", say("first"))).await;
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        assert_eq!(resets(&recv(&mut ws).await), 1);
+        send(&mut ws, done("tool", tool())).await;
+        assert_eq!(recv(&mut ws).await["previous_response_id"], "tool");
+        drop(ws);
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        let retry = recv(&mut ws).await;
+        assert_eq!(retry["previous_response_id"], "clean");
+        assert_eq!(resets(&retry), 1);
+        send(&mut ws, done("retry", say("accepted"))).await;
+        assert_eq!(resets(&recv(&mut ws).await), 0);
+        send(&mut ws, done("next", say("done"))).await;
+        Ok::<_, anyhow::Error>(())
+    });
+    agent.turn("start", &Control::new().0).await?;
+    let settings = agent.settings.clone();
+    let id = agent.session.meta.id.clone();
+    drop(agent);
+    let session = Session::open(
+        &settings.home,
+        root.path(),
+        Mode::Api,
+        "model".into(),
+        "low".into(),
+        Some(&id),
+    )?;
+    let mut resumed = Agent::new(settings, session, "test context".into());
+    assert!(resumed.turn("resume", &Control::new().0).await.is_err());
+    resumed.turn("retry", &Control::new().0).await?;
+    resumed.turn("next", &Control::new().0).await?;
+    server.await??;
+    Ok(())
 }
 
 #[tokio::test]
@@ -419,6 +921,7 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
             assert_eq!(input.matches("<environment>").count(), 1);
             assert_eq!(input.matches("<mcp_servers>").count(), 1);
             assert_eq!(input.contains("tool: OCaml notebook"), after == Ocaml);
+            assert_eq!(input.contains("On PATH:"), after == Ocaml);
             assert_eq!(input.contains("shell: "), after == Bash);
             assert_eq!(input.contains("via bash"), after == Bash);
             assert_eq!(input.contains("Use `run "), after == Ocaml);

@@ -35,7 +35,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(spec["name"], "bash");
         let parameters = &spec["parameters"];
         assert_eq!(parameters["additionalProperties"], false);
-        assert_eq!(parameters["required"], json!(["command", "description"]));
+        assert_eq!(parameters["required"], json!(["command"]));
         assert_eq!(parameters["properties"]["description"]["type"], "string");
         assert!(parameters["properties"].get("editing").is_none());
         let timeout = &parameters["properties"]["timeout_s"];
@@ -526,24 +526,31 @@ async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() ->
                 .any(|row| row["type"] == "function_call_output" && row["call_id"] == "c1")
         }));
         send(&mut ws, json!({"type":"error", "status":503, "error":{"message":"Service temporarily unavailable"}})).await;
+        drop(ws);
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        let retry = recv(&mut ws).await;
+        assert!(retry.get("previous_response_id").is_none());
+        assert_eq!(
+            retry["input"]
+                .as_array()
+                .expect("full input")
+                .iter()
+                .filter(|row| row["type"] == "function_call_output" && row["call_id"] == "c1")
+                .count(),
+            1
+        );
+        send(&mut ws, done("recovered", say("done"))).await;
         Ok::<_, anyhow::Error>(())
     };
     let (control, mut events) = Control::new();
-    let (sent, result) = timeout(Duration::from_secs(12), async {
-        tokio::join!(server, agent.turn("write once", &control))
+    timeout(Duration::from_secs(12), async {
+        tokio::try_join!(server, agent.turn("write once", &control))
     })
-    .await?;
-    sent?;
-    let error = result
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("503 was treated as completion"))?;
+    .await??;
     assert!(
-        error.to_string().contains("temporarily unavailable"),
-        "{error:#}"
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, freehands::agent::Event::Retry(_)))
     );
-    while let Ok(event) = events.try_recv() {
-        assert!(!matches!(event, freehands::agent::Event::Retry(_)));
-    }
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))?.trim(),
         "hello"
