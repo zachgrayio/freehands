@@ -290,7 +290,7 @@ fn concurrent_calls_complete_in_their_original_rows() {
 fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
     let mut ui = Ui::default();
     ui.feed.user("first turn");
-    for i in 0..6 {
+    for i in 0..12 {
         ui.feed.start_tool(
             i.to_string(),
             &format!("task {i}"),
@@ -299,7 +299,7 @@ fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
             None,
         );
     }
-    for i in (0..6).rev() {
+    for i in (0..12).rev() {
         ui.feed.finish_tool(
             &i.to_string(),
             &format!("task {i} · exit 0 · 0.2s"),
@@ -308,15 +308,67 @@ fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
     }
     ui.feed.user("new turn");
     ui.feed.tool("latest", "ls");
-    let closed = snapshot(&mut ui, 90, 40);
-    assert!(closed.contains("Show Earlier Tasks (3)") && closed.contains("latest"));
-    for i in 0..6 {
-        assert_eq!(closed.contains(&format!("task {i}")), i >= 3);
+    for hidden in [7, 2] {
+        let screen = snapshot(&mut ui, 90, 40);
+        let label = format!("Show {hidden} earlier tasks");
+        assert!(screen.contains(&label) && screen.contains("latest"));
+        for i in 0..12 {
+            assert_eq!(screen.contains(&format!("task {i} ")), i >= hidden);
+        }
+        click(&mut ui, &screen, &label);
     }
-    click(&mut ui, &closed, "Show Earlier Tasks");
     let all = snapshot(&mut ui, 90, 40);
-    assert!(!all.contains("Show Earlier Tasks"));
+    assert!(!all.contains("earlier tasks") && all.contains("task 0"));
     click(&mut ui, &all, "task 1");
     let opened = snapshot(&mut ui, 90, 40);
     assert!(opened.contains("result 1") && !opened.contains("result 0"));
+}
+
+#[test]
+fn replay_matches_reverse_completion_samples_to_repeated_commands() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("journal.jsonl"),
+        r#"{"role":"tool","text":"First","command":"pwd"}
+{"role":"tool","text":"Second","command":"pwd"}
+{"role":"tool","text":"Third","command":"pwd"}
+"#,
+    )?;
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        r#"{"kind":"resources","data":{"output_file":"b","cpu":13,"ram":29}}
+{"kind":"resources","data":{"output_file":"a","cpu":42,"ram":17}}
+{"kind":"tool_call","data":{"command":"pwd","output_file":"a"}}
+{"kind":"tool_call","data":{"command":"pwd","output_file":"b"}}
+{"kind":"tool_call","data":{"command":"pwd","output_file":"c"}}
+"#,
+    )?;
+    let mut ui = Ui::default();
+    crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
+    let screen = snapshot(&mut ui, 96, 24);
+    let mut rows = screen.lines().skip_while(|line| !line.contains("First"));
+    for pct in ["42.0%", "17.0%", "13.0%", "29.0%"] {
+        assert!(rows.next().expect("meter row").contains(pct));
+    }
+    assert_eq!(screen.matches("CPU").count(), 2);
+    assert_eq!(screen.matches("RAM").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn active_turn_paging_keeps_latest_tasks_and_updates_hidden_count() {
+    let mut ui = Ui::default();
+    ui.feed.user("running turn");
+    for i in 0..16 {
+        ui.feed.tool(&format!("job-{i:02}"), "pwd");
+    }
+    let screen = snapshot(&mut ui, 90, 50);
+    click(&mut ui, &screen, "Show 11 earlier tasks");
+    ui.feed.tool("job-16", "pwd");
+    let screen = snapshot(&mut ui, 90, 50);
+    assert!(screen.contains("job-16") && screen.contains("job-07") && !screen.contains("job-06"));
+    click(&mut ui, &screen, "Show 7 earlier tasks");
+    let screen = snapshot(&mut ui, 90, 50);
+    assert!(screen.contains("Show 2 earlier tasks") && screen.contains("job-02"));
+    assert!(!screen.contains("job-01"));
 }

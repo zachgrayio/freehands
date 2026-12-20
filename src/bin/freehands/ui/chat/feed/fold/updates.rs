@@ -47,17 +47,17 @@ impl Feed {
         if tool == ToolMode::Ocaml {
             command.ocaml = Some(Box::default());
         }
-        if !self.show_all_tasks {
-            self.recent_tasks.push_back(self.lines.len());
-            if self.recent_tasks.len() > 3
-                && let Some(row) = self.recent_tasks.pop_front()
-                && let Kind::Fold(old) = self.lines[row].kind
-            {
-                self.folds[old].earlier = Some(0);
-                self.viewport.invalidate(row);
-                let link = *self.earlier_link.get_or_insert(old);
-                *self.folds[link].earlier.get_or_insert(0) += 1;
-            }
+        self.recent_tasks.push_back(self.lines.len());
+        if self.recent_tasks.len() > super::super::TASK_PAGE + self.extra_tasks
+            && let Some(row) = self.recent_tasks.pop_front()
+            && let Kind::Fold(old) = self.lines[row].kind
+        {
+            self.folds[old].earlier = Some(0);
+            self.viewport.invalidate(row);
+            let link = *self.earlier_link.get_or_insert(old);
+            let hidden = self.hidden_tasks.entry(link).or_default();
+            hidden.push(row);
+            self.folds[link].earlier = Some(hidden.len());
         }
         self.running.push((id, self.lines.len()));
         self.fold(
@@ -70,6 +70,24 @@ impl Feed {
             },
             false,
         );
+    }
+    pub fn replay_tool(
+        &mut self,
+        title: &str,
+        command: &str,
+        tool: ToolMode,
+        output: &str,
+        sample: (Option<f64>, Option<f64>),
+    ) {
+        self.start_tool(String::new(), title, command, tool, None);
+        self.tool_result(title, output);
+        if let Some(Fold {
+            content: Content::Tool { status, .. },
+            ..
+        }) = self.folds.last_mut()
+        {
+            *status = super::Status::Frozen(sample);
+        }
     }
     pub fn tool_result(&mut self, summary: &str, output: &str) {
         self.finish_tool("", summary, output);

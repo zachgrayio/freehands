@@ -135,9 +135,12 @@ impl Fold {
             f.render_widget(
                 Line::from(vec![
                     " │  ".fg(p.edge),
-                    format!("Show Earlier Tasks ({count})")
-                        .fg(p.accent)
-                        .underlined(),
+                    format!(
+                        "Show {count} earlier task{}",
+                        if count == 1 { "" } else { "s" }
+                    )
+                    .fg(p.accent)
+                    .underlined(),
                 ]),
                 rect,
             );

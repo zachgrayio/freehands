@@ -6,7 +6,12 @@ use freehands::session::{
     journal::{self, Role},
     undo::Rejection,
 };
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufRead, BufReader, Read},
+    path::Path,
+};
 use tokio_util::sync::CancellationToken;
 
 impl super::Ui {
@@ -36,13 +41,81 @@ impl super::Ui {
     }
 }
 
+type Sample = (Option<f64>, Option<f64>);
+
+// Resource records arrive in completion order, whereas tool_call and the
+// journal are written in submission order. Join by output file, not by
+// command text: parallel calls often run identical commands. Only retain
+// pending samples, never the (potentially large) process trees.
+fn samples<'a>(
+    dir: &Path,
+    stop: &'a CancellationToken,
+) -> impl Iterator<Item = (String, Sample)> + 'a {
+    #[derive(serde::Deserialize)]
+    struct Event {
+        kind: String,
+        data: Data,
+    }
+    #[derive(serde::Deserialize)]
+    struct Data {
+        output_file: String,
+        command: Option<String>,
+        cpu: Option<f64>,
+        ram: Option<f64>,
+    }
+    let path = dir.join("events.jsonl");
+    let mut reader = path
+        .symlink_metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|_| File::open(path).ok())
+        .map(BufReader::new);
+    let mut pending = HashMap::new();
+    let mut line = Vec::new();
+    std::iter::from_fn(move || {
+        let input = reader.as_mut()?;
+        while !stop.is_cancelled() {
+            line.clear();
+            let n = input
+                .by_ref()
+                .take((32 << 20) + 1)
+                .read_until(b'\n', &mut line)
+                .ok()?;
+            if n == 0 || n > 32 << 20 {
+                return None;
+            }
+            let Ok(Event { kind, data }) = serde_json::from_slice(&line) else {
+                continue;
+            };
+            match kind.as_str() {
+                "resources" => {
+                    pending.insert(data.output_file, (data.cpu, data.ram));
+                }
+                "tool_call" => {
+                    let sample = pending.remove(&data.output_file).unwrap_or_default();
+                    if let Some(command) = data.command {
+                        return Some((command, sample));
+                    }
+                }
+                _ => (),
+            }
+        }
+        None
+    })
+    .fuse()
+}
+
 pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> Result<()> {
+    let mut samples = samples(dir, stop).peekable();
     journal::replay_with_tools(dir, stop, |role, text, command, output, tool| match role {
         Role::Assistant => feed.markdown(text),
         Role::User => feed.user(text),
         Role::Tool => {
-            feed.start_tool(String::new(), text, command, tool, None);
-            feed.tool_result(text, output);
+            let sample = samples
+                .next_if(|(saved, _)| saved == command)
+                .map(|(_, value)| value)
+                .unwrap_or_default();
+            feed.replay_tool(text, command, tool, output, sample);
         }
         Role::Other(name) if name == "git_update" => {
             if let Ok(update) = serde_json::from_str(text) {

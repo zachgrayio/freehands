@@ -174,21 +174,30 @@ impl Feed {
         let Kind::Fold(id) = self.lines.get(index)?.kind else {
             return None;
         };
-        if let Some(mut remaining) = self.folds[id].earlier {
+        if let Some(hidden) = self.hidden_tasks.get_mut(&id) {
             view.pin();
-            if self.earlier_link == Some(id) {
-                self.show_all_tasks = true;
-            }
-            for (i, row) in self.lines.iter().enumerate().skip(index) {
-                if let Kind::Fold(task) = row.kind
-                    && self.folds[task].earlier.take().is_some()
-                {
-                    view.invalidate(i);
-                    remaining -= 1;
-                    if remaining == 0 {
-                        break;
-                    }
+            let active = self.earlier_link == Some(id);
+            let page = hidden.len().min(super::TASK_PAGE);
+            for row in hidden.drain(hidden.len() - page..).rev() {
+                let Kind::Fold(task) = self.lines[row].kind else {
+                    unreachable!()
+                };
+                self.folds[task].earlier = None;
+                view.invalidate(row);
+                if active {
+                    self.recent_tasks.push_front(row);
                 }
+            }
+            if active {
+                self.extra_tasks += super::TASK_PAGE;
+            }
+            if hidden.is_empty() {
+                self.hidden_tasks.remove(&id);
+                if active {
+                    self.earlier_link = None;
+                }
+            } else {
+                self.folds[id].earlier = Some(hidden.len());
             }
             view.reveal = Some((index..index + 1, 0));
             return None;
