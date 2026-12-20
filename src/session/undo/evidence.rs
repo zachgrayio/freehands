@@ -19,6 +19,9 @@ pub(super) struct Evidence {
     // An unrelated active turn blocks exclusive Undo but not verified display.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     display_only: BTreeSet<String>,
+    // A replayed journal button cannot grant itself permission to undo.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) partial: BTreeSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Interval {
@@ -53,6 +56,8 @@ fn links_commands(db: &Repository, peer: &Interval, local: &Interval, path: &str
 
 #[derive(Default)]
 struct Attribution {
+    // A complete workspace diff is appropriate only without a competing claim.
+    reviewable: BTreeSet<String>,
     display: BTreeMap<String, Owner>,
     contributors: BTreeMap<String, String>,
     notices: Vec<(String, String)>,
@@ -66,10 +71,30 @@ impl Evidence {
             intervals: vec![],
             ownership: BTreeMap::new(),
             display_only: BTreeSet::new(),
+            partial: BTreeSet::new(),
         }
     }
     pub fn eligible(&self, name: &str) -> bool {
         self.version == 1 && self.ownership.get(name) == Some(&Owner::Local)
+    }
+    pub(super) fn can_reverse_part(&self, path: &str) -> bool {
+        self.version == 1
+            && self.git_base.is_none()
+            && matches!(
+                self.ownership.get(path),
+                Some(Owner::Shared | Owner::Unknown)
+            )
+            && self.claimed(path)
+    }
+    pub(super) fn local_intervals<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.intervals
+            .iter()
+            .rev()
+            .filter(move |i| self.version == 1 && i.paths.get(path) == Some(&true))
+            .map(|i| (i.before.as_str(), i.after.as_str()))
     }
     pub fn claimed(&self, name: &str) -> bool {
         self.version != 1
@@ -148,7 +173,9 @@ impl Evidence {
                     || o.evidence.as_ref().is_none_or(|v| v.version != 1)
             });
         for p in &diff.paths {
-            let mut owner = self.classify(&db, start, end, p).unwrap_or(Owner::Unknown);
+            let classified = self.classify(&db, start, end, p);
+            let reliable = classified.is_ok() && !unresolved;
+            let mut owner = classified.unwrap_or(Owner::Unknown);
             let mut peers = others.iter().filter_map(|e| {
                 e.evidence
                     .as_ref()
@@ -188,6 +215,12 @@ impl Evidence {
                 } else {
                     Owner::Unknown
                 };
+            } else if reliable
+                && self.git_base.is_none()
+                && !matches!(owner, Owner::Local)
+                && (owner == Owner::External || self.claimed(p))
+            {
+                attribution.reviewable.insert(p.clone());
             }
             // A command may have settled while another session is still
             // thinking or reading. Keep its verified display, but never
@@ -217,6 +250,7 @@ impl Evidence {
         inline: bool,
     ) -> Result<()> {
         let Attribution {
+            reviewable,
             display,
             contributors,
             notices,
@@ -235,6 +269,7 @@ impl Evidence {
             for interval in &self.intervals {
                 let needed = |name: &str| {
                     interval.paths.get(name) == Some(&true)
+                        && !reviewable.contains(name)
                         && matches!(display.get(name), Some(Owner::Shared | Owner::Unknown))
                 };
                 if !diff.paths.iter().any(|p| needed(p)) {
@@ -274,7 +309,7 @@ impl Evidence {
                         writeln!(text, "Peer {id} edited {path}")?;
                     }
                     writeln!(text, "{label}: {path}")?;
-                    if inline {
+                    if inline || reviewable.contains(p) {
                         text.push_str(diff.patch(idx));
                     } else if let Some(part) = patches.get(p.as_str()) {
                         text.push_str(part);
@@ -283,7 +318,20 @@ impl Evidence {
             }
         }
         diff.text = std::sync::Arc::new(text);
-        diff.actions.retain(|_, a| self.eligible(&a.path));
+        if !inline {
+            for action in diff.actions.values_mut() {
+                if action.status == 'M'
+                    && reviewable.contains(&action.path)
+                    && self.can_reverse_part(&action.path)
+                    && repo.inverse_edits(self, end, &action.path).await.is_ok()
+                {
+                    self.partial.insert(action.path.clone());
+                    action.local_only = true;
+                }
+            }
+        }
+        diff.actions
+            .retain(|_, a| self.eligible(&a.path) || a.local_only);
         Ok(())
     }
 }

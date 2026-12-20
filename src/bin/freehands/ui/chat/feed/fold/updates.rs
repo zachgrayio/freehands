@@ -264,7 +264,7 @@ impl Feed {
         // Two commands may originally have canceled each other out, so
         // there was no end-of-turn box until one of them was undone.
         if let Some(diff) = event.remaining {
-            self.diff("Turn changes", plain_patch(diff.text), false);
+            self.diff("Turn edits", plain_patch(diff.text), false);
             self.checkpoints(diff.actions);
         }
     }

@@ -34,7 +34,7 @@ fn per_file_disclosures_and_highlights_survive_live_saves() {
     ui.feed.diff("Turn changes", patch.into(), false);
     let summary = snapshot(&mut ui, 80, 38);
     assert_eq!(summary.matches("2 files · +3 −1").count(), 2);
-    assert!(summary.contains("╭─ Turn changes") && summary.contains("−1 ─╮"));
+    assert!(summary.contains("╭─ Turn edits") && summary.contains("−1 ─╮"));
     assert!(!summary.contains("Expand all"));
     for theme in [Theme::Slate, Theme::Grove, Theme::Paper] {
         ui.theme = theme;
@@ -110,7 +110,7 @@ fn inline_preview_shows_three_changes_and_expands_without_a_title() {
 }
 
 #[test]
-fn collapse_all_only_closes_the_clicked_diff_and_not_on_disclaimer_clicks() {
+fn collapse_all_only_closes_the_clicked_diff_without_a_disclaimer() {
     let mut ui = Ui::default();
     ui.feed.diff(
         "Turn changes",
@@ -129,12 +129,7 @@ fn collapse_all_only_closes_the_clicked_diff_and_not_on_disclaimer_clicks() {
         .lines()
         .find(|row| row.contains("Collapse all"))
         .expect("collapse all footer row");
-    assert!(
-        footer.contains("│  ▴ Collapse all") && footer.trim_end().ends_with("other processes  │"),
-        "{footer}"
-    );
-    click(&mut ui, &open, "other processes");
-    assert_eq!(snapshot(&mut ui, 90, 38), open);
+    assert!(footer.contains("│  ▴ Collapse all") && !open.contains("other processes"));
     let narrow = snapshot(&mut ui, 35, 38);
     click(&mut ui, &narrow, "Collapse all");
     let closed = snapshot(&mut ui, 90, 38);
@@ -157,7 +152,7 @@ fn confirmed_peer_is_a_green_notice_not_an_undoable_local_file() {
     ui.feed.diff("Turn changes", "Peer a1b2c3d4 edited README.md\nM mine.txt +1 -0\n@@ -1 +1 @@\n+mine\nShared: other.txt · not undoable\n".to_owned().into(), false);
     let screen = snapshot(&mut ui, 96, 25);
     assert!(screen.contains("Peer a1b2c3d4 edited README.md"));
-    assert!(screen.contains("Shared: other.txt") && !screen.contains("not undoable"));
+    assert!(screen.contains("other.txt") && !screen.contains("not undoable"));
     assert!(screen.contains("1 file · +1 −0"));
     assert!(!screen.contains("Undo") && !screen.contains("Patch"));
     let p = ui.theme.palette();
@@ -166,7 +161,7 @@ fn confirmed_peer_is_a_green_notice_not_an_undoable_local_file() {
     for (name, color) in [
         ("Peer a1b2c3d4", p.good),
         ("mine.txt", p.warn),
-        ("Shared: other", p.warn),
+        ("other.txt", p.warn),
     ] {
         let y = screen.lines().position(|l| l.contains(name)).expect("row") as u16;
         assert_eq!(t.backend().buffer()[(6, y)].fg, color, "{name}");
@@ -186,14 +181,14 @@ fn large_turn_diff_keeps_three_files_and_preserves_review_state() {
     let mut ui = Ui::default();
     ui.feed.diff("Turn changes", many_files(12).into(), false);
     let summary = snapshot(&mut ui, 82, 42);
-    assert!(summary.contains("▸ Turn changes · 12 files · +24 −12"));
+    assert!(summary.contains("▸ Turn edits · 12 files · +24 −12"));
     assert_eq!(summary.matches("src/file-").count(), 3);
     assert!(summary.contains("Show 9 more"));
     let narrow = snapshot(&mut ui, 36, 42);
     assert!(narrow.contains("Show 9 more"));
     click(&mut ui, &narrow, "Show 9 more");
     let files = snapshot(&mut ui, 82, 42);
-    assert!(files.contains("▾ Turn changes") && files.contains("src/file-11.rs"));
+    assert!(files.contains("▾ Turn edits") && files.contains("src/file-11.rs"));
     assert!(!files.contains("+new-"));
     click(&mut ui, &files, "file-2.rs");
     let reviewed = snapshot(&mut ui, 82, 42);
@@ -201,7 +196,7 @@ fn large_turn_diff_keeps_three_files_and_preserves_review_state() {
     let preview = snapshot(&mut ui, 82, 42);
     assert!(preview.contains("+new-2") && preview.contains("Show 9 more"));
     assert_eq!(preview.matches("src/file-").count(), 3);
-    click(&mut ui, &preview, "Turn changes");
+    click(&mut ui, &preview, "Turn edits");
     assert_eq!(snapshot(&mut ui, 82, 42), reviewed);
 }
 
@@ -249,10 +244,7 @@ fn grouped_diff_reports_notices_separately_from_file_totals() {
     assert!(summary.contains("Show 3 more"));
     click(&mut ui, &summary, "6 files");
     let expanded = snapshot(&mut ui, 90, 36);
-    assert!(
-        expanded.contains("Peer a1b2c3d4 edited README.md")
-            && expanded.contains("Shared: other.txt")
-    );
+    assert!(expanded.contains("Peer a1b2c3d4 edited README.md") && expanded.contains("other.txt"));
     assert!(!expanded.contains("+new-"));
 }
 
@@ -369,4 +361,24 @@ fn task_toggle_preserves_peer_changes_messages_and_local_diff_order() {
     assert!(!open.contains("temporary.rs"));
     click(&mut ui, &open, "▾ Tasks (2)");
     assert_eq!(snapshot(&mut ui, 90, 55), closed);
+}
+
+#[test]
+fn turn_edits_groups_unattributed_files_and_keeps_disclosures_clickable() {
+    let mut ui = Ui::default();
+    ui.feed.diff("Turn changes", "Unknown: mystery.rs\nM mystery.rs +1 -0\n+changed\nExternal: editor.rs\nM editor.rs +1 -0\n+editor\nM local.rs +1 -0\n+ours\nShared: old.rs\n".to_owned().into(),false);
+    let screen = snapshot(&mut ui, 90, 32);
+    let (local, other) = screen
+        .split_once("Other changes")
+        .expect("separate section");
+    assert!(local.contains("Turn edits") && local.contains("local.rs"));
+    for name in ["mystery.rs", "editor.rs", "old.rs"] {
+        assert_eq!(other.matches(name).count(), 1);
+    }
+    for label in ["Shared:", "External:", "Unknown:", "May include", "Undo"] {
+        assert!(!screen.contains(label));
+    }
+    click(&mut ui, &screen, "mystery.rs");
+    let expanded = snapshot(&mut ui, 90, 32);
+    assert!(expanded.contains("+changed") && !expanded.contains("+ours"));
 }

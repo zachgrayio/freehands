@@ -447,6 +447,7 @@ impl Snapshots {
                 actions.insert(
                     key,
                     Restore {
+                        local_only: false,
                         turn: turn.into(),
                         before: before.into(),
                         after: after.into(),
