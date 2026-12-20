@@ -195,6 +195,30 @@ let restore_vars baseline =
     | Some (_,v) when value = v -> ()
     | _ -> Unix.putenv name value) baseline
 
+(* Only foreground commands descend from this isolated worker. Managed
+   builds run under separate supervisors and are never waited for here. *)
+let rec children_alive () =
+  match Unix.waitpid [Unix.WNOHANG] (-1) with
+  | 0, _ -> true
+  | _ -> children_alive ()
+  | exception Unix.Unix_error (Unix.ECHILD, _, _) -> false
+  | exception Unix.Unix_error (Unix.EINTR, _, _) -> children_alive ()
+
+let drain_helpers () =
+  (* setsid before exec makes the worker PID its private group ID. Never
+     signal individual PIDs from a stale census, or the caller's group. *)
+  let pid = Unix.getpid () in
+  if pid <= 1 then failwith "Invalid notebook process group";
+  let previous = Sys.signal Sys.sigterm Sys.Signal_ignore in
+  Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm previous)
+    (fun () -> Unix.kill (-pid) Sys.sigterm);
+  let rec reap attempts =
+    if children_alive () then begin
+      if attempts = 0 then failwith "Notebook helper did not exit";
+      Unix.sleepf 0.01; reap (attempts - 1)
+    end in
+  reap 25
+
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
   let reply = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
@@ -229,7 +253,14 @@ let serve () =
   in
   output_byte reply 2; flush reply;
   try while true do
-    let request = Yojson.Safe.from_string (input_line input) in
+    let rec next () =
+      match input_line input with
+      | "drain" when not Sys.win32 ->
+        (* Darwin reparents orphans outside the worker. The supervisor's
+           group census can still find them after waitpid reports ECHILD. *)
+        drain_helpers (); output_byte reply 5; flush reply; next ()
+      | line -> Yojson.Safe.from_string line in
+    let request = next () in
     let path = Yojson.Safe.Util.(member "output" request |> to_string) in
     redirect path Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
@@ -249,6 +280,7 @@ let serve () =
     let snapshot =
       if Yojson.Safe.Util.member "action" request = `String "inspect" then "[]"
       else try environment initial with _ -> "[]" in
+    if not Sys.win32 && children_alive () then drain_helpers ();
     output_byte reply (if ok then 0 else 1);
     output_binary_int reply (List.length !stack);
     output_binary_int reply (String.length snapshot);
