@@ -9,7 +9,7 @@ windows-processes = { max-threads = 4 }
 # deadline-sensitive websocket and PTY fixtures alongside it.
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
-filter = 'binary(peer_stress) & test(=concurrent_agents)'
+filter = '(binary(peer_stress) & test(=concurrent_agents)) | (binary(protocol) & test(terminal::worktree))'
 threads-required = 4
 test-group = 'windows-processes'
 

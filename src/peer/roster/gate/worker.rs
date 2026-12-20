@@ -50,6 +50,18 @@ struct Session {
     listener: Listener<Ipc>,
     notifier: Notifier<Ipc>,
     updates: watch::Sender<u64>,
+    // Last field: hold this lock until all file-backed ports above have
+    // closed. Never hold it while waiting for roster admission or a peer.
+    #[cfg(windows)]
+    lifecycle: (PathBuf, Option<std::fs::File>),
+}
+
+#[cfg(windows)]
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.lifecycle.1 =
+            crate::peer::roster::lifecycle_lock::acquire(&self.lifecycle.0, Instant::now()).ok();
+    }
 }
 
 fn listener(
@@ -67,6 +79,16 @@ fn listener(
 }
 impl Session {
     fn new(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
+        // Cover the complete bundle (wake, bus, state and publisher), not
+        // only the roster factory. Always take this before the roster lock.
+        #[cfg(windows)]
+        let path = {
+            use sha2::{Digest, Sha256};
+            let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+            home.join(format!("ipc-ports-{hash:x}.lock"))
+        };
+        #[cfg(windows)]
+        let _guard = crate::peer::roster::lifecycle_lock::acquire(&path, Instant::now())?;
         let peer = Participant::open(home, root, sid)?;
         let wake_owner = wake_node(home, &format!("fh-wake/{sid}"))?;
         let wake = wake_owner
@@ -84,6 +106,8 @@ impl Session {
         let notifier = wake.notifier_builder().create()?;
         let (updates, _) = watch::channel(0);
         Ok(Self {
+            #[cfg(windows)]
+            lifecycle: (path, None),
             abandoned: None,
             exchange: Exchange::open(&peer, sid)?,
             peer,
