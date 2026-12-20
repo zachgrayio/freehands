@@ -90,6 +90,7 @@ pub enum Input {
 pub struct Prompt {
     pub area: TextArea<'static>,
     pub help: bool,
+    pub stopping: Option<String>,
     pub quit_until: Option<Instant>,
     pub commands: BTreeMap<String, String>,
     pub files: Vec<Candidate>,
@@ -123,6 +124,7 @@ impl Prompt {
         if let Some(deadline) = self.quit_until {
             tokio::time::sleep_until(deadline).await;
             self.quit_until = None;
+            self.stopping = None;
         } else {
             std::future::pending().await
         }
@@ -243,10 +245,11 @@ impl Prompt {
                 if k.kind != KeyEventKind::Press {
                     return Input::None;
                 }
-                if self.quit_armed() {
+                if self.quit_armed() && self.stopping.is_none() {
                     return Input::Quit;
                 }
                 self.close();
+                self.stopping = None;
                 self.quit_until = Some(Instant::now() + Duration::from_secs(3));
                 return Input::Cancel;
             }

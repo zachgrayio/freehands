@@ -157,7 +157,7 @@ impl Session {
             previous: meta.clean.clone(),
             tool: None,
             meta,
-            lock: Arc::new(super::SessionLock(guard)),
+            lock: Arc::new(super::SessionLock(guard, Default::default())),
             snapshot_timeouts: Default::default(),
             transcript,
             transcript_edits: 0,
@@ -170,6 +170,24 @@ impl Session {
         file: &str,
         content: T,
     ) -> Result<T> {
+        super::EventLog {
+            path: self.dir.join(file),
+            lock: self.lock.clone(),
+        }
+        .append(content)
+        .await
+    }
+
+    pub(crate) fn event_log(&self) -> super::EventLog {
+        super::EventLog {
+            path: self.dir.join("events.jsonl"),
+            lock: self.lock.clone(),
+        }
+    }
+}
+
+impl super::EventLog {
+    async fn append<T: Serialize + Send + 'static>(self, content: T) -> Result<T> {
         #[derive(Serialize)]
         struct Record<T> {
             ts: u64,
@@ -177,10 +195,11 @@ impl Session {
             content: T,
         }
         let row = Record { ts: now(), content };
-        let path = self.dir.join(file);
-        let guard = Arc::clone(&self.lock);
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+            // Multiple supervisors can finish during a foreground append. One
+            // JSON line may span several writes, so O_APPEND alone is not enough.
+            let _guard = self.lock.1.lock().expect("session journal");
+            let path = self.path;
             let file = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -194,6 +213,22 @@ impl Session {
         .await?
     }
 
+    pub(crate) async fn background(self, data: Value) -> Result<()> {
+        #[derive(Serialize)]
+        struct Background {
+            kind: &'static str,
+            data: Value,
+        }
+        self.append(Background {
+            kind: "notebook_job",
+            data,
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+impl Session {
     pub(crate) async fn commit_summary(
         &mut self,
         plan: Plan,

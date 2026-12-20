@@ -1,13 +1,12 @@
 //! Cross-cell commands belong to one live worker. They run in separate process
 //! groups so the worker's own no-surviving-children check remains meaningful.
-use super::{command, login, preview};
+use super::super::monitor::history;
+use super::{login, preview, process};
 use anyhow::{Context, Result, ensure};
-use process_wrap::tokio::ChildWrapper;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::Duration,
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
@@ -44,9 +43,6 @@ pub(super) struct Jobs {
     cwd: PathBuf,
     session: PathBuf,
     exe: PathBuf,
-    // A blocking spawn cannot be aborted once it starts. Keep its handle
-    // across cancellation of the RPC so reset can reap the resulting group.
-    starting: Option<AbortOnDropHandle<std::io::Result<Group>>>,
     pending: HashMap<u64, Job>,
 }
 
@@ -56,54 +52,12 @@ struct Job {
     task: AbortOnDropHandle<Result<i32>>,
 }
 
-// Tokio kill_on_drop alone only kills the leader on Unix. Also stop helpers
-// when the leader exits normally, a cell resets, or spawning is interrupted.
-struct Group {
-    child: Box<dyn ChildWrapper>,
-    killed: bool,
-}
-impl Drop for Group {
-    fn drop(&mut self) {
-        if !self.killed {
-            let _ = self.child.start_kill();
-        }
-    }
-}
-impl Group {
-    async fn supervise(mut self, stop: CancellationToken, timeout_s: u64) -> Result<i32> {
-        let code = tokio::select! {
-            status = self.child.inner_mut().wait() => status?.code().unwrap_or(-1),
-            _ = tokio::time::sleep(Duration::from_secs(timeout_s)) => 124,
-            _ = stop.cancelled() => 124,
-        };
-        self.finish().await?;
-        Ok(code)
-    }
-
-    async fn finish(mut self) -> Result<()> {
-        // Even a successful leader can leave helpers writing to our output.
-        // On Unix the group may already be gone after reaping the leader.
-        if let Err(error) = self.child.start_kill() {
-            #[cfg(unix)]
-            if error.raw_os_error() == Some(libc::ESRCH) {
-                self.killed = true;
-                return Ok(());
-            }
-            return Err(error.into());
-        }
-        self.killed = true;
-        self.child.wait().await?;
-        Ok(())
-    }
-}
-
 impl Jobs {
     pub(super) fn new(cwd: &Path, session: &Path, exe: PathBuf) -> Self {
         Self {
             cwd: cwd.into(),
             session: session.into(),
             exe,
-            starting: None,
             pending: HashMap::new(),
         }
     }
@@ -112,12 +66,6 @@ impl Jobs {
         let mut result = Ok(());
         for job in self.pending.values() {
             job.cancel.cancel();
-        }
-        if let Some(starting) = self.starting.take() {
-            starting.abort();
-            if let Ok(Ok(group)) = starting.await {
-                result = group.finish().await;
-            }
         }
         for (_, job) in self.pending.drain() {
             // Drain every supervisor even if an earlier one failed.
@@ -134,6 +82,7 @@ impl Jobs {
     pub(super) async fn handle(
         &mut self,
         data: &[u8],
+        parent: &Path,
         allowed: Option<&CancellationToken>,
     ) -> Result<Reply> {
         match serde_json::from_slice(data)? {
@@ -153,36 +102,33 @@ impl Jobs {
                     .session
                     .join(format!("outputs/job-{}.txt", uuid::Uuid::new_v4()));
                 let file = tokio::fs::File::create_new(&output).await?.into_std().await;
-                let mut cmd = command(&program);
+                let mut cmd = process::command(&self.exe, &program, timeout_s, file)?;
                 cmd.command_mut()
                     .current_dir(&self.cwd)
                     .args(args)
                     .envs(login::vars().iter().map(|(k, v)| (k, v)))
                     .env("FREEHANDS_EXE", &self.exe)
-                    .env("FREEHANDS_SESSION", &self.session)
-                    .stderr(file.try_clone()?)
-                    .stdout(file);
-                let cancel = turn.child_token();
-                let stop = cancel.clone();
-                let launch = tokio::task::spawn_blocking(move || {
-                    if stop.is_cancelled() {
-                        return Err(std::io::ErrorKind::Interrupted.into());
-                    }
-                    cmd.spawn().map(|child| Group {
-                        child,
-                        killed: false,
-                    })
-                });
-                let result = self.starting.insert(AbortOnDropHandle::new(launch)).await;
-                self.starting = None;
-                let group = result??;
-                let task = AbortOnDropHandle::new(tokio::spawn(
-                    group.supervise(cancel.clone(), timeout_s),
-                ));
+                    .env("FREEHANDS_SESSION", &self.session);
                 // A stale integer from a reset worker must not target a new job.
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let cancel = turn.child_token();
+                let stop = cancel.clone();
+                let path = output.clone();
+                let launch = process::Launch {
+                    cmd,
+                    id,
+                    program,
+                    timeout_s,
+                    log: history::job_log(parent),
+                };
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let task = AbortOnDropHandle::new(tokio::spawn(async move {
+                    launch.run(&path, stop, tx).await
+                }));
+                // Register before the first await: even an interrupted blocking
+                // spawn has a supervisor for reset to cancel and join.
                 self.pending.insert(
                     id,
                     Job {
@@ -191,6 +137,11 @@ impl Jobs {
                         task,
                     },
                 );
+                if rx.await.is_err() {
+                    let job = self.pending.remove(&id).context("Missing launching job")?;
+                    job.task.await??;
+                    anyhow::bail!("Job exited before startup");
+                }
                 Ok(Reply::Spawned(id))
             }
             Request::Poll { id } => {
@@ -247,11 +198,11 @@ async fn interrupted_await_stays_owned_until_shutdown_joins_all_jobs() -> Result
         );
     }
     {
-        let wait = jobs.handle(br#"{"op":"await","id":1}"#, None);
+        let wait = jobs.handle(br#"{"op":"await","id":1}"#, Path::new("."), None);
         tokio::pin!(wait);
         assert!(futures_util::poll!(&mut wait).is_pending());
     }
-    tokio::time::timeout(Duration::from_secs(2), jobs.shutdown()).await??;
+    tokio::time::timeout(std::time::Duration::from_secs(2), jobs.shutdown()).await??;
     for mut rx in stopped {
         rx.try_recv().context("reset returned before job cleanup")?;
     }

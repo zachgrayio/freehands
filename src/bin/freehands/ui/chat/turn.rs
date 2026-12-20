@@ -186,6 +186,9 @@ impl Ui {
         // Keep sampling enabled; each tool row receives its own readings.
         let _samples = a.watch_process();
         let _guard = control.cancel.clone().drop_guard();
+        // Never carry an idle quit confirmation into a new turn.
+        self.prompt.quit_until = None;
+        self.prompt.stopping = None;
         let mut quit = false;
         let mut draw_error = None;
         loop {
@@ -242,7 +245,16 @@ impl Ui {
                         };
                         match input {
                             Input::Quit => { quit = true; control.cancel.cancel() }
-                            Input::Cancel => control.cancel.cancel(),
+                            Input::Cancel => {
+                                if !control.cancel.is_cancelled() && self.prompt.quit_armed() {
+                                    self.prompt.stopping = Some(if self.feed.tools_running() {
+                                        self.feed.tab_activity().to_owned()
+                                    } else {
+                                        "turn and background jobs".into()
+                                    });
+                                }
+                                control.cancel.cancel();
+                            }
                             Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
                             Input::Submit(s) if s == "/copy" => self.start_copy(),

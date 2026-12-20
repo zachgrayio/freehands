@@ -80,6 +80,44 @@ impl Sampler {
     }
 }
 
+pub(in crate::shell) fn totals(child: &dyn ChildWrapper) -> Option<super::Totals> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    };
+    let job = (child as &dyn Any)
+        .downcast_ref::<JobObjectChild>()?
+        .job_handle()
+        .as_handle()
+        .as_raw_handle();
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: the owned job remains open after exit. Both output buffers
+    // match the query class and size and contain no borrowed pointers.
+    unsafe {
+        if QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+            null_mut(),
+        ) == 0
+            || QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of_val(&limits) as u32,
+                null_mut(),
+            ) == 0
+        {
+            return None;
+        }
+    }
+    Some(super::Totals {
+        cpu_seconds: (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7,
+        peak_bytes: limits.PeakJobMemoryUsed as u64,
+    })
+}
+
 fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>) -> Option<u64> {
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then a variable ULONG_PTR
     // array. Leave room for processes created between the two queries.

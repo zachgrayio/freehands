@@ -1,0 +1,241 @@
+//! Process ownership checks run against a fresh loopback CLI. A grandchild
+//! holds an OS file lock so the assertion doesn't depend on PID reuse.
+use super::*;
+use std::{fs, path::Path, process::Command, time::Instant};
+
+#[test]
+#[ignore = "subprocess fixture for the process-tree tests"]
+fn tree_fixture() -> Result<()> {
+    // Only the nested test invocation should launch a process.
+    if std::env::var_os("FREEHANDS_TREE_FIXTURE").is_none() {
+        return Ok(());
+    }
+    let mode = fs::read_to_string("fixture-mode")?;
+    #[cfg(unix)]
+    if mode == "timeout" {
+        // SAFETY: only this disposable fixture ignores the grace signal.
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+    }
+    if std::env::var_os("FREEHANDS_FIXTURE_LEAF").is_some() {
+        let file = fs::File::create("leaf-lock")?;
+        file.lock()?;
+        fs::write("leaf-ready", b"ready")?;
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until {
+            std::hint::spin_loop();
+        }
+        drop(file);
+        return Ok(());
+    }
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--ignored", "--exact", "notebook::jobs::tree_fixture"])
+        .env("FREEHANDS_FIXTURE_LEAF", "1");
+    #[cfg(target_os = "linux")]
+    if mode == "escape" {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe. Simulate a daemon leaving
+        // the process group so only the per-job subreaper can collect it.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut leaf = cmd.spawn()?;
+    if mode == "exit" || mode == "escape" {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !Path::new("leaf-ready").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Deliberately exit without waiting for the helper.
+        return Ok(());
+    }
+    leaf.wait()?;
+    Ok(())
+}
+
+fn job_events(home: &Path) -> Result<Vec<Value>> {
+    let session = fs::read_dir(home.join("sessions"))?
+        .next()
+        .context("session")??;
+    let text = fs::read_to_string(session.path().join("events.jsonl"))?;
+    let mut jobs = Vec::new();
+    for line in text.lines() {
+        let mut event: Value = serde_json::from_str(line)?;
+        if event["kind"] == "notebook_job" {
+            jobs.push(event["data"].take());
+        }
+    }
+    Ok(jobs)
+}
+
+async fn tree(mode: &str) -> Result<()> {
+    let (dir, home, mut child, mut ws) = job_session().await?;
+    fs::write(dir.path().join("fixture-mode"), mode)?;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let seconds = if mode == "timeout" { 2 } else { 30 };
+    let code = format!(
+        r#"let build = spawn ~timeout_s:{seconds} {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
+    );
+    if mode == "foreground" {
+        let code = code.replace(&format!("spawn ~timeout_s:{seconds}"), "run");
+        let args = json!({"action":"eval", "description":"foreground", "code":code});
+        let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":"launch", "arguments":args.to_string()}]);
+        send(&mut ws, done("launch", calls)).await;
+    } else {
+        let text = eval(&mut ws, "launch", &code).await?;
+        ensure!(text.contains("val build : int"), "{text}");
+    }
+    timeout(Duration::from_secs(5), async {
+        while !dir.path().join("leaf-ready").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("grandchild did not start")?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("leaf-lock"))?;
+    if !matches!(mode, "exit" | "escape") {
+        ensure!(
+            lock.try_lock().is_err(),
+            "fixture must own lock before stop"
+        );
+    }
+    match mode {
+        "death" | "foreground" => child.start_kill()?,
+        #[cfg(unix)]
+        "interrupt" => {
+            let pid = child.id().context("CLI exited early")?;
+            // SAFETY: signal only our own unreaped test CLI, never a shared group.
+            ensure!(unsafe { libc::kill(pid as i32, libc::SIGINT) } == 0);
+        }
+        _ => {
+            if mode == "cancel" {
+                let text = eval(&mut ws, "kill", "cancel build;;").await?;
+                ensure!(text.contains("unit = ()"), "{text}");
+            } else if mode != "finish" {
+                let text = eval(&mut ws, "collect", "await build;;").await?;
+                let expected = if mode == "timeout" {
+                    "int = 124"
+                } else {
+                    "int = 0"
+                };
+                ensure!(text.contains(expected), "{text}");
+            } else {
+                // A build can stay busy while the agent waits for a model reply.
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+            }
+            send(&mut ws, done("finish", say("done"))).await;
+        }
+    }
+    let status = timeout(Duration::from_secs(6), child.wait()).await??;
+    if !matches!(mode, "death" | "foreground") && mode != "interrupt" {
+        ensure!(status.success(), "{status}");
+    }
+    timeout(Duration::from_secs(3), async {
+        while lock.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("{mode}: grandchild survived"))?;
+    if !matches!(mode, "death" | "foreground") {
+        let jobs = job_events(home.path())?;
+        ensure!(jobs.len() == 1, "{mode}: {jobs:?}");
+        let job = &jobs[0];
+        ensure!(job["cpu_seconds"].is_number(), "{job}");
+        if mode == "finish" {
+            ensure!(job["cpu"].as_f64().is_some_and(|x| x > 0.));
+            ensure!(job["ram"].as_f64().is_some_and(|x| x > 0.));
+            let peak = if cfg!(windows) {
+                "peak_job_commit_bytes"
+            } else {
+                "max_child_rss_bytes"
+            };
+            ensure!(job[peak].as_u64().is_some_and(|x| x > 0), "{job}");
+        }
+        let reason = match mode {
+            "exit" | "escape" => "exit",
+            "timeout" => "timeout",
+            _ => "cancelled",
+        };
+        ensure!(job["reason"] == reason, "{mode}: {job}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
+    tree("finish").await
+}
+#[tokio::test]
+async fn parent_death_stops_foreground_tree() -> Result<()> {
+    tree("foreground").await
+}
+#[tokio::test]
+async fn parent_death_stops_job_tree() -> Result<()> {
+    tree("death").await
+}
+#[tokio::test]
+async fn leader_exit_stops_job_tree() -> Result<()> {
+    tree("exit").await
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupt_between_cells_drains_job_tree() -> Result<()> {
+    tree("interrupt").await
+}
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn subreaper_collects_detached_descendant() -> Result<()> {
+    tree("escape").await
+}
+
+#[tokio::test]
+async fn cancel_stops_job_tree() -> Result<()> {
+    tree("cancel").await
+}
+#[tokio::test]
+async fn deadline_forces_stubborn_tree_to_stop() -> Result<()> {
+    tree("timeout").await
+}
+
+#[tokio::test]
+async fn launch_failures_release_slots_and_simultaneous_exits_preserve_history() -> Result<()> {
+    let (_dir, home, mut child, mut ws) = job_session().await?;
+    let text = eval(
+        &mut ws,
+        "batch-jobs",
+        r#"
+        let launch () = spawn "git" ["--version"] in
+        (try ignore (spawn "freehands-no-such-program" []); assert false with Failure _ -> ());
+        let jobs = List.init 8 (fun _ -> launch ()) in
+        (try ignore (launch ()); assert false with Failure _ -> ());
+        List.iter (fun job -> assert (await job = 0)) jobs;
+        assert (await (launch ()) = 0);;"#,
+    )
+    .await?;
+    ensure!(text.contains("unit = ()"), "{text}");
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(6), child.wait())
+            .await??
+            .success()
+    );
+    let jobs = job_events(home.path())?;
+    assert_eq!(jobs.len(), 9);
+    let mut outputs = std::collections::HashSet::new();
+    for job in &jobs {
+        assert_eq!(job["exit_code"], 0);
+        ensure!(job["cpu_seconds"].is_number());
+        ensure!(outputs.insert(job["output_file"].as_str().context("output")?));
+    }
+    Ok(())
+}

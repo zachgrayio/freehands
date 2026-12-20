@@ -1,7 +1,10 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
 mod jobs;
 pub(super) mod login;
-use super::{Args, command, monitor, preview};
+mod process;
+#[cfg(windows)]
+use super::command;
+use super::{Args, monitor, preview};
 use anyhow::{Context, Result, ensure};
 use process_wrap::tokio::ChildWrapper;
 use std::{
@@ -86,6 +89,9 @@ struct Worker {
     child: Box<dyn ChildWrapper>,
     jobs: jobs::Jobs,
     ready: bool,
+    #[cfg(unix)]
+    leader: u32,
+    #[cfg(windows)]
     stopped: bool,
     #[cfg(windows)]
     initial_members: u32,
@@ -96,6 +102,7 @@ impl Drop for Worker {
         if let Ok(mut view) = self.view.0.write() {
             *view = Arc::default();
         }
+        #[cfg(windows)]
         if !self.stopped {
             let _ = self.child.start_kill();
         }
@@ -106,9 +113,17 @@ impl Worker {
     async fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
         login::prepare_notebook().await;
         let exe = std::env::current_exe()?;
+        #[cfg(windows)]
         let mut cmd = command(&exe);
+        #[cfg(windows)]
+        cmd.command_mut().arg("--internal-ocaml");
+        #[cfg(unix)]
+        let mut cmd = super::isolated_command(&exe);
+        #[cfg(unix)]
         cmd.command_mut()
-            .arg("--internal-ocaml")
+            .arg("--internal-worker")
+            .stderr(Stdio::piped());
+        cmd.command_mut()
             .env("FREEHANDS_EXE", &exe)
             .envs(login::vars().iter().map(|(k, v)| (k, v)))
             .current_dir(cwd)
@@ -118,10 +133,25 @@ impl Worker {
         // Assemble the command under the reservation's task-local writer scope,
         // but don't block polling the other jobs in this wave on process creation.
         let child = tokio::task::spawn_blocking(move || cmd.spawn()).await??;
+        #[cfg(unix)]
+        let mut child = child;
+        #[cfg(unix)]
+        let leader = tokio::time::timeout(
+            Duration::from_secs(5),
+            child
+                .stderr()
+                .as_mut()
+                .context("Missing worker supervisor")?
+                .read_u32(),
+        )
+        .await??;
         Ok(Self {
+            #[cfg(unix)]
+            leader,
             view,
             child,
             ready: false,
+            #[cfg(windows)]
             stopped: false,
             jobs: jobs::Jobs::new(cwd, session, exe),
             #[cfg(windows)]
@@ -130,20 +160,30 @@ impl Worker {
     }
 
     async fn shutdown(&mut self) -> Result<()> {
-        self.stopped = self.child.start_kill().is_ok();
+        // On Unix the request pipe doubles as the supervisor's ownership lease.
+        #[cfg(unix)]
+        drop(self.child.stdin().take());
+        #[cfg(windows)]
+        {
+            self.stopped = self.child.start_kill().is_ok();
+        }
         let (status, jobs) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(self.child.wait(), self.jobs.shutdown())
         })
         .await
         .context("Timed out stopping notebook processes")?;
         status?;
-        self.stopped = true;
+        #[cfg(windows)]
+        {
+            self.stopped = true;
+        }
         jobs.context("Stopping notebook jobs")
     }
 
     async fn submit(
         &mut self,
         request: &[u8],
+        path: &Path,
         allow_spawn: Option<&CancellationToken>,
     ) -> Result<(i32, usize, Vec<(String, String, String)>)> {
         if !self.ready {
@@ -187,7 +227,7 @@ impl Worker {
             reply.read_exact(&mut data).await?;
             let result = self
                 .jobs
-                .handle(&data, allow_spawn)
+                .handle(&data, path, allow_spawn)
                 .await
                 .unwrap_or_else(|e| jobs::Reply::Error {
                     error: e.to_string(),
@@ -253,7 +293,7 @@ impl Worker {
 
     #[cfg(unix)]
     async fn alone(&self) -> Result<bool> {
-        let leader = self.child.id().context("Notebook exited")? as i32;
+        let leader = self.leader as i32;
         Ok(tokio::task::spawn_blocking(move || super::writers::alone(leader)).await??)
     }
 }
@@ -272,6 +312,15 @@ impl Notebook {
             state.reset = true;
         }
         std::mem::take(&mut state.reset)
+    }
+
+    pub(super) async fn finish_turn(&mut self) -> Result<()> {
+        if let Some(worker) = self.state.get_mut().worker.as_mut() {
+            tokio::time::timeout(Duration::from_secs(5), worker.jobs.shutdown())
+                .await
+                .context("Timed out stopping notebook jobs")??;
+        }
+        Ok(())
     }
 
     pub(crate) async fn reset(&mut self) -> Result<()> {
@@ -358,12 +407,20 @@ impl Notebook {
             && !super::writers::reserved())
         .then_some(cancel);
         let status = {
-            let observe = monitor::observe(monitor, path, &args.command, &*worker.child, fresh);
+            let observe = monitor::observe(
+                monitor,
+                path,
+                &args.command,
+                &*worker.child,
+                #[cfg(unix)]
+                Some(worker.leader),
+                fresh,
+            );
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(anyhow::anyhow!("Interrupted")),
                 _ = tokio::time::sleep(duration) => Err(anyhow::anyhow!("Timeout")),
-                result = worker.submit(&request, allow_spawn) => result,
+                result = worker.submit(&request, path, allow_spawn) => result,
                 never = observe => match never {},
             }
         };

@@ -195,7 +195,7 @@ async fn run_wave(
                 &args.description
             };
             let title: String = journal::tool_title(title).collect();
-            let tracking = shell::track(&job.path, &args.command);
+            let tracking = shell::track(&job.path, &args.command, Some(s.event_log()));
             if c.has_display() {
                 c.emit(Event::Tool {
                     resources: tracking.watch(),

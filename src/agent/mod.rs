@@ -128,7 +128,7 @@ impl Agent {
         };
         let start = Instant::now();
         let _samples = self.watch_process();
-        let tracking = shell::track(&path, code);
+        let tracking = shell::track(&path, code, Some(self.session.event_log()));
         let run = self.runner.execute(
             &args,
             &self.session.meta.cwd,
@@ -300,7 +300,19 @@ impl<R: shell::Runner> Agent<R> {
         if let Some(p) = &mut self.peer {
             p.phase(&self.session, "running", Some("")).await?;
         }
-        let r = self.run(text, images, c).await;
+        // Preserve jobs across model requests, never across user turns. A
+        // dropped turn also signals its jobs without cancelling the caller.
+        let mut turn = c.clone();
+        turn.cancel = c.cancel.child_token();
+        let _guard = turn.cancel.clone().drop_guard();
+        let r = self.run(text, images, &turn).await;
+        let r = match (r, self.runner.finish_turn().await) {
+            (result, Ok(())) => result,
+            (Ok(_), Err(cleanup)) => Err(cleanup),
+            (Err(error), Err(cleanup)) => {
+                Err(error.context(format!("Job cleanup failed: {cleanup:#}")))
+            }
+        };
         if let Some(p) = &mut self.peer
             && let Err(e) = p.phase(&self.session, "idle", None).await
         {

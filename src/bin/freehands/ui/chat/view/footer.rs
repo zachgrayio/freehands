@@ -43,7 +43,14 @@ impl Ui {
         }
         let quitting = self.prompt.quit_armed();
         if quitting {
-            left = Line::from(QUIT_HINT.fg(p.warn).bold());
+            left = match &self.prompt.stopping {
+                Some(task) => Line::from(
+                    format!("Ctrl+C twice to quit · Stopping {task}")
+                        .fg(p.warn)
+                        .bold(),
+                ),
+                None => Line::from(QUIT_HINT.fg(p.warn).bold()),
+            };
         }
         let cost = if self.footer.is_empty() {
             String::new()

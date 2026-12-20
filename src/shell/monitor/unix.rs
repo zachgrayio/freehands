@@ -11,8 +11,11 @@ pub(super) struct Sampler {
 
 impl Sampler {
     pub(super) fn new(child: &dyn ChildWrapper) -> Option<Self> {
+        Self::for_leader(child.id()?)
+    }
+    pub(super) fn for_leader(leader: u32) -> Option<Self> {
         Some(Self {
-            leader: child.id()?,
+            leader,
             cpus: sysconf(libc::_SC_NPROCESSORS_ONLN)? as f64,
             #[cfg(target_os = "macos")]
             previous: Default::default(),

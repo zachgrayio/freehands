@@ -240,15 +240,21 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
+mod jobs;
+
+async fn job_session() -> Result<(
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tokio::process::Child,
+    Socket,
+)> {
     let dir = tempfile::tempdir()?;
     // Git runs shell aliases at the repository root. A temp directory may
     // itself live under a checkout (for example, a tracked home directory).
     git2::Repository::init(dir.path())?;
     let home = tempfile::tempdir()?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
         .args([
             "--auth",
             "api",
@@ -266,6 +272,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
             format!("http://{}/v1", server.local_addr()?),
         )
         .env("FREEHANDS_HOME", home.path())
+        .env("FREEHANDS_TREE_FIXTURE", "1")
         .current_dir(dir.path())
         .kill_on_drop(true)
         .spawn()?;
@@ -278,6 +285,12 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
             .to_string()
             .contains("Available via helpers: rg")
     );
+    Ok((dir, home, child, ws))
+}
+
+#[tokio::test]
+async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
+    let (_dir, _home, mut child, mut ws) = job_session().await?;
     // Git's shell aliases work with Git for Windows too. The job cannot
     // finish until a later cell signals it: no timing assumption about polling.
     let code = r#"let build = spawn "git" ["-c"; "alias.probe=!echo early; while test ! -f go; do sleep 0.05; done; echo late >&2; exit 7"; "probe"];;"#;
@@ -390,7 +403,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     ensure!(text.contains("notebook reset"), "{text}");
     #[cfg(target_os = "linux")]
     {
-        let pid: u32 = std::fs::read_to_string(dir.path().join("job.pid"))?
+        let pid: u32 = std::fs::read_to_string(_dir.path().join("job.pid"))?
             .trim()
             .parse()?;
         let proc = std::path::PathBuf::from(format!("/proc/{pid}"));

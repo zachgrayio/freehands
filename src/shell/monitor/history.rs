@@ -10,6 +10,7 @@ use std::{
 type Usage = (Option<f64>, Option<f64>);
 pub(super) struct Job {
     command: String,
+    log: Option<crate::session::EventLog>,
     start: Instant,
     display: OnceLock<tokio::sync::watch::Sender<Usage>>,
     samples: Mutex<Samples>,
@@ -58,9 +59,14 @@ impl Drop for Track<'_> {
         }
     }
 }
-pub(crate) fn track<'a>(path: &'a Path, command: &str) -> Track<'a> {
+pub(crate) fn track<'a>(
+    path: &'a Path,
+    command: &str,
+    log: Option<crate::session::EventLog>,
+) -> Track<'a> {
     let job = Job {
         command: command.into(),
+        log,
         start: Instant::now(),
         samples: Default::default(),
         display: OnceLock::new(),
@@ -71,7 +77,38 @@ pub(crate) fn track<'a>(path: &'a Path, command: &str) -> Track<'a> {
         finished: false,
     }
 }
+pub(in crate::shell) fn job_log(path: &Path) -> Option<crate::session::EventLog> {
+    lookup(path)?.log.clone()
+}
 impl Track<'_> {
+    pub(in crate::shell) async fn finish_background(
+        mut self,
+        id: u64,
+        code: i32,
+        reason: &str,
+        totals: Option<super::Totals>,
+    ) {
+        let job = jobs().remove(self.path);
+        self.finished = true;
+        if let Some(job) = job
+            && let Some(log) = &job.log
+        {
+            let mut data = job.snapshot(self.path);
+            data["job_id"] = id.into();
+            data["exit_code"] = code.into();
+            data["reason"] = reason.into();
+            if let Some(totals) = totals {
+                data["cpu_seconds"] = totals.cpu_seconds.into();
+                let field = if cfg!(windows) {
+                    "peak_job_commit_bytes"
+                } else {
+                    "max_child_rss_bytes"
+                };
+                data[field] = totals.peak_bytes.into();
+            }
+            let _ = log.clone().background(data).await;
+        }
+    }
     pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)> {
         let job = lookup(self.path).expect("registered job");
         job.display
@@ -126,10 +163,10 @@ impl Job {
 #[test]
 fn cached_sampler_cannot_update_a_replacement_job() {
     let path = Path::new("test-replaced-history");
-    let first = track(path, "first");
+    let first = track(path, "first", None);
     let old = lookup(path).expect("first sampler");
     drop(first);
-    let next = track(path, "next");
+    let next = track(path, "next", None);
     let display = next.watch();
     old.update(
         Some(1.0),
@@ -151,7 +188,7 @@ fn cached_sampler_cannot_update_a_replacement_job() {
 #[test]
 fn member_updates_move_rows_and_distinguish_reused_pids() {
     let path = Path::new("test-member-history");
-    let tracking = track(path, "test");
+    let tracking = track(path, "test", None);
     let job = lookup(path).expect("registered job");
     let row = |created, bytes| json!({"pid":7,"created":created,"bytes":bytes,"running":true});
     let mut rows = vec![row(1, 10)];

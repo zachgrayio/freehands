@@ -5,6 +5,9 @@ mod exec;
 mod legacy;
 mod notebook;
 mod sessions;
+#[cfg(unix)]
+#[path = "notebook/supervisor.rs"]
+mod supervisor;
 mod ui;
 mod worktrees;
 use anyhow::{Context, Result};
@@ -151,6 +154,10 @@ fn main() -> Result<std::process::ExitCode> {
         .and_then(|s| s.to_str())
     {
         Some("rg") => return Ok(ripgrep::run(std::env::args_os().skip(2))),
+        #[cfg(unix)]
+        Some("--internal-worker") => supervisor::worker()?,
+        #[cfg(unix)]
+        Some("--internal-job") => supervisor::run()?,
         Some("--internal-ocaml") => notebook::start(),
         _ => freehands::run(start())?,
     }

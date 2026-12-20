@@ -351,6 +351,9 @@ pub(super) struct Editor {
     pub local: shell::Local,
 }
 impl shell::Runner for Editor {
+    async fn finish_turn(&mut self) -> anyhow::Result<()> {
+        self.local.finish_turn().await
+    }
     fn take_notebook_reset(&self) -> bool {
         self.local.take_notebook_reset()
     }

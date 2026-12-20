@@ -47,16 +47,34 @@ impl Node {
             }));
         }
         let exit = call["exit_code"].as_i64();
-        let command = clean(text(call, "command"));
+        let mut command = clean(text(call, "command"));
+        let label = short(&command);
+        if let Some(seconds) = stats["cpu_seconds"].as_f64() {
+            use std::fmt::Write;
+            let _ = write!(command, " · CPU {seconds:.3}s");
+            for (key, name) in [
+                ("peak_job_commit_bytes", "peak commit"),
+                ("max_child_rss_bytes", "max child RSS"),
+            ] {
+                if let Some(bytes) = stats[key].as_u64() {
+                    let _ = write!(command, " · {name} {:.1} MiB", bytes as f64 / 1048576.);
+                }
+            }
+        }
         Arc::new(Self {
             key,
             session: id.into(),
-            label: short(&command),
+            label,
             detail: command,
             status: if live {
                 "running".into()
             } else {
-                exit.map_or_else(|| "done".into(), |n| format!("exit {n}"))
+                match text(call, "reason") {
+                    "timeout" => "timeout".into(),
+                    "cancelled" => "cancelled".into(),
+                    "error" => "error".into(),
+                    _ => exit.map_or_else(|| "done".into(), |n| format!("exit {n}")),
+                }
             },
             failed: !live && exit.is_some_and(|n| n != 0),
             live,

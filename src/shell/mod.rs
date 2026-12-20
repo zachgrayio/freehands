@@ -91,6 +91,10 @@ pub trait Runner: Sync {
     fn max_concurrency(&self) -> usize {
         1
     }
+    /// Stop and join outstanding work before returning control to the user.
+    fn finish_turn(&mut self) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// Report a lost notebook once, before the next full model request.
     fn take_notebook_reset(&self) -> bool {
         false
@@ -124,6 +128,9 @@ pub struct Local {
 }
 
 impl Runner for Local {
+    async fn finish_turn(&mut self) -> Result<()> {
+        self.notebook.finish_turn().await
+    }
     fn take_notebook_reset(&self) -> bool {
         self.notebook.take_reset()
     }
@@ -149,6 +156,14 @@ pub(crate) const MCP_BRIDGE: &str = "FREEHANDS_ACP_BRIDGE";
 /// stdio alone still allows a child to access the console or open `/dev/tty`.
 /// Callers opt into files or pipes and explicit environment overrides as needed.
 pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
+    let mut cmd = isolated_command(program);
+    cmd.wrap(KillOnDrop);
+    cmd
+}
+
+// A Unix job supervisor must survive the runner long enough to kill and
+// reap its descendants. Its stdin lease replaces KillOnDrop.
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     let mut cmd = CommandWrap::with_new(program, |c| {
         c.env_remove("OPENAI_API_KEY")
             .env_remove(MCP_BRIDGE)
@@ -165,7 +180,6 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     }
     #[cfg(unix)]
     cmd.wrap(ProcessSession); // setsid also creates the group used for cancellation.
-    cmd.wrap(KillOnDrop);
     writers::attach(&mut cmd);
     cmd
 }
@@ -295,8 +309,15 @@ impl Local {
         })
         .await??;
         let status = {
-            let sample =
-                monitor::observe(self.monitor.as_ref(), path, &args.command, &*child, true);
+            let sample = monitor::observe(
+                self.monitor.as_ref(),
+                path,
+                &args.command,
+                &*child,
+                #[cfg(unix)]
+                None,
+                true,
+            );
             tokio::select! {
                 // The wrapper waits for the entire group. A compiler cache or other
                 // background helper may outlive a successful foreground command.

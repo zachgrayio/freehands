@@ -323,11 +323,16 @@ async fn saved_inspectors_group_by_session_and_link_to_turns() -> anyhow::Result
     assert_eq!(job.label, "echo hello");
     let next = data::processes(tmp.path(), page.processes)?;
     assert!(Arc::ptr_eq(job, &next.roots[0].children[0]));
+    s.log("notebook_job",serde_json::json!({"output_file":"b","command":"OCaml job 1 · cargo","cpu":3.5,"ram":1.5,"exit_code":124})).await?;
+    let saved = data::processes(tmp.path(), next.processes)?;
+    let background = &saved.roots[0].children[0];
+    assert_eq!(background.label, "OCaml job 1 · cargo");
+    assert_eq!(background.cpu, Some(3.5));
     assert_eq!(
         data::session(&s.dir, &s.meta, Tab::Trace, String::new())?
             .rows
             .len(),
-        6
+        7
     );
     Ok(())
 }

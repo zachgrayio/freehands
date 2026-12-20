@@ -185,9 +185,39 @@ Call job helpers on the notebook evaluation thread, not a background thread.
 Use only for commands without deliberate workspace edits. `spawn` is disabled
 in `inspect`, in cells declaring edits and under peer reservations: no command
 may continue writing after a reservation ends. Use `run` there. This is not a
-sandbox. The runner owns each job separately from the worker, stops it on
-cancellation or notebook reset, and does not restore it on resume. Popping a
-binding does not cancel a job. Unmanaged subprocesses must finish in the cell.
+sandbox. Unmanaged subprocesses must finish in the cell.
+
+**Lifetime.** Start a build early and collect it before the final answer.
+A job can span cells and model requests within one user turn. Popping a
+binding does not cancel it. Turn completion, errors, Ctrl-C and notebook
+reset stop outstanding jobs. Resume does not restore jobs. Even if the
+command exits successfully, the runner stops remaining helpers before
+returning its status. Do not use this API to start persistent services.
+
+In chat, the first Ctrl+C interrupts the active turn and cancels its jobs.
+Press Ctrl+C again to show the quit prompt, then once more to exit. At an
+idle prompt, two presses quit. Each confirmation expires after three seconds.
+Ctrl+Q quits directly. Foreground OCaml commands share the interpreter's
+process wrapper; managed jobs have independent wrappers.
+
+- **Windows:** launch suspended, assign to a kill-on-close Job Object, then
+  resume. Termination stops the job and waits for its members to exit.
+- **Linux and macOS:** a separate Rust supervisor watches a private pipe.
+  Loss of the runner closes the pipe. Cancellation kills the command group;
+  timeout sends TERM, allows up to 250 ms for exit, then forces cleanup.
+  The supervisor keeps the leader unreaped until it signals the group.
+  Linux requires subreaper support and `/proc/thread-self/children` to find
+  and reap adopted descendants, including those that changed sessions.
+  macOS waits for the process group to drain but cannot guarantee cleanup
+  of processes that deliberately leave the group.
+
+**Accounting.** `/subprocesses` lists each managed job separately from its
+cell. Live CPU and resident memory are samples, not totals. Short commands
+can finish before a sample. Completed jobs also record CPU seconds and a
+native high-water mark in `notebook_job` events in `events.jsonl`: Windows
+reports peak job commit; Unix reports maximum child RSS, not the sum of
+concurrent resident sets. These metrics are not interchangeable. An abrupt
+runner death can prevent the final event from being written.
 
 ## Try it
 
