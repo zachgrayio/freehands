@@ -335,20 +335,36 @@ impl Session {
             Err(e) => return Err(e.into()),
         };
         match crate::runtime::cpu(move || {
-            let v = parse_items(&bytes)?;
+            let mut v = parse_items(&bytes)?;
             if v == items[..prefix] {
                 return Ok(None);
             }
-            // Check the edited prefix and the in-memory tool batch as one history.
+            // The editor sees the last complete input, not the response running
+            // this tool. Append new messages *after* that response and its
+            // results. Inserting them before it invalidates encrypted reasoning.
+            // Keep the same batch in the rollback prefix if the edit is rejected.
+            let pending = &items[prefix..];
+            let mut through = prefix;
+            if pending.iter().any(|x| x["type"] == "function_call_output")
+                && v.starts_with(&items[..prefix])
+                && v[prefix..].iter().all(|x| {
+                    x.get("type").is_none_or(|kind| kind == "message")
+                        && matches!(x["role"].as_str(), Some("developer" | "user"))
+                })
+            {
+                v.splice(prefix..prefix, pending.iter().cloned());
+                through = items.len();
+            }
             ensure!(
-                super::ToolPairs::valid(v.iter().chain(&items[prefix..])),
+                super::ToolPairs::valid(v.iter().chain(&items[through..])),
                 "Unpaired tool history"
             );
-            Ok(Some(v))
+            Ok(Some((v, through)))
         })
         .await?
         {
-            Ok(Some(v)) => {
+            Ok(Some((v, through))) => {
+                t.saved_len = through;
                 t.adopt(v);
                 self.transcript_edits += 1;
                 Ok(Some("Loaded edited transcript"))
