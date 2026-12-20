@@ -27,7 +27,7 @@ fn capture_banner() {
         }
     }
     for (bounds, cell) in symbols(&grid, scale) {
-        let text = shape(&mut fonts, Face::JetBrains, cell.symbol(), false);
+        let text = shape(&mut fonts, Face::JetBrains, cell.symbol(), 0);
         let run = text.layout_runs().next().unwrap();
         let glyph = &run.glyphs[0];
         assert_ne!(glyph.glyph_id, 0, "missing {}", cell.symbol());
