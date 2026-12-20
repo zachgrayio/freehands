@@ -5,7 +5,7 @@ use ratatui::layout::Position;
 
 impl Inspector {
     pub(super) fn activate(&mut self) -> Option<Intent> {
-        if self.pending {
+        if self.pending || self.view_only {
             return None;
         }
         match self.link() {

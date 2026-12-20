@@ -217,6 +217,78 @@ async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("inspect while working\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    term.type_keys("/context\r");
+    term.until("Read only during turn").await;
+    term.type_keys("\x1b");
+    term.until("Thinking").await;
+    term.type_keys("/ocaml\r");
+    term.until("Read only during turn").await;
+    let args = json!({"action":"eval","code":"let visible_in_browser = 42;;"});
+    send(&mut ws, done("eval", json!([{"type":"function_call", "name":"ocaml", "call_id":"cell", "arguments":args.to_string()}]))).await;
+    recv(&mut ws).await;
+    term.until("visible_in_browser").await;
+    send(&mut ws, done("end", say("answer behind inspector"))).await;
+    term.until("Run cell").await;
+    term.type_keys("\x1b");
+    term.until("answer behind inspector").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_inspector_commands_stay_local_and_retain_blocked_drafts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("keep working\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    term.type_keys("/usage\r");
+    term.until("Context:").await;
+    term.type_keys("/help\r");
+    term.until("Show commands and keys").await;
+    for (name, marker) in [
+        ("peers", "Locks & edits"),
+        ("trace", "requests"),
+        ("edits", "Edits"),
+    ] {
+        term.type_keys(&format!("/{name}\r"));
+        term.until(marker).await;
+        term.type_keys("\x1b");
+        term.until("Thinking").await;
+    }
+    term.type_keys("/undo\r");
+    term.until("Command unavailable during a turn").await;
+    send(&mut ws, done("end", say("local commands done"))).await;
+    term.until("Worked for").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_inspector_ctrl_c_interrupts_instead_of_copying() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("wait for interruption\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    term.type_keys("/processes\r");
+    term.until("Ctrl+C interrupt").await;
+    term.type_keys("\x03");
+    term.until("Ctrl+C twice to quit").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_inspector_completes_and_checks_drafts_in_the_tui() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;

@@ -6,6 +6,7 @@ mod drawer;
 mod feed;
 mod history;
 mod interaction;
+mod live;
 mod prompt;
 mod startup;
 mod turn;

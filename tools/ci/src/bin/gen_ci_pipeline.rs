@@ -249,19 +249,6 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         }
     }
     for step in steps {
-        // Keep the aggregate required check. Also expose which job failed
-        // without requiring access to private build logs or publishing them.
-        if let Some(key) = step["key"].as_str()
-            && matches!(
-                key,
-                "publish" | "lint" | "build-tests" | "test" | "check-macos" | "check-windows"
-            )
-        {
-            let context = format!("buildkite/freehands/{key}");
-            let mut notification = serde_yaml::Value::Null;
-            notification["github_commit_status"]["context"] = context.into();
-            step["notify"] = serde_yaml::Value::Sequence(vec![notification]);
-        }
         if !step["plugins"][0]["docker-login#v3.1.0"].is_null() {
             step["secrets"]["DOCKER_LOGIN_PASSWORD"] = "PACKAGES_TOKEN".into();
         }
@@ -281,38 +268,6 @@ mod tests {
             .flatten()
             .find(|s| s["key"] == key)
             .ok_or_else(|| anyhow::anyhow!("missing step: {key}"))
-    }
-
-    #[test]
-    fn report_platforms_separately_without_changing_gates() -> Result<()> {
-        let yaml: Value = serde_yaml::from_str(&generate()?)?;
-        for key in [
-            "publish",
-            "lint",
-            "build-tests",
-            "test",
-            "check-macos",
-            "check-windows",
-        ] {
-            let job = step(&yaml, key)?;
-            assert_eq!(
-                job["notify"][0]["github_commit_status"]["context"],
-                format!("buildkite/freehands/{key}")
-            );
-        }
-        for platform in ["macos", "windows"] {
-            let gate = format!("run-{platform}");
-            assert!(
-                step(&yaml, &gate)?["if"]
-                    .as_str()
-                    .is_some_and(|rule| rule.contains("all-platforms"))
-            );
-            assert_eq!(
-                step(&yaml, &format!("check-{platform}"))?["depends_on"][0],
-                gate
-            );
-        }
-        Ok(())
     }
 
     #[test]

@@ -285,8 +285,12 @@ impl Inspector {
             Block::new().bg(p.panel).render(detail, buf);
             Line::raw(&self.notice).fg(p.warn).render(detail, buf);
         }
-        Line::raw(" ←→ fold · A active/all · R recent · C CPU · M RAM · Enter open · Esc chat")
-            .fg(p.muted)
-            .render(hint, buf);
+        Line::raw(if self.view_only {
+            " ←→ fold · A active/all · C CPU · M RAM · Ctrl+C interrupt · Esc chat"
+        } else {
+            " ←→ fold · A active/all · R recent · C CPU · M RAM · Enter open · Esc chat"
+        })
+        .fg(p.muted)
+        .render(hint, buf);
     }
 }

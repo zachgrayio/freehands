@@ -13,19 +13,45 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<bool> {
-        #[cfg(feature = "gui")]
-        if let Terminal::Native { panel, .. } = term {
-            panel.show(tab).await;
+        let notebook =
+            (a.settings.tool == freehands::shell::ToolMode::Ocaml).then(|| a.notebook_view());
+        let Some(browser) = self.open_browser(tab, notebook, term).await else {
             return Ok(false);
+        };
+        self.continue_browsing(browser, a, keys, term).await
+    }
+
+    pub(in crate::ui::chat) async fn open_browser(
+        &mut self,
+        tab: Tab,
+        notebook: Option<freehands::shell::NotebookView>,
+        _term: &mut Terminal,
+    ) -> Option<Inspector> {
+        #[cfg(feature = "gui")]
+        if let Terminal::Native { panel, .. } = _term {
+            panel.show(tab).await;
+            return None;
         }
         let mut browser = Inspector::default();
-        browser.open(tab, a.settings.tool == freehands::shell::ToolMode::Ocaml);
-        if browser.ocaml {
-            browser.attach(a.notebook_view());
+        browser.open(tab, notebook.is_some());
+        if tab == Tab::Notebook
+            && let Some(view) = notebook
+        {
+            browser.attach(view);
             browser.enter_notebook(std::mem::take(&mut self.notebook_draft), false);
         }
+        browser.interaction.clipboard = std::mem::take(&mut self.interaction.selection.clipboard);
+        Some(browser)
+    }
+
+    pub(in crate::ui::chat) async fn continue_browsing(
+        &mut self,
+        mut browser: Inspector,
+        a: &mut Agent,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<bool> {
         let clipboard = &mut self.interaction.selection.clipboard;
-        browser.interaction.clipboard = std::mem::take(clipboard);
         let exit = tui::inspect(&mut browser, a, &mut self.feed, self.theme, keys, term).await;
         // Retain clipboard ownership on X11, including error paths.
         *clipboard = std::mem::take(&mut browser.interaction.clipboard);

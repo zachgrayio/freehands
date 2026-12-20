@@ -98,6 +98,7 @@ pub(super) struct Inspector {
     field: TextArea<'static>,
     pub notice: String,
     pub pending: bool,
+    pub view_only: bool,
     tail: bool,
     raw: bool,
     pub(super) interaction: super::shared::selection::Selection,
@@ -200,6 +201,11 @@ impl Inspector {
                 self.page = Page::new(clean(&format!("Cannot load: {e:#}")));
             }
         }
+    }
+    // Discard a stale read before the idle inspector loads the final turn.
+    pub fn unlock(&mut self) {
+        self.view_only = false;
+        self.loading = JoinSet::new();
     }
     pub fn complete(&mut self, result: anyhow::Result<String>, eval: bool) {
         self.pending = false;

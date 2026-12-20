@@ -19,6 +19,7 @@ impl Inspector {
         if state.running.is_some()
             || state.depth == 0
             || self.pending
+            || self.view_only
             || b.last != state.cells.len()
         {
             b.confirm_pop = false;
@@ -52,7 +53,7 @@ impl Inspector {
         .areas(head);
         b.history_button = history;
         b.env_button = env;
-        b.pop = if state.depth > 0 && state.running.is_none() && !self.pending {
+        b.pop = if state.depth > 0 && state.running.is_none() && !self.pending && !self.view_only {
             pop
         } else {
             Rect::default()
@@ -112,6 +113,8 @@ impl Inspector {
         self.notice_area = note;
         let warning = if b.confirm_pop {
             "Pop last cell? Y confirms · files and mutations stay changed"
+        } else if self.view_only {
+            "Read only during turn · Ctrl+C interrupt · Esc chat"
         } else if self.pending {
             "Running…"
         } else {
@@ -141,11 +144,18 @@ impl Inspector {
         style_composer(
             &mut self.field,
             p,
-            b.filtering || self.pending || b.confirm_pop,
+            b.filtering || self.pending || self.view_only || b.confirm_pop,
         );
         b.editor = editor;
         (&self.field).render(editor, &mut buf);
         b.draft.paint(&self.field, editor, &mut buf, p);
+        if self.view_only {
+            self.action = Rect::default();
+            Line::raw("  F6 history · F7 environment · PgUp/Dn read")
+                .fg(p.muted)
+                .render(foot, &mut buf);
+            return buf;
+        }
         let [run, help] =
             Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).areas(foot);
         self.action = run;
