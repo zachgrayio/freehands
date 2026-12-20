@@ -1,4 +1,43 @@
-module Sh = Shexp_process
+module Sh = struct
+  include Shexp_process
+  (* Resolve inside the process context so chdir and set_env also affect
+     pipelines. PATH directory order takes priority over PATHEXT order. *)
+  let find_executable program =
+    if not Sys.win32 then Shexp_process.find_executable program else
+    let ( let* ) p f = bind p ~f in
+    let* cwd = cwd_logical in
+    let* path = get_env "PATH" in
+    let* ext = get_env "PATHEXT" in
+    let extensions = Option.value ext ~default:(Option.value (Sys.getenv_opt "PATHEXT") ~default:".COM;.EXE;.BAT;.CMD")
+      |> String.split_on_char ';' |> Stdlib.List.map String.lowercase_ascii
+      |> Stdlib.List.filter (fun s -> String.length s > 1 && s.[0] = '.') in
+    let suffixes = if Stdlib.List.mem (String.lowercase_ascii (Filename.extension program)) extensions
+      then [""] else extensions @ [""] in
+    let probe base = Stdlib.List.find_map (fun suffix ->
+      let file = base ^ suffix in
+      let file = if Filename.is_relative file then Filename.concat cwd file else file in
+      try if Sys.is_regular_file file then Some file else None with Sys_error _ -> None) suffixes in
+    return (if not (Filename.is_relative program) || Filename.basename program <> program
+      then probe program else
+      Option.value path ~default:"" |> String.split_on_char ';'
+      |> Stdlib.List.find_map (fun dir -> probe (Filename.concat dir program)))
+  let find_executable_exn prog =
+    if not Sys.win32 then Shexp_process.find_executable_exn prog else
+    bind (find_executable prog) ~f:(function
+      | Some path -> return path
+      | None -> fail (Failure (prog ^ ": command not found")))
+  let launch f prog args =
+    if not Sys.win32 then f prog args else
+    bind (find_executable_exn prog) ~f:(fun path -> f path args)
+  let run p a = launch Shexp_process.run p a
+  let run_exit_status p a = launch Shexp_process.run_exit_status p a
+  let run_bool ?true_v ?false_v p a = launch (Shexp_process.run_bool ?true_v ?false_v) p a
+  let run_exit_code prog args =
+    if not Sys.win32 then Shexp_process.run_exit_code prog args else
+    bind (find_executable prog) ~f:(function
+      | None -> return 127
+      | Some path -> Shexp_process.run_exit_code path args)
+end
 module Json = Yojson.Safe
 module Sexp = Sexplib0.Sexp
 open Sexplib0.Sexp_conv

@@ -543,6 +543,7 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
           Sys.mkdir "first" 0o700; Sys.mkdir "second" 0o700;
           write "first/probe.cmd" ""; write "second/probe.exe" "";
           Unix.putenv "PATH" "first;second"; Unix.putenv "PATHEXT" ".EXE;.CMD";
+          assert (run "./missing" [] = 127);
           assert (List.map fst (parallel_capture [["./missing.exe"];[".\\missing"]]) = [127;127]);
           Filename.basename (Option.get (Sh.eval (Sh.find_executable "probe")));;"#,
         )

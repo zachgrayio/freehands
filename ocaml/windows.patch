@@ -30,25 +30,11 @@
 -    let is_sep c = c = ':' in
 +    let is_sep c = c = (if Sys.win32 then ';' else ':') in
 @@ -175,0 +176 @@
-+          let key = match Stdlib.String.uppercase_ascii key with ("PATH" | "PATHEXT") as k -> k | _ -> key in
-@@ -260,0 +262,17 @@
-+  if Sys.win32 then begin
-+    let open Stdlib in
-+    let extensions =
-+      Option.value (Uenv.get t.unix_env "PATHEXT") ~default:".COM;.EXE;.BAT;.CMD"
-+      |> String.split_on_char ';' |> List.map String.lowercase_ascii
-+      |> List.filter (fun s -> String.length s > 1 && s.[0] = '.') in
-+    let suffixes =
-+      if List.mem (String.lowercase_ascii (Filename.extension exe)) extensions
-+      then [""] else extensions @ [""] in
-+    let probe base = List.find_map (fun ext ->
-+      let path = base ^ ext in
-+      let path = if Filename.is_relative path then Filename.concat t.cwd.logical path else path in
-+      try if Sys.is_regular_file path then Some path else None with Sys_error _ -> None)
-+      suffixes in
-+    if not (Filename.is_relative exe) || Filename.basename exe <> exe then probe exe
-+    else List.find_map (fun dir -> probe (Filename.concat dir exe)) t.unix_env.path
-+  end else
++          let key = if Sys.win32 && Stdlib.String.uppercase_ascii key = "PATH" then "PATH" else key in
+@@ -265 +266,2 @@
+-      if Sys.file_exists fn then Some fn else loop rest
++      if Sys.win32 && Sys.file_exists (fn ^ ".exe") then Some (fn ^ ".exe")
++      else if Sys.file_exists fn then Some fn else loop rest
 --- a/base/src/obj_stubs.c
 +++ b/base/src/obj_stubs.c
 @@ -5 +5 @@
