@@ -164,27 +164,25 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
     on_cleanup_local(move || drop(reveal));
     let disabled = Signal::derive_local(move || nav.disabled());
     view! {
-        column(class="folder",class:hidden=hidden) {
+        SidebarMenuItem(class="folder",class:hidden=hidden) {
             row(class="folder-header") {
                 column(class="folder-title") {
-                    SidebarMenuItem {
-                        SidebarMenuButton(label=label, on:click=move |_| {
-                            if filtering() {
-                                search_folded.update(|v| *v = !*v);
-                                return;
-                            }
-                            nav.folded.update(|paths| {
-                                if !paths.remove(&path) { paths.insert(path.clone()); }
-                            });
-                        }) {
-                            Icon(icon=Signal::derive_local(move || {
-                                if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
-                            }), size=IconSize::Sm)
-                            text(class="recent selected") {{name}}
-                            spacer()
-                            text(class="active-count", class:hidden=move || count.get()==0) {
-                                {move || format!("{} active", count.get())}
-                            }
+                    SidebarMenuButton(label=label, on:click=move |_| {
+                        if filtering() {
+                            search_folded.update(|v| *v = !*v);
+                            return;
+                        }
+                        nav.folded.update(|paths| {
+                            if !paths.remove(&path) { paths.insert(path.clone()); }
+                        });
+                    }) {
+                        Icon(icon=Signal::derive_local(move || {
+                            if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
+                        }), size=IconSize::Sm)
+                        text(class="recent selected") {{name}}
+                        spacer()
+                        text(class="active-count", class:hidden=move || count.get()==0) {
+                            {move || format!("{} active", count.get())}
                         }
                     }
                 }
@@ -204,17 +202,17 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
             }
             {worktree_dialog(nav,target,worktree)}
             text(class="folder-path") {{compact}}
-            column(class="sessions",class:hidden=move ||folded.get()) {
+            SidebarMenuSub(class="sessions",class:hidden=move ||folded.get()) {
                 for id in move || {
                     let n=if folded.get(){0}else if more.get()||filtering(){usize::MAX}else{SHOWN};
                     sessions.with(|rows|rows.iter().take(n).map(|s|s.id.clone()).collect::<Vec<_>>())
                 }, key=|id:&String|id.clone() {
                     {session_row(nav,sessions,id)}
                 }
-                column(class="more",class:hidden=move ||extra()==0 || filtering()) {
-                    SidebarMenuItem {SidebarMenuButton(on:click=move |_|more.update(|show|*show = !*show)) {
+                SidebarMenuSubItem(class="more",class:hidden=move ||extra()==0 || filtering()) {
+                    SidebarMenuSubButton(on:click=move |_|more.update(|show|*show = !*show)) {
                         text(class="phase") {{move || if more.get(){"Show fewer".to_string()}else{format!("Show {} more",extra())}}}
-                    }}
+                    }
                 }
             }
         }
@@ -236,17 +234,15 @@ fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -
     };
     let title = move || entry.with(|row| row.as_ref().map(|s| s.title.clone()).unwrap_or_default());
     view! {
-        SidebarMenuItem {
+        SidebarMenuSubItem {
             ContextMenu {
                 ContextMenuTrigger(class="session-target") {
-                    column(class="session-row", class:current=move || active.get()) {
-                        SidebarMenuButton(disabled=disabled, active=active, on:click=move |_| resume()) {
-                            Icon(icon=CHAT, size=IconSize::Sm)
-                            text(class="recent") {{title}}
-                            spacer()
-                            text(class="phase", class:running=local, class:hidden=move || state()==AgentState::Stopped) {
-                                {move || state().label()}
-                            }
+                    SidebarMenuSubButton(disabled=disabled, active=active, on:click=move |_| resume()) {
+                        Icon(icon=CHAT, size=IconSize::Sm)
+                        text(class="recent") {{title}}
+                        spacer()
+                        text(class="phase", class:running=local, class:hidden=move || state()==AgentState::Stopped) {
+                            {move || state().label()}
                         }
                     }
                 }

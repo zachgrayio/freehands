@@ -350,17 +350,13 @@ const STYLE: &str = css!("
 .claims {color:var(--zui-color-muted-foreground);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;}
 .main {min-width:0;min-height:0;overflow:hidden;}
 .toolbar {height:56px;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--zui-color-border);}
-.session-target,.session-row {width:100%;min-width:0;}
-.session-row {border-left:3px solid transparent;}
-.session-row.current {border-left:3px solid var(--zui-color-primary);background-color:var(--zui-color-sidebar-accent);}
-.session-row.current .recent {color:var(--zui-color-primary);font-weight:600;}
+.session-target {width:100%;min-width:0;}
 .folder-header {align-items:center;min-width:0;}
 .folder-title {flex:1;min-width:0;}
 .folder.hidden {display:none;}
 .active-count,.phase.running {color:#21b66a;font-size:12px;font-weight:600;flex-shrink:0;}
 .phase.running {font-size:14px;}
 .folder {min-width:0;flex-shrink:0;}
-.sessions {margin:0 0 6px 14px;padding-left:5px;border-left:1px solid var(--zui-color-border);}
 .sessions.hidden,.more.hidden,.phase.hidden,.active-count.hidden {display:none;}
 .folder-path {color:var(--zui-color-muted-foreground);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px 4px 24px;}
 .heading,.recent {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;}
