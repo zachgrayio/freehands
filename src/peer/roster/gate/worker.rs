@@ -1,12 +1,14 @@
 //! Isolated owner threads for live sessions. Notifications only wake the
 //! owner; membership, reservations and the local queue remain authoritative.
-use super::{Decision, Id, Ipc, Participant, Paths, Uuid, Watermark, recovery::Sweep};
-use crate::peer::roster::{JOIN_TIMEOUT, wake_node};
+use super::Ipc;
+use super::{Decision, Id, Participant, Paths, Uuid, Watermark, recovery::Sweep};
+use crate::peer::roster::JOIN_TIMEOUT;
+#[cfg(not(target_os = "macos"))]
+use crate::peer::roster::wake_node;
 use anyhow::{Context, Result, ensure};
-use iceoryx2::{
-    port::{listener::Listener, notifier::Notifier},
-    prelude::*,
-};
+#[cfg(not(target_os = "macos"))]
+use iceoryx2::port::listener::Listener;
+use iceoryx2::{port::notifier::Notifier, prelude::*};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path as FsPath, PathBuf},
@@ -47,8 +49,12 @@ struct Session {
     abandoned: Option<crate::shell::writers::Writers>,
     exchange: Exchange,
     peer: Participant,
+    #[cfg(not(target_os = "macos"))]
     listener: Listener<Ipc>,
+    #[cfg(not(target_os = "macos"))]
     notifier: Notifier<Ipc>,
+    #[cfg(target_os = "macos")]
+    listener: crate::peer::roster::darwin::Wake,
     updates: watch::Sender<u64>,
     // Last field: hold this lock until all file-backed ports above have
     // closed. Never hold it while waiting for roster admission or a peer.
@@ -64,19 +70,6 @@ impl Drop for Session {
     }
 }
 
-fn listener(
-    factory: &iceoryx2::service::port_factory::event::PortFactory<Ipc>,
-) -> Result<Listener<Ipc>> {
-    // Darwin has no CLONE_FS. At minimum serialize the dependency's
-    // umask save/restore pairs so two IPC owners cannot leave it changed.
-    #[cfg(target_os = "macos")]
-    static BIND: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    #[cfg(target_os = "macos")]
-    let _mask = BIND
-        .lock()
-        .map_err(|_| anyhow::anyhow!("IPC socket setup failed"))?;
-    Ok(factory.listener_builder().create()?)
-}
 impl Session {
     fn new(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
         // Cover the complete bundle (wake, bus, state and publisher), not
@@ -90,20 +83,27 @@ impl Session {
         #[cfg(windows)]
         let _guard = crate::peer::roster::lifecycle_lock::acquire(&path, Instant::now())?;
         let peer = Participant::open(home, root, sid)?;
-        let wake_owner = wake_node(home, &format!("fh-wake/{sid}"))?;
-        let wake = wake_owner
-            .service_builder(&format!("{}/wake", peer.scope).as_str().try_into()?)
-            .event()
-            .max_nodes(24)
-            .max_listeners(16)
-            .max_notifiers(24)
-            .event_id_max_value(JOINED)
-            .notifier_created_event(EventId::new(JOINED))
-            .notifier_dropped_event(EventId::new(LEFT))
-            .notifier_dead_event(EventId::new(DEAD))
-            .open_or_create()?;
-        let listener = listener(&wake)?;
-        let notifier = wake.notifier_builder().create()?;
+        #[cfg(target_os = "macos")]
+        let listener = crate::peer::roster::darwin::Wake::bind(peer.me.instance)?;
+        #[cfg(not(target_os = "macos"))]
+        let (listener, notifier) = {
+            let wake_owner = wake_node(home, &format!("fh-wake/{sid}"))?;
+            let wake = wake_owner
+                .service_builder(&format!("{}/wake", peer.scope).as_str().try_into()?)
+                .event()
+                .max_nodes(24)
+                .max_listeners(16)
+                .max_notifiers(24)
+                .event_id_max_value(JOINED)
+                .notifier_created_event(EventId::new(JOINED))
+                .notifier_dropped_event(EventId::new(LEFT))
+                .notifier_dead_event(EventId::new(DEAD))
+                .open_or_create()?;
+            (
+                wake.listener_builder().create()?,
+                wake.notifier_builder().create()?,
+            )
+        };
         let (updates, _) = watch::channel(0);
         Ok(Self {
             #[cfg(windows)]
@@ -112,12 +112,23 @@ impl Session {
             exchange: Exchange::open(&peer, sid)?,
             peer,
             listener,
+            #[cfg(not(target_os = "macos"))]
             notifier,
             updates,
         })
     }
 
     fn signal(&self, id: usize) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let roster = self.peer.roster()?;
+            for m in &roster.members[..roster.count as usize] {
+                // Departed and saturated recipients are handled by the
+                // periodic sweep, just like missed IPC notifications.
+                let _ = self.listener.send(m.instance, id);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         self.notifier
             .notify_with_custom_event_id(EventId::new(id))?;
         Ok(())
@@ -279,17 +290,18 @@ impl Owner {
             let mut lifecycle = false;
             let mut changed = false;
             let mut incoming = false;
-            s.listener.try_wait(|event| {
+            let mut observe = |value: usize| {
                 incoming |= matches!(
-                    event.id.as_value(),
+                    value,
                     exchange::BUS | exchange::REQUEST | exchange::RESPONSE
                 );
-                changed |= matches!(
-                    event.id.as_value(),
-                    LEFT | DEAD | JOINED | RELEASED | CLAIMED
-                );
-                lifecycle |= matches!(event.id.as_value(), LEFT | DEAD | JOINED);
-            })?;
+                changed |= matches!(value, LEFT | DEAD | JOINED | RELEASED | CLAIMED);
+                lifecycle |= matches!(value, LEFT | DEAD | JOINED);
+            };
+            #[cfg(target_os = "macos")]
+            s.listener.drain(&mut observe)?;
+            #[cfg(not(target_os = "macos"))]
+            s.listener.try_wait(|event| observe(event.id.as_value()))?;
             let r = s.peer.roster()?;
             if r.count > 1 || s.peer.health.uncertain() {
                 // Do not enumerate OS nodes on ordinary release wakeups.

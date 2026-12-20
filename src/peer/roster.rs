@@ -72,6 +72,9 @@ fn state_root(root: &FsPath, hash: &str) -> Result<std::path::PathBuf> {
     Ok(alias)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) mod darwin;
+#[cfg(not(target_os = "macos"))]
 pub(super) fn wake_node(home: &FsPath, name: &str) -> Result<Node<Ipc>> {
     configured_node(home, name, true)
 }
