@@ -198,8 +198,11 @@ fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus
         // Darwin returns EPERM for killpg when the only member is a
         // zombie. Stop the leader first and let the group census below
         // decide whether there are descendants left to signal.
-        if !exited(pid)? {
-            signal(pid, libc::SIGKILL)?;
+        if !exited(pid)?
+            && let Err(e) = signal(pid, libc::SIGKILL)
+            && !exited(pid)?
+        {
+            return Err(e);
         }
         // Do not decide the group is empty while the leader can still fork.
         while !exited(pid)? {

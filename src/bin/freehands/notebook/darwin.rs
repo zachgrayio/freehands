@@ -153,16 +153,20 @@ pub(super) fn drain_group(pid: i32) -> io::Result<()> {
     // Size a single record using our own live process. The group query
     // below still includes the zombie, but a PID-only query may not.
     let one = records(libc::KERN_PROC_PID, std::process::id() as i32, &mut buf)?;
+    let mut denied_since = None;
     while records(libc::KERN_PROC_PGRP, pid, &mut buf)? != one {
-        if let Err(e) = signal(-pid, libc::SIGKILL) {
-            // The last live descendant can exit between census and killpg.
-            // Never swallow a permission failure for a nonempty group.
-            if e.kind() != io::ErrorKind::PermissionDenied
-                || records(libc::KERN_PROC_PGRP, pid, &mut buf)? != one
-            {
-                return Err(e);
+        match signal(-pid, libc::SIGKILL) {
+            Ok(()) => denied_since = None,
+            // A killed descendant is still counted until launchd reaps it.
+            // No live target means killpg can return EPERM during that gap.
+            // Retry the census, never infer success from the signal result.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                if denied_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2)
+                {
+                    return Err(e);
+                }
             }
-            return Ok(());
+            Err(e) => return Err(e),
         }
         std::thread::sleep(Duration::from_millis(1));
     }
