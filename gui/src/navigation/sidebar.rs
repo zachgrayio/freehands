@@ -54,11 +54,6 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
                 SidebarGroup {
                     SidebarGroupLabel {
                         text {"Workspaces"}
-                        spacer()
-                        text(class="active-count") {{move || nav.state.with(|s| {
-                            let n = s.workspaces.iter().map(Workspace::active_count).sum::<usize>();
-                            format!("{n} active")
-                        })}}
                     }
                     SidebarGroupContent {SidebarMenu {
                         for group in move || nav.state.with(|s|s.workspaces.iter().map(|g|g.path.clone()).collect::<Vec<_>>()), key=|path:&PathBuf|path.clone() {
