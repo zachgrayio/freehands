@@ -122,13 +122,33 @@ async fn tree(mode: &str) -> Result<()> {
     match mode {
         "death" | "foreground" | "bash" => child.start_kill()?,
         #[cfg(unix)]
-        "interrupt" => {
+        "interrupt" | "interrupt-await" => {
+            if mode == "interrupt-await" {
+                let args = json!({"action":"eval","description":"wait for job","code":r#"let () = write "collecting" "yes" in await build;;"#});
+                send(&mut ws,done("collect",json!([{"type":"function_call","name":"ocaml","call_id":"collect","arguments":args.to_string()}]))).await;
+                timeout(Duration::from_secs(5), async {
+                    while !dir.path().join("collecting").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .context("await cell never started")?;
+            }
             let pid = child.id().context("CLI exited early")?;
             // SAFETY: signal only our own unreaped test CLI, never a shared group.
             ensure!(unsafe { libc::kill(pid as i32, libc::SIGINT) } == 0);
         }
         _ => {
-            if mode == "cancel" {
+            if mode == "reset" {
+                let text=submit(&mut ws,"timeout",json!({"action":"eval","timeout_s":1,"description":"await with a shorter cell timeout","code":"await build;;"})).await?;
+                ensure!(text.contains("Timeout; notebook reset"), "{text}");
+                ensure!(
+                    lock.try_lock().is_ok(),
+                    "cell reset returned before the tree stopped"
+                );
+                lock.unlock()?;
+                ensure!(eval(&mut ws, "fresh", "41+1;;").await?.contains("int = 42"));
+            } else if mode == "cancel" {
                 let text = eval(&mut ws, "kill", "cancel build;;").await?;
                 ensure!(text.contains("unit = ()"), "{text}");
             } else if mode != "finish" {
@@ -147,7 +167,7 @@ async fn tree(mode: &str) -> Result<()> {
         }
     }
     let status = timeout(Duration::from_secs(6), child.wait()).await??;
-    if !matches!(mode, "death" | "foreground" | "bash") && mode != "interrupt" {
+    if !matches!(mode, "death" | "foreground" | "bash") && !mode.starts_with("interrupt") {
         ensure!(status.success(), "{status}");
     }
     timeout(Duration::from_secs(3), async {
@@ -213,6 +233,15 @@ async fn subreaper_collects_detached_descendant() -> Result<()> {
     tree("escape").await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupt_during_await_drains_job_tree() -> Result<()> {
+    tree("interrupt-await").await
+}
+#[tokio::test]
+async fn cell_timeout_during_await_drains_before_notebook_reuse() -> Result<()> {
+    tree("reset").await
+}
 #[tokio::test]
 async fn cancel_stops_job_tree() -> Result<()> {
     tree("cancel").await

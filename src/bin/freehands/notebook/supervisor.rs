@@ -191,9 +191,16 @@ fn isolate(cmd: &mut Command) {
 
 fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus> {
     let pid = child.id() as i32;
+    #[cfg(not(target_os = "macos"))]
     signal(-pid, libc::SIGKILL)?;
     #[cfg(target_os = "macos")]
     {
+        // Darwin returns EPERM for killpg when the only member is a
+        // zombie. Stop the leader first and let the group census below
+        // decide whether there are descendants left to signal.
+        if !exited(pid)? {
+            signal(pid, libc::SIGKILL)?;
+        }
         // Do not decide the group is empty while the leader can still fork.
         while !exited(pid)? {
             std::thread::sleep(Duration::from_millis(1));

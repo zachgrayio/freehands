@@ -154,7 +154,16 @@ pub(super) fn drain_group(pid: i32) -> io::Result<()> {
     // below still includes the zombie, but a PID-only query may not.
     let one = records(libc::KERN_PROC_PID, std::process::id() as i32, &mut buf)?;
     while records(libc::KERN_PROC_PGRP, pid, &mut buf)? != one {
-        signal(-pid, libc::SIGKILL)?;
+        if let Err(e) = signal(-pid, libc::SIGKILL) {
+            // The last live descendant can exit between census and killpg.
+            // Never swallow a permission failure for a nonempty group.
+            if e.kind() != io::ErrorKind::PermissionDenied
+                || records(libc::KERN_PROC_PGRP, pid, &mut buf)? != one
+            {
+                return Err(e);
+            }
+            return Ok(());
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
     Ok(())
