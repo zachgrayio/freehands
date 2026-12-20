@@ -17,19 +17,26 @@ pub(super) struct Fold {
     title: String,
     open: bool,
     content: Content,
-    // Stable row IDs let in-flight completions and Undo target the same
-    // fold even when earlier tasks are hidden. Only the first draws a link.
-    pub(super) earlier: Option<usize>,
+    hidden: bool,
 }
 
 enum Content {
+    Tasks(Vec<usize>),
     Diff(Diff),
     Tool {
         titled: bool,
         status: Status,
         command: Section,
-        output: Option<Section>,
+        output: Option<Output>,
     },
+}
+
+#[derive(Default)]
+struct Output {
+    text: String,
+    lines: usize,
+    open: bool,
+    starts: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -46,11 +53,15 @@ struct Section {
 const TOOL_HEADER: usize = 2;
 
 impl Fold {
+    pub(super) fn is_group(&self) -> bool {
+        matches!(self.content, Content::Tasks(_))
+    }
     pub(super) fn layout(&mut self, width: u16) -> usize {
-        if let Some(count) = self.earlier {
-            return usize::from(count != 0);
+        if self.hidden {
+            return 0;
         }
         match &mut self.content {
+            Content::Tasks(_) => 1,
             Content::Diff(diff) => diff.layout(width),
             Content::Tool {
                 command, output, ..
@@ -61,10 +72,21 @@ impl Fold {
                 }
                 // The disclosure row is itself the first line of the command.
                 command.layout(width.saturating_sub(8), 1);
+                let mut height = header + command.height();
                 if let Some(out) = output {
-                    out.layout(width.saturating_sub(10), 3);
+                    height += 1;
+                    if out.open {
+                        out.starts.clear();
+                        wrap(
+                            &out.text,
+                            width.saturating_sub(10),
+                            &mut out.starts,
+                            usize::MAX,
+                        );
+                        height += out.starts.len();
+                    }
                 }
-                header + command.height() + output.as_ref().map_or(0, |out| 1 + out.height())
+                height
             }
         }
     }
@@ -92,6 +114,7 @@ impl Fold {
     // Return the header to keep in sight, relative to the top of the fold.
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
         match &mut self.content {
+            Content::Tasks(_) => return None,
             Content::Diff(diff) => return diff.toggle(offset, x, width),
             Content::Tool {
                 command, output, ..
@@ -99,27 +122,21 @@ impl Fold {
                 let header = TOOL_HEADER;
                 if !self.open || offset <= header {
                     command.full = false;
-                    if let Some(output) = output {
-                        output.full = false;
-                    }
                 } else {
                     let output_at = header + command.height();
-                    let (start, section) = if offset + 1 == output_at {
-                        (header, command)
-                    } else if offset >= output_at {
+                    if offset == output_at {
                         let out = output.as_mut()?;
-                        if offset != output_at && offset != output_at + out.height() {
+                        if out.lines == 0 {
                             return None;
                         }
-                        (output_at, out)
-                    } else {
-                        return None;
-                    };
-                    if section.omitted == 0 {
+                        out.open = !out.open;
+                        return Some(output_at);
+                    }
+                    if offset + 1 != output_at || command.omitted == 0 {
                         return None;
                     }
-                    section.full = !section.full;
-                    return Some(start);
+                    command.full = !command.full;
+                    return Some(header);
                 }
             }
         }
@@ -128,22 +145,20 @@ impl Fold {
     }
 
     pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
-        if let Some(count) = self.earlier {
-            f.render_widget(
-                Line::from(vec![
-                    " │  ".fg(p.edge),
-                    format!(
-                        "Show {count} earlier task{}",
-                        if count == 1 { "" } else { "s" }
-                    )
-                    .fg(p.accent)
-                    .underlined(),
-                ]),
-                rect,
-            );
-            return;
-        }
         let (command, output, titled, status) = match &self.content {
+            Content::Tasks(rows) => {
+                let arrow = if self.open { "▾" } else { "▸" };
+                f.render_widget(
+                    Line::from(vec![
+                        " │  ".fg(p.edge),
+                        format!("{arrow} Tasks ({})", rows.len())
+                            .fg(p.accent)
+                            .bold(),
+                    ]),
+                    rect,
+                );
+                return;
+            }
             Content::Diff(diff) => return diff.draw(f, rect, cut, p, &self.title),
             Content::Tool {
                 command,
@@ -189,13 +204,22 @@ impl Fold {
                 line.push_span("    ");
                 let offset = i - header - command.height();
                 if offset == 0 {
-                    line.push_span("Output".fg(p.text).bold());
-                    if out.text.is_empty() {
-                        line.push_span(" · not recorded".fg(p.muted));
+                    if out.lines == 0 {
+                        line.push_span("Output · not recorded".fg(p.muted));
+                    } else {
+                        let arrow = if out.open { "▾" } else { "▸" };
+                        let noun = if out.lines == 1 { "line" } else { "lines" };
+                        line.push_span(
+                            format!("{arrow} Output ({} {noun})", out.lines).fg(p.accent),
+                        );
                     }
                 } else {
                     line.push_span("  ");
-                    out.draw(&mut line, offset - 1, p);
+                    push_text(
+                        &mut line,
+                        segment(&out.text, &out.starts, offset - 1),
+                        p.muted,
+                    );
                 }
             }
             f.render_widget(line, row);

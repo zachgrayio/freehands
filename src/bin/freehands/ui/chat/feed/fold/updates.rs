@@ -7,7 +7,7 @@ impl Feed {
     fn fold(&mut self, title: &str, content: Content, open: bool) {
         self.push(Kind::Fold(self.folds.len()), "");
         self.folds.push(Fold {
-            earlier: None,
+            hidden: false,
             title: clean(title),
             open,
             content,
@@ -47,18 +47,21 @@ impl Feed {
         if tool == ToolMode::Ocaml {
             command.ocaml = Some(Box::default());
         }
-        self.recent_tasks.push_back(self.lines.len());
-        if self.recent_tasks.len() > super::super::TASK_PAGE + self.extra_tasks
-            && let Some(row) = self.recent_tasks.pop_front()
-            && let Kind::Fold(old) = self.lines[row].kind
-        {
-            self.folds[old].earlier = Some(0);
-            self.viewport.invalidate(row);
-            let link = *self.earlier_link.get_or_insert(old);
-            let hidden = self.hidden_tasks.entry(link).or_default();
-            hidden.push(row);
-            self.folds[link].earlier = Some(hidden.len());
-        }
+        let group = match self.active_tasks {
+            Some(id) => id,
+            None => {
+                let id = self.folds.len();
+                self.fold("Tasks", Content::Tasks(Vec::new()), true);
+                self.active_tasks = Some(id);
+                id
+            }
+        };
+        let header = &mut self.folds[group];
+        let Content::Tasks(rows) = &mut header.content else {
+            unreachable!()
+        };
+        rows.push(self.lines.len());
+        let hidden = !header.open;
         self.running.push((id, self.lines.len()));
         self.fold(
             title,
@@ -70,6 +73,31 @@ impl Feed {
             },
             false,
         );
+        self.folds.last_mut().expect("new task").hidden = hidden;
+    }
+    // Only task rows are hidden. Interleaved messages and diffs retain their
+    // original row IDs, including any pending Undo or tool-result targets.
+    pub(in crate::ui::chat::feed) fn toggle_tasks(&mut self, id: usize) {
+        let (prefix, tasks) = self.folds.split_at_mut(id + 1);
+        let header = &mut prefix[id];
+        let Content::Tasks(rows) = &header.content else {
+            unreachable!()
+        };
+        header.open = !header.open;
+        for &row in rows {
+            let Kind::Fold(task) = self.lines[row].kind else {
+                unreachable!()
+            };
+            tasks[task - id - 1].hidden = !header.open;
+            self.viewport.invalidate(row);
+        }
+    }
+    pub fn finish_tasks(&mut self) {
+        if let Some(id) = self.active_tasks.take()
+            && self.folds[id].open
+        {
+            self.toggle_tasks(id);
+        }
     }
     pub fn replay_tool(
         &mut self,
@@ -99,10 +127,11 @@ impl Feed {
                 && let Content::Tool { status, output, .. } = &mut self.folds[id].content
             {
                 status.freeze();
-                *output = Some(Section::new(""));
+                *output = Some(super::Output::default());
                 self.viewport.invalidate(row);
             }
         }
+        self.finish_tasks();
     }
     // Don't expose the raw command fallback (which can include credentials)
     // or streamed reasoning in a terminal title.
@@ -154,7 +183,18 @@ impl Feed {
         };
         status.freeze();
         fold.title = clean(summary);
-        *result = Some(Section::new(output));
+        let failed = summary
+            .rsplit_once(" · exit ")
+            .and_then(|(_, exit)| exit.split_whitespace().next()?.parse::<i32>().ok())
+            .is_some_and(|code| code != 0);
+        fold.open |= failed;
+        let text = clean(output);
+        *result = Some(super::Output {
+            lines: text.lines().count(),
+            open: failed,
+            text,
+            ..Default::default()
+        });
         self.viewport.invalidate(row);
     }
     pub fn diff(&mut self, summary: &str, patch: Arc<String>, open: bool) {

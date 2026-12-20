@@ -140,7 +140,7 @@ impl Ui {
             Update::Checkpoints(saved) => self.feed.checkpoints(saved),
             Update::Steered(text) => {
                 self.feed.end_response();
-                self.feed.user(&text);
+                self.feed.user_message(&text);
             }
             Update::Line(t) | Update::Retry(t) => {
                 self.feed.end_response();

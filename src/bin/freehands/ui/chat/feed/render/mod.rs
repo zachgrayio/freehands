@@ -174,32 +174,10 @@ impl Feed {
         let Kind::Fold(id) = self.lines.get(index)?.kind else {
             return None;
         };
-        if let Some(hidden) = self.hidden_tasks.get_mut(&id) {
+        if self.folds[id].is_group() {
             view.pin();
-            let active = self.earlier_link == Some(id);
-            let page = hidden.len().min(super::TASK_PAGE);
-            for row in hidden.drain(hidden.len() - page..).rev() {
-                let Kind::Fold(task) = self.lines[row].kind else {
-                    unreachable!()
-                };
-                self.folds[task].earlier = None;
-                view.invalidate(row);
-                if active {
-                    self.recent_tasks.push_front(row);
-                }
-            }
-            if active {
-                self.extra_tasks += super::TASK_PAGE;
-            }
-            if hidden.is_empty() {
-                self.hidden_tasks.remove(&id);
-                if active {
-                    self.earlier_link = None;
-                }
-            } else {
-                self.folds[id].earlier = Some(hidden.len());
-            }
             view.reveal = Some((index..index + 1, 0));
+            self.toggle_tasks(id);
             return None;
         }
         let fold = &mut self.folds[id];

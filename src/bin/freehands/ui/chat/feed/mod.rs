@@ -56,16 +56,10 @@ struct Message {
     source: String,
 }
 
-const TASK_PAGE: usize = 5;
-
 #[derive(Default)]
 pub struct Feed {
     folds: Vec<Fold>,
-    recent_tasks: std::collections::VecDeque<usize>,
-    earlier_link: Option<usize>,
-    // Each link owns a stack of row indices, newest hidden task last.
-    hidden_tasks: std::collections::HashMap<usize, Vec<usize>>,
-    extra_tasks: usize,
+    active_tasks: Option<usize>,
     git_loads: tokio::task::JoinSet<(usize, usize, anyhow::Result<std::sync::Arc<String>>)>,
     running: Vec<(String, usize)>,
     pub(super) last_tool_description: Option<String>,
@@ -134,9 +128,10 @@ impl Feed {
         self.push(Kind::Body, "");
     }
     pub fn user(&mut self, text: &str) {
-        self.recent_tasks.clear();
-        self.earlier_link = None;
-        self.extra_tasks = 0;
+        self.finish_tasks();
+        self.user_message(text);
+    }
+    pub(super) fn user_message(&mut self, text: &str) {
         self.last_tool_description = None;
         if self.search.is_none() {
             self.scroll(Scroll::Latest);

@@ -68,6 +68,10 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
             assert_eq!(cell(6).fg, p.warn);
         }
     }
+    ui.feed.end_tools();
+    let collapsed = snapshot(&mut ui, 80, 32);
+    assert!(collapsed.contains("▸ Tasks (1)") && !collapsed.contains("RAM"));
+    assert_eq!(collapsed.matches("Undo").count(), 2);
     let plan = repo.preview(None).await?;
     repo.undo(&plan, false).await?;
     ui.rejected(&session, plan.rejection()).await;

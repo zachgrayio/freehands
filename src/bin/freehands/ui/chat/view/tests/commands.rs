@@ -42,6 +42,9 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         command: "pwd".into(),
     });
     let after = snapshot(&mut ui, 80, 20);
+    assert!(!after.contains("last line"));
+    click(&mut ui, &after, "▸ Output (2 lines)");
+    let after = snapshot(&mut ui, 80, 25);
     assert!(after.contains("last line") && after.contains("▸ pwd"));
     assert!(after.contains("Second") && !after.contains("secret"));
     click(&mut ui, &after, "▾ echo hello");
@@ -50,7 +53,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
 }
 
 #[test]
-fn command_expands_in_place_independently_of_three_row_output() {
+fn command_expands_in_place_independently_of_output_disclosure() {
     use crate::ui::chat::feed::Scroll;
     let mut ui = Ui::default();
     ui.feed.tool(
@@ -69,24 +72,26 @@ fn command_expands_in_place_independently_of_three_row_output() {
         &format!("first\nsecond\nthird\n{}last", "more\n".repeat(100)),
     );
     let preview = snapshot(&mut ui, 80, 24);
-    assert!(preview.contains("echo done") && preview.contains("third"));
+    assert!(preview.contains("echo done") && !preview.contains("third"));
     assert_eq!(preview.matches("▾ ls").count(), 1);
     assert!(!preview.contains("ls…") && !preview.contains("$ ls"));
     assert!(!preview.contains("more") && !preview.contains("last"));
-    assert!(preview.contains("+101 lines · Show all"));
-    click(&mut ui, &preview, "+101 lines");
+    assert!(preview.contains("▸ Output (104 lines)"));
+    click(&mut ui, &preview, "▸ Output (104 lines)");
     let opened = snapshot(&mut ui, 80, 24);
     assert!(opened.contains("Output") && opened.contains("more"));
     ui.feed.scroll(Scroll::Latest);
     let end = snapshot(&mut ui, 48, 20);
     assert!(end.contains("last"));
-    click(&mut ui, &end, "Collapse");
+    ui.feed.scroll(Scroll::First);
+    let top = snapshot(&mut ui, 80, 24);
+    click(&mut ui, &top, "▾ Output (104 lines)");
     assert_eq!(snapshot(&mut ui, 80, 24), preview);
     click(&mut ui, &preview, "▾ ls");
     let closed = snapshot(&mut ui, 80, 24);
     click(&mut ui, &closed, "▸ ls…");
     let reset = snapshot(&mut ui, 80, 24);
-    assert!(reset.contains("+4 lines") && reset.contains("+101 lines"));
+    assert!(reset.contains("+4 lines") && reset.contains("▸ Output (104 lines)"));
 }
 
 #[test]
@@ -123,7 +128,10 @@ fn legacy_output_is_not_mistaken_for_a_command_and_long_lines_are_bounded() {
     click(&mut ui, &closed, "▸ Details");
     let preview = snapshot(&mut ui, 45, 18);
     assert!(!preview.contains("Command") && preview.contains("Output"));
-    assert!(preview.contains("$ not a command") && preview.contains("+1 line · Show all"));
+    assert!(!preview.contains("$ not a command"));
+    click(&mut ui, &preview, "▸ Output (1 line)");
+    let preview = snapshot(&mut ui, 45, 18);
+    assert!(preview.contains("$ not a command"));
     assert!(!preview.contains("end"));
 }
 
@@ -145,10 +153,8 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let preview = snapshot(&mut ui, 80, 25);
     assert_eq!(preview.matches("pwd").count(), 1);
     assert!(preview.contains("echo   next") && preview.contains("exit 1 · 0.2s"));
-    click(&mut ui, &preview, "Show all");
-    let full = snapshot(&mut ui, 80, 25);
-    assert!(full.contains("line4"));
-    click(&mut ui, &full, "▾ pwd");
+    assert!(preview.contains("▾ Output (4 lines)") && preview.contains("line4"));
+    click(&mut ui, &preview, "▾ pwd");
     let finished = snapshot(&mut ui, 80, 25);
     assert!(
         finished.contains("▸ pwd")
@@ -174,10 +180,19 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let mut resumed = Ui::default();
     history::replay(&mut resumed.feed, dir.path(), &Default::default())?;
     let screen = snapshot(&mut resumed, 80, 25);
+    assert!(!screen.contains("pwd"));
+    click(&mut resumed, &screen, "▸ Tasks (3)");
+    let screen = snapshot(&mut resumed, 80, 32);
     let mut lines = screen.lines().skip_while(|l| !l.contains("exit 1"));
     for expected in [
         "exit 1 · 0.2s",
-        "▸ pwd",
+        "▾ pwd",
+        "Show all",
+        "▾ Output (4 lines)",
+        "line1",
+        "line2",
+        "line3",
+        "line4",
         "Task",
         "exit 0 · 1.2s",
         "▸ echo",
@@ -193,7 +208,7 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
             "{screen}"
         );
     }
-    click(&mut resumed, &screen, "▸ pwd");
+    click(&mut resumed, &screen, "▾ pwd");
     assert!(snapshot(&mut resumed, 80, 25).contains("exit 1 · 0.2s"));
     Ok(())
 }
@@ -283,7 +298,7 @@ fn concurrent_calls_complete_in_their_original_rows() {
 }
 
 #[test]
-fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
+fn task_groups_are_per_turn_and_keep_results_after_reverse_completion() {
     let mut ui = Ui::default();
     ui.feed.user("first turn");
     for i in 0..12 {
@@ -304,19 +319,17 @@ fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
     }
     ui.feed.user("new turn");
     ui.feed.tool("latest", "ls");
-    for hidden in [7, 2] {
-        let screen = snapshot(&mut ui, 90, 55);
-        let label = format!("Show {hidden} earlier tasks");
-        assert!(screen.contains(&label) && screen.contains("latest"));
-        for i in 0..12 {
-            assert_eq!(screen.contains(&format!("task {i} ")), i >= hidden);
-        }
-        click(&mut ui, &screen, &label);
-    }
-    let all = snapshot(&mut ui, 90, 55);
-    assert!(!all.contains("earlier tasks") && all.contains("task 0"));
-    click(&mut ui, &all, "task 1");
-    let opened = snapshot(&mut ui, 90, 55);
+    let screen = snapshot(&mut ui, 90, 60);
+    assert!(
+        screen.contains("▾ Tasks (1)") && screen.contains("latest") && !screen.contains("task 0")
+    );
+    click(&mut ui, &screen, "▸ Tasks (12)");
+    let all = snapshot(&mut ui, 90, 60);
+    assert_eq!(all.matches("▸ pwd").count(), 12);
+    click(&mut ui, &all, "task 1 ");
+    let opened = snapshot(&mut ui, 90, 60);
+    click(&mut ui, &opened, "▸ Output (1 line)");
+    let opened = snapshot(&mut ui, 90, 60);
     assert!(opened.contains("result 1") && !opened.contains("result 0"));
 }
 
@@ -342,6 +355,8 @@ fn replay_matches_reverse_completion_samples_to_repeated_commands() -> anyhow::R
     let mut ui = Ui::default();
     crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
     let screen = snapshot(&mut ui, 96, 24);
+    click(&mut ui, &screen, "▸ Tasks (3)");
+    let screen = snapshot(&mut ui, 96, 24);
     let mut rows = screen.lines().skip_while(|line| !line.contains("First"));
     for pct in ["42.0%", "17.0%", "▸ pwd", "13.0%", "29.0%"] {
         assert!(rows.next().expect("meter row").contains(pct));
@@ -352,21 +367,22 @@ fn replay_matches_reverse_completion_samples_to_repeated_commands() -> anyhow::R
 }
 
 #[test]
-fn active_turn_paging_keeps_latest_tasks_and_updates_hidden_count() {
+fn active_group_remembers_manual_collapse_and_closes_on_interruption() {
     let mut ui = Ui::default();
     ui.feed.user("running turn");
-    for i in 0..16 {
-        ui.feed.tool(&format!("job-{i:02}"), "pwd");
-    }
-    let screen = snapshot(&mut ui, 90, 60);
-    click(&mut ui, &screen, "Show 11 earlier tasks");
-    ui.feed.tool("job-16", "pwd");
-    let screen = snapshot(&mut ui, 90, 60);
-    assert!(screen.contains("job-16") && screen.contains("job-07") && !screen.contains("job-06"));
-    click(&mut ui, &screen, "Show 7 earlier tasks");
-    let screen = snapshot(&mut ui, 90, 60);
-    assert!(screen.contains("Show 2 earlier tasks") && screen.contains("job-02"));
-    assert!(!screen.contains("job-01"));
+    ui.feed.tool("First task", "pwd");
+    let screen = snapshot(&mut ui, 90, 30);
+    click(&mut ui, &screen, "▾ Tasks (1)");
+    ui.event(Update::Steered("adjust scope".into()));
+    ui.feed.tool("Second task", "ls");
+    let screen = snapshot(&mut ui, 90, 30);
+    assert!(!screen.contains("Second task") && screen.contains("adjust scope"));
+    click(&mut ui, &screen, "▸ Tasks (2)");
+    let screen = snapshot(&mut ui, 90, 30);
+    assert!(screen.contains("First task") && screen.contains("Second task"));
+    ui.feed.end_tools();
+    let screen = snapshot(&mut ui, 90, 30);
+    assert!(screen.contains("▸ Tasks (2)") && !screen.contains("First task"));
 }
 
 #[test]
@@ -379,7 +395,7 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
         "failed",
         (Some(12.0), Some(8.0)),
     );
-    for arrow in ["▸", "▾"] {
+    for arrow in ["▾", "▸"] {
         let screen = snapshot(&mut ui, 80, 20);
         let mut rows = screen.lines().skip_while(|r| !r.contains("Inspect repo"));
         let title = rows.next().expect("title");
