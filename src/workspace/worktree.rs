@@ -72,10 +72,23 @@ impl Layout {
     pub fn at_root(&self, cwd: &Path) -> Result<bool> {
         Ok(resolved(cwd)? == self.current)
     }
+    /// Current branch for a checkout, including the main worktree.
+    pub fn branch_label(&self) -> String {
+        Repository::open(&self.current)
+            .ok()
+            .and_then(|repo| {
+                repo.find_reference("HEAD")
+                    .ok()?
+                    .symbolic_target()
+                    .ok()??
+                    .strip_prefix("refs/heads/")
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "detached".into())
+    }
     /// Short branch label for the active linked checkout only.
     pub fn badge(&self) -> Option<String> {
-        (self.main != self.current)
-            .then(|| branch(&self.current).unwrap_or_else(|_| "detached".into()))
+        (self.main != self.current).then(|| self.branch_label())
     }
     /// Names by registered workspace. Do not scan unrelated session directories.
     pub fn branches(&self) -> Result<BTreeMap<PathBuf, String>> {

@@ -38,6 +38,8 @@ Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --he
 
 To rename the current session, type `/rename New title` in chat. In the GUI, right-click a session and choose **Rename session…**.
 
+During a turn, **Enter** queues a follow-up for the next turn. **Ctrl+Enter** steers the current turn when the terminal supports modified keys. **Alt+↑** recalls pending input.
+
 ChatGPT login defaults to WebSockets for live steering. If the provider rejects a steer, Freehands queues it for the next step. If the WebSocket upgrade is unavailable, Freehands can fall back to HTTP/2 before submitting a request. It never retries over HTTP after sending a WebSocket request.
 
 - `freehands --chatgpt-websocket=false` or `FREEHANDS_CHATGPT_WEBSOCKET=false` selects HTTP/2 and queues messages for the next step.

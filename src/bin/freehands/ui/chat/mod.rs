@@ -47,6 +47,8 @@ pub(super) struct Ui {
     notebook_draft: ratatui_textarea::TextArea<'static>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
+    // Follow-ups must not wake the active transport's steering inbox.
+    followups: std::collections::VecDeque<String>,
     host: String,
     project: String,
     folder: String,
@@ -106,6 +108,7 @@ impl Ui {
     }
     async fn status(&mut self, a: &Agent) -> Result<()> {
         let m = &a.session.meta;
+        self.show_workspace(&m.cwd);
         self.plan = a.settings.plan_async(m.mode).await?;
         self.http = self.plan && !a.chatgpt_uses_websocket();
         self.model = ModelLabel::new(&m.model, &m.effort);

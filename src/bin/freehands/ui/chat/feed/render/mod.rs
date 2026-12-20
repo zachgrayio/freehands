@@ -174,6 +174,25 @@ impl Feed {
         let Kind::Fold(id) = self.lines.get(index)?.kind else {
             return None;
         };
+        if let Some(mut remaining) = self.folds[id].earlier {
+            view.pin();
+            if self.earlier_link == Some(id) {
+                self.show_all_tasks = true;
+            }
+            for (i, row) in self.lines.iter().enumerate().skip(index) {
+                if let Kind::Fold(task) = row.kind
+                    && self.folds[task].earlier.take().is_some()
+                {
+                    view.invalidate(i);
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+            }
+            view.reveal = Some((index..index + 1, 0));
+            return None;
+        }
         let fold = &mut self.folds[id];
         let x = pos.x - view.area.x;
         if fold.action(offset, x, view.area.width).is_some() {

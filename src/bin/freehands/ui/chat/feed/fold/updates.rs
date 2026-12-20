@@ -7,6 +7,7 @@ impl Feed {
     fn fold(&mut self, title: &str, content: Content, open: bool) {
         self.push(Kind::Fold(self.folds.len()), "");
         self.folds.push(Fold {
+            earlier: None,
             title: clean(title),
             open,
             content,
@@ -45,6 +46,18 @@ impl Feed {
         }
         if tool == ToolMode::Ocaml {
             command.ocaml = Some(Box::default());
+        }
+        if !self.show_all_tasks {
+            self.recent_tasks.push_back(self.lines.len());
+            if self.recent_tasks.len() > 3
+                && let Some(row) = self.recent_tasks.pop_front()
+                && let Kind::Fold(old) = self.lines[row].kind
+            {
+                self.folds[old].earlier = Some(0);
+                self.viewport.invalidate(row);
+                let link = *self.earlier_link.get_or_insert(old);
+                *self.folds[link].earlier.get_or_insert(0) += 1;
+            }
         }
         self.running.push((id, self.lines.len()));
         self.fold(

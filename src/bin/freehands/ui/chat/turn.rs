@@ -243,6 +243,7 @@ impl Ui {
                             Some(Ok(e)) => self.handle(e, false),
                             _ => Input::Quit,
                         };
+                        let steer = matches!(&input, Input::Steer(_));
                         match input {
                             Input::Quit => { quit = true; control.cancel.cancel() }
                             Input::Cancel => {
@@ -255,11 +256,12 @@ impl Ui {
                                 }
                                 control.cancel.cancel();
                             }
-                            Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
+                            Input::Recall => if let Some(t) = control.recall().or_else(||self.followups.pop_back()) { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
-                            Input::Submit(s) if s == "/copy" => self.start_copy(),
-                            Input::Submit(s) if !s.is_empty() => match self.expand(s) {
-                                Ok(t) => control.enqueue(t),
+                            Input::Submit(s) | Input::Steer(s) if s == "/copy" => self.start_copy(),
+                            Input::Submit(s) | Input::Steer(s) if !s.is_empty() => match self.expand(s) {
+                                Ok(t) if steer => control.enqueue(t),
+                                Ok(t) => self.followups.push_back(t),
                                 Err(s) => {
                                     self.feed.line("Commands unavailable during a turn");
                                     self.prompt.set(&s)
@@ -312,7 +314,7 @@ impl Ui {
                         .unwrap_or_else(|| "Interrupted".into())
                 ));
                 let mut restore = String::new();
-                while let Some(s) = control.pop() {
+                while let Some(s) = control.pop().or_else(|| self.followups.pop_front()) {
                     restore.push_str(&s);
                     restore.push('\n');
                 }
@@ -327,7 +329,9 @@ impl Ui {
                 "╰─ ✓ Worked for {:.1}s",
                 start.elapsed().as_secs_f32()
             ));
-            let Some(next) = control.pop() else { break };
+            let Some(next) = control.pop().or_else(|| self.followups.pop_front()) else {
+                break;
+            };
             text = next;
         }
         Ok((a, false))

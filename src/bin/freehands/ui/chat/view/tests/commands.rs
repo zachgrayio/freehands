@@ -155,7 +155,12 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let full = snapshot(&mut ui, 80, 25);
     assert!(full.contains("line4"));
     click(&mut ui, &full, "▾ pwd");
-    assert_eq!(snapshot(&mut ui, 80, 25), closed);
+    let finished = snapshot(&mut ui, 80, 25);
+    assert!(
+        finished.contains("▸ pwd")
+            && finished.contains("exit 1 · 0.2s")
+            && !finished.contains("line1")
+    );
 
     let dir = tempfile::tempdir()?;
     let long = format!("echo {}", "猫".repeat(140));
@@ -176,7 +181,14 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     history::replay(&mut resumed.feed, dir.path(), &Default::default())?;
     let screen = snapshot(&mut resumed, 80, 25);
     let mut lines = screen.lines().skip_while(|l| !l.contains("pwd"));
-    for expected in ["▸ pwd", "▸ echo", "List files · exit 0", "▸ ls"] {
+    for expected in [
+        "▸ pwd",
+        "exit 1 · 0.2s",
+        "▸ echo",
+        "exit 0 · 1.2s",
+        "List files",
+        "▸ ls",
+    ] {
         assert!(
             lines
                 .next()
@@ -224,11 +236,8 @@ fn concurrent_calls_complete_in_their_original_rows() {
         ("first", "━ 4.2%", true),
         ("second completed", "━ 25.0%", false),
     ] {
-        let row = t
-            .backend()
-            .buffer()
-            .content
-            .chunks(96)
+        let mut rows = t.backend().buffer().content.chunks(96);
+        let row = rows
             .find(|row| {
                 row.iter()
                     .map(|c| c.symbol())
@@ -237,13 +246,27 @@ fn concurrent_calls_complete_in_their_original_rows() {
             })
             .expect("tool header");
         let text: String = row.iter().map(|c| c.symbol()).collect();
-        assert!(text.contains(expected), "{text}");
-        assert_eq!(text.contains("RAM"), !live);
+        assert!(
+            text.split_whitespace().last() == expected.split_whitespace().last(),
+            "{text}"
+        );
+        let next: String = rows
+            .next()
+            .expect("command")
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(!text.contains("RAM"));
+        assert_eq!(next.contains("RAM"), !live);
         let cpu = row.iter().position(|c| c.symbol() == "C").expect("CPU");
         if live {
             assert_eq!(row[cpu].fg, p.warn);
         } else {
-            assert!(text.contains("│  second completed") && text.contains("━ 0.0%"));
+            assert!(text.contains("│  second completed") && next.contains("0.0%"));
+            assert_eq!(
+                text.trim_end().chars().count(),
+                next.trim_end().chars().count()
+            );
             for cell in &row[cpu..] {
                 if cell.symbol() != " " {
                     assert!(matches!(cell.fg, Color::Rgb(r, g, b) if r == g && g == b));
@@ -261,4 +284,39 @@ fn concurrent_calls_complete_in_their_original_rows() {
         done.find("first completed").expect("first row")
             < done.find("second completed").expect("second row")
     );
+}
+
+#[test]
+fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
+    let mut ui = Ui::default();
+    ui.feed.user("first turn");
+    for i in 0..6 {
+        ui.feed.start_tool(
+            i.to_string(),
+            &format!("task {i}"),
+            "pwd",
+            freehands::shell::ToolMode::Bash,
+            None,
+        );
+    }
+    for i in (0..6).rev() {
+        ui.feed.finish_tool(
+            &i.to_string(),
+            &format!("task {i} · exit 0 · 0.2s"),
+            &format!("result {i}"),
+        );
+    }
+    ui.feed.user("new turn");
+    ui.feed.tool("latest", "ls");
+    let closed = snapshot(&mut ui, 90, 40);
+    assert!(closed.contains("Show Earlier Tasks (3)") && closed.contains("latest"));
+    for i in 0..6 {
+        assert_eq!(closed.contains(&format!("task {i}")), i >= 3);
+    }
+    click(&mut ui, &closed, "Show Earlier Tasks");
+    let all = snapshot(&mut ui, 90, 40);
+    assert!(!all.contains("Show Earlier Tasks"));
+    click(&mut ui, &all, "task 1");
+    let opened = snapshot(&mut ui, 90, 40);
+    assert!(opened.contains("result 1") && !opened.contains("result 0"));
 }

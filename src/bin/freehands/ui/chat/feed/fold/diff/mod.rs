@@ -286,6 +286,6 @@ impl File {
             Action::Undo(_) => 4,
             Action::Rejected => 8,
         };
-        (row.width >= 18).then(|| Rect::new(row.right() - width - 1, row.y, width, 1))
+        (row.width >= 18).then(|| Rect::new(row.right() - width + 1, row.y, width, 1))
     }
 }

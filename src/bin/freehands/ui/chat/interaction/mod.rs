@@ -255,6 +255,11 @@ impl Ui {
             }
             _ => (),
         }
-        self.prompt.input(event)
+        let steer = !idle
+            && matches!(&event, Event::Key(k) if k.code == KeyCode::Enter && k.modifiers.contains(KeyModifiers::CONTROL));
+        match self.prompt.input(event) {
+            Input::Submit(text) if steer => Input::Steer(text),
+            other => other,
+        }
     }
 }

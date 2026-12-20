@@ -68,6 +68,9 @@ fn notebook_replay_shows_chevrons_and_formats_legacy_cells_only_when_expanded() 
     )?;
     crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
     let closed = snapshot(&mut ui, 96, 25);
+    assert!(closed.contains("Show Earlier Tasks (1)") && !closed.contains("Sys.readdir"));
+    click(&mut ui, &closed, "Show Earlier Tasks");
+    let closed = snapshot(&mut ui, 96, 25);
     for label in ["▸ Sys.readdir", "▸ stack", "▸ pop", "▸ ls"] {
         assert!(closed.contains(label), "{label}");
     }

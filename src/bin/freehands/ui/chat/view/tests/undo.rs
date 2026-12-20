@@ -24,6 +24,13 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     let undo = inline.actions["A a.txt"].clone();
     let summary = turn.finish().await?;
     let mut ui = Ui::default();
+    ui.event(Update::Tool {
+        resources: tokio::sync::watch::channel((Some(5.), Some(80.))).1,
+        tool: freehands::shell::ToolMode::Bash,
+        id: "edit".into(),
+        title: "change".into(),
+        command: "write".into(),
+    });
     ui.feed.inline_diff(inline.text);
     ui.feed.checkpoints(inline.actions);
     ui.feed.diff("Turn changes", summary.text, false);
@@ -47,6 +54,8 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
         let cell = |x| &t.backend().buffer()[(x, y as u16)];
         if let Some((left, _)) = row.split_once("Undo") {
             let start = left.chars().count() as u16;
+            let meter = screen.lines().find(|r| r.contains("RAM")).expect("RAM");
+            assert_eq!(start + 4, meter.trim_end().chars().count() as u16);
             assert!((start..start + 4).all(|x| cell(x).modifier.contains(Modifier::UNDERLINED)));
         }
         if let Some((left, _)) = row.split_once("Rejected") {
