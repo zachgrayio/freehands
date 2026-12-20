@@ -219,7 +219,7 @@ impl Owner {
                 if !reply.is_closed() {
                     let _ = reply.send(self.session(sid).and_then(|s| {
                         let result = s.peer.admit(&seen, command, paths)?;
-                        if result == Decision::Clear {
+                        if matches!(result, Decision::Clear | Decision::Revalidated) {
                             s.refresh_local();
                             let _ = s.signal(CLAIMED);
                         } else if result == Decision::Wait {

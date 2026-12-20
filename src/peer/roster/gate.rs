@@ -3,7 +3,7 @@
 use super::{Board, Ipc, named_node, open_roster};
 use crate::peer::{
     paths::Paths,
-    state::{Decision, Member, Observation, PROTOCOL, PeerState, Roster},
+    state::{Decision, Member, Observation, PROTOCOL, PeerState, Rejection, Roster},
 };
 use anyhow::{Context, Result, ensure};
 use iceoryx2::{
@@ -30,10 +30,57 @@ type Producer<T> = EntryHandleMut<Ipc, u8, T>;
 pub(in crate::peer) struct Watermark {
     owner: Id,
     epoch: u64,
-    others: Vec<(Id, Observation)>,
+    retired_generations: u64,
+    others: Vec<Observation>,
+    policy: Policy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    FixedRoster,
+    Tool,
 }
 
 impl Watermark {
+    // Lifecycle and restore operations must keep their original roster.
+    pub(in crate::peer) fn for_tools(mut self) -> Self {
+        self.policy = Policy::Tool;
+        self
+    }
+
+    fn validate(&self, roster: &Roster, owner: Id) -> Result<(), Rejection> {
+        if owner != self.owner {
+            return Err(Rejection::OwnerChanged);
+        }
+        if self.epoch < roster.last_recovery_epoch {
+            return Err(Rejection::Recovery);
+        }
+        if self.epoch == roster.epoch {
+            if self.others.len() + 1 != usize::from(roster.count) {
+                return Err(Rejection::MembershipChanged);
+            }
+            return Ok(());
+        }
+        if self.policy == Policy::FixedRoster || self.epoch > roster.epoch {
+            return Err(Rejection::MembershipChanged);
+        }
+        // A departing peer can only add generations. A larger actual sum
+        // therefore catches *any* unobserved work, even a writer that joined
+        // and left entirely during inference. Never refresh on retry.
+        let mut expected = self.retired_generations;
+        for old in &self.others {
+            if !roster.entries().iter().any(|m| m.instance == old.instance) {
+                expected = expected
+                    .checked_add(old.generation)
+                    .ok_or(Rejection::DepartedWriter)?;
+            }
+        }
+        if expected != roster.retired_generations {
+            return Err(Rejection::DepartedWriter);
+        }
+        Ok(())
+    }
+
     pub fn alone(&self) -> bool {
         self.others.is_empty()
     }
@@ -357,7 +404,7 @@ impl Participant {
             .iter()
             .filter(|p| p.instance != self.me.instance)
         {
-            others.push((m.instance, self.peer(&r, m)?.observe()));
+            others.push(self.peer(&r, m)?.observe());
         }
         ensure!(
             self.roster()?.revision == r.revision,
@@ -366,12 +413,14 @@ impl Participant {
         Ok(Watermark {
             owner: self.me.instance,
             epoch: r.epoch,
+            retired_generations: r.retired_generations,
             others,
+            policy: Policy::FixedRoster,
         })
     }
 
-    /// Reserve the whole workspace for solo work, including read waves. This
-    /// publishes the dispatch barrier *before* a potential competing join.
+    /// Publish the requested write paths even when alone: a peer joining
+    /// mid-command must see the claim, but can still edit disjoint files.
     pub fn admit(&mut self, seen: &Watermark, command: u64, paths: Paths) -> Result<Decision> {
         if self.health.uncertain() {
             return Ok(Decision::Wait);
@@ -382,42 +431,44 @@ impl Participant {
         };
         let r = &gate.roster;
         r.position(self.me.instance)?;
-        if seen.owner != self.me.instance
-            || seen.epoch != r.epoch
-            || seen.others.len() + 1 != usize::from(r.count)
-        {
-            return Ok(Decision::Conflict);
+        if let Err(reason) = seen.validate(r, self.me.instance) {
+            return Ok(Decision::Conflict(reason));
         }
         if !r.ready() {
             return Ok(Decision::Wait);
         }
         let mut wait = false;
+        let revalidated = seen.epoch != r.epoch;
         for m in r
             .entries()
             .iter()
             .filter(|p| p.instance != self.me.instance)
         {
-            let Some((_, observation)) = seen.others.iter().find(|(id, _)| *id == m.instance)
-            else {
-                return Ok(Decision::Conflict);
+            // A newly joined instance starts at generation zero. Check its
+            // entire history, not just changes since membership settled.
+            let observation = match seen.others.iter().find(|o| o.instance == m.instance) {
+                Some(old) => *old,
+                None if seen.epoch != r.epoch => Observation {
+                    instance: m.instance,
+                    generation: 0,
+                },
+                None => return Ok(Decision::Conflict(Rejection::MembershipChanged)),
             };
-            match self.peer(r, m)?.check(*observation, &paths) {
-                Decision::Conflict => return Ok(Decision::Conflict),
+            match self.peer(r, m)?.check(observation, &paths) {
+                conflict @ Decision::Conflict(_) => return Ok(conflict),
                 Decision::Wait => wait = true,
-                Decision::Clear => (),
+                Decision::Clear | Decision::Revalidated => (),
             }
         }
         if wait {
             return Ok(Decision::Wait);
         }
-        let reservation = if r.count == 1 {
-            Paths::workspace()
+        self.publish(self.state.begin(command, &paths)?);
+        Ok(if revalidated {
+            Decision::Revalidated
         } else {
-            paths
-        };
-        self.publish(self.state.begin(command, &reservation)?);
-        drop(gate);
-        Ok(Decision::Clear)
+            Decision::Clear
+        })
     }
 
     pub fn complete(&mut self, command: u64, changes: Option<&Paths>) -> Result<bool> {
@@ -472,6 +523,11 @@ impl Participant {
             return Ok(false);
         };
         let i = gate.roster.position(self.me.instance)?;
+        gate.roster.retired_generations = gate
+            .roster
+            .retired_generations
+            .checked_add(self.state.generation())
+            .context("Retired generation overflow")?;
         gate.roster.remove(i)?;
         gate.publish()?;
         self.others.clear();

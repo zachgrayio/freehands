@@ -265,11 +265,13 @@ async fn coordinated_agents_and_cli() -> Result<()> {
             .await?,
     );
     let mut live = Live::new(&a.session, turn.clone()).await;
-    let calls = batch(&mut a.session, &["touch wrong"]);
+    let calls = batch(&mut a.session, &["echo current"]);
     a.execute_tools(calls, &c, Some(&mut live)).await?;
     assert!(
-        !cwd.join("wrong").exists(),
-        "a late join invalidates queued solo writes"
+        a.session.items().iter().any(|i| i["output"]
+            .as_str()
+            .is_some_and(|out| out.contains("current"))),
+        "an idle join must not discard a pending tool request"
     );
     prepare(&mut a).await?;
     let calls = batch(
@@ -346,6 +348,68 @@ async fn coordinated_agents_and_cli() -> Result<()> {
     assert_eq!(changes.actions.len(), 1);
     assert!(changes.actions.contains_key("A mine"));
     assert!(!changes.text.contains("other text"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreserved_reads_neither_block_writers_nor_refresh_stale_edits() -> Result<()> {
+    let (_dir, mut a) = setup(shell::Local::new(2))?;
+    a.settings.peer_wait = Duration::from_secs(1);
+    a.join_workspace().await?;
+    let cwd = a.session.meta.cwd.clone();
+    let s = Session::open(
+        &a.settings.home,
+        &cwd,
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    let mut b = Agent::new(a.settings.clone(), s, String::new());
+    b.join_workspace().await?;
+    let (control, _) = Control::new();
+    let reader = a.peer.as_mut().context("reader")?;
+    let writer = b.peer.as_mut().context("writer")?;
+    reader.prepare(Mode::Local).await?;
+    writer.prepare(Mode::Local).await?;
+    let file = ["a.txt".to_owned()];
+
+    // A poll may be waiting for precisely the write B is about to make.
+    let poll = reader.claim(&[], &control).await?;
+    let edit = writer.claim(&file, &control).await?;
+    reader.complete(poll, None).await?;
+    // A second read must not wait on the active writer either.
+    let read = reader.claim(&[], &control).await?;
+    reader.complete(read, None).await?;
+    std::fs::write(cwd.join("a.txt"), "new contents")?;
+    writer
+        .complete(edit, Some(undo::Observation::restored(file.to_vec())))
+        .await?;
+
+    // Both calls use A's original observation. Reading the new contents
+    // doesn't authorize an already-generated edit in the same response.
+    let calls = batch(&mut a.session, &["cat a.txt", "echo declared"]);
+    a.execute_tools(calls, &control, None).await?;
+    let events = std::fs::read_to_string(a.session.dir.join("events.jsonl"))?;
+    let log: Vec<_> = events
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|v| v["kind"] == "peer_admission")
+        .collect();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0]["data"]["started"], 1);
+    assert_eq!(log[0]["data"]["outcome"], "admitted");
+    assert_eq!(log[1]["data"]["reason"], "overlapping_change");
+    assert_eq!(log[1]["data"]["started"], 0);
+    assert!(a.session.items().iter().any(|i| {
+        i["output"]
+            .as_str()
+            .is_some_and(|s| s.contains("new contents"))
+    }));
+    // A read with no snapshot isn't a workspace-wide change by A.
+    writer.claim(&file, &control).await?.complete(None).await?;
     Ok(())
 }
 

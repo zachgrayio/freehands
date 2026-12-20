@@ -122,7 +122,8 @@ impl Agent {
         control.cancel = cancel;
         let guard = if let Some(peer) = &mut self.peer {
             peer.prepare(self.session.meta.mode).await?;
-            Some(peer.claim(&[], &control).await?)
+            // A user REPL cell makes no read-only promise.
+            Some(peer.claim(&[".".into()], &control).await?)
         } else {
             None
         };

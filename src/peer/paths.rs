@@ -84,11 +84,6 @@ impl Paths {
         Ok(Self(keys))
     }
 
-    // The leading workspace key fences older clients too. The second key
-    // is impossible to spell as a normalized path and marks a shared read.
-    pub fn reader() -> Self {
-        Self(vec![b".".to_vec(), b".\0read".to_vec()])
-    }
     pub fn workspace() -> Self {
         Self(vec![b".".to_vec()])
     }

@@ -34,6 +34,87 @@ fn simultaneous_joins_require_coverage_of_the_current_roster() -> Result<()> {
 }
 
 #[test]
+fn idle_membership_changes_do_not_invalidate_tool_requests() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut a = start(home)?;
+    let solo = a.observe()?.for_tools();
+    let mut b = start(home)?;
+    assert!(a.reconcile()? && b.reconcile()?);
+    assert_eq!(
+        a.admit(&solo, 1, Paths::workspace())?,
+        Decision::Revalidated
+    );
+    assert!(a.complete(1, None)?);
+    let paired = a.observe()?.for_tools();
+    assert!(b.leave()? && a.reconcile()?);
+    assert_eq!(
+        a.admit(&paired, 2, paths(home, "shared")?)?,
+        Decision::Revalidated
+    );
+    assert!(a.complete(2, None)?);
+    assert!(a.leave()?);
+    Ok(())
+}
+
+#[test]
+fn admission_accounts_for_live_and_departed_writers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut a = start(home)?;
+    let before = a.observe()?.for_tools();
+    let mut b = start(home)?;
+    assert!(a.reconcile()? && b.reconcile()?);
+    let target = paths(home, "shared")?;
+    let other = paths(home, "other")?;
+    let write = |b: &mut Participant, id| -> Result<()> {
+        assert_eq!(b.admit(&b.observe()?, id, target.clone())?, Clear);
+        assert!(b.complete(id, Some(&target))?);
+        Ok(())
+    };
+    write(&mut b, 1)?;
+    assert_eq!(
+        a.admit(&before, 2, target.clone())?,
+        Conflict(Rejection::OverlappingChange)
+    );
+    assert_eq!(a.admit(&before, 3, other)?, Decision::Revalidated);
+    assert!(a.complete(3, None)?);
+    let observed = a.observe()?.for_tools();
+    // A third idle member cannot erase an existing peer's intervening changes.
+    let mut c = start(home)?;
+    assert!(!a.reconcile()?); // B still owes an acknowledgement.
+    assert!(b.reconcile()? && c.reconcile()?);
+    assert!(c.leave()? && !a.reconcile()? && b.reconcile()?);
+    assert_eq!(
+        a.admit(&before, 4, target.clone())?,
+        Conflict(Rejection::OverlappingChange)
+    );
+    assert!(b.leave()? && a.reconcile()?);
+    // A writer that came and went between observations must not disappear.
+    assert_eq!(
+        a.admit(&before, 5, target.clone())?,
+        Conflict(Rejection::DepartedWriter)
+    );
+    // But if we already saw its last generation, there is no new change.
+    assert_eq!(
+        a.admit(&observed, 6, target.clone())?,
+        Decision::Revalidated
+    );
+    assert!(a.complete(6, None)?);
+    let sid = Uuid::from_bytes(b.me.session);
+    drop(b);
+    let mut replacement = Participant::open(home, home, sid)?;
+    assert!(replacement.register()? && a.reconcile()? && replacement.reconcile()?);
+    write(&mut replacement, 7)?;
+    assert_eq!(
+        a.admit(&observed, 8, target)?,
+        Conflict(Rejection::OverlappingChange)
+    );
+    assert!(replacement.leave()? && a.leave()?);
+    Ok(())
+}
+
+#[test]
 fn solo_dispatch_and_membership_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
@@ -46,17 +127,28 @@ fn solo_dispatch_and_membership_changes() -> Result<()> {
     assert!(a.reconcile()?);
     assert!(b.reconcile()?);
     let paired = b.observe()?;
-    assert_eq!(b.admit(&paired, 2, paths(home, "two")?)?, Wait);
+    assert_eq!(b.admit(&paired, 2, paths(home, "one")?)?, Wait);
+    assert_eq!(b.admit(&paired, 2, paths(home, "two")?)?, Clear);
+    assert!(b.complete(2, None)?);
     assert!(a.leave().is_err());
     assert!(a.complete(1, Some(&paths(home, "one")?))?);
-    assert_eq!(a.admit(&solo, 3, paths(home, "one")?)?, Conflict);
-    assert_eq!(b.admit(&paired, 4, paths(home, "one")?)?, Conflict);
+    assert_eq!(
+        a.admit(&solo, 3, paths(home, "one")?)?,
+        Conflict(Rejection::MembershipChanged)
+    );
+    assert_eq!(
+        b.admit(&paired, 4, paths(home, "one")?)?,
+        Conflict(Rejection::OverlappingChange)
+    );
     assert_eq!(b.admit(&paired, 5, paths(home, "two")?)?, Clear);
     assert!(b.complete(5, None)?);
     assert!(a.leave()?);
     drop(a);
     assert!(b.reconcile()?);
-    assert_eq!(b.admit(&paired, 6, paths(home, "two")?)?, Conflict);
+    assert_eq!(
+        b.admit(&paired, 6, paths(home, "two")?)?,
+        Conflict(Rejection::MembershipChanged)
+    );
     assert!(b.leave()?);
     Ok(())
 }
@@ -144,7 +236,10 @@ fn subprocess_peer() -> Result<()> {
     assert_eq!(b.admit(&seen, 11, paths(home, CONFIG)?)?, Clear);
     step("editing")?;
     ensure!(b.complete(11, None)?);
-    assert_eq!(b.admit(&seen, 12, paths(home, AUTH)?)?, Conflict);
+    assert_eq!(
+        b.admit(&seen, 12, paths(home, AUTH)?)?,
+        Conflict(Rejection::OverlappingChange)
+    );
     assert_eq!(b.admit(&b.observe()?, 13, paths(home, AUTH)?)?, Clear);
     ensure!(b.complete(13, None)?);
     ensure!(b.leave()?);
@@ -208,7 +303,10 @@ fn cross_process_disjoint_overlap_and_stale() -> Result<()> {
         assert_eq!(c.admit(&watermark, 2, paths(home, file)?)?, Wait);
     }
     assert!(a.complete(1, Some(&paths(home, AUTH)?))?);
-    assert_eq!(c.admit(&watermark, 3, paths(home, "src")?)?, Conflict);
+    assert_eq!(
+        c.admit(&watermark, 3, paths(home, "src")?)?,
+        Conflict(Rejection::OverlappingChange)
+    );
     writeln!(input, "next")?;
     assert!(child.wait()?.success());
     assert!(c.leave()? && a.leave()?);
@@ -242,7 +340,7 @@ fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
         );
         assert!(a.reconcile()?);
         assert_eq!(a.sweep()?, Sweep::Healthy);
-        let old = a.observe()?;
+        let old = a.observe()?.for_tools();
         let removed = a.roster()?.entries()[1];
         let mut input = child.stdin.take().context("child stdin")?;
         writeln!(input, "next")?;
@@ -295,7 +393,10 @@ fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
             assert_eq!(status, Sweep::Retired);
             assert!(a.reconcile()?);
             assert_eq!(a.sweep()?, Sweep::Healthy);
-            assert_eq!(a.admit(&old, 1, paths(home, AUTH)?)?, Conflict);
+            assert_eq!(
+                a.admit(&old, 1, paths(home, AUTH)?)?,
+                Conflict(Rejection::Recovery)
+            );
             let mut replacement = Participant::open(home, home, Uuid::from_bytes(removed.session))?;
             assert_ne!(replacement.me.instance, removed.instance);
             assert!(replacement.register()?);

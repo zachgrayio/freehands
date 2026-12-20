@@ -430,7 +430,7 @@ impl Notebook {
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
         let allow_spawn = (matches!(args.action, Some(super::cell::Action::Eval))
             && args.editing.is_empty()
-            && !super::writers::reserved())
+            && !super::writers::coordinated())
         .then_some(cancel);
         let status = {
             let observe = monitor::observe(

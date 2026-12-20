@@ -263,27 +263,26 @@ impl Group {
             .await
             .context("disjoint admission")?;
         self.barrier("verified").await?;
-        // A reader may observe a writer's claim, but must not execute
-        // until it has a fresh observation after the write is published.
+        // Keep the writer's path reserved until every peer has read that
+        // same file. Waiting for the writer here would deadlock the barrier.
         if i == 0 {
             agent
                 .restore(vec![file.clone()], async |_| {
                     self.barrier("holding").await?;
-                    self.barrier("claim-observed").await
+                    self.barrier("reads-complete").await
                 })
                 .await?;
-            self.barrier("readable").await?;
             timeout(
                 WAIT,
                 view.wait_for(|v| {
                     v.peers.len() == self.n - 1
-                        && v.peers.iter().all(|p| {
-                            p.markdown.trim() == "Read after release" && p.paths.is_empty()
-                        })
+                        && v.peers
+                            .iter()
+                            .all(|p| p.markdown.trim() == "Read during edit" && p.paths.is_empty())
                 }),
             )
             .await
-            .context("missing plan after release")??;
+            .context("missing read plan")??;
         } else {
             self.barrier("holding").await?;
             timeout(
@@ -291,9 +290,8 @@ impl Group {
                 view.wait_for(|v| v.peers.iter().any(|p| p.paths == ["own-0.txt"])),
             )
             .await??;
-            self.barrier("claim-observed").await?;
-            self.barrier("readable").await?;
             model.read(&mut agent).await?;
+            self.barrier("reads-complete").await?;
         }
         self.barrier("released").await?;
         model.turn(&mut agent, Some(self)).await?;

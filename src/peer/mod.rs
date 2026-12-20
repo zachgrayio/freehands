@@ -12,6 +12,7 @@ pub(crate) mod paths;
 mod history;
 mod state;
 pub use history::{Activity, ActivityKind, History};
+pub(crate) use state::Rejection;
 mod view;
 pub use view::{Peer, PeerView};
 mod notes;
@@ -176,7 +177,7 @@ impl Peering {
     pub async fn prepare(&mut self, mode: Mode) -> Result<String> {
         let seen = self.handle.observe().await?;
         self.advisory |= !seen.alone();
-        self.seen = Some(seen);
+        self.seen = Some(seen.for_tools());
         self.pending = self.view.borrow().clone();
         self.advisory |= !self.pending.departures.is_empty();
         Ok(notes::digest(
@@ -209,13 +210,18 @@ impl Peering {
             )
             .await
     }
+    pub fn is_read(&self, editing: &[String], c: &Control) -> bool {
+        // An absent field only means read if the request offered write intent.
+        self.advertise_editing && (c.workspace.is_some() || self.advisory) && editing.is_empty()
+    }
     pub async fn claim(&mut self, editing: &[String], c: &Control) -> Result<ReservationGuard> {
         let seen = self.seen.as_ref().context("No peer observation")?;
-        // Readers share a workspace fence but may not overlap a writer.
-        // Solo admissions still publish the full workspace barrier.
-        let paths = if self.advertise_editing && editing.is_empty() && !seen.alone() {
-            Paths::reader()
-        } else if editing.is_empty() || !self.advertise_editing {
+        // Polls, tests and builds may depend on a peer writing while they run.
+        // Don't reserve anything or refresh the watermark for later writes.
+        if self.is_read(editing, c) {
+            return Ok(self.handle.read());
+        }
+        let paths = if editing.is_empty() || !self.advertise_editing {
             Paths::workspace()
         } else {
             self.paths(editing)?
@@ -245,7 +251,9 @@ impl Peering {
             after,
         }) = result
         else {
-            return guard.complete(Some(Paths::workspace())).await;
+            // Without a snapshot, only an admitted writer can invalidate the workspace.
+            let changes = guard.reserved().then(Paths::workspace);
+            return guard.complete(changes).await;
         };
         if observed.is_empty() {
             return guard.complete(None).await;

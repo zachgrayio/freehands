@@ -1,7 +1,10 @@
 //! Tokio side: no transport loans or interprocess writer guards. An immutable
 //! observation belongs to one model request, not to one claim attempt.
 use super::{Command, Decision, Duration, FsPath, Paths, Uuid, Watermark, Worker, watch};
-use crate::shell::writers::{self, Writers};
+use crate::{
+    peer::state::Rejection,
+    shell::writers::{self, Writers},
+};
 use anyhow::{Context, Result, ensure};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -113,7 +116,13 @@ impl PeerHandle {
         ReservationGuard {
             worker: self.worker.clone(),
             sid: self.sid,
+            // Even a read can launch the persistent notebook. On Windows it
+            // must be in the session job before a later reserved write reuses it.
+            #[cfg(windows)]
+            writers: self.notebook_job.clone(),
+            #[cfg(unix)]
             writers: None,
+            revalidated: false,
             armed: false,
         }
     }
@@ -164,6 +173,7 @@ impl PeerHandle {
             worker: self.worker.clone(),
             sid: self.sid,
             writers: Some(writers),
+            revalidated: false,
             armed: false,
         };
         let mut report = Some(waiting);
@@ -177,24 +187,20 @@ impl PeerHandle {
                 .worker
                 .request(|r| Command::Admit(self.sid, seen.clone(), command, paths.clone(), r))
                 .await?;
-            guard.armed = decision == Decision::Clear;
+            guard.armed = matches!(decision, Decision::Clear | Decision::Revalidated);
             match decision {
-                Decision::Clear => {
+                Decision::Clear | Decision::Revalidated => {
+                    guard.revalidated = decision == Decision::Revalidated;
                     if cancel.is_cancelled() {
                         guard.complete(None).await?;
                         anyhow::bail!("Interrupted");
                     }
                     return Ok(guard);
                 }
-                Decision::Conflict => anyhow::bail!(
-                    "[conflict] Peer changes invalidated this request. Read the affected files again."
-                ),
+                Decision::Conflict(reason) => return Err(reason.into()),
                 Decision::Wait => (),
             }
-            ensure!(
-                Instant::now() < deadline,
-                "[conflict] Peer reservation timed out"
-            );
+            ensure!(Instant::now() < deadline, Rejection::Timeout);
             if let Some(notify) = report.take() {
                 notify();
             }
@@ -202,10 +208,7 @@ impl PeerHandle {
                 _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
                 result = self.wait(deadline) => result?,
             }
-            ensure!(
-                Instant::now() < deadline,
-                "[conflict] Peer reservation timed out"
-            );
+            ensure!(Instant::now() < deadline, Rejection::Timeout);
         }
     }
 
@@ -230,9 +233,14 @@ pub(crate) struct ReservationGuard {
     sid: Uuid,
     pub(crate) writers: Option<Writers>,
     armed: bool,
+    pub(crate) revalidated: bool,
 }
 
 impl ReservationGuard {
+    pub(in crate::peer) fn reserved(&self) -> bool {
+        self.armed
+    }
+
     pub(crate) async fn track<T>(&self, work: impl Future<Output = T>) -> T {
         writers::track(self.writers.iter().cloned().collect(), work).await
     }
@@ -241,7 +249,11 @@ impl ReservationGuard {
     /// workspace when a final observation could not be verified.
     pub async fn complete(mut self, changes: Option<Paths>) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
-        let command = self.writers.as_ref().map_or(0, |w| w.id);
+        let command = if self.armed {
+            self.writers.as_ref().context("Missing writer tracking")?.id
+        } else {
+            0
+        };
         if command == 0 && changes.is_none() {
             return Ok(());
         }
