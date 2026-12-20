@@ -181,6 +181,30 @@ async fn large_diff_retains_file_undo_and_updates_the_collapsed_total() -> anyho
         std::fs::write(dir.path().join(format!("item-{i}.txt")), "test\n")?;
     }
     let changes = turn.finish().await?;
+    let mut mixed = Ui::default();
+    mixed.feed.diff(
+        "Turn changes",
+        "A item-0.txt +1 -0\n+local\nShared: item-1.txt\nA item-1.txt +1 -0\n+shared content\n"
+            .to_owned()
+            .into(),
+        false,
+    );
+    mixed.feed.checkpoints(changes.actions.clone());
+    let screen = snapshot(&mut mixed, 88, 30);
+    assert_eq!(screen.matches("item-1.txt").count(), 1);
+    let local = screen
+        .lines()
+        .find(|r| r.contains("item-0.txt"))
+        .expect("local file");
+    let shared = screen
+        .lines()
+        .find(|r| r.contains("item-1.txt"))
+        .expect("shared file");
+    assert!(local.contains("Undo") && !shared.contains("Undo"));
+    assert!(shared.contains("Shared:") && shared.contains("+1 −0"));
+    assert_eq!(local.find("+1 −0"), shared.find("+1 −0"));
+    click(&mut mixed, &screen, "item-1.txt");
+    assert!(snapshot(&mut mixed, 88, 30).contains("+shared content"));
     let mut ui = Ui::default();
     ui.feed.diff("Turn changes", changes.text, false);
     ui.feed.checkpoints(changes.actions);

@@ -30,6 +30,7 @@ struct File {
     body: Range<usize>,
     counts: Option<Counts>,
     notice: Option<Notice>,
+    shared: bool,
     row: usize,
     open: bool,
     more: bool,
@@ -118,7 +119,19 @@ impl Diff {
                 if let Some(prev) = files.last_mut() {
                     prev.body.end = pos;
                 }
+                // The journal can prefix a local patch with a separate ownership
+                // notice. Only combine adjacent records for the exact same path.
+                let shared = counts.is_some()
+                    && files.last().is_some_and(|prev| {
+                        prev.notice == Some(Notice::Caution)
+                            && prev.body.is_empty()
+                            && prev.name().strip_prefix("Shared: ") == name.get(2..)
+                    });
+                if shared {
+                    files.pop();
+                }
                 files.push(File {
+                    shared,
                     patch: patch.clone(),
                     name: pos..pos + name.len(),
                     body: pos + line.len()..patch.len(),
@@ -196,7 +209,7 @@ impl Diff {
         }
         self.turn = saved.values().next().map(|r| r.turn().to_owned());
         for file in &mut self.files {
-            if file.notice.is_some() {
+            if file.notice.is_some() || file.shared {
                 continue;
             }
             let name = file.name();

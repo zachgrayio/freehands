@@ -64,6 +64,7 @@ impl Diff {
         };
         let bottom = last.row + last.height();
         let files = self.file_count();
+        let reserve_undo = self.files.iter().any(|file| file.action.is_some());
         let counted = files > 0 && self.files.iter().any(|f| f.counts.is_some());
         for (i, row) in (cut..).zip(rect.rows()) {
             frame.render_widget(" │".fg(p.edge), row);
@@ -175,7 +176,7 @@ impl Diff {
                     }
                 }
             } else if let Some(file) = file {
-                file.draw(frame, inner, i, p);
+                file.draw(frame, inner, i, p, reserve_undo);
             }
         }
     }
@@ -189,7 +190,7 @@ impl Counts {
 }
 
 impl File {
-    fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette) {
+    fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette, reserve_undo: bool) {
         if let Some(kind) = self.notice {
             let color = if kind == Notice::Peer { p.good } else { p.warn };
             frame.render_widget(Line::from(self.name().fg(color)), row);
@@ -206,6 +207,11 @@ impl File {
                 };
                 frame.render_widget(label, button);
                 row.width -= button.width + 2;
+            } else if reserve_undo && row.width >= 18 {
+                row.width -= 6; // Undo plus gap, even when this row has no action.
+            }
+            if self.shared {
+                line.push_span("Shared: ".fg(p.warn));
             }
             let mut width = row.width;
             if let Some(counts) = self.counts
