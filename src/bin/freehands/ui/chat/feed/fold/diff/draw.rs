@@ -195,7 +195,10 @@ impl File {
             } else {
                 p.warn
             };
-            frame.render_widget(Line::from(self.name().fg(color)), row);
+            // Path-only notices lack both the disclosure and the Git status (" ▸ M ").
+            let mut line = Line::raw(if self.other { "     " } else { "" });
+            preview_line(&mut line, self.name(), row.width, color);
+            frame.render_widget(line, row);
             return;
         }
         let offset = i - self.row;

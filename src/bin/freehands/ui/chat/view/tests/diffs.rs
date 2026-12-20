@@ -375,6 +375,16 @@ fn turn_edits_groups_unattributed_files_and_keeps_disclosures_clickable() {
     for name in ["mystery.rs", "editor.rs", "old.rs"] {
         assert_eq!(other.matches(name).count(), 1);
     }
+    let column = |name: &str| {
+        other
+            .lines()
+            .find_map(|row| row.split_once(name))
+            .expect("file row")
+            .0
+            .chars()
+            .count()
+    };
+    assert_eq!(column("old.rs"), column("mystery.rs"));
     for label in ["Shared:", "External:", "Unknown:", "May include", "Undo"] {
         assert!(!screen.contains(label));
     }
