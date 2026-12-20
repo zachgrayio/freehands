@@ -7,7 +7,13 @@ fn event(ident: usize, filter: i16, fflags: u32) -> libc::kevent {
     libc::kevent {
         ident,
         filter,
-        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+        flags: libc::EV_ADD
+            | libc::EV_ENABLE
+            | if filter == libc::EVFILT_READ {
+                libc::EV_CLEAR
+            } else {
+                0
+            },
         fflags,
         data: 0,
         udata: std::ptr::null_mut(),
@@ -49,7 +55,9 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
             return Ok(false);
         }
-        return Err(error);
+        return Err(io::Error::other(format!(
+            "registering exit events: {error}"
+        )));
     }
     loop {
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
@@ -130,6 +138,9 @@ fn records(kind: i32, pid: i32, buf: &mut Vec<u8>) -> io::Result<usize> {
             return Ok(len);
         }
         let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
         if e.raw_os_error() != Some(libc::ENOMEM) || buf.len() >= 64 << 20 {
             return Err(e);
         }
@@ -139,7 +150,9 @@ fn records(kind: i32, pid: i32, buf: &mut Vec<u8>) -> io::Result<usize> {
 
 pub(super) fn drain_group(pid: i32) -> io::Result<()> {
     let mut buf = vec![0; 4096];
-    let one = records(libc::KERN_PROC_PID, pid, &mut buf)?;
+    // Size a single record using our own live process. The group query
+    // below still includes the zombie, but a PID-only query may not.
+    let one = records(libc::KERN_PROC_PID, std::process::id() as i32, &mut buf)?;
     while records(libc::KERN_PROC_PGRP, pid, &mut buf)? != one {
         signal(-pid, libc::SIGKILL)?;
         std::thread::sleep(Duration::from_millis(1));

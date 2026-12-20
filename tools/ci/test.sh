@@ -17,7 +17,7 @@ if [[ ${1:-run} == build ]]; then
     exit 0
 fi
 echo '--- Application tests'
-cargo nt --offline --all-targets
+cargo nt --offline --all-targets --no-fail-fast
 echo '--- GUI tests'
 cargo nt --offline --manifest-path gui/Cargo.toml --all-targets
 # Windows exercises concurrent_agents in the suite, not the capacity repeats.

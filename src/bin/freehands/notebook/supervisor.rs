@@ -226,7 +226,15 @@ pub(super) fn worker() -> io::Result<()> {
     result
 }
 
+// stderr belongs to the user command. Keep supervisor diagnostics on
+// the separate control stream, including failed cleanup after launch.
 pub(super) fn run() -> io::Result<()> {
+    run_job().inspect_err(|error| {
+        let _ = writeln!(io::stdout().lock(), "{error}");
+    })
+}
+
+fn run_job() -> io::Result<()> {
     let mut args = std::env::args_os().skip(2);
     let seconds = args
         .next()
@@ -269,9 +277,9 @@ pub(super) fn run() -> io::Result<()> {
         }
         Ok(false)
     })();
-    let status = drain(&mut child)?;
-    reply.write_all(&status.code().unwrap_or(-1).to_be_bytes())?;
-    reply.write_all(&[u8::from(result?)])?;
+    let status =
+        drain(&mut child).map_err(|e| io::Error::other(format!("draining group {pid}: {e}")))?;
+    let timed_out = result.map_err(|e| io::Error::other(format!("waiting for {pid}: {e}")))?;
     // Include fast commands which finish between live sampler ticks. These
     // counters are scoped to the children of this one dedicated supervisor.
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
@@ -285,6 +293,8 @@ pub(super) fn run() -> io::Result<()> {
     let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
     let cpu = seconds(usage.ru_utime) + seconds(usage.ru_stime);
     let rss = usage.ru_maxrss as u64 * if cfg!(target_os = "linux") { 1024 } else { 1 };
+    reply.write_all(&status.code().unwrap_or(-1).to_be_bytes())?;
+    reply.write_all(&[u8::from(timed_out)])?;
     reply.write_all(&cpu.to_be_bytes())?;
     reply.write_all(&rss.to_be_bytes())?;
     reply.flush()

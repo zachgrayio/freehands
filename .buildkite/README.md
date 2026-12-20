@@ -41,11 +41,8 @@ Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge
 build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
 create a draft GitHub release.
 
-Each application step reports its own GitHub commit status. If a native
-build or test fails after toolchain restore, the runner also requests a
-build-level status identifying the phase and, when available, the first
-Rust diagnostic code or tracked test name. This is a notification only;
-it does not retry work, publish logs or replace the aggregate required check.
+Each application step reports its own GitHub commit status. Follow its link
+to the private job log for detailed diagnostics.
 
 ## GitHub releases
 

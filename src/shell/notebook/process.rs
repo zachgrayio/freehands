@@ -113,7 +113,13 @@ impl Group {
                 anyhow::bail!("Job supervisor exceeded cleanup deadline")
             }
         };
-        anyhow::ensure!(status.success(), "Job supervisor failed: {status}");
+        if !status.success() {
+            let mut details = String::new();
+            if let Some(pipe) = self.child.stdout().as_mut() {
+                let _ = pipe.take(1024).read_to_string(&mut details).await;
+            }
+            anyhow::bail!("Job supervisor failed ({status}): {}", details.trim());
+        }
         let reply = self.child.stdout().as_mut().context("Missing job status")?;
         let code = reply.read_i32().await?;
         let timed_out = reply.read_u8().await? != 0;
@@ -169,8 +175,10 @@ pub(in crate::shell) async fn foreground(
     };
     let sample = monitor::observe(monitor, path, command, &*group.child, Some(leader), true);
     tokio::select! {
-        result=group.wait(stop,seconds)=> result.map(|(code,label)|(code,if label=="cancelled" {"interrupted"}else{label})),
-        never=sample=>match never {},
+        result = group.wait(stop, seconds) => result.map(|(code, label)| {
+            (code, if label == "cancelled" { "interrupted" } else { label })
+        }),
+        never = sample => match never {},
     }
 }
 

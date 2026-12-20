@@ -38,17 +38,7 @@ export FREEHANDS_OPAM_ROOT="$prefix/opam" RUSTUP_AUTO_INSTALL=0
 export PATH="$root/cargo/bin:$PATH"
 rustc -Vv
 cargo nextest --version
-# Preserve pipefail and the original failure code even if GitHub reporting
-# isn't configured. The toolchain download above must never be captured.
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-if bash tools/ci/test.sh run 2>&1 | tee "$log"; then
-    :
-else
-    status=$?
-    bash tools/ci/native-failure.sh < "$log" || echo 'Native status notification unavailable' >&2
-    exit "$status"
-fi
+bash tools/ci/test.sh run
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
     CARGO_NET_OFFLINE=true bash tools/ci/package.sh
 fi

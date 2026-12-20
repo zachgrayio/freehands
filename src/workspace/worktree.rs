@@ -67,6 +67,11 @@ impl Layout {
         };
         Ok(Self { current, main })
     }
+    /// Match the repository's actual checkout even when the shell used
+    /// an alias (notably an 8.3 temporary directory on Windows).
+    pub fn at_root(&self, cwd: &Path) -> Result<bool> {
+        Ok(resolved(cwd)? == self.current)
+    }
     /// Short branch label for the active linked checkout only.
     pub fn badge(&self) -> Option<String> {
         (self.main != self.current)
