@@ -60,9 +60,11 @@ For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the def
 
 Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
 
+During a turn, the TUI opens these inspectors in read-only mode. Notebook cells, processes and peers update live. Press **F5** to refresh saved records. **Esc** returns to chat without stopping the turn; **Ctrl+C** interrupts it. When the agent is idle, the open inspector regains its usual controls. `/usage`, `/help` and `/copy` also work during a turn.
+
 In `/subprocesses`, expand a session or command with **→** and collapse it with **←**. **A** toggles Active/All. Sort by **R**ecent, **C**PU, or **M**emory. Running jobs always come first. Live samples cover this app instance; history comes from the profile.
 
-Drag across text in either pane to copy it on release. In record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
+Drag across text in either pane to copy it on release. In idle record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
 
 In `/ocaml`, **Tab** accepts the first matching live binding, keyword or common function. The local parser underlines syntax errors after a short pause. It does not run or upload drafts. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
 

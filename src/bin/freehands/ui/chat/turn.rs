@@ -185,6 +185,7 @@ impl Ui {
         let (control, mut events) = Control::new();
         // Keep sampling enabled; each tool row receives its own readings.
         let _samples = a.watch_process();
+        let mut views = super::live::Views::new(&a);
         let _guard = control.cancel.clone().drop_guard();
         // Never carry an idle quit confirmation into a new turn.
         self.prompt.quit_until = None;
@@ -207,6 +208,7 @@ impl Ui {
                 result,
             } = loop {
                 tokio::select! {
+                    ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.feed.git_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     r = &mut job => break r??,
@@ -230,7 +232,7 @@ impl Ui {
                         } else {
                             now + QUIET
                         };
-                        if !quit && let Err(e) = self.draw(term, Some((&control, start))) {
+                        if !quit && let Err(e) = views.draw(self, term, &control, start) {
                             draw_error = Some(e);
                             quit = true;
                             control.cancel.cancel();
@@ -240,7 +242,7 @@ impl Ui {
                         next = tokio::time::Instant::now();
                         scheduled = true;
                         let input = match e {
-                            Some(Ok(e)) => self.handle(e, false),
+                            Some(Ok(e)) => views.input(self, e),
                             _ => Input::Quit,
                         };
                         let steer = matches!(&input, Input::Steer(_));
@@ -262,10 +264,7 @@ impl Ui {
                             Input::Submit(s) | Input::Steer(s) if !s.is_empty() => match self.expand(s) {
                                 Ok(t) if steer => control.enqueue(t),
                                 Ok(t) => self.followups.push_back(t),
-                                Err(s) => {
-                                    self.feed.line("Commands unavailable during a turn");
-                                    self.prompt.set(&s)
-                                }
+                                Err(s) => views.command(self, term, &s).await,
                             },
                             _ => ()
                         }
@@ -334,6 +333,9 @@ impl Ui {
             };
             text = next;
         }
-        Ok((a, false))
+        if let Some(browser) = views.finish() {
+            quit = Box::pin(self.continue_browsing(browser, &mut a, keys, term)).await?;
+        }
+        Ok((a, quit))
     }
 }

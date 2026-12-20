@@ -75,7 +75,7 @@ impl Inspector {
                     }
                     Mouse::Down(MouseButton::Left) => {
                         b.filtering = b.filter_box.contains(pos);
-                        if b.editor.contains(pos) && !self.pending {
+                        if b.editor.contains(pos) && !self.pending && !self.view_only {
                             let (y, x) = self.field.scroll_offset();
                             let at = self.field.screen_to_data(
                                 usize::from(y) + usize::from(pos.y - b.editor.y),
@@ -93,7 +93,7 @@ impl Inspector {
                         if b.env_button.contains(pos) {
                             b.hide_env = !b.hide_env;
                         }
-                        if b.pop.contains(pos) && !self.pending {
+                        if b.pop.contains(pos) && !self.pending && !self.view_only {
                             b.confirm_pop = true;
                         }
                         if self.action.contains(pos) {
@@ -144,11 +144,12 @@ impl Inspector {
                 }
                 Key::Tab
                     if !self.pending
+                        && !self.view_only
                         && editor::accept(&mut self.field, &b.runtime.shared_snapshot()) =>
                 {
                     self.notice.clear();
                 }
-                _ if !self.pending => {
+                _ if !self.pending && !self.view_only => {
                     self.notice.clear();
                     self.field.input(k);
                 }
@@ -158,7 +159,7 @@ impl Inspector {
                 b.filter.push_str(&clean(&s).replace('\n', " "));
                 b.env_scroll = 0;
             }
-            Event::Paste(s) if !self.pending => {
+            Event::Paste(s) if !self.pending && !self.view_only => {
                 self.notice.clear();
                 self.field.insert_str(s);
             }
