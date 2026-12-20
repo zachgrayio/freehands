@@ -1,7 +1,7 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
 mod jobs;
 pub(super) mod login;
-mod process;
+pub(super) mod process;
 #[cfg(windows)]
 use super::command;
 use super::{Args, monitor, preview};

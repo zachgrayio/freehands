@@ -75,14 +75,25 @@ fn job_events(home: &Path) -> Result<Vec<Value>> {
 }
 
 async fn tree(mode: &str) -> Result<()> {
-    let (dir, home, mut child, mut ws) = job_session().await?;
+    let (dir, home, mut child, mut ws) =
+        job_session(if mode == "bash" { "bash" } else { "ocaml" }).await?;
     fs::write(dir.path().join("fixture-mode"), mode)?;
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
     let seconds = if mode == "timeout" { 2 } else { 30 };
     let code = format!(
         r#"let build = spawn ~timeout_s:{seconds} {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
     );
-    if mode == "foreground" {
+    if mode == "bash" {
+        let path = std::env::current_exe()?
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+            .replace('\'', "'\\''");
+        let command = format!("'{path}' --ignored --exact notebook::jobs::tree_fixture");
+        let args = json!({"command":command,"description":"shell process tree"});
+        let calls = json!([{"type":"function_call","name":"bash","call_id":"launch","arguments":args.to_string()}]);
+        send(&mut ws, done("launch", calls)).await;
+    } else if mode == "foreground" {
         let code = code.replace(&format!("spawn ~timeout_s:{seconds}"), "run");
         let args = json!({"action":"eval", "description":"foreground", "code":code});
         let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":"launch", "arguments":args.to_string()}]);
@@ -109,7 +120,7 @@ async fn tree(mode: &str) -> Result<()> {
         );
     }
     match mode {
-        "death" | "foreground" => child.start_kill()?,
+        "death" | "foreground" | "bash" => child.start_kill()?,
         #[cfg(unix)]
         "interrupt" => {
             let pid = child.id().context("CLI exited early")?;
@@ -136,7 +147,7 @@ async fn tree(mode: &str) -> Result<()> {
         }
     }
     let status = timeout(Duration::from_secs(6), child.wait()).await??;
-    if !matches!(mode, "death" | "foreground") && mode != "interrupt" {
+    if !matches!(mode, "death" | "foreground" | "bash") && mode != "interrupt" {
         ensure!(status.success(), "{status}");
     }
     timeout(Duration::from_secs(3), async {
@@ -146,7 +157,7 @@ async fn tree(mode: &str) -> Result<()> {
     })
     .await
     .with_context(|| format!("{mode}: grandchild survived"))?;
-    if !matches!(mode, "death" | "foreground") {
+    if !matches!(mode, "death" | "foreground" | "bash") {
         let jobs = job_events(home.path())?;
         ensure!(jobs.len() == 1, "{mode}: {jobs:?}");
         let job = &jobs[0];
@@ -174,6 +185,10 @@ async fn tree(mode: &str) -> Result<()> {
 #[tokio::test]
 async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
     tree("finish").await
+}
+#[tokio::test]
+async fn parent_death_stops_shell_tree() -> Result<()> {
+    tree("bash").await
 }
 #[tokio::test]
 async fn parent_death_stops_foreground_tree() -> Result<()> {
@@ -209,7 +224,7 @@ async fn deadline_forces_stubborn_tree_to_stop() -> Result<()> {
 
 #[tokio::test]
 async fn launch_failures_release_slots_and_simultaneous_exits_preserve_history() -> Result<()> {
-    let (_dir, home, mut child, mut ws) = job_session().await?;
+    let (_dir, home, mut child, mut ws) = job_session("ocaml").await?;
     let text = eval(
         &mut ws,
         "batch-jobs",

@@ -166,6 +166,8 @@ fn main() -> Result<std::process::ExitCode> {
 
 async fn start() -> Result<()> {
     let cli = Cli::parse();
+    #[cfg(unix)]
+    freehands::shell::register_supervisor()?;
     legacy::on_start(&cli)?;
     let mut o = cli.options;
     if o.gui {

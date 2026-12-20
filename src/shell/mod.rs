@@ -221,6 +221,17 @@ async fn run(
         .await
 }
 
+// A library embedder's executable need not implement the private command
+// protocol. Only the CLI registers itself, before serving any sessions.
+#[cfg(unix)]
+static SUPERVISOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn register_supervisor() -> Result<()> {
+    let _ = SUPERVISOR.set(std::env::current_exe()?);
+    Ok(())
+}
+
 impl Local {
     pub(crate) fn new(max_parallel_reads: usize) -> Self {
         Self {
@@ -280,8 +291,20 @@ impl Local {
         }
         let executable = self.executable().await?;
         let file = tokio::fs::File::create(path).await?.into_std().await;
-        let err = file.try_clone()?;
-        let mut cmd = executable.command();
+        let direct = |file: std::fs::File| -> Result<CommandWrap> {
+            let mut cmd = executable.command();
+            cmd.command_mut().stdout(file.try_clone()?).stderr(file);
+            Ok(cmd)
+        };
+        #[cfg(unix)]
+        let supervisor = SUPERVISOR.get();
+        #[cfg(unix)]
+        let mut cmd = match supervisor {
+            Some(exe) => notebook::process::command(exe, &executable.path, secs, file)?,
+            None => direct(file)?,
+        };
+        #[cfg(windows)]
+        let mut cmd = direct(file)?;
         let shell = cmd.command_mut();
         if is_parallel_read_safe(&args.command) {
             shell.env("GIT_OPTIONAL_LOCKS", "0");
@@ -302,9 +325,20 @@ impl Local {
             .env("FREEHANDS_SESSION", dir)
             .env("FREEHAND_SESSION", dir) // Commands in imported transcripts.
             .env("ASSISTANT_SESSION", dir)
-            .envs(env.iter().copied())
-            .stdout(file)
-            .stderr(err);
+            .envs(env.iter().copied());
+        #[cfg(unix)]
+        if supervisor.is_some() {
+            let (code, label) = notebook::process::foreground(
+                cmd,
+                self.monitor.as_ref(),
+                path,
+                &args.command,
+                cancel,
+                secs,
+            )
+            .await?;
+            return command_output(path, code, label).await;
+        }
         let stop = cancel.clone();
         let mut child = tokio::task::spawn_blocking(move || -> Result<_> {
             ensure!(!stop.is_cancelled(), "Interrupted");
@@ -353,11 +387,15 @@ impl Local {
                 },
             )
         };
-        let mut out = preview(path, 40_000).await?;
-        use std::fmt::Write;
-        write!(out, "\n[{label} {code}]")?;
-        Ok((out, code))
+        command_output(path, code, label).await
     }
+}
+
+async fn command_output(path: &Path, code: i32, label: &str) -> Result<(String, i32)> {
+    let mut out = preview(path, 40_000).await?;
+    use std::fmt::Write;
+    write!(out, "\n[{label} {code}]")?;
+    Ok((out, code))
 }
 
 // Keep both ends without reading an arbitrarily large file into memory.

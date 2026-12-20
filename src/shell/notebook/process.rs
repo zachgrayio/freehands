@@ -1,4 +1,4 @@
-//! Native containment for one managed notebook job. Only the foreground
+//! Native containment for a managed command. Only the foreground
 //! notebook speaks OCaml RPC; a job has its own lifetime and output file.
 use super::super::monitor;
 use anyhow::{Context, Result};
@@ -17,9 +17,9 @@ pub(super) fn command(_: &Path, program: &str, _: u64, file: File) -> Result<Com
 }
 
 #[cfg(unix)]
-pub(super) fn command(
+pub(in crate::shell) fn command(
     exe: &Path,
-    program: &str,
+    program: impl AsRef<std::ffi::OsStr>,
     timeout_s: u64,
     file: File,
 ) -> Result<CommandWrap> {
@@ -73,6 +73,25 @@ impl Group {
             return Err(std::io::Error::from_raw_os_error(reply.read_i32().await?).into());
         }
         Ok(pid)
+    }
+
+    #[cfg(unix)]
+    async fn start(&mut self, stop: &CancellationToken) -> Result<Option<u32>> {
+        let result = tokio::select! {
+            biased;
+            _ = stop.cancelled() => None,
+            result = self.leader() => Some(result),
+        };
+        if let Some(Ok(pid)) = result {
+            return Ok(Some(pid));
+        }
+        drop(self.lease.take());
+        let status = self.child.inner_mut().wait().await?;
+        anyhow::ensure!(status.success(), "Command supervisor failed: {status}");
+        match result {
+            Some(Err(e)) if !stop.is_cancelled() => Err(e),
+            _ => Ok(None),
+        }
     }
 
     #[cfg(unix)]
@@ -131,6 +150,30 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
+pub(in crate::shell) async fn foreground(
+    cmd: CommandWrap,
+    monitor: Option<&monitor::Monitor>,
+    path: &Path,
+    command: &str,
+    stop: &CancellationToken,
+    seconds: u64,
+) -> Result<(i32, &'static str)> {
+    let cancel = stop.clone();
+    let Some(mut group) = tokio::task::spawn_blocking(move || Group::launch(cmd, cancel)).await??
+    else {
+        return Ok((124, "interrupted"));
+    };
+    let Some(leader) = group.start(stop).await? else {
+        return Ok((124, "interrupted"));
+    };
+    let sample = monitor::observe(monitor, path, command, &*group.child, Some(leader), true);
+    tokio::select! {
+        result=group.wait(stop,seconds)=> result.map(|(code,label)|(code,if label=="cancelled" {"interrupted"}else{label})),
+        never=sample=>match never {},
+    }
+}
+
 pub(super) struct Launch {
     pub cmd: CommandWrap,
     pub id: u64,
@@ -152,23 +195,8 @@ impl Launch {
             return Ok(124);
         };
         #[cfg(unix)]
-        let leader = tokio::select! {
-            biased;
-            _ = stop.cancelled() => {
-                drop(group.lease.take());
-                let status = group.child.inner_mut().wait().await?;
-                anyhow::ensure!(status.success(), "Job supervisor failed: {status}");
-                return Ok(124);
-            }
-            result = group.leader() => match result {
-                Err(e) if stop.is_cancelled() && e.downcast_ref::<std::io::Error>().is_some_and(|io|io.kind()==std::io::ErrorKind::UnexpectedEof) => {
-                    drop(group.lease.take());
-                    let status=group.child.inner_mut().wait().await?;
-                    anyhow::ensure!(status.success(),"Job supervisor failed: {status}");
-                    return Ok(124);
-                }
-                other=>other?,
-            },
+        let Some(leader) = group.start(&stop).await? else {
+            return Ok(124);
         };
         #[cfg(windows)]
         let leader = group.child.id().context("Missing job leader")?;

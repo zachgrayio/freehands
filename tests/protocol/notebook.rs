@@ -284,7 +284,9 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
 
 mod jobs;
 
-async fn job_session() -> Result<(
+async fn job_session(
+    tool: &str,
+) -> Result<(
     tempfile::TempDir,
     tempfile::TempDir,
     tokio::process::Child,
@@ -303,7 +305,7 @@ async fn job_session() -> Result<(
             "--memory",
             "self",
             "--tool",
-            "ocaml",
+            tool,
             "--self-continuation=true",
             "exec",
             "run notebook",
@@ -321,18 +323,21 @@ async fn job_session() -> Result<(
     let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
-    ensure!(first["input"][0].to_string().contains("await job"));
-    ensure!(
-        first["input"]
-            .to_string()
-            .contains("Available via helpers: rg")
-    );
+    ensure!(first["tools"][0]["name"] == tool);
+    if tool == "ocaml" {
+        ensure!(first["input"][0].to_string().contains("await job"));
+        ensure!(
+            first["input"]
+                .to_string()
+                .contains("Available via helpers: rg")
+        );
+    }
     Ok((dir, home, child, ws))
 }
 
 #[tokio::test]
 async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
-    let (_dir, _home, mut child, mut ws) = job_session().await?;
+    let (_dir, _home, mut child, mut ws) = job_session("ocaml").await?;
     // Git's shell aliases work with Git for Windows too. The job cannot
     // finish until a later cell signals it: no timing assumption about polling.
     let code = r#"let build = spawn "git" ["-c"; "alias.probe=!echo early; while test ! -f go; do sleep 0.05; done; echo late >&2; exit 7"; "probe"];;"#;
