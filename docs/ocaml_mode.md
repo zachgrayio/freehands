@@ -204,7 +204,7 @@ process wrapper; managed jobs have independent wrappers.
   resume. Termination stops the job and waits for its members to exit.
 - **Linux and macOS:** a separate Rust supervisor watches a private pipe.
   Loss of the runner closes the pipe. Cancellation kills the command group;
-  timeout sends TERM, allows up to 250 ms for exit, then forces cleanup.
+  timeout sends TERM, allows 250 ms for exit by default (`FREEHANDS_JOB_GRACE_MS`, 0–3000), then forces cleanup.
   The supervisor keeps the leader unreaped until it signals the group.
   Linux requires subreaper support and `/proc/thread-self/children` to find
   and reap adopted descendants, including those that changed sessions.

@@ -308,7 +308,11 @@ impl<R: shell::Runner> Agent<R> {
         let r = self.run(text, images, &turn).await;
         let r = match (r, self.runner.finish_turn().await) {
             (result, Ok(())) => result,
-            (Ok(_), Err(cleanup)) => Err(cleanup),
+            (Ok(answer), Err(cleanup)) => {
+                c.emit(Event::Line(format!("Job cleanup failed: {cleanup:#}")))
+                    .await;
+                Ok(answer)
+            }
             (Err(error), Err(cleanup)) => {
                 Err(error.context(format!("Job cleanup failed: {cleanup:#}")))
             }

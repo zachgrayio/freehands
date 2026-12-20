@@ -152,7 +152,16 @@ impl Launch {
             return Ok(124);
         };
         #[cfg(unix)]
-        let leader = group.leader().await?;
+        let leader = tokio::select! {
+            biased;
+            _ = stop.cancelled() => {
+                drop(group.lease.take());
+                let status = group.child.inner_mut().wait().await?;
+                anyhow::ensure!(status.success(), "Job supervisor failed: {status}");
+                return Ok(124);
+            }
+            result = group.leader() => result?,
+        };
         #[cfg(windows)]
         let leader = group.child.id().context("Missing job leader")?;
         // Do not log argument vectors; they can include credentials.

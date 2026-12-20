@@ -106,28 +106,30 @@ fn reap_orphans() -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn drain_group(pid: i32) -> io::Result<()> {
-    // Leave the leader waitable while checking for other group members.
-    // Re-send SIGKILL to cover forks racing the first signal.
-    loop {
-        let mut members = [0i32; 2];
-        // SAFETY: the kernel takes the writable capacity in bytes.
-        let n = unsafe {
-            libc::proc_listpgrppids(
-                pid,
-                members.as_mut_ptr().cast(),
-                size_of_val(&members) as i32,
-            )
+#[path = "darwin.rs"]
+mod darwin;
+#[cfg(target_os = "macos")]
+use darwin::{drain_group, wait};
+
+// True means deadline expired, false means exit or cancellation.
+#[cfg(target_os = "linux")]
+fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
+    while !exited(pid)? {
+        let ms = match deadline {
+            Some(end) => {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ok(true);
+                }
+                left.as_millis().clamp(1, 25) as i32
+            }
+            None => 50,
         };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
+        if stop_requested(ms, deadline.is_none())? {
+            break;
         }
-        if n == 0 || (n == 1 && members[0] == pid) {
-            return Ok(());
-        }
-        signal(-pid, libc::SIGKILL)?;
-        std::thread::sleep(Duration::from_millis(5));
     }
+    Ok(false)
 }
 
 fn prepare() -> io::Result<()> {
@@ -143,6 +145,14 @@ fn prepare() -> io::Result<()> {
             if libc::signal(sig, interrupt as *const () as libc::sighandler_t) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
+        }
+        // Unblock inherited signals after installing handlers. The child
+        // inherits this empty mask across fork and exec.
+        let mut mask = std::mem::zeroed();
+        if libc::sigemptyset(&mut mask) != 0
+            || libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut()) != 0
+        {
+            return Err(io::Error::last_os_error());
         }
         #[cfg(target_os = "linux")]
         if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) < 0 {
@@ -209,7 +219,7 @@ pub(super) fn worker() -> io::Result<()> {
     let mut child = cmd.spawn()?;
     let result = (|| -> io::Result<()> {
         io::stderr().write_all(&child.id().to_be_bytes())?;
-        while !exited(child.id() as i32)? && !stop_requested(50, true)? {}
+        wait(child.id() as i32, None)?;
         Ok(())
     })();
     drain(&mut child)?;
@@ -247,16 +257,15 @@ pub(super) fn run() -> io::Result<()> {
         reply.write_all(&child.id().to_be_bytes())?;
         reply.flush()?;
         let deadline = Instant::now() + Duration::from_secs(seconds);
-        while !exited(pid)? {
-            if Instant::now() >= deadline {
-                signal(-pid, libc::SIGTERM)?;
-                let grace = Instant::now() + Duration::from_millis(250);
-                while Instant::now() < grace && !exited(pid)? && !stop_requested(10, false)? {}
-                return Ok(true);
-            }
-            if stop_requested(25, false)? {
-                break;
-            }
+        if wait(pid, Some(deadline))? {
+            signal(-pid, libc::SIGTERM)?;
+            let grace = std::env::var("FREEHANDS_JOB_GRACE_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(250)
+                .min(3000);
+            wait(pid, Some(Instant::now() + Duration::from_millis(grace)))?;
+            return Ok(true);
         }
         Ok(false)
     })();
