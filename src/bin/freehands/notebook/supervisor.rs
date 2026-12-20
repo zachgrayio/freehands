@@ -241,6 +241,18 @@ fn run_worker(started: &mut bool) -> io::Result<()> {
     }
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("--internal-ocaml").stderr(Stdio::null());
+    // Adopt helper grandchildren in the worker while it is alive, so it
+    // can reap them between cells. The supervisor remains the final backstop.
+    #[cfg(target_os = "linux")]
+    // SAFETY: only prctl is called between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     isolate(&mut cmd);
     let mut child = cmd.spawn()?;
     let result = (|| -> io::Result<()> {

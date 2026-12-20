@@ -46,6 +46,10 @@ fn tree_fixture() -> Result<()> {
             });
         }
     }
+    if mode == "exit" {
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
     let mut leaf = cmd.spawn()?;
     if mode == "exit" || mode == "escape" {
         let until = Instant::now() + Duration::from_secs(5);
@@ -336,6 +340,41 @@ async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()>
     ensure!(
         pid > 0 && code == 23 && timed_out == 1,
         "pid={pid} exit={code} timeout={timed_out}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn foreground_helper_cleanup_preserves_bindings_and_managed_build() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("ocaml").await?;
+    fs::write(dir.path().join("fixture-mode"), "exit")?;
+    let start = r#"let build = spawn "git" ["-c"; "alias.probe=!while test ! -f go; do sleep 0.05; done; exit 7"; "probe"];;"#;
+    let text = eval(&mut ws, "start", start).await?;
+    ensure!(text.contains("val build : int"), "{text}");
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let code = format!(
+        r#"let result = run {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
+    );
+    let text = eval(&mut ws, "foreground", &code).await?;
+    ensure!(text.contains("val result : int = 0"), "{text}");
+    ensure!(dir.path().join("leaf-ready").exists());
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("leaf-lock"))?;
+    ensure!(lock.try_lock().is_ok(), "foreground helper survived cell");
+    let text = eval(
+        &mut ws,
+        "collect",
+        r#"assert (not (poll build)); write "go" "yes"; result + await build;;"#,
+    )
+    .await?;
+    ensure!(text.contains("int = 7"), "{text}");
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(6), child.wait())
+            .await??
+            .success()
     );
     Ok(())
 }

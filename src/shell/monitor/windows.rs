@@ -145,9 +145,13 @@ fn pids(job: HANDLE, active: usize) -> Option<Vec<usize>> {
 
 // Compare identities, not counts: the console host can start or exit
 // between cells. Only exempt the actual system executable, never a basename.
-pub(in crate::shell) fn notebook_members(child: &dyn ChildWrapper) -> Option<Vec<String>> {
+pub(in crate::shell) fn notebook_members(
+    child: &dyn ChildWrapper,
+    terminate: bool,
+) -> Option<Vec<String>> {
     use windows_sys::Win32::System::{
-        SystemInformation::GetSystemDirectoryW, Threading::QueryFullProcessImageNameW,
+        SystemInformation::GetSystemDirectoryW,
+        Threading::{PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess},
     };
     let leader = child.id()? as usize;
     let job = (child as &dyn Any)
@@ -170,14 +174,16 @@ pub(in crate::shell) fn notebook_members(child: &dyn ChildWrapper) -> Option<Vec
     for pid in ids.into_iter().filter(|&p| p != leader) {
         let mut member = 0;
         let mut len = path.len() as u32;
+        let handle;
         // SAFETY: the query handle is uniquely owned and membership is
         // rechecked before accessing image information. Fail closed on races.
         unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            let rights = if terminate { PROCESS_TERMINATE } else { 0 };
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | rights, 0, pid as u32);
             if h.is_null() {
                 return None;
             }
-            let _handle = OwnedHandle::from_raw_handle(h);
+            handle = OwnedHandle::from_raw_handle(h);
             if IsProcessInJob(h, job, &mut member) == 0
                 || member == 0
                 || QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) == 0
@@ -187,6 +193,15 @@ pub(in crate::shell) fn notebook_members(child: &dyn ChildWrapper) -> Option<Vec
         }
         let image = String::from_utf16_lossy(&path[..len as usize]);
         if !image.eq_ignore_ascii_case(&console) {
+            if terminate {
+                // SAFETY: use the same open handle we verified against this
+                // worker's private job. Never reopen a potentially reused PID.
+                // Termination is asynchronous; the caller rechecks membership
+                // even if the process raced us to exit.
+                unsafe {
+                    TerminateProcess(handle.as_raw_handle(), 1);
+                }
+            }
             extra.push(format!("{} ({pid})", image.rsplit('\\').next()?));
         }
     }

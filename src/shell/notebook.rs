@@ -254,34 +254,69 @@ impl Worker {
         let mut data = vec![0; size];
         reply.read_exact(&mut data).await?;
         let bindings = serde_json::from_slice(&data).context("Invalid notebook bindings")?;
-        // A surviving subprocess must not write beyond this reservation. Stop
-        // the entire notebook rather than silently leaving a background writer.
+        // Drain foreground helpers before releasing this reservation. Reset
+        // the worker only if we cannot verify cleanup.
         ensure!(self.alone().await?, "Notebook left a subprocess running");
         Ok((status.into(), depth, bindings))
     }
 
     #[cfg(windows)]
     async fn alone(&self) -> Result<bool> {
-        for delay in [0, 10, 30, 60] {
+        // Managed builds belong to independent jobs, not the worker's job.
+        // Allow ordinary process exit to settle before terminating helpers.
+        let mut remaining = None;
+        for (delay, terminate) in [
+            (0, false),
+            (10, false),
+            (30, false),
+            (60, true),
+            (10, true),
+            (40, true),
+            (100, true),
+            (200, false),
+        ] {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            if let Some(extra) = monitor::notebook_members(&*self.child) {
-                if extra.is_empty() {
-                    return Ok(true);
-                }
-                if delay == 60 {
-                    anyhow::bail!("Notebook left a subprocess running: {}", extra.join(", "));
-                }
+            remaining = monitor::notebook_members(&*self.child, terminate);
+            if remaining.as_ref().is_some_and(Vec::is_empty) {
+                return Ok(true);
             }
         }
-        anyhow::bail!("Cannot verify notebook job membership")
+        let extra = remaining.context("Cannot verify notebook job membership")?;
+        anyhow::bail!("Notebook left a subprocess running: {}", extra.join(", "))
     }
 
     #[cfg(unix)]
-    async fn alone(&self) -> Result<bool> {
+    async fn alone(&mut self) -> Result<bool> {
         let leader = self.leader as i32;
-        Ok(tokio::task::spawn_blocking(move || super::writers::alone(leader)).await??)
+        let census = || tokio::task::spawn_blocking(move || super::writers::alone(leader));
+        if census().await?? {
+            return Ok(true);
+        }
+        // Only the worker can safely signal its own group without risking
+        // PID reuse. Require a fresh census even after acknowledgement.
+        self.child
+            .stdin()
+            .as_mut()
+            .context("Missing notebook input")?
+            .write_all(b"drain\n")
+            .await?;
+        let ack = self
+            .child
+            .stdout()
+            .as_mut()
+            .context("Missing notebook output")?
+            .read_u8()
+            .await?;
+        ensure!(ack == 5, "Invalid notebook cleanup reply");
+        for delay in [10, 30, 60, 150] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            if census().await?? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

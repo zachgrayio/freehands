@@ -170,7 +170,7 @@ In unpeered sessions (including `freehands exec` by default), a build or test
 can overlap later notebook cells and model responses:
 
 ```ocaml
-let tests = spawn "cargo" ["test"; "--lib"];;
+let tests = spawn "cargo" ["nt"; "--lib"];;
 search "struct Worker" ["src"];;
 await tests;;
 ```
@@ -187,7 +187,10 @@ Call job helpers on the notebook evaluation thread, not a background thread.
 Use only for commands without deliberate workspace edits. `spawn` is disabled
 in `inspect`, in cells declaring edits and under peer reservations: no command
 may continue writing after a reservation ends. Use `run` there. This is not a
-sandbox. Unmanaged subprocesses must finish in the cell.
+sandbox. Only `spawn` marks a command as managed. After each cell the runner
+stops leftover foreground helpers before releasing the workspace reservation.
+If it cannot verify cleanup, it resets the notebook. It does not identify
+background builds by executable name or runtime.
 
 **Lifetime.** Start a build early and collect it before the final answer.
 A job can span cells and model requests within one user turn. Popping a
