@@ -70,4 +70,4 @@ Phosphor, Zinc (Light/Dark), and Dracula are adapted from [ZGUI Gallery, b8bee09
 
 [Geist](https://github.com/zortax/zgui-gallery/tree/b8bee0903cebc987726c3f0786954aaaa6c45a2b/assets/fonts), copyright 2024 The Geist Project Authors, is bundled in regular and semibold weights under the [SIL Open Font License](assets/OFL-geist.txt).
 
-The grid bundles regular and bold faces under the SIL Open Font License: [JetBrains Mono v2.304](https://github.com/JetBrains/JetBrainsMono/tree/v2.304/fonts/ttf), [license](assets/OFL-JetBrainsMono.txt), and [IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono), [license](assets/OFL-IBMPlexMono.txt).
+Italic text can fall back to upright glyphs unless the selected font has an italic face installed on the system. The grid bundles regular and bold faces under the SIL Open Font License: [JetBrains Mono v2.304](https://github.com/JetBrains/JetBrainsMono/tree/v2.304/fonts/ttf), [license](assets/OFL-JetBrainsMono.txt), and [IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono), [license](assets/OFL-IBMPlexMono.txt).

@@ -1,5 +1,14 @@
 use super::*;
 #[test]
+fn only_reset_inherits_theme() {
+    let color = |c| normalize(c, Ink::Rgb(1, 2, 3));
+    assert_eq!(color(Ink::Reset), Ink::Rgb(1, 2, 3));
+    assert_eq!(color(Ink::LightBlue), Ink::Rgb(92, 92, 255));
+    assert_eq!(color(Ink::Indexed(12)), color(Ink::LightBlue));
+    assert_eq!(color(Ink::Indexed(196)), Ink::Rgb(255, 0, 0));
+    assert_eq!(color(Ink::Indexed(255)), Ink::Rgb(238, 238, 238));
+}
+#[test]
 fn bundled_fonts_resolve_regular_and_bold() {
     let mut fonts = fonts();
     for face in [Face::JetBrains, Face::Plex] {

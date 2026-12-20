@@ -196,6 +196,51 @@ fn symbols(grid: &Grid, scale: f32) -> impl Iterator<Item = (TextBounds, &ratatu
         })
 }
 
+// Map ANSI colors to the xterm palette. Only Reset inherits the theme.
+fn normalize(ink: Ink, fallback: Ink) -> Ink {
+    use Ink::*;
+    let index = match ink {
+        Reset => return fallback,
+        Rgb(..) => return ink,
+        Indexed(n) => n,
+        Black => 0,
+        Red => 1,
+        Green => 2,
+        Yellow => 3,
+        Blue => 4,
+        Magenta => 5,
+        Cyan => 6,
+        Gray => 7,
+        DarkGray => 8,
+        LightRed => 9,
+        LightGreen => 10,
+        LightYellow => 11,
+        LightBlue => 12,
+        LightMagenta => 13,
+        LightCyan => 14,
+        White => 15,
+    };
+    match index {
+        0..=15 => {
+            const ANSI: [u32; 16] = [
+                0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5,
+                0x7f7f7f, 0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+            ];
+            let [_, r, g, b] = ANSI[index as usize].to_be_bytes();
+            Rgb(r, g, b)
+        }
+        16..=231 => {
+            let level = |i: u8| if i == 0 { 0 } else { 55 + 40 * i };
+            let n = index - 16;
+            Rgb(level(n / 36), level(n / 6 % 6), level(n % 6))
+        }
+        _ => {
+            let n = 8 + (index - 232) * 10;
+            Rgb(n, n, n)
+        }
+    }
+}
+
 fn foreground(ink: Ink) -> Color {
     match ink {
         Ink::Rgb(r, g, b) => Color::rgb(r, g, b),
@@ -280,12 +325,8 @@ impl Painter {
                 .find_map(|c| (c.symbol() != " " && matches!(c.fg, Ink::Rgb(..))).then_some(c.fg))
                 .unwrap_or(Ink::Rgb(230, 230, 230));
             for c in &mut normalized.content {
-                if !matches!(c.fg, Ink::Rgb(..)) {
-                    c.fg = text;
-                }
-                if !matches!(c.bg, Ink::Rgb(..)) {
-                    c.bg = base;
-                }
+                c.fg = normalize(c.fg, text);
+                c.bg = normalize(c.bg, base);
                 if c.modifier.contains(Modifier::REVERSED) {
                     std::mem::swap(&mut c.fg, &mut c.bg);
                 }
