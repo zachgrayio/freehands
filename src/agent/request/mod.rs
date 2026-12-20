@@ -42,6 +42,13 @@ impl<R: shell::Runner> Agent<R> {
             },
         )
     }
+    fn workspace_body(&self, c: &Control, tail: &str) -> Request {
+        let mut body = self.body();
+        if c.workspace.is_some() || self.peer.as_ref().is_some_and(|p| p.advisory) {
+            body.workspace(tail, self.settings.advertise_editing);
+        }
+        body
+    }
     fn body(&self) -> Request {
         let s = &self.session;
         let runner = self.runner.instructions();
@@ -117,12 +124,24 @@ impl<R: shell::Runner> Agent<R> {
         if !eligible {
             // Continue on the authenticated socket. connect() refuses to
             // reconnect or fall back to HTTP for a pending steer.
-            let body = self.body();
+            let body = self.workspace_body(c, &tail);
             c.emit(Event::Waiting).await;
-            return self
+            let result = self
                 .transport
                 .request(&self.settings, self.plan_digest.is_some(), "", body, c)
                 .await;
+            if let Err(error) = &result {
+                self.session
+                    .log_event(LogEvent::ApiError {
+                        status: self.transport.status,
+                        error: error.to_string(),
+                    })
+                    .await?;
+                if c.cancel.is_cancelled() {
+                    bail!("Interrupted");
+                }
+            }
+            return result;
         }
         let mut backoff = 0;
         let mut recovered = false;
@@ -155,10 +174,7 @@ impl<R: shell::Runner> Agent<R> {
                     .await?;
             }
             c.emit(Event::Waiting).await;
-            let mut body = self.body();
-            if c.workspace.is_some() || self.peer.as_ref().is_some_and(|p| p.advisory) {
-                body.workspace(&tail, self.settings.advertise_editing);
-            }
+            let body = self.workspace_body(c, &tail);
             let result = self
                 .transport
                 .request(&self.settings, plan, &token, body, c)
@@ -225,6 +241,7 @@ impl<R: shell::Runner> Agent<R> {
                             if (!plan
                                 || reason.is_none()
                                 || (*refreshed && reason == Some("400_bad_request_empty")))
+                                && !self.transport.upgrade_failed
                                 && self.session.rollback() =>
                         {
                             let note = format!(

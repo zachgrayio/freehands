@@ -62,9 +62,31 @@ fn text(v: &Value) -> std::borrow::Cow<'_, str> {
     text
 }
 
-fn prompt(items: &[Value], previous: Option<&str>, split: bool) -> String {
+// Keep offsets, not delimiter searches: user content may itself contain tags.
+pub(crate) struct Prompt {
+    pub text: String,
+    conversation_end: usize,
+}
+impl Prompt {
+    pub fn shrink(&mut self, limit: usize) {
+        const OMITTED: &str = "\n[Middle omitted to fit summary request]\n";
+        let start = "<conversation>\n".len();
+        let end = self.conversation_end;
+        let fixed = self.text.len() - end + start;
+        if self.text.len() <= limit || end - start <= OMITTED.len() {
+            return;
+        }
+        let half = limit.saturating_sub(fixed + OMITTED.len()) / 2;
+        let left = self.text.floor_char_boundary(start + half);
+        let right = self.text.ceil_char_boundary(end - half);
+        self.text.replace_range(left..right, OMITTED);
+        self.conversation_end = left + OMITTED.len() + end - right;
+    }
+}
+fn prompt(items: &[Value], previous: Option<&str>, split: bool) -> Prompt {
     let mut out = String::from("<conversation>\n");
     for item in items {
+        let start = out.len();
         match item["type"].as_str() {
             Some("reasoning") => continue,
             Some("function_call") => {
@@ -96,11 +118,18 @@ fn prompt(items: &[Value], previous: Option<&str>, split: bool) -> String {
                 let _ = write!(out, "[{role}]: {content}");
             }
         }
+        // Bound messages and raw tool arguments as well as tool output.
+        if out.len() - start > 8192 {
+            let head = out.floor_char_boundary(start + 4096);
+            let tail = out.ceil_char_boundary(out.len() - 4096);
+            out.replace_range(head..tail, "\n[item truncated]\n");
+        }
         out.push_str("\n\n");
     }
     if out.ends_with("\n\n") {
         out.truncate(out.len() - 2);
     }
+    let conversation_end = out.len();
     out.push_str("\n</conversation>\n\n");
     if let Some(previous) = previous {
         let _ = write!(
@@ -109,7 +138,10 @@ fn prompt(items: &[Value], previous: Option<&str>, split: bool) -> String {
         );
     }
     out.push_str(if split { SPLIT_FORMAT } else { FORMAT });
-    out
+    Prompt {
+        text: out,
+        conversation_end,
+    }
 }
 
 pub(crate) fn summary_cap(prompt: &str, window: u64) -> Result<u64> {
@@ -125,7 +157,7 @@ pub(crate) fn summary_cap(prompt: &str, window: u64) -> Result<u64> {
 }
 
 pub(crate) struct Plan {
-    pub prompts: Vec<String>,
+    pub prompts: Vec<Prompt>,
     pinned: usize,
     cut: usize,
     split: bool,

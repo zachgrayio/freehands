@@ -183,7 +183,7 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
         }
         json!({"type":"function_call","name":"ocaml","call_id":id,"arguments":args.to_string()})
     };
-    let probe = r#"let x = let start = Unix.gettimeofday () in Unix.sleepf 0.7; Printf.printf "interval %.6f %.6f\n" start (Unix.gettimeofday ()); 99;;"#;
+    let probe = r#"let x = assert (Sys.getenv "GIT_OPTIONAL_LOCKS" = "0"); let start = Unix.gettimeofday () in Unix.sleepf 0.7; Printf.printf "interval %.6f %.6f\n" start (Unix.gettimeofday ()); 99;;"#;
     let calls = json!([
         call("define", "eval", "let x = 21;;"),
         call("a", "inspect", probe),
@@ -534,6 +534,21 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     let context = request["input"].to_string();
     ensure!(context.contains(".git in cwd or ancestors:") && context.contains("On PATH: git"));
     check_batch(&mut ws).await?;
+    #[cfg(windows)]
+    {
+        let result = eval(
+            &mut ws,
+            "path_lookup",
+            r#"
+          Sys.mkdir "first" 0o700; Sys.mkdir "second" 0o700;
+          write "first/probe.cmd" ""; write "second/probe.exe" "";
+          Unix.putenv "PATH" "first;second"; Unix.putenv "PATHEXT" ".EXE;.CMD";
+          assert (List.map fst (parallel_capture [["./missing.exe"];[".\\missing"]]) = [127;127]);
+          Filename.basename (Option.get (Sh.eval (Sh.find_executable "probe")));;"#,
+        )
+        .await?;
+        ensure!(result.contains("probe.cmd"), "{result}");
+    }
     ensure!(!prompt.contains("await job"));
     let text = eval(&mut ws, "reserved", r#"spawn "git" ["--version"];;"#).await?;
     ensure!(text.contains("use run instead"), "{text}");
@@ -763,6 +778,48 @@ fn resets(body: &Value) -> usize {
                     .contains("OCaml notebook was reset")
         })
         .count()
+}
+
+#[tokio::test]
+async fn api_reset_survives_interruption_after_the_first_tool_request() -> Result<()> {
+    let (root, listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = freehands::shell::ToolMode::Ocaml;
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("clean", say("first"))).await;
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        assert_eq!(resets(&recv(&mut ws).await), 1);
+        send(&mut ws, done("tool", tool())).await;
+        assert_eq!(recv(&mut ws).await["previous_response_id"], "tool");
+        drop(ws);
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        let retry = recv(&mut ws).await;
+        assert_eq!(retry["previous_response_id"], "clean");
+        assert_eq!(resets(&retry), 1);
+        send(&mut ws, done("retry", say("accepted"))).await;
+        assert_eq!(resets(&recv(&mut ws).await), 0);
+        send(&mut ws, done("next", say("done"))).await;
+        Ok::<_, anyhow::Error>(())
+    });
+    agent.turn("start", &Control::new().0).await?;
+    let settings = agent.settings.clone();
+    let id = agent.session.meta.id.clone();
+    drop(agent);
+    let session = Session::open(
+        &settings.home,
+        root.path(),
+        Mode::Api,
+        "model".into(),
+        "low".into(),
+        Some(&id),
+    )?;
+    let mut resumed = Agent::new(settings, session, "test context".into());
+    assert!(resumed.turn("resume", &Control::new().0).await.is_err());
+    resumed.turn("retry", &Control::new().0).await?;
+    resumed.turn("next", &Control::new().0).await?;
+    server.await??;
+    Ok(())
 }
 
 #[tokio::test]

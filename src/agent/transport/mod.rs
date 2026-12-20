@@ -71,6 +71,7 @@ pub(super) struct Transport {
     pub cache_miss: bool,
     // Only a definitive pre-generation rejection can enter generic recovery.
     pub rejected: bool,
+    pub upgrade_failed: bool,
 }
 
 pub(super) struct Segment {
@@ -128,8 +129,7 @@ async fn delta(
 }
 impl Transport {
     // Some gateways attach an ID but no HTTP status to a failed create.
-    // Only explicit credential codes can override the ID guard; never retry
-    // after generation or when an earlier event could have accepted input.
+    // Never retry after generation or when an earlier event could have accepted input.
     fn rejection(&mut self, e: &Value, first: bool, plain: bool) {
         let auth = [&e["error"], &e["response"]["error"], e].iter().any(|err| {
             matches!(
@@ -144,10 +144,14 @@ impl Transport {
             )
         });
         self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
+        // A contradictory cache miss must not bypass strict replay checks.
+        let transient = matches!(self.status, Some(429 | 500..=599))
+            && e["error"]["code"] != "previous_response_not_found"
+            && e["response"]["error"]["code"] != "previous_response_not_found";
         self.rejected = first
             && self.ttft.is_none()
             && no_generation(e)
-            && (plain || input_overflow(e) || auth || self.status == Some(401));
+            && (plain || input_overflow(e) || auth || self.status == Some(401) || transient);
         if self.rejected {
             self.refresh_reason = if auth {
                 Some("credential_rejected")
@@ -197,6 +201,8 @@ impl Transport {
     ) -> Result<Vec<Segment>> {
         self.status = None;
         self.rejected = false;
+        self.upgrade_failed = false;
+        self.results_only = self.pending();
         self.incremental = false;
         self.cache_miss = false;
         ensure!(!self.unrecorded(), "Unrecorded steering input");
@@ -237,6 +243,8 @@ impl Transport {
                         ) =>
                 {
                     self.http_fallback = true;
+                    self.rejected = false;
+                    self.upgrade_failed = false;
                     self.status = None;
                     c.emit(Event::Line("WebSocket unavailable; using HTTP/2. Messages will queue for the next step.".into())).await;
                     None
@@ -251,7 +259,6 @@ impl Transport {
             !http || !self.pending(),
             "Cannot switch transports mid-steer"
         );
-        self.results_only = self.pending();
         if let Some(s) = &self.steer {
             s.continue_with(&mut body)?;
         }

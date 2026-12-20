@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 fn read_items(path: &Path) -> Result<Vec<Value>> {
-    parse_items(&fs::read(path)?)
+    parse_items(&document::read(path)?)
 }
 pub(super) fn parse_items(bytes: &[u8]) -> Result<Vec<Value>> {
     Ok(parse_document(bytes)?.0)
@@ -38,7 +38,7 @@ fn parse_document(bytes: &[u8]) -> Result<(Vec<Value>, bool)> {
 fn load_transcript(dir: &Path) -> Result<Transcript> {
     use sha2::{Digest, Sha256};
     let recovery = dir.join("last_good.json");
-    let live = fs::read(dir.join("transcript.json"))
+    let live = document::read(dir.join("transcript.json"))
         .ok()
         .and_then(|bytes| {
             let items = parse_items(&bytes).ok()?;
@@ -246,7 +246,7 @@ impl Session {
         let (archive, new) = tokio::task::spawn_blocking(move || -> Result<_> {
             let path = dir.join("transcript.json");
             let archive = dir.join(format!("outputs/compaction-{}.json", Uuid::new_v4()));
-            let bytes = fs::read(path)?;
+            let bytes = document::read(path)?;
             let archived = parse_items(&bytes)?;
             ensure!(
                 archived == *snapshot,

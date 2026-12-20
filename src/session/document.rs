@@ -25,6 +25,12 @@ pub(super) fn changed(path: &Path, saved: Option<Fingerprint>) -> io::Result<Opt
         }
         file.rewind()?;
     }
+    read_file(file).map(Some)
+}
+pub(super) fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    read_file(File::open(path)?)
+}
+fn read_file(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     const MAX: u64 = 32 << 20;
     file.take(MAX + 1).read_to_end(&mut bytes)?;
@@ -34,7 +40,7 @@ pub(super) fn changed(path: &Path, saved: Option<Fingerprint>) -> io::Result<Opt
             "Edited transcript exceeds 32 MiB",
         ));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 #[derive(Serialize)]
@@ -120,4 +126,19 @@ impl Checkpoint {
         super::pending::clear(dir)?;
         Ok(Some(hash))
     }
+}
+
+#[test]
+fn oversized_checkpoint_is_rejected_by_direct_and_edit_readers() -> io::Result<()> {
+    let file = NamedTempFile::new()?;
+    file.as_file().set_len((32 << 20) + 1)?;
+    assert_eq!(
+        read(file.path()).expect_err("over limit").kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        changed(file.path(), None).expect_err("over limit").kind(),
+        io::ErrorKind::InvalidData
+    );
+    Ok(())
 }

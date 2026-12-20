@@ -9,10 +9,12 @@ use anyhow::{Result, bail, ensure};
 use std::time::Instant;
 
 impl<R: shell::Runner> Agent<R> {
-    async fn summarize(&mut self, c: &Control, prompt: String, window: u64) -> Result<String> {
-        // Bound every item type, including raw tool arguments. Keep the
-        // beginning and the task-specific format instructions at the end.
-        let mut prompt = prompt;
+    async fn summarize(
+        &mut self,
+        c: &Control,
+        mut source: compaction::Prompt,
+        window: u64,
+    ) -> Result<String> {
         let limit = if window == 0 {
             256 << 10
         } else {
@@ -23,14 +25,9 @@ impl<R: shell::Runner> Agent<R> {
         let start = Instant::now();
         let mut rejected = None;
         let mut segments = loop {
-            if prompt.len() > limit {
-                const OMITTED: &str = "\n[Middle omitted to fit summary request]\n";
-                let half = (limit - OMITTED.len()) / 2;
-                let head = prompt.floor_char_boundary(half);
-                let tail = prompt.ceil_char_boundary(prompt.len() - half);
-                prompt.replace_range(head..tail, OMITTED);
-            }
-            let cap = compaction::summary_cap(&prompt, window)?;
+            source.shrink(limit);
+            let prompt = &source.text;
+            let cap = compaction::summary_cap(prompt, window)?;
             let credentials = self
                 .credentials(Mode::Local, rejected.as_deref(), c)
                 .await?;
@@ -66,6 +63,7 @@ impl<R: shell::Runner> Agent<R> {
                 && self.transport.rejected
                 && compaction::overflow(self.transport.status, &error.to_string())
                 && prompt.len() > 2048
+                && prompt.len() / 2 < limit
                 && reductions < 3
             {
                 reductions += 1;

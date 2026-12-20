@@ -7,6 +7,20 @@ use super::*;
 use crate::auth::Auth;
 use serde_json::json;
 #[test]
+fn transient_incremental_rejections_only_retry_before_generation() {
+    for status in [429, 503] {
+        for (first, output, retry) in [(true, 0, true), (false, 0, false), (true, 1, false)] {
+            let mut t = Transport::default();
+            t.rejection(
+                &json!({"status":status,"response":{"usage":{"output_tokens":output}}}),
+                first,
+                false,
+            );
+            assert_eq!(t.rejected, retry);
+        }
+    }
+}
+#[test]
 fn credential_failure_with_id_only_retries_before_generation() {
     for (first, output, retry) in [(true, 0, true), (false, 0, false), (true, 1, false)] {
         let mut t = Transport::default();
@@ -401,5 +415,34 @@ async fn premature_http_end_distinguishes_done_eof_and_truncated_frame() -> Resu
         assert!(!transport.rejected);
     }
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_upgrade_failure_is_not_a_transcript_rejection() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let home = tempfile::tempdir()?;
+    let settings = Settings::new(
+        home.path().into(),
+        format!("http://{}", listener.local_addr()?),
+        Auth::Api,
+        None,
+    )?;
+    let server = tokio::spawn(
+        axum::serve(
+            listener,
+            axum::Router::new().route(
+                "/responses",
+                axum::routing::get(|| async { axum::http::StatusCode::BAD_REQUEST }),
+            ),
+        )
+        .into_future(),
+    );
+    let mut t = Transport::default();
+    let body = Request::summary("id".into(), "model".into(), "low".into(), "hello".into());
+    let (c, _) = Control::new();
+    let r = t.request(&settings, false, "fake", body, &c).await;
+    server.abort();
+    assert!(r.is_err() && t.upgrade_failed && t.status == Some(400));
     Ok(())
 }

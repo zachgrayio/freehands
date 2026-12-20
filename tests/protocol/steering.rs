@@ -81,6 +81,7 @@ async fn pending_steer_fills_only_requested_stubs_and_never_repeats_tool() {
         send(&mut ws, done("r1", tool())).await;
         send(&mut ws,json!({"type":"response.steer.pending","sequence_number":3,"steer":{"id":"s1","previous_response_id":"r1"},"reason":"waiting_for_required_input","required_input":[{"type":"function_call_output","call_id":"c1","name":"bash"}]})).await;
         let b = recv(&mut ws).await;
+        assert!(b["tools"][0]["parameters"]["properties"]["editing"].is_object());
         assert_eq!(b["previous_response_id"], "r1");
         assert_eq!(
             b["input"]
@@ -103,7 +104,9 @@ async fn pending_steer_fills_only_requested_stubs_and_never_repeats_tool() {
         .await;
         send(&mut ws, done("r2", say("finished"))).await;
     });
-    let (c, _) = Control::new();
+    let (mut c, _) = Control::new();
+    c.workspace = Some(tokio::sync::watch::channel(None).1);
+    a.settings.advertise_editing = true;
     c.enqueue("change".into());
     a.turn("first", &c).await.expect("turn should succeed");
     server.await.expect("mock server task panicked");

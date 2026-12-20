@@ -312,7 +312,18 @@ impl<R: shell::Runner> Agent<R> {
         turn.cancel = c.cancel.child_token();
         let _guard = turn.cancel.clone().drop_guard();
         let r = self.run(text, images, &turn).await;
-        let r = match (r, self.runner.finish_turn().await) {
+        let cleanup = self.runner.finish_turn().await;
+        if let Err(error) = &cleanup
+            && let Err(e) = self
+                .session
+                .log_event(LogEvent::JobCleanupFailed {
+                    error: format!("{error:#}"),
+                })
+                .await
+        {
+            eprintln!("Job cleanup failed: {error:#}; logging failed: {e:#}");
+        }
+        let r = match (r, cleanup) {
             (result, Ok(())) => result,
             (Ok(answer), Err(cleanup)) => {
                 c.emit(Event::Line(format!("Job cleanup failed: {cleanup:#}")))
@@ -335,7 +346,7 @@ impl<R: shell::Runner> Agent<R> {
             self.session.save().await?;
             self.session
                 .log_event(LogEvent::TurnInterrupted {
-                    error: e.to_string(),
+                    error: format!("{e:#}"),
                 })
                 .await?;
         }
@@ -378,9 +389,11 @@ impl<R: shell::Runner> Agent<R> {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let mut refreshed = false;
             let segments = self.request(c, &mut refreshed).await?;
-            self.notes.clear();
             match self.record_reply(segments, t, c).await? {
-                Step::Finished(outcome) => return Ok(outcome),
+                Step::Finished(outcome) => {
+                    self.notes.clear();
+                    return Ok(outcome);
+                }
                 Step::RetryEmpty => {
                     empty_count += 1;
                     ensure!(

@@ -93,7 +93,7 @@ impl Recovered {
 }
 
 pub(super) fn recover(dir: &Path, live: Option<&[Value]>) -> Result<Option<Recovered>> {
-    let bytes = match fs::read(dir.join(FILE)) {
+    let bytes = match super::document::read(dir.join(FILE)) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -119,7 +119,7 @@ pub(super) fn recover(dir: &Path, live: Option<&[Value]>) -> Result<Option<Recov
             && suffix.iter().all(|i| i["type"] != "function_call_output"),
         "Unsupported or invalid pending checkpoint"
     );
-    let good = match fs::read(dir.join("last_good.json")) {
+    let good = match super::document::read(dir.join("last_good.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound && batch.base.is_none() => {
             return Ok(Some(Recovered::single(batch.items)));

@@ -78,6 +78,7 @@ impl Transport {
                 // Preserve auth rejection for token refresh; a failed upgrade
                 // says nothing about transcript validity.
                 let status = response.status().as_u16();
+                self.upgrade_failed = true;
                 self.status = Some(status);
                 let body = response.body().as_deref().unwrap_or_default();
                 self.refresh_reason =

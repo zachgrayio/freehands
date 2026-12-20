@@ -72,7 +72,10 @@ impl Transport {
             self.rejected = true;
             self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
             if self.refresh_reason.is_some() {
-                bail!("HTTP {status}: ChatGPT authentication failed")
+                bail!(
+                    "HTTP {status}: ChatGPT authentication failed: {}",
+                    body.chars().take(1200).collect::<String>()
+                )
             }
             bail!(
                 "HTTP {status}: {}",
