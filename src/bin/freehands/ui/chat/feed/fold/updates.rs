@@ -197,12 +197,10 @@ impl Feed {
             .rsplit_once(" · exit ")
             .and_then(|(_, exit)| exit.split_whitespace().next()?.parse::<i32>().ok())
             .is_some_and(|code| code != 0);
-        fold.open |= failed;
         let text = clean(output);
         *result = Some(super::Output {
             lines: text.lines().count(),
             failed,
-            open: failed,
             text,
             ..Default::default()
         });

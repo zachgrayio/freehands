@@ -153,6 +153,9 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let preview = snapshot(&mut ui, 80, 25);
     assert_eq!(preview.matches("pwd").count(), 1);
     assert!(preview.contains("echo   next") && preview.contains("exit 1 · 0.2s"));
+    assert!(preview.contains("▸ Output (4 lines)") && !preview.contains("line4"));
+    click(&mut ui, &preview, "▸ Output");
+    let preview = snapshot(&mut ui, 80, 25);
     assert!(preview.contains("▾ Output (4 lines)") && preview.contains("line4"));
     click(&mut ui, &preview, "▾ pwd");
     let finished = snapshot(&mut ui, 80, 25);
@@ -182,6 +185,12 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let screen = snapshot(&mut resumed, 80, 25);
     assert!(!screen.contains("pwd"));
     click(&mut resumed, &screen, "▸ Tasks (3)");
+    let screen = snapshot(&mut resumed, 80, 32);
+    assert!(screen.contains("▸ pwd") && !screen.contains("Output") && !screen.contains("line1"));
+    click(&mut resumed, &screen, "▸ pwd");
+    let screen = snapshot(&mut resumed, 80, 32);
+    assert!(screen.contains("▸ Output (4 lines)") && !screen.contains("line1"));
+    click(&mut resumed, &screen, "▸ Output");
     let screen = snapshot(&mut resumed, 80, 32);
     let mut lines = screen.lines().skip_while(|l| !l.contains("▾ pwd"));
     for expected in [
@@ -384,6 +393,23 @@ fn active_group_remembers_manual_collapse_and_closes_on_interruption() {
 }
 
 #[test]
+fn failed_command_stays_collapsed_until_clicked() {
+    let mut ui = Ui::default();
+    ui.feed.tool("Check status", "git status");
+    ui.feed
+        .tool_result("Check status · exit 1 · 0.1s", "failure details");
+    let screen = snapshot(&mut ui, 80, 25);
+    assert!(screen.contains("▾ Tasks (1)") && screen.contains("exit 1"));
+    assert!(screen.contains("▸ git status") && !screen.contains("Output"));
+    click(&mut ui, &screen, "▸ git status");
+    let screen = snapshot(&mut ui, 80, 25);
+    assert!(screen.contains("▸ Output") && !screen.contains("failure details"));
+    ui.feed.finish_tasks();
+    let screen = snapshot(&mut ui, 80, 25);
+    assert!(screen.contains("▸ Tasks (1)") && !screen.contains("git status"));
+}
+
+#[test]
 fn task_header_keeps_both_meters_above_the_command_when_expanded() {
     let mut ui = Ui::default();
     ui.feed.replay_tool(
@@ -393,7 +419,7 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
         "failed",
         (Some(12.0), Some(8.0)),
     );
-    for arrow in ["▾", "▸"] {
+    for arrow in ["▸", "▾"] {
         let screen = snapshot(&mut ui, 80, 20);
         let mut rows = screen.lines().skip_while(|r| !r.contains("Inspect repo"));
         let title = rows.next().expect("title");
@@ -407,7 +433,8 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
         );
         assert!(command.contains(&format!("{arrow} git status --short")));
         assert_eq!(screen.matches("exit 1").count(), 1);
-        assert_eq!(screen.contains("failed"), arrow == "▾");
+        assert!(!screen.contains("failed"));
+        assert_eq!(screen.contains("▸ Output"), arrow == "▾");
         click(&mut ui, &screen, "git status");
     }
 }
