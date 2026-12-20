@@ -78,6 +78,7 @@ impl Feed {
             title,
             Content::Tool {
                 titled,
+                compact: false,
                 status: super::Status::new(resources),
                 command,
                 output: None,
@@ -200,6 +201,7 @@ impl Feed {
         let text = clean(output);
         *result = Some(super::Output {
             lines: text.lines().count(),
+            failed,
             open: failed,
             text,
             ..Default::default()

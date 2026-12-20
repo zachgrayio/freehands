@@ -183,18 +183,16 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     assert!(!screen.contains("pwd"));
     click(&mut resumed, &screen, "▸ Tasks (3)");
     let screen = snapshot(&mut resumed, 80, 32);
-    let mut lines = screen.lines().skip_while(|l| !l.contains("exit 1"));
+    let mut lines = screen.lines().skip_while(|l| !l.contains("▾ pwd"));
     for expected in [
-        "exit 1 · 0.2s",
         "▾ pwd",
         "Show all",
+        "exit 1 · 0.2s",
         "▾ Output (4 lines)",
         "line1",
         "line2",
         "line3",
         "line4",
-        "Task",
-        "exit 0 · 1.2s",
         "▸ echo",
         "List files",
         "exit 0 · 0.1s",
@@ -412,4 +410,42 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
         assert_eq!(screen.contains("failed"), arrow == "▾");
         click(&mut ui, &screen, "git status");
     }
+}
+
+#[test]
+fn untitled_notebook_command_is_compact_until_expanded_or_sampled() {
+    let mut ui = Ui::default();
+    let (tx, resources) = tokio::sync::watch::channel((None, None));
+    ui.event(Update::Tool {
+        resources,
+        tool: freehands::shell::ToolMode::Ocaml,
+        id: "cell".into(),
+        title: "let x = 1;;".into(),
+        command: "let x = 1;;".into(),
+    });
+    let live = snapshot(&mut ui, 80, 24);
+    assert!(live.contains("▸ let x") && !live.contains("running…"));
+    tx.send_replace((Some(0.), Some(1.)));
+    let metered = snapshot(&mut ui, 80, 24);
+    assert!(metered.contains("OCaml") && metered.contains("CPU") && metered.contains("RAM"));
+    tx.send_replace((None, None));
+    ui.event(Update::ToolResult {
+        id: "cell".into(),
+        summary: "let x = 1;; · exit 0 · 0.0s".into(),
+        output: "val x : int = 1".into(),
+    });
+    let closed = snapshot(&mut ui, 80, 24);
+    assert!(!closed.contains("exit 0") && !closed.contains("│  Task") && !closed.contains("CPU"));
+    click(&mut ui, &closed, "▸ let x");
+    let open = snapshot(&mut ui, 80, 24);
+    let mut rows = open.lines().skip_while(|line| !line.contains("▾ let x"));
+    rows.next();
+    assert!(rows.next().expect("status row").contains("exit 0 · 0.0s"));
+    assert!(
+        rows.next()
+            .expect("output row")
+            .contains("▸ Output (1 line)")
+    );
+    click(&mut ui, &open, "▸ Output");
+    assert!(snapshot(&mut ui, 80, 24).contains("val x : int"));
 }

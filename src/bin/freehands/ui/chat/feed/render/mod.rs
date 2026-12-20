@@ -251,6 +251,14 @@ impl Feed {
             .search
             .as_deref_mut()
             .map(|s| s.update(&self.messages, &self.lines));
+        // An untitled command can gain its first sample between frames.
+        for (_, row) in &self.running {
+            if let Kind::Fold(id) = self.lines[*row].kind
+                && self.folds[id].meter_layout_changed()
+            {
+                view.invalidate(*row);
+            }
+        }
         let jump = view.update(&self.lines, &mut self.folds, area, p, search);
         let mut highlight = self.search.as_deref().and_then(|s| s.highlighter());
         // On a page jump the rows are usually cold. Paint directly until

@@ -28,6 +28,7 @@ enum Content {
     Diff(Diff),
     Tool {
         titled: bool,
+        compact: bool,
         status: Status,
         command: Section,
         output: Option<Output>,
@@ -36,6 +37,7 @@ enum Content {
 
 #[derive(Default)]
 struct Output {
+    failed: bool,
     text: String,
     lines: usize,
     open: bool,
@@ -52,10 +54,16 @@ struct Section {
     omitted: usize,
 }
 
-// Description/CPU and status/RAM precede every command disclosure.
-const TOOL_HEADER: usize = 2;
+// Compact commands put status after the source rather than above it.
+fn command_row(compact: bool) -> usize {
+    if compact { 0 } else { 2 }
+}
 
 impl Fold {
+    pub(super) fn meter_layout_changed(&self) -> bool {
+        matches!(&self.content, Content::Tool { titled: false, compact, status, .. }
+            if *compact == status.has_sample())
+    }
     pub(super) fn is_group(&self) -> bool {
         matches!(self.content, Content::Tasks { .. })
     }
@@ -70,15 +78,24 @@ impl Fold {
             Content::Tasks { .. } => 1,
             Content::Diff(diff) => diff.layout(width),
             Content::Tool {
-                command, output, ..
+                command,
+                output,
+                compact,
+                titled,
+                status,
             } => {
-                let header = TOOL_HEADER;
+                // Freeze the choice until the next measurement so live watch updates
+                // cannot change row offsets between layout, paint and hit testing.
+                *compact = !*titled && !status.has_sample();
+                let header = command_row(*compact);
                 if !self.open {
-                    return header + 1;
+                    return header
+                        + 1
+                        + usize::from(*compact && output.as_ref().is_some_and(|o| o.failed));
                 }
                 // The disclosure row is itself the first line of the command.
                 command.layout(width.saturating_sub(8), 1);
-                let mut height = header + command.height();
+                let mut height = header + command.height() + usize::from(*compact);
                 if let Some(out) = output {
                     height += 1;
                     if out.open {
@@ -129,13 +146,16 @@ impl Fold {
             Content::Tasks { .. } => return None,
             Content::Diff(diff) => return diff.toggle(offset, x, width),
             Content::Tool {
-                command, output, ..
+                command,
+                output,
+                compact,
+                ..
             } => {
-                let header = TOOL_HEADER;
+                let header = command_row(*compact);
                 if !self.open || offset <= header {
                     command.full = false;
                 } else {
-                    let output_at = header + command.height();
+                    let output_at = header + command.height() + usize::from(*compact);
                     if offset == output_at {
                         let out = output.as_mut()?;
                         if out.lines == 0 {
@@ -144,7 +164,7 @@ impl Fold {
                         out.open = !out.open;
                         return Some(output_at);
                     }
-                    if offset + 1 != output_at || command.omitted == 0 {
+                    if offset + 1 != header + command.height() || command.omitted == 0 {
                         return None;
                     }
                     command.full = !command.full;
@@ -168,7 +188,7 @@ impl Fold {
             }
             return;
         }
-        let (command, output, titled, status) = match &self.content {
+        let (command, output, titled, status, compact) = match &self.content {
             Content::Tasks { count, .. } => {
                 let arrow = if self.open { "▾" } else { "▸" };
                 f.render_widget(
@@ -186,9 +206,13 @@ impl Fold {
                 output,
                 titled,
                 status,
-            } => (command, output, *titled, status),
+                compact,
+            } => (command, output, *titled, status, *compact),
         };
-        let header = TOOL_HEADER;
+        let header = command_row(compact);
+        let source_rows = if self.open { command.height() } else { 1 };
+        let status_row = if compact { source_rows } else { 1 };
+        let output_at = header + source_rows + usize::from(compact);
         let (title, exit) = self
             .title
             .rsplit_once(" · exit ")
@@ -199,14 +223,12 @@ impl Fold {
             let mut line = Line::from(" │  ".fg(p.edge));
             if i < header {
                 status.draw(f, &mut row, &mut line, i, p);
-                if i == 0 {
-                    preview_line(
-                        &mut line,
-                        if titled { title } else { "Task" },
-                        row.width,
-                        p.muted,
-                    );
-                } else if output.is_none() {
+            }
+            if i == status_row {
+                if compact {
+                    line.push_span("    ");
+                }
+                if output.is_none() {
                     line.push_span("running…".fg(p.muted));
                 } else if let Some(exit) = exit {
                     line.push_span("exit ".fg(p.muted));
@@ -214,6 +236,15 @@ impl Fold {
                 } else {
                     line.push_span("exit not recorded".fg(p.muted));
                 }
+            } else if i < header {
+                let label = if titled {
+                    title
+                } else if command.ocaml.is_some() {
+                    "OCaml"
+                } else {
+                    "Bash"
+                };
+                preview_line(&mut line, label, row.width, p.muted);
             } else if i == header && (!self.open || !command.full) {
                 let arrow = if self.open { "  ▾ " } else { "  ▸ " };
                 line.push_span(arrow.fg(p.muted));
@@ -223,7 +254,7 @@ impl Fold {
                 command.draw(&mut line, i - header, p);
             } else if let Some(out) = output {
                 line.push_span("    ");
-                let offset = i - header - command.height();
+                let offset = i - output_at;
                 if offset == 0 {
                     if out.lines == 0 {
                         line.push_span("Output · not recorded".fg(p.muted));

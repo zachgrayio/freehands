@@ -18,6 +18,14 @@ impl Status {
         }
     }
 
+    pub(super) fn has_sample(&self) -> bool {
+        let (cpu, ram) = match self {
+            Self::Live(_, rx) => *rx.borrow(),
+            Self::Frozen(sample) => *sample,
+        };
+        cpu.is_some() || ram.is_some()
+    }
+
     pub(super) fn freeze(&mut self) {
         if let Self::Live(_, rx) = self {
             let sample = *rx.borrow();
