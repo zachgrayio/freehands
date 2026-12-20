@@ -41,7 +41,7 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
         Role::Assistant => feed.markdown(text),
         Role::User => feed.user(text),
         Role::Tool => {
-            feed.start_tool(String::new(), text, command, tool);
+            feed.start_tool(String::new(), text, command, tool, None);
             feed.tool_result(text, output);
         }
         Role::Other(name) if name == "git_update" => {

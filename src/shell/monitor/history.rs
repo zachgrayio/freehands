@@ -1,85 +1,171 @@
-//! The footer only needs the last sample. The desktop needs every concurrent
-//! invocation, including siblings that finish between paints. Use the same key
-//! as events.jsonl, not the (potentially reused) PID or command string.
-use super::{Instant, Mutex, Path, PathBuf, Running};
+//! Per-invocation samples for command rows and the process inspector. Key by
+//! output file, not the (potentially reused) PID or command string.
+use super::{Instant, Mutex, Path};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, OnceLock},
+};
 
-#[derive(Default)]
-struct Job {
+type Usage = (Option<f64>, Option<f64>);
+pub(super) struct Job {
     command: String,
-    start: Option<Instant>,
+    start: Instant,
+    display: OnceLock<tokio::sync::watch::Sender<Usage>>,
+    samples: Mutex<Samples>,
+}
+#[derive(Default)]
+struct Samples {
     cpu: Option<f64>,
     ram: Option<f64>,
-    members: Vec<Value>,
+    members: indexmap::IndexMap<(u64, u64), Value>,
 }
-static JOBS: LazyLock<Mutex<HashMap<PathBuf, Job>>> = LazyLock::new(Default::default);
+static JOBS: LazyLock<Mutex<HashMap<Arc<Path>, Arc<Job>>>> = LazyLock::new(Default::default);
 
-fn jobs() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Job>> {
+fn jobs() -> std::sync::MutexGuard<'static, HashMap<Arc<Path>, Arc<Job>>> {
     JOBS.lock().expect("process history lock")
 }
 impl Job {
     fn snapshot(&self, path: &Path) -> Value {
+        let s = self.samples.lock().expect("process samples");
         json!({
             "output_file": path, "command": self.command,
-            "duration_s": self.start.map(|t| t.elapsed().as_secs_f64()),
-            "cpu": self.cpu, "ram": self.ram, "members": self.members
+            "duration_s": self.start.elapsed().as_secs_f64(),
+            "cpu": s.cpu, "ram": s.ram, "members": s.members.values().collect::<Vec<_>>()
         })
     }
 }
 /// Concurrent tool invocations in this process, keyed by their session output file.
 pub fn active_processes() -> Vec<Value> {
-    jobs().iter().map(|(p, j)| j.snapshot(p)).collect()
+    let active: Vec<_> = jobs()
+        .iter()
+        .map(|(p, j)| (Arc::clone(p), Arc::clone(j)))
+        .collect();
+    active.into_iter().map(|(p, j)| j.snapshot(&p)).collect()
 }
-pub(crate) struct Track(PathBuf);
-impl Drop for Track {
+// Resolve once per child. Sampling never takes the registry lock.
+pub(super) fn lookup(path: &Path) -> Option<Arc<Job>> {
+    jobs().get(path).cloned()
+}
+pub(crate) struct Track<'a> {
+    path: &'a Path,
+    finished: bool,
+}
+impl Drop for Track<'_> {
     fn drop(&mut self) {
-        jobs().remove(&self.0);
+        if !self.finished {
+            jobs().remove(self.path);
+        }
     }
 }
-pub(crate) fn track(path: &Path, command: &str) -> Track {
-    jobs().insert(
-        path.into(),
-        Job {
-            command: command.into(),
-            start: Some(Instant::now()),
-            ..Default::default()
-        },
-    );
-    Track(path.into())
+pub(crate) fn track<'a>(path: &'a Path, command: &str) -> Track<'a> {
+    let job = Job {
+        command: command.into(),
+        start: Instant::now(),
+        samples: Default::default(),
+        display: OnceLock::new(),
+    };
+    jobs().insert(Arc::from(path), Arc::new(job));
+    Track {
+        path,
+        finished: false,
+    }
 }
-impl Track {
-    pub(crate) async fn finish(self, s: &crate::session::Session) {
-        let job = jobs().remove(&self.0);
+impl Track<'_> {
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)> {
+        let job = lookup(self.path).expect("registered job");
+        job.display
+            .get_or_init(|| tokio::sync::watch::channel((None, None)).0)
+            .subscribe()
+    }
+
+    pub(crate) async fn finish(mut self, s: &crate::session::Session) {
+        let job = jobs().remove(self.path);
+        self.finished = true;
         if let Some(job) = job
-            && (job.cpu.is_some() || job.ram.is_some() || !job.members.is_empty())
+            && job.has_samples()
         {
-            let _ = s.log("resources", job.snapshot(&self.0)).await;
+            let _ = s.log("resources", job.snapshot(self.path)).await;
         }
     }
 }
-pub(super) fn update(path: &Path, sample: &Running) {
-    if let Some(j) = jobs().get_mut(path) {
-        j.cpu = sample.cpu.or(j.cpu);
-        j.ram = sample.ram.or(j.ram);
+impl Job {
+    fn has_samples(&self) -> bool {
+        let j = self.samples.lock().expect("process samples");
+        j.cpu.is_some() || j.ram.is_some() || !j.members.is_empty()
     }
-}
-#[cfg(windows)]
-pub(super) fn members(path: &Path, rows: &[Value]) {
-    if let Some(j) = jobs().get_mut(path) {
-        for old in &mut j.members {
-            old["running"] = Value::Bool(false);
-        }
-        for row in rows {
-            if let Some(old) = j
-                .members
-                .iter_mut()
-                .find(|v| v["pid"] == row["pid"] && v["created"] == row["created"])
-            {
-                *old = row.clone();
-            } else {
-                j.members.push(row.clone());
+    pub(super) fn update(
+        &self,
+        cpu: Option<f64>,
+        ram: Option<f64>,
+        #[cfg(windows)] members: &mut Vec<Value>,
+    ) {
+        let mut j = self.samples.lock().expect("process samples");
+        j.cpu = cpu.or(j.cpu);
+        j.ram = ram.or(j.ram);
+        #[cfg(windows)]
+        {
+            for old in j.members.values_mut() {
+                old["running"] = Value::Bool(false);
+            }
+            // Drain rather than cloning JSON. Keep the sampler's vector allocation
+            // and distinguish a reused PID by the process creation timestamp.
+            for row in members.drain(..) {
+                if let (Some(pid), Some(created)) = (row["pid"].as_u64(), row["created"].as_u64()) {
+                    j.members.insert((pid, created), row);
+                }
             }
         }
+        if let Some(tx) = self.display.get() {
+            let sample = (j.cpu, j.ram);
+            drop(j);
+            tx.send_replace(sample);
+        }
     }
+}
+#[test]
+fn cached_sampler_cannot_update_a_replacement_job() {
+    let path = Path::new("test-replaced-history");
+    let first = track(path, "first");
+    let old = lookup(path).expect("first sampler");
+    drop(first);
+    let next = track(path, "next");
+    let display = next.watch();
+    old.update(
+        Some(1.0),
+        None,
+        #[cfg(windows)]
+        &mut Vec::new(),
+    );
+    assert_eq!(*display.borrow(), (None, None));
+    lookup(path).expect("next sampler").update(
+        Some(2.0),
+        None,
+        #[cfg(windows)]
+        &mut Vec::new(),
+    );
+    assert_eq!(*display.borrow(), (Some(2.0), None));
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn member_updates_move_rows_and_distinguish_reused_pids() {
+    let path = Path::new("test-member-history");
+    let tracking = track(path, "test");
+    let job = lookup(path).expect("registered job");
+    let row = |created, bytes| json!({"pid":7,"created":created,"bytes":bytes,"running":true});
+    let mut rows = vec![row(1, 10)];
+    job.update(None, None, &mut rows);
+    assert!(rows.is_empty());
+    rows.push(row(1, 20));
+    job.update(None, None, &mut rows);
+    rows.push(row(2, 30));
+    job.update(None, None, &mut rows);
+    let snapshot = job.snapshot(path);
+    assert_eq!(snapshot["members"].as_array().expect("members").len(), 2);
+    assert_eq!(snapshot["members"][0]["bytes"], 20);
+    assert_eq!(snapshot["members"][0]["running"], false);
+    assert_eq!(snapshot["members"][1], row(2, 30));
+    drop(tracking);
+    assert!(!jobs().contains_key(path));
 }

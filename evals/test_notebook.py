@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from aiohttp import web
 from evals.harbor_agent import RustAgent
-from evals.pilot_meter import gateway
+from evals.pilot_meter import cargo_binary, gateway
 
 
 async def docker(*args):
@@ -119,7 +119,7 @@ PROFILE
         host = gateway()
         await web.TCPSite(runner, host, 0).start()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
-            'FREEHANDS_BINARY': os.getenv('FREEHANDS_BINARY', 'target/release/freehands'),
+            'FREEHANDS_BINARY': str(cargo_binary()),
             'FREEHANDS_METER_TOKEN': token, 'FREEHANDS_SELF_CONTINUATION': '0',
             'OPENAI_BASE_URL': f'http://{host}:{runner.addresses[0][1]}/v1',
         }):

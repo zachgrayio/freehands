@@ -7,6 +7,7 @@ import os
 import secrets
 import subprocess
 from collections import Counter
+from pathlib import Path
 
 import aiohttp
 import zstandard
@@ -17,6 +18,15 @@ EFFORT = 'high'
 URL = 'https://api.openai.com/v1/responses'
 LIMIT = 32 << 20
 OUTPUT_CAP = 32_768
+
+
+def cargo_binary():
+    if binary := os.getenv('FREEHANDS_BINARY'):
+        return Path(binary)
+    root = Path(__file__).resolve().parents[1]
+    target = Path(os.getenv('CARGO_TARGET_DIR', root / 'target'))
+    host = subprocess.check_output(['rustc', '--print', 'host-tuple'], cwd=root, text=True).strip()
+    return target / host / 'release/freehands'
 
 
 def gateway():

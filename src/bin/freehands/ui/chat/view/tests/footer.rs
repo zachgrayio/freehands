@@ -59,7 +59,7 @@ fn effort_circles_use_the_foreground_in_the_banner_and_footer() {
 }
 
 #[test]
-fn context_mode_ends_at_the_right_edge_independent_of_transport() {
+fn context_mode_starts_under_the_usage_bar_independent_of_transport() {
     let mut ui = sample();
     for (api, label) in [
         (false, "self-managed context"),
@@ -81,7 +81,7 @@ fn context_mode_ends_at_the_right_edge_independent_of_transport() {
                 .expect("brain icon");
             let w = usize::from(width);
             assert_eq!(brain / w, bar / w + 1);
-            assert_eq!(brain % w + 2, w - if w >= 60 { 3 } else { 1 });
+            assert_eq!(bar % w, usize::from(ui.context.label.x));
             let bottom: String = cells[brain / w * w..brain]
                 .iter()
                 .map(|c| c.symbol())
@@ -89,7 +89,7 @@ fn context_mode_ends_at_the_right_edge_independent_of_transport() {
             assert!(!bottom.contains("ws 45ms"));
             if width >= 80 {
                 assert!(bottom.contains(label));
-                assert!(bar % w < bottom.find(label).expect("context mode label"));
+                assert!(bottom.ends_with(&format!("{label} ")));
                 assert_eq!(
                     cells[bar..]
                         .iter()
@@ -105,149 +105,24 @@ fn context_mode_ends_at_the_right_edge_independent_of_transport() {
 }
 
 #[test]
-fn footer_caps_resource_bars_above_the_yellow_command() {
-    let mut ui = sample();
-    let idle = snapshot(&mut ui, 144, 24);
-    assert!(
-        idle.lines()
-            .nth_back(2)
-            .expect("upper footer row")
-            .trim_start()
-            .starts_with("F4 search  gpt-6.3-astra")
-    );
-    assert!(
-        idle.lines()
-            .nth_back(1)
-            .expect("lower footer row")
-            .trim_start()
-            .starts_with("? keys     ~/projects/freehands")
-    );
-    assert!(!idle.contains("CPU") && !idle.contains("• cargo"));
-    ui.running = Some(freehands::shell::Running::new(
-        "\x1b]52;c;secret\x07cargo test --offline --locked --all-targets".into(),
-        Some(25.0),
-        Some(12.5),
-        false,
-    ));
-    let mut t = Terminal::new(TestBackend::new(144, 24)).expect("test terminal");
-    t.draw(|f| ui.render(f, None)).expect("draw ui");
-    let frame = t.backend().buffer();
-    let mut rows = frame.content.chunks(144).rev().skip(1);
-    let lower = rows.next().expect("lower footer row");
-    let upper = rows.next().expect("upper footer row");
-    let cpu = upper
-        .iter()
-        .position(|c| c.symbol() == "C")
-        .expect("CPU label");
-    let ram = upper
-        .iter()
-        .position(|c| c.symbol() == "R")
-        .expect("RAM label");
-    let dot = lower
-        .iter()
-        .position(|c| c.symbol() == "•")
-        .expect("running indicator");
-    assert_eq!(cpu, dot);
-    assert_eq!(ram, cpu + 32);
-    let p = ui.theme.palette();
-    for (start, used, color) in [(cpu, 5, p.warn), (ram, 3, p.good)] {
-        assert!(
-            upper[start + 4..start + 4 + used]
-                .iter()
-                .all(|c| c.symbol() == "━" && c.fg == color)
-        );
-        assert_eq!(upper[start + 4 + used].fg, p.edge);
-    }
-    let bottom: String = lower.iter().map(|c| c.symbol()).collect();
-    assert!(
-        bottom.contains("~/projects/freehands  • cargo test --offline --locked --all-targets"),
-        "{bottom}"
-    );
-    assert!(!bottom.contains("secret"));
-    assert!(
-        lower[dot..dot + 32]
-            .iter()
-            .filter(|c| c.symbol() != " ")
-            .all(|c| c.fg == p.warn)
-    );
-    let top: String = upper.iter().map(|c| c.symbol()).collect();
-    assert!(top.contains("25.0%") && top.contains("12.5%"));
-    let before = frame.clone();
-    ui.running.as_mut().expect("running command").finished = true;
-    t.draw(|f| ui.render(f, None)).expect("draw ui");
-    let after = t.backend().buffer();
-    assert!(
-        before
-            .content
-            .iter()
-            .zip(&after.content)
-            .all(|(a, b)| a.symbol() == b.symbol())
-    );
-    for x in [cpu, cpu + 4, ram, ram + 4, ram + 29] {
-        assert_eq!(after[(x as u16, 21)].fg, p.muted);
-    }
-    for x in [dot, dot + 2] {
-        assert_eq!(after[(x as u16, 22)].fg, p.muted);
-    }
-}
-
-#[test]
-fn footer_fits_command_and_usage_on_smaller_terminals() {
+fn footer_keeps_the_project_and_usage_columns_during_commands() {
     let mut ui = sample();
     ui.project = r"D:\code\worktrees\freehands".into();
-    ui.running = Some(freehands::shell::Running::new(
-        "cargo test --offline --locked --all-targets".into(),
-        Some(25.0),
-        Some(12.5),
-        false,
-    ));
-    let mut previous = 0;
-    for width in [60, 80, 90, 100, 110, 120, 144, 220] {
-        let frame = snapshot(&mut ui, width, 24);
-        let top = frame.lines().nth_back(2).expect("upper footer row");
-        let bottom = frame.lines().nth_back(1).expect("lower footer row");
-        assert!(
-            top.contains("F4 search") && bottom.contains("? keys") && top.contains("42%  $0.023"),
-            "{frame}"
-        );
-        if width < 90 {
-            assert!(!top.contains("CPU") && !top.contains("RAM"));
-        } else {
-            use unicode_width::UnicodeWidthStr;
-            assert_eq!(
-                top.split_once("CPU").expect("CPU label").0.width(),
-                bottom.split_once('•').expect("command marker").0.width(),
-                "{frame}"
-            );
-            let tracks: Vec<_> = top
-                .split(|c| c != '━')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().count())
-                .collect();
-            assert_eq!(tracks.len(), 3, "{top}");
-            assert_eq!(tracks[0], tracks[1]);
-            assert!(tracks[0] >= previous && tracks[0] <= 20);
-            assert!(tracks[2] <= 20);
-            if width >= 144 {
-                assert_eq!(tracks, [20, 20, 20]);
-            }
-            previous = tracks[0];
-        }
-        if width >= 80 {
-            assert!(bottom.contains("freehands  • cargo"), "{bottom}");
-            assert!(bottom.contains("self-managed context 🧠"));
-            if width < 120 {
-                assert!(bottom.contains("…  self-managed context"), "{bottom}");
-            } else {
-                assert!(bottom.contains("--all-targets"), "{bottom}");
-            }
-        }
+    for width in [60, 80, 90, 120, 144, 220] {
+        let idle = snapshot(&mut ui, width, 24);
+        ui.feed.tool("Build", "cargo test --offline");
+        let busy = snapshot(&mut ui, width, 24);
+        let mut rows = busy.lines().rev().skip(1);
+        let bottom = rows.next().expect("project row");
+        let top = rows.next().expect("usage row");
+        assert_eq!(idle.lines().nth_back(1), Some(bottom));
+        assert_eq!(idle.lines().nth_back(2), Some(top));
+        assert!(top.contains("━ 42%  $0.023"));
+        assert!(!bottom.contains("cargo") && bottom.contains("freehands"));
+        assert_eq!(ui.context.area.x, ui.context.label.x);
+        ui.feed.tool_result("Built", "");
     }
-    ui.running.as_mut().expect("running command").command = "x".repeat(300);
-    let screen = snapshot(&mut ui, 220, 24);
-    let bottom = screen.lines().nth_back(1).expect("lower footer row");
-    assert!(bottom.contains("xxx…  self-managed context"));
-    let x = ui.context.area.x;
+    let x = ui.context.area.x - 1;
     let y = ui.context.label.y;
     mouse(&mut ui, MouseEventKind::Down(Left), x, y);
     mouse(&mut ui, MouseEventKind::Up(Left), x, y);

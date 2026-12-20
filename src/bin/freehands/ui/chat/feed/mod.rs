@@ -61,6 +61,7 @@ pub struct Feed {
     folds: Vec<Fold>,
     git_loads: tokio::task::JoinSet<(usize, usize, anyhow::Result<std::sync::Arc<String>>)>,
     running: Vec<(String, usize)>,
+    pub(super) last_tool_description: Option<String>,
     messages: Vec<Message>,
     streaming: bool,
     selected: Option<usize>,
@@ -126,6 +127,7 @@ impl Feed {
         self.push(Kind::Body, "");
     }
     pub fn user(&mut self, text: &str) {
+        self.last_tool_description = None;
         if self.search.is_none() {
             self.scroll(Scroll::Latest);
         }

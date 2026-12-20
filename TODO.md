@@ -8,15 +8,10 @@
 
 ## CI and Nextest
 
-- [x] **Rollout:** `cargo nt` is the shared local and CI test command. CI pins Nextest 0.9.154 and caches Cargo downloads and compiled dependencies.
-- [x] **Warm builds:** Verified cache restores on Linux, macOS and Windows. Linux and macOS recompiled only `freehands`. On Windows, fetch dropped from 48s to 23s and compilation from 7m 01s to 1m 46s.
-- [x] **Cache on failure:** Enabled `cache-on-failure: true` on all three platforms so a failed test does not skip the dependency cache save.
-- [ ] **Verify cache on failure:** On the next failed run with a new cache key, confirm that the cache was saved and a subsequent build restores it.
-- [ ] **Windows capacity repeats:** Re-enable the extra 16/12/16-agent runs after resolving unsettled writers during join and missing shutdown acknowledgements. The regular Windows suite still runs `concurrent_agents` once. Linux and macOS retain all repeats.
-- [ ] **Windows incremental rebuilds:** Check why `aws-lc-sys` and its dependents recompile on a cache hit.
-- [ ] **Superseded PR runs:** Cancel older runs for the same PR using Actions concurrency. Keep `main` cache-seeding runs independent.
-- [ ] **Windows test performance:** Profile the suite and capacity repeats separately from compilation. Replace unnecessary waits with event-driven synchronization.
-- [ ] **After merge:** Verify that `main` seeds a cache reusable by a different PR. Confirm cache key changes on toolchain updates. The iceoryx2 repin already changed the dependency key on Linux and macOS.
+- [x] **Buildkite pipeline:** The Rust generator in `tools/ci` runs Linux lint, Nextest and the 16/12/16 peer repeats before merge. See [setup](.buildkite/README.md).
+- [ ] **Hosted validation:** Verify the first cold image build, warm Cargo and opam cache restores, and the postmerge Linux artifact on Buildkite. Check cache reuse after a failed test and cancellation of superseded PR builds.
+- [ ] **Native hosts:** Restore Windows and macOS coverage on native queues. On Windows, point `FREEHANDS_BASH` at Git Bash, check `aws-lc-sys` cache reuse and profile the suite separately from compilation.
+- [ ] **Windows capacity repeats:** Keep `concurrent_agents` in the normal suite. Re-enable the extra 16/12/16 runs after resolving unsettled writers during join and missing shutdown acknowledgements.
 
 ## Completed fixes
 

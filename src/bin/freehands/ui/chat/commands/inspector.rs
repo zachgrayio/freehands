@@ -15,7 +15,7 @@ impl Ui {
     ) -> Result<bool> {
         #[cfg(feature = "gui")]
         if let Terminal::Native { panel, .. } = term {
-            panel.show(tab);
+            panel.show(tab).await;
             return Ok(false);
         }
         let mut browser = Inspector::default();

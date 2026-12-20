@@ -17,11 +17,16 @@ fn run(cmd: &mut Command) -> String {
 fn bootstrap() {
     let home = env::home_dir().expect("Home directory for cached OCaml build tools");
     // Keep Windows paths short for opam and its private Cygwin install.
-    let cache = home.join(if cfg!(windows) {
-        "fhopam"
-    } else {
-        ".cache/freehands/opam"
-    });
+    // Restored native CI toolchains must use the same absolute opam prefix.
+    let cache = match env::var_os("FREEHANDS_OPAM_ROOT") {
+        Some(root) => {
+            let path = PathBuf::from(root);
+            assert!(path.is_absolute(), "FREEHANDS_OPAM_ROOT must be absolute");
+            path
+        }
+        None if cfg!(windows) => home.join("fhopam"),
+        None => home.join(".cache/freehands/opam"),
+    };
     fs::create_dir_all(&cache).expect("Create OCaml build cache");
     let lock = fs::File::options()
         .create(true)
@@ -64,6 +69,7 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=ocaml");
     println!("cargo:rerun-if-env-changed=CARGO_NET_OFFLINE");
+    println!("cargo:rerun-if-env-changed=FREEHANDS_OPAM_ROOT");
     // Re-enter only this build script under opam, never Cargo itself.
     if env::args_os().nth(1).is_none() {
         #[cfg(windows)]
@@ -143,6 +149,9 @@ fn main() {
         out.join(obj).display()
     );
     if cfg!(windows) {
+        // The terminal polls worktree futures on the main thread. MSVC's 1 MiB
+        // default overflows in debug builds. Reserve 8 MiB, committed on demand.
+        println!("cargo:rustc-link-arg-bin=freehands=/STACK:8388608");
         println!("cargo:rustc-link-arg-bin=freehands=/ENTRY:mainCRTStartup");
         println!("cargo:rustc-link-arg-bin=freehands={stdlib}/flexdll/flexdll_msvc64.obj");
     }

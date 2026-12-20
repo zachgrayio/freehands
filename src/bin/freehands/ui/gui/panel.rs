@@ -11,28 +11,43 @@ impl Panel {
     pub fn size(&self) -> (u16, u16) {
         *self.size.borrow()
     }
-    pub fn present(&self, buffer: Buffer) {
-        self.frame.send_replace(Some(Arc::new(buffer)));
+    pub fn present(&self, buffer: &mut Buffer) {
+        let area = buffer.area;
+        let frame = Arc::new(std::mem::take(buffer));
+        // A background worker normally owns its previous grid exclusively.
+        // Never overwrite a frame still in the renderer or from another size.
+        *buffer = match self
+            .frame
+            .send_replace(Some(frame))
+            .and_then(Arc::into_inner)
+        {
+            Some(mut old) if old.area == area => {
+                old.reset();
+                old
+            }
+            _ => Buffer::empty(area),
+        };
     }
-    fn send(&self, update: Update) {
-        let _ = self.updates.send((tokio::task::id(), update));
+    async fn send(&self, update: Update) {
+        let _ = self.updates.send((tokio::task::id(), update)).await;
     }
-    pub fn listen(&self, agent: &Agent) {
+    pub async fn listen(&self, agent: &Agent) {
         self.send(Update::Session(
             Box::new(agent.session.meta.clone()),
             agent.peer_view(),
             agent.context_prefix(),
             agent.notebook_view(),
-        ));
+        ))
+        .await;
     }
-    pub fn show(&self, tab: Tab) {
-        self.send(Update::View(tab));
+    pub async fn show(&self, tab: Tab) {
+        self.send(Update::View(tab)).await;
     }
-    pub fn working(&self, busy: bool) {
-        self.send(Update::Working(busy));
+    pub async fn working(&self, busy: bool) {
+        self.send(Update::Working(busy)).await;
     }
-    pub fn set_theme(&self, theme: Theme) {
-        self.send(Update::Theme(theme));
+    pub async fn set_theme(&self, theme: Theme) {
+        self.send(Update::Theme(theme)).await;
     }
     pub fn pending_theme(&mut self) -> Option<Theme> {
         self.theme
@@ -57,9 +72,13 @@ impl Panel {
         };
         let (tab, command, checked) = match r {
             Request::Rename { session, title } => {
-                match check(&session).and_then(|()| a.session.rename(&title)) {
-                    Ok(()) => self.listen(a),
-                    Err(e) => self.send(Update::RenameFailed(e)),
+                let result = match check(&session) {
+                    Ok(()) => a.session.rename_async(title).await,
+                    Err(e) => Err(e),
+                };
+                match result {
+                    Ok(()) => self.listen(a).await,
+                    Err(e) => self.send(Update::RenameFailed(e)).await,
                 }
                 return;
             }
@@ -69,15 +88,15 @@ impl Panel {
                 command,
             } => (tab, command, check(&session)),
         };
-        self.working(true);
+        self.working(true).await;
         let eval = matches!(command, Command::Eval(_));
         let result = async {
             checked?;
             command.run(a, feed, self.cancel.clone()).await
         }
         .await;
-        self.send(Update::Done(tab, eval, result));
-        self.working(false);
+        self.send(Update::Done(tab, eval, result)).await;
+        self.working(false).await;
     }
 }
 #[test]
@@ -92,13 +111,22 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         cancel: CancellationToken::new(),
         size: watch::channel((80, 32)).1,
         frame,
-        updates: mpsc::unbounded_channel().0,
+        updates: mpsc::channel(1).0,
         theme: changes,
     };
     let mut term = Terminal::Native {
         panel,
         terminal: None,
     };
+    // The next draw starts blank, even if the renderer retains the prior frame.
+    term.draw(|f| {
+        f.buffer_mut()[(0, 0)].set_symbol("x");
+    })?;
+    let retained = frames.borrow().clone().expect("retained frame");
+    for _ in 0..3 {
+        term.draw(|f| assert_eq!(f.buffer_mut()[(0, 0)].symbol(), " "))?;
+    }
+    assert_eq!(retained[(0, 0)].symbol(), "x");
     let mut ui = chat::Ui::default();
     let (control, _events) = freehands::agent::Control::new();
     let start = std::time::Instant::now();

@@ -1,3 +1,8 @@
+[build]
+# Buildkite's bootstrap runs target/<host>/debug/gen_ci_pipeline. Cargo reads
+# config from the checkout root even with --manifest-path tools/ci/Cargo.toml.
+target = "host-tuple"
+
 [alias]
 nt = "nextest run --locked"
 

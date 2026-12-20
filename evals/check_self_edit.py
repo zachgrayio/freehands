@@ -12,7 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .pilot_meter import gateway
+from .pilot_meter import cargo_binary, gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 # Read the shipped checkout (not tests or solutions) and retain only a note.
@@ -92,7 +92,7 @@ async def main(task, tool):
             await web.TCPSite(runner, host, 0).start()
             env = {
                 'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'PYTHONPATH': str(ROOT),
-                'FREEHANDS_BINARY': os.getenv('FREEHANDS_BINARY', str(ROOT / 'target/release/freehands')),
+                'FREEHANDS_BINARY': str(cargo_binary()),
                 'FREEHANDS_METER_TOKEN': token,
                 'OPENAI_BASE_URL': f'http://{host}:{runner.addresses[0][1]}/v1',
                 'FREEHANDS_SELF_CONTINUATION': '1', 'OPENAI_API_KEY': token,

@@ -142,6 +142,8 @@ pub(super) async fn project(
 
 impl Ui {
     pub(super) fn show_workspace(&mut self, cwd: &Path) {
+        self.folder =
+            super::feed::clean(&cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy());
         self.project = super::feed::clean(&cwd.display().to_string());
         if let Ok(layout) = workspace::worktree::Layout::discover(cwd)
             && let Some(branch) = layout.badge()
@@ -197,12 +199,11 @@ impl Ui {
         }
         self.attach_peers(a);
         #[cfg(feature = "gui")]
-        term.listen(a);
+        term.listen(a).await;
         self.notebook_draft = Default::default();
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;
-        self.running = None;
         self.show_workspace(&s.meta.cwd);
         self.connection = Default::default();
         self.prompt.models.clear();

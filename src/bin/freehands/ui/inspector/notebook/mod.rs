@@ -143,7 +143,8 @@ impl Inspector {
                     return self.activate();
                 }
                 Key::Tab
-                    if !self.pending && editor::accept(&mut self.field, &b.runtime.snapshot()) =>
+                    if !self.pending
+                        && editor::accept(&mut self.field, &b.runtime.shared_snapshot()) =>
                 {
                     self.notice.clear();
                 }

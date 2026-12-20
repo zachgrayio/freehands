@@ -100,6 +100,8 @@ async fn monitor_counts_a_busy_child_and_retains_its_last_reading_on_cancel() ->
         description: String::new(),
         timeout_s: Some(10),
     };
+    let tracking = track(&output, &args.command);
+    let resources = tracking.watch();
     let run = local.execute(&args, root, root, &output, &cancel);
     let observe = async {
         let mut first = true;
@@ -123,6 +125,12 @@ async fn monitor_counts_a_busy_child_and_retains_its_last_reading_on_cancel() ->
     };
     let (result, ()) = tokio::join!(run, observe);
     assert_eq!(result?.1, 124);
+    drop(tracking);
+    let (cpu, ram) = *resources.borrow();
+    assert!(
+        cpu.is_some() && ram.is_some(),
+        "missing final tool row sample"
+    );
     assert!(
         state
             .borrow()

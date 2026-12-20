@@ -51,7 +51,7 @@ struct Reading {
 }
 
 // Each output path identifies one call, even for duplicate command strings.
-// The footer shows one active sample. Finishing a sibling must not end it.
+// The legacy watch channel shows one active sample. Finishing a sibling must not end it.
 pub(super) struct Monitor {
     tx: watch::Sender<Option<Running>>,
     active: Mutex<indexmap::IndexMap<PathBuf, Running>>,
@@ -107,6 +107,7 @@ pub(super) fn observe<'a>(
             };
             // A persistent notebook's counters include earlier calls. Start
             // its delta from the current reading, not from process creation.
+            let history = history::lookup(path);
             let baseline = if fresh {
                 Some(0.0)
             } else {
@@ -114,7 +115,7 @@ pub(super) fn observe<'a>(
             };
             let mut previous = (Instant::now(), baseline);
             // A short first interval catches compilers and helpers that
-            // disappear before the normal footer cadence.
+            // disappear before the normal sampling cadence.
             let mut delay = if cfg!(windows) { 35 } else { 400 };
             loop {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -128,14 +129,21 @@ pub(super) fn observe<'a>(
                     let delta = s.cpu - last?;
                     (delta >= 0.0).then(|| (100.0 * delta / elapsed).min(100.0))
                 });
-                #[cfg(windows)]
-                history::members(path, &sampler.members);
+                let ram = sample.and_then(|s| s.ram);
+                // Never nest the per-runner lock with process-wide history or a row watch.
+                if let Some(job) = &history {
+                    job.update(
+                        cpu,
+                        ram,
+                        #[cfg(windows)]
+                        &mut sampler.members,
+                    );
+                }
                 let mut calls = active.0.active.lock().expect("process samples");
                 let selected = calls.last().is_some_and(|(id, _)| id == path);
                 if let Some(r) = calls.get_mut(path) {
                     r.cpu = cpu;
-                    r.ram = sample.and_then(|s| s.ram);
-                    history::update(path, r);
+                    r.ram = ram;
                     if selected {
                         active.0.tx.send_replace(Some(r.clone()));
                     }

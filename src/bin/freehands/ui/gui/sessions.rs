@@ -19,7 +19,7 @@ impl Desktop {
         options: crate::Options,
         branch: Option<String>,
     ) {
-        let (keys, mut input) = mpsc::unbounded_channel();
+        let (keys, mut input) = mpsc::channel(512);
         let (frame, frames) = watch::channel(None);
         let (requests, commands) = mpsc::channel(1);
         let cancel = CancellationToken::new();
@@ -39,7 +39,9 @@ impl Desktop {
         let opening = options.resume.clone().flatten();
         let job = self.jobs.spawn_local(async move {
             ensure!(
-                options.resume.is_some() || (cwd.is_absolute() && cwd.is_dir()),
+                options.resume.is_some()
+                    || (cwd.is_absolute()
+                        && tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir())),
                 "Workspace is unavailable: {}",
                 cwd.display()
             );
@@ -135,8 +137,12 @@ impl Desktop {
                         .try_send(Request::Rename { session, title })
                         .map_err(|_| anyhow::anyhow!("Session busy; retry rename when idle"))?;
                 } else {
-                    freehands::session::rename(&self.settings.home, &session, &title)
-                        .context("Cannot rename session")?;
+                    let home = self.settings.home.clone();
+                    self.writes.spawn_blocking(move || {
+                        freehands::session::rename(&home, &session, &title)
+                            .context("Cannot rename session")?;
+                        Ok(None)
+                    });
                 }
             }
             Action::Delete(session) => {
@@ -149,19 +155,26 @@ impl Desktop {
                     worker.trash_on_exit = Some(session);
                     worker.stop();
                 } else {
-                    freehands::session::trash(&self.settings.home, &session)
-                        .context("Cannot delete session")?;
+                    self.trash(session);
                 }
             }
             Action::Theme(name) => {
                 let theme = Theme::from_str(name, true).map_err(anyhow::Error::msg)?;
-                freehands::configure(&self.settings.home, |v| {
-                    v["theme"] = serde_json::json!(name)
-                })?;
-                self.theme.send_replace(theme);
+                let home = self.settings.home.clone();
+                self.writes.spawn_blocking(move || {
+                    freehands::configure(&home, |v| v["theme"] = serde_json::json!(name))?;
+                    Ok(Some(theme))
+                });
             }
         }
         Ok(())
+    }
+    fn trash(&mut self, session: String) {
+        let home = self.settings.home.clone();
+        self.writes.spawn_blocking(move || {
+            freehands::session::trash(&home, &session).context("Cannot delete session")?;
+            Ok(None)
+        });
     }
     // The worker owns the session lock until its task has joined. Never trash
     // a replacement session if the worker switched while the menu was open.
@@ -175,8 +188,7 @@ impl Desktop {
         }
         result?;
         if let Some(session) = worker.and_then(|w| w.trash_on_exit) {
-            freehands::session::trash(&self.settings.home, &session)
-                .context("Cannot delete session")?;
+            self.trash(session);
         }
         Ok(())
     }

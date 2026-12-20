@@ -7,6 +7,11 @@ root=$(cd "$(dirname "$0")" && pwd)
 cache=$OPAMROOT
 switch=5.3.0
 init=(--bare --no-setup)
+# Docker already isolates the CI build. Nested bubblewrap namespaces are
+# unavailable there; keep opam's normal sandbox for every host installation.
+if [[ ${FREEHANDS_CI_CONTAINER:-} == 1 && -f /.dockerenv ]]; then
+    init+=(--disable-sandboxing)
+fi
 compiler=(ocaml-base-compiler.5.3.0)
 case "$(uname -s):$(uname -m)" in
     MINGW*:x86_64|MSYS*:x86_64)

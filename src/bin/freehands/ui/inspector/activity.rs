@@ -154,13 +154,13 @@ pub(super) struct Feeds {
     timelines: [Timeline; 2],
 }
 impl Feeds {
-    pub fn load(&mut self, view: Option<&PeerView>) -> Page {
+    pub fn load(&mut self, view: Option<PeerView>) -> Page {
         let Some(view) = view else {
             *self = Self::default();
             return Page::new("Outbox · peering is off for this session".into());
         };
         let mut page = Page::new(format!("Peers · {} connected", view.peers.len()));
-        let members = crate::ui::host::roster(view);
+        let members = crate::ui::host::roster(&view);
         let name = |m: &crate::ui::host::Member| {
             if m.local {
                 "Me".to_owned()
@@ -192,7 +192,7 @@ impl Feeds {
         }
         let changed = self.view.history.revision() != view.history.revision()
             || self.view.local.instance != view.local.instance;
-        self.view = view.clone();
+        self.view = view;
         if changed {
             self.refresh();
         }

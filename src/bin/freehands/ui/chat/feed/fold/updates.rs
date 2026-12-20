@@ -14,9 +14,16 @@ impl Feed {
     }
     #[cfg(test)]
     pub fn tool(&mut self, title: &str, command: &str) {
-        self.start_tool(String::new(), title, command, ToolMode::Bash);
+        self.start_tool(String::new(), title, command, ToolMode::Bash, None);
     }
-    pub fn start_tool(&mut self, id: String, title: &str, command: &str, tool: ToolMode) {
+    pub fn start_tool(
+        &mut self,
+        id: String,
+        title: &str,
+        command: &str,
+        tool: ToolMode,
+        resources: Option<tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)>>,
+    ) {
         self.end_response();
         // Replay supplies the completed summary, live calls just the title.
         let description = title
@@ -25,6 +32,9 @@ impl Feed {
         let titled = !description.trim().is_empty()
             && (command.is_empty()
                 || !freehands::session::journal::tool_title(command).eq(description.chars()));
+        // A fast tool can start and finish in one UI batch. Save its safe
+        // description before the fold title becomes an exit summary.
+        self.last_tool_description = titled.then(|| clean(description));
         let mut command = Section::new(command);
         // A final newline is not another command line. Older journals only have output.
         if command.text.ends_with('\n') {
@@ -41,6 +51,7 @@ impl Feed {
             title,
             Content::Tool {
                 titled,
+                status: super::Status::new(resources),
                 command,
                 output: None,
             },
@@ -52,7 +63,39 @@ impl Feed {
     }
     pub fn end_tools(&mut self) {
         // Cancellation may discard progress events if the UI channel was full.
-        self.running.clear();
+        for (_, row) in self.running.drain(..) {
+            if let Kind::Fold(id) = self.lines[row].kind
+                && let Content::Tool { status, output, .. } = &mut self.folds[id].content
+            {
+                status.freeze();
+                *output = Some(Section::new(""));
+                self.viewport.invalidate(row);
+            }
+        }
+    }
+    // Don't expose the raw command fallback (which can include credentials)
+    // or streamed reasoning in a terminal title.
+    pub fn tab_activity(&self) -> &str {
+        if let Some((_, row)) = self.running.last() {
+            if let Kind::Fold(id) = self.lines[*row].kind {
+                let fold = &self.folds[id];
+                if matches!(fold.content, Content::Tool { titled: true, .. }) {
+                    return &fold.title;
+                }
+            }
+            return "Running command";
+        }
+        if let Some(title) = self.last_tool_description.as_deref() {
+            return title;
+        }
+        match self.phase.as_str() {
+            "Writing" => "Writing",
+            "Working" | "Recording workspace" => "Working",
+            _ => "Thinking",
+        }
+    }
+    pub fn tools_running(&self) -> bool {
+        !self.running.is_empty()
     }
     pub fn tool_phase(&mut self) {
         self.phase = match self.running.len() {
@@ -70,9 +113,15 @@ impl Feed {
             unreachable!()
         };
         let fold = &mut self.folds[id];
-        let Content::Tool { output: result, .. } = &mut fold.content else {
+        let Content::Tool {
+            output: result,
+            status,
+            ..
+        } = &mut fold.content
+        else {
             unreachable!()
         };
+        status.freeze();
         fold.title = clean(summary);
         *result = Some(Section::new(output));
         self.viewport.invalidate(row);

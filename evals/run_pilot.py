@@ -17,7 +17,7 @@ from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
 from .export_pilot import arms_for, extract
-from .pilot_meter import gateway
+from .pilot_meter import cargo_binary, gateway
 from .pilot_meter import EFFORT, MODEL, Meter, spent
 from .pinned_codex import FILES
 
@@ -205,7 +205,7 @@ def main():
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',
     )
-    parser.add_argument('--binary', type=Path, default=REPO / 'target/release/freehands')
+    parser.add_argument('--binary', type=Path)
     parser.add_argument('--override-cpus', type=int, help='CPU quota per agent (default: task specification)')
     parser.add_argument('--only', nargs='+', metavar='ID', help='Subset of retained task IDs')
     parser.add_argument('--run', type=Path, help='Enable paid execution in this private directory')
@@ -217,6 +217,7 @@ def main():
         parser.error('--override-cpus must be positive')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         parser.error('--run requires a finite positive --budget')
+    args.binary = args.binary or cargo_binary()
     checks, bridge = preflight(args)
     if args.run:
         key = os.getenv('OPENAI_API_KEY') or dotenv_values(REPO / '.env').get('OPENAI_API_KEY')

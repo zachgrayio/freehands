@@ -161,7 +161,7 @@ impl Ui {
             let dest = &a.session.meta.cwd;
             self.attach_peers(a);
             #[cfg(feature = "gui")]
-            term.listen(a);
+            term.listen(a).await;
             self.recovery = None;
             self.prompt.set("");
             self.prompt.commands.clear();

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/freehands-target}"
-export FREEHANDS_BINARY="$CARGO_TARGET_DIR/release/freehands"
+export FREEHANDS_BINARY="$CARGO_TARGET_DIR/$(rustc --print host-tuple)/release/freehands"
 : "${FREEHANDS_METER_TOKEN:?supply a scoped proxy token, not an OpenAI key}"
 : "${OPENAI_BASE_URL:?supply the proxy URL reachable from task containers}"
 HARBOR="${HARBOR:-$HOME/.venvs/harbor/bin/harbor}"

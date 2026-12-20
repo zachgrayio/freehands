@@ -5,6 +5,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     let mut ui = Ui::default();
     ui.feed.user("inspect");
     ui.event(Update::Tool {
+        resources: tokio::sync::watch::channel((None, None)).1,
         tool: freehands::shell::ToolMode::Bash,
         id: "first".into(),
         title: "Inspect repo".into(),
@@ -40,6 +41,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         output: "\x1b]52;c;secret\x07hello\nlast line".into(),
     });
     ui.event(Update::Tool {
+        resources: tokio::sync::watch::channel((None, None)).1,
         tool: freehands::shell::ToolMode::Bash,
         id: "first".into(),
         title: "Second".into(),
@@ -191,8 +193,11 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
 #[test]
 fn concurrent_calls_complete_in_their_original_rows() {
     let mut ui = Ui::default();
-    for id in ["first", "second"] {
+    let (tx, first) = tokio::sync::watch::channel((None, None));
+    let (other, second) = tokio::sync::watch::channel((Some(25.0), Some(0.0)));
+    for (id, resources) in [("first", first), ("second", second)] {
         ui.event(Update::Tool {
+            resources,
             tool: freehands::shell::ToolMode::Bash,
             id: id.into(),
             title: id.into(),
@@ -200,14 +205,52 @@ fn concurrent_calls_complete_in_their_original_rows() {
         });
     }
     assert_eq!(ui.feed.phase, "Running 2 commands");
+    let before = snapshot(&mut ui, 96, 20);
+    let first = before.lines().find(|l| l.contains("first")).expect("first");
+    assert!(!first.contains("CPU") && !first.contains("RAM") && !first.contains('—'));
+    assert!(first.contains(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']));
+    tx.send_replace((Some(4.2), None));
     ui.event(Update::ToolResult {
         id: "second".into(),
         summary: "second completed".into(),
         output: "b".into(),
     });
     assert_eq!(ui.feed.phase, "Running command");
-    let middle = snapshot(&mut ui, 80, 20);
-    assert!(middle.contains("first") && middle.contains("second completed"));
+    other.send_replace((Some(90.0), Some(90.0)));
+    let mut t = Terminal::new(TestBackend::new(96, 20)).expect("terminal");
+    t.draw(|f| ui.render(f, None)).expect("draw");
+    let p = ui.theme.palette();
+    for (title, expected, live) in [
+        ("first", "━ 4.2%", true),
+        ("second completed", "━ 25.0%", false),
+    ] {
+        let row = t
+            .backend()
+            .buffer()
+            .content
+            .chunks(96)
+            .find(|row| {
+                row.iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .contains(title)
+            })
+            .expect("tool header");
+        let text: String = row.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(text.contains("RAM"), !live);
+        let cpu = row.iter().position(|c| c.symbol() == "C").expect("CPU");
+        if live {
+            assert_eq!(row[cpu].fg, p.warn);
+        } else {
+            assert!(text.contains("│  second completed") && text.contains("━ 0.0%"));
+            for cell in &row[cpu..] {
+                if cell.symbol() != " " {
+                    assert!(matches!(cell.fg, Color::Rgb(r, g, b) if r == g && g == b));
+                }
+            }
+        }
+    }
     ui.event(Update::ToolResult {
         id: "first".into(),
         summary: "first completed".into(),

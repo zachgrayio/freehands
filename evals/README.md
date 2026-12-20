@@ -134,7 +134,7 @@ Use the same Linux host, pinned Codex, tasks and Harbor venv as above. Build the
 
 ```bash
 cargo build --locked --release --no-default-features --target-dir target --bin freehands
-export FREEHANDS_BINARY="$PWD/target/release/freehands"
+export FREEHANDS_BINARY="$PWD/target/$(rustc --print host-tuple)/release/freehands"
 # No provider calls: exercise persistence, stack, pop and timeout/reset on a local image.
 FREEHANDS_TEST_IMAGE=ubuntu:24.04 python -m unittest evals.test_notebook
 # Scripted local Responses server, real Harbor task, no grader or API key.

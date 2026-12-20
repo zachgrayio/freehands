@@ -15,7 +15,7 @@ impl Inspector {
             .area
             .inner(Margin::new(if buf.area.width >= 60 { 2 } else { 0 }, 0));
         let b = &mut self.book;
-        let state = b.runtime.snapshot();
+        let state = b.runtime.shared_snapshot();
         if state.running.is_some()
             || state.depth == 0
             || self.pending

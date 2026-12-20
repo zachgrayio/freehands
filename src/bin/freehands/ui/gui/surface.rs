@@ -16,15 +16,22 @@ use ratatui::{
 use std::sync::Arc;
 
 impl Desktop {
-    pub(super) async fn refresh(&mut self) -> Result<()> {
+    // Input, agent progress and shutdown must not wait for a disk scan.
+    pub(super) fn refresh(&mut self, scans: &mut tokio::task::JoinSet<Result<catalog::Catalog>>) {
         let active = self.active();
-        let meta = active.and_then(|w| w.session.as_deref()).cloned();
+        let meta = active.and_then(|w| w.session.as_deref());
         let folder = meta
-            .as_ref()
             .map(|m| m.cwd.display().to_string())
             .unwrap_or_default();
-        self.display
-            .listen(folder, active.and_then(|w| w.feed.clone()));
+        let feed = active.and_then(|w| w.feed.clone());
+        let ready = active.is_none() || meta.is_some();
+        let meta = meta.filter(|_| scans.is_empty()).cloned();
+        self.display.listen(folder, feed);
+        self.display.status(self.theme.borrow().name(), ready);
+        self.paint();
+        if !scans.is_empty() {
+            return;
+        }
         let live = self
             .external
             .iter()
@@ -37,10 +44,10 @@ impl Desktop {
             .collect();
         let home = self.settings.home.clone();
         let launch = self.launch.clone();
-        let ready = active.is_none() || meta.is_some();
-        let (mut groups, heading) =
-            tokio::task::spawn_blocking(move || catalog::build(&home, launch, meta, &live))
-                .await??;
+        scans.spawn_blocking(move || catalog::build(&home, launch, meta, &live));
+    }
+    pub(super) fn apply_catalog(&mut self, (mut groups, heading): catalog::Catalog) {
+        let active = self.active();
         // A saved session is selected even while the worker is replaying its history.
         if let Some(opening) = active.and_then(|w| w.opening.as_ref()) {
             for row in groups.iter_mut().flat_map(|g| &mut g.sessions) {
@@ -57,9 +64,6 @@ impl Desktop {
                 heading
             };
         self.display.workspaces(groups, heading);
-        self.display.status(self.theme.borrow().name(), ready);
-        self.paint();
-        Ok(())
     }
     pub(super) fn view(&mut self, tab: Tab) {
         if self.inspector.tab == tab {
@@ -86,18 +90,21 @@ impl Desktop {
             return;
         }
         let worker = self.selected.and_then(|id| self.workers.get(&id));
-        let meta = worker.and_then(|w| w.session.as_deref()).cloned();
-        let prefix = worker.map(|w| w.prefix.clone()).unwrap_or_default();
-        let peers = worker
-            .and_then(|w| w.feed.as_ref())
-            .map(|rx| rx.borrow().clone());
         if let Some(worker) = worker
             && self.inspector.tab == Tab::Notebook
         {
             self.inspector.attach(worker.notebook.clone());
         }
-        self.inspector
-            .load(self.settings.home.clone(), meta, prefix, peers.as_ref());
+        self.inspector.load(
+            &self.settings.home,
+            worker.and_then(|w| w.session.as_deref()),
+            || worker.map(|w| w.prefix.clone()).unwrap_or_default(),
+            || {
+                worker
+                    .and_then(|w| w.feed.as_ref())
+                    .map(|rx| rx.borrow().clone())
+            },
+        );
     }
     fn inspect(&mut self, intent: Intent) -> Result<()> {
         match intent {
@@ -139,6 +146,15 @@ impl Desktop {
         Ok(())
     }
     pub(super) fn paint(&mut self) {
+        if self.paused {
+            let (w, h) = self.display.size();
+            let mut buffer = Buffer::empty(Rect::new(0, 0, w, h));
+            let p = self.theme.borrow().palette();
+            Paragraph::new("Input queue full. Some input was lost. Press Esc to resume and check your draft before sending.")
+                .bg(p.base).fg(p.warn).wrap(Wrap { trim: false }).render(buffer.area, &mut buffer);
+            self.display.present(Arc::new(buffer));
+            return;
+        }
         if self.inspector.tab != Tab::Chat {
             let buf = self
                 .inspector
@@ -146,9 +162,11 @@ impl Desktop {
             self.display.present(Arc::new(buf));
             return;
         }
-        if let Some(worker) = self.active()
-            && let Some(frame) = worker.frame.borrow().clone()
-        {
+        // Release the worker watch guard before publishing to the renderer.
+        let frame = self
+            .active()
+            .and_then(|worker| worker.frame.borrow().clone());
+        if let Some(frame) = frame {
             self.display.present(frame);
             return;
         }
@@ -180,11 +198,20 @@ impl Desktop {
         self.display.present(Arc::new(buffer));
     }
     pub(super) fn route(&mut self, event: Event) -> bool {
+        if self.paused {
+            if matches!(event, Event::Key(k) if k.code == KeyCode::Esc) {
+                self.paused = false;
+                self.paint();
+            } else if matches!(event, Event::Resize(..)) {
+                self.paint();
+            }
+            return true;
+        }
         if self.inspector.tab != Tab::Chat {
-            if matches!(event, Event::Resize(..))
+            if let Event::Resize(w, h) = event
                 && let Some(worker) = self.active()
             {
-                worker.input(event.clone());
+                worker.input(Event::Resize(w, h));
             }
             if let Some(intent) = self.inspector.input(event)
                 && let Err(e) = self.inspect(intent)
@@ -195,7 +222,12 @@ impl Desktop {
             return true;
         }
         if let Some(worker) = self.active() {
-            worker.input(event);
+            // Never await a worker here: it may itself be waiting for us to drain updates.
+            let resize = matches!(event, Event::Resize(..));
+            if !worker.input(event) && !resize {
+                self.paused = true;
+                self.paint();
+            }
         } else if self.workers.is_empty()
             && matches!(event, Event::Key(k) if k.code == KeyCode::Esc
                 || (k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char('c'|'q'))))
