@@ -11,9 +11,6 @@ impl Restore {
     }
     /// Human-readable description of what applying this restore action will do.
     pub fn action(&self) -> &'static str {
-        if self.local_only {
-            return "Undo only verified edits from this turn; keep other changes";
-        }
         match self.status {
             'A' => "Remove added file (keep recovery copy)",
             'D' => "Restore deleted file",
@@ -67,15 +64,6 @@ impl Restore {
                 .await
                 .context("Turn changes have been revised")?;
             }
-        }
-        if self.local_only {
-            ensure!(
-                summary && self.status == 'M',
-                "Invalid partial undo checkpoint"
-            );
-            let event = self.apply_local(&repo, entry).await?;
-            repo.save(&list)?;
-            return Ok(event);
         }
         let mut range = entry.clone();
         range.commit = self.before.clone();

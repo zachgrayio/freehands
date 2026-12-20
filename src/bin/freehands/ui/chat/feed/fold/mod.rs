@@ -17,31 +17,16 @@ pub(super) struct Fold {
     title: String,
     open: bool,
     content: Content,
-    hidden: bool,
 }
 
 enum Content {
-    Tasks {
-        rows: Vec<usize>,
-        count: usize,
-    },
     Diff(Diff),
     Tool {
         titled: bool,
-        compact: bool,
         status: Status,
         command: Section,
-        output: Option<Output>,
+        output: Option<Section>,
     },
-}
-
-#[derive(Default)]
-struct Output {
-    failed: bool,
-    text: String,
-    lines: usize,
-    open: bool,
-    starts: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -54,70 +39,31 @@ struct Section {
     omitted: usize,
 }
 
-// Compact commands put status after the source rather than above it.
-fn command_row(compact: bool) -> usize {
-    if compact { 0 } else { 2 }
-}
-
 impl Fold {
-    pub(super) fn meter_layout_changed(&self) -> bool {
-        matches!(&self.content, Content::Tool { titled: false, compact, status, .. }
-            if *compact == status.has_sample())
-    }
-    pub(super) fn is_group(&self) -> bool {
-        matches!(self.content, Content::Tasks { .. })
-    }
     pub(super) fn layout(&mut self, width: u16) -> usize {
-        if self.hidden {
-            return match &self.content {
-                Content::Diff(diff) => diff.peer_notices().count(),
-                _ => 0,
-            };
-        }
         match &mut self.content {
-            Content::Tasks { .. } => 1,
             Content::Diff(diff) => diff.layout(width),
             Content::Tool {
                 command,
                 output,
-                compact,
                 titled,
-                status,
+                ..
             } => {
-                // Freeze the choice until the next measurement so live watch updates
-                // cannot change row offsets between layout, paint and hit testing.
-                *compact = !*titled && !status.has_sample();
-                let header = command_row(*compact);
+                let header = usize::from(*titled);
                 if !self.open {
-                    return header
-                        + 1
-                        + usize::from(*compact && output.as_ref().is_some_and(|o| o.failed));
+                    return header + 1;
                 }
                 // The disclosure row is itself the first line of the command.
                 command.layout(width.saturating_sub(8), 1);
-                let mut height = header + command.height() + usize::from(*compact);
                 if let Some(out) = output {
-                    height += 1;
-                    if out.open {
-                        out.starts.clear();
-                        wrap(
-                            &out.text,
-                            width.saturating_sub(10),
-                            &mut out.starts,
-                            usize::MAX,
-                        );
-                        height += out.starts.len();
-                    }
+                    out.layout(width.saturating_sub(10), 3);
                 }
-                height
+                header + 1 + command.height() + output.as_ref().map_or(0, Section::height)
             }
         }
     }
 
     pub(super) fn action(&self, row: usize, x: u16, width: u16) -> Option<(&Action, bool)> {
-        if self.hidden {
-            return None;
-        }
         let Content::Diff(diff) = &self.content else {
             return None;
         };
@@ -139,36 +85,38 @@ impl Fold {
     }
     // Return the header to keep in sight, relative to the top of the fold.
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
-        if self.hidden {
-            return None;
-        }
         match &mut self.content {
-            Content::Tasks { .. } => return None,
             Content::Diff(diff) => return diff.toggle(offset, x, width),
             Content::Tool {
                 command,
                 output,
-                compact,
+                titled,
                 ..
             } => {
-                let header = command_row(*compact);
-                if !self.open || offset <= header {
+                let header = usize::from(*titled);
+                if offset <= header {
                     command.full = false;
+                    if let Some(output) = output {
+                        output.full = false;
+                    }
                 } else {
-                    let output_at = header + command.height() + usize::from(*compact);
-                    if offset == output_at {
+                    let output_at = header + command.height();
+                    let (start, section) = if offset + 1 == output_at {
+                        (header, command)
+                    } else if offset >= output_at {
                         let out = output.as_mut()?;
-                        if out.lines == 0 {
+                        if offset != output_at && offset != output_at + out.height() {
                             return None;
                         }
-                        out.open = !out.open;
-                        return Some(output_at);
-                    }
-                    if offset + 1 != header + command.height() || command.omitted == 0 {
+                        (output_at, out)
+                    } else {
+                        return None;
+                    };
+                    if section.omitted == 0 {
                         return None;
                     }
-                    command.full = !command.full;
-                    return Some(header);
+                    section.full = !section.full;
+                    return Some(start);
                 }
             }
         }
@@ -177,74 +125,47 @@ impl Fold {
     }
 
     pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
-        if self.hidden
-            && let Content::Diff(diff) = &self.content
-        {
-            for (notice, row) in diff.peer_notices().skip(cut).zip(rect.rows()) {
-                f.render_widget(
-                    Line::from(vec![" │  ".fg(p.edge), "┃ ".fg(p.good), notice.fg(p.good)]),
-                    row,
-                );
-            }
-            return;
-        }
-        let (command, output, titled, status, compact) = match &self.content {
-            Content::Tasks { count, .. } => {
-                let arrow = if self.open { "▾" } else { "▸" };
-                f.render_widget(
-                    Line::from(vec![
-                        " │  ".fg(p.edge),
-                        format!("{arrow} Tasks ({count})").fg(p.accent).bold(),
-                    ]),
-                    rect,
-                );
-                return;
-            }
+        let (command, output, header, status) = match &self.content {
             Content::Diff(diff) => return diff.draw(f, rect, cut, p, &self.title),
             Content::Tool {
                 command,
                 output,
                 titled,
                 status,
-                compact,
-            } => (command, output, *titled, status, *compact),
+            } => (command, output, usize::from(*titled), status),
         };
-        let header = command_row(compact);
-        let source_rows = if self.open { command.height() } else { 1 };
-        let status_row = if compact { source_rows } else { 1 };
-        let output_at = header + source_rows + usize::from(compact);
-        let (title, exit) = self
-            .title
-            .rsplit_once(" · exit ")
-            .map_or((self.title.as_str(), None), |(title, exit)| {
-                (title, Some(exit))
-            });
         for (i, mut row) in (cut..).zip(rect.rows()) {
             let mut line = Line::from(" │  ".fg(p.edge));
-            if i < header {
-                status.draw(f, &mut row, &mut line, i, p);
-            }
-            if i == status_row {
-                if compact {
-                    line.push_span("    ");
-                }
-                if output.is_none() {
-                    line.push_span("running…".fg(p.muted));
-                } else if let Some(exit) = exit {
-                    line.push_span("exit ".fg(p.muted));
-                    preview_line(&mut line, exit, row.width, p.muted);
+            if i == 0 {
+                // An untitled, expanded command uses this row for actual source,
+                // not a preview. Never cover characters that won't wrap below.
+                let keep = if header == 0 && self.open && command.full {
+                    let text = command
+                        .ocaml
+                        .as_ref()
+                        .and_then(|cell| cell.get())
+                        .map_or(&command.text, |cell| &cell.text);
+                    8 + segment(text, &command.starts, 0)
+                        .replace('\t', "    ")
+                        .width()
                 } else {
-                    line.push_span("exit not recorded".fg(p.muted));
-                }
-            } else if i < header {
-                let label = if titled {
-                    title
-                } else if command.ocaml.is_some() {
-                    "OCaml"
-                } else {
-                    "Bash"
+                    0
                 };
-                preview_line(&mut line, label, row.width, p.muted);
+                status.draw(f, &mut row, &mut line, keep, p);
+            }
+            if i < header {
+                // Keep the exit code and duration visible when the meters
+                // shorten a completed command's description.
+                if output.is_some()
+                    && let Some(at) = self.title.rfind(" · exit ")
+                {
+                    let (title, suffix) = self.title.split_at(at);
+                    let width = row.width.saturating_sub(suffix.width() as u16);
+                    preview_line(&mut line, title, width, p.muted);
+                    line.push_span(suffix.fg(p.muted));
+                } else {
+                    preview_line(&mut line, &self.title, row.width, p.muted);
+                }
             } else if i == header && (!self.open || !command.full) {
                 let arrow = if self.open { "  ▾ " } else { "  ▸ " };
                 line.push_span(arrow.fg(p.muted));
@@ -254,25 +175,23 @@ impl Fold {
                 command.draw(&mut line, i - header, p);
             } else if let Some(out) = output {
                 line.push_span("    ");
-                let offset = i - output_at;
+                let offset = i - header - command.height();
                 if offset == 0 {
-                    if out.lines == 0 {
-                        line.push_span("Output · not recorded".fg(p.muted));
-                    } else {
-                        let arrow = if out.open { "▾" } else { "▸" };
-                        let noun = if out.lines == 1 { "line" } else { "lines" };
-                        line.push_span(
-                            format!("{arrow} Output ({} {noun})", out.lines).fg(p.accent),
-                        );
+                    line.push_span("Output".fg(p.text).bold());
+                    if header == 0
+                        && let Some(at) = self.title.rfind(" · exit ")
+                    {
+                        line.push_span(self.title[at..].fg(p.muted));
+                    }
+                    if out.text.is_empty() {
+                        line.push_span(" · not recorded".fg(p.muted));
                     }
                 } else {
                     line.push_span("  ");
-                    push_text(
-                        &mut line,
-                        segment(&out.text, &out.starts, offset - 1),
-                        p.muted,
-                    );
+                    out.draw(&mut line, offset - 1, p);
                 }
+            } else {
+                line.push_span("    Output · running…".fg(p.muted));
             }
             f.render_widget(line, row);
         }

@@ -58,12 +58,7 @@ impl Diff {
         let preview = self.inline && self.file_count() == 1;
         let mut row = 2; // gap + inline totals, or top border + padding
         let visible = self.visible_len();
-        self.other_row = None;
         for file in &mut self.files[..visible] {
-            if file.other && self.other_row.is_none() {
-                self.other_row = Some(row);
-                row += 1;
-            }
             file.row = row;
             file.starts.clear();
             if file.notice.is_some() {
@@ -99,9 +94,6 @@ impl Diff {
         row + if self.inline { 1 } else { 2 }
     }
     pub(super) fn file_at(&self, row: usize) -> Option<usize> {
-        if self.other_row == Some(row) {
-            return None;
-        }
         self.visible()
             .partition_point(|f| f.row <= row)
             .checked_sub(1)

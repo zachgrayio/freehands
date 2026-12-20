@@ -18,14 +18,6 @@ impl Status {
         }
     }
 
-    pub(super) fn has_sample(&self) -> bool {
-        let (cpu, ram) = match self {
-            Self::Live(_, rx) => *rx.borrow(),
-            Self::Frozen(sample) => *sample,
-        };
-        cpu.is_some() || ram.is_some()
-    }
-
     pub(super) fn freeze(&mut self) {
         if let Self::Live(_, rx) = self {
             let sample = *rx.borrow();
@@ -38,50 +30,59 @@ impl Status {
         f: &mut Frame,
         row: &mut Rect,
         line: &mut Line<'_>,
-        index: usize,
+        keep: usize,
         p: Palette,
     ) {
         let ((cpu, ram), live) = match self {
             Self::Live(start, rx) => {
                 let dot = crate::ui::chat::spinner(start.elapsed());
-                if index == 0 {
-                    *line = Line::from(vec![" ".into(), dot.fg(p.accent), "  ".into()]);
-                }
+                *line = Line::from(vec![" ".into(), dot.fg(p.accent), "  ".into()]);
                 (*rx.borrow(), true)
             }
             Self::Frozen(sample) => (*sample, false),
         };
-        let (label, value, color) = if index == 0 {
-            ("CPU ", cpu, p.warn)
-        } else {
-            ("RAM ", ram, p.good)
-        };
-        let Some(pct) = value else { return };
-        // Match Undo's last cell inside the diff border.
-        let cells = usize::from(row.width).saturating_sub(33).min(8);
+        let count = usize::from(cpu.is_some()) + usize::from(ram.is_some());
+        if count == 0 {
+            return;
+        }
+        // Leave room for a readable title or command. Shrink both tracks together.
+        let cells = (usize::from(row.width).saturating_sub(keep.max(20)) / count)
+            .saturating_sub(12)
+            .min(8);
         if cells < 3 {
             return;
         }
-        let color = if live { color } else { gray(p.muted) };
-        let used = ((cells as f64 * pct.clamp(0., 100.) / 100.).round() as usize)
-            .max(usize::from(pct > 0.));
-        let text = match pct {
-            v if v > 0. && v < 0.05 => "<0.1%".into(),
-            v if v < 99.95 => format!("{v:.1}%"),
-            _ => "100%".into(),
-        };
-        let meter = Line::from(vec![
-            label.fg(color),
-            "━".repeat(used).fg(color),
-            "━"
-                .repeat(cells - used)
-                .fg(if live { p.edge } else { gray(p.edge) }),
-            format!(" {text:>5}").fg(color),
-        ]);
-        let width = meter.width() as u16;
-        let x = row.right() - 1 - width;
-        row.width -= width + 3;
-        f.render_widget(meter, Rect { x, width, ..*row });
+        let mut meters = Line::default();
+        for (label, value, color) in [("CPU ", cpu, p.warn), ("RAM ", ram, p.good)] {
+            let Some(pct) = value else { continue };
+            let color = if live { color } else { gray(p.muted) };
+            let used = (cells as f64 * pct.clamp(0.0, 100.0) / 100.0).round() as usize;
+            let used = used.max(usize::from(pct > 0.0));
+            meters.push_span("  ");
+            meters.push_span(label.fg(color));
+            meters.push_span("━".repeat(used).fg(color));
+            meters.push_span(
+                "━"
+                    .repeat(cells - used)
+                    .fg(if live { p.edge } else { gray(p.edge) }),
+            );
+            let text = match pct {
+                v if v > 0.0 && v < 0.05 => " <0.1%".into(),
+                v if v < 99.95 => format!(" {v:.1}%"),
+                _ => " 100%".into(),
+            };
+            meters.push_span(text.fg(color));
+        }
+        let width = meters.width() as u16;
+        row.width -= width;
+        f.render_widget(
+            meters,
+            Rect {
+                x: row.right(),
+                width,
+                ..*row
+            },
+        );
     }
 }
 

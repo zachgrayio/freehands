@@ -99,7 +99,7 @@ impl Snapshots {
         }
         Ok((peers, interrupted))
     }
-    pub(super) fn check_overlap(&self, range: &[Entry], paths: &BTreeSet<String>) -> Result<()> {
+    fn check_overlap(&self, range: &[Entry], paths: &BTreeSet<String>) -> Result<()> {
         let end = range
             .last()
             .and_then(|e| e.end_time)

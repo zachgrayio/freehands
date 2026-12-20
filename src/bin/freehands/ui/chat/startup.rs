@@ -145,14 +145,10 @@ impl Ui {
         self.folder =
             super::feed::clean(&cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy());
         self.project = super::feed::clean(&cwd.display().to_string());
-        if let Ok(layout) = workspace::worktree::Layout::discover(cwd) {
-            let kind = if layout.current == layout.main {
-                ""
-            } else {
-                "wt: "
-            };
-            let branch = super::feed::clean(&layout.branch_label());
-            self.project.push_str(&format!(" · {kind}{branch}"));
+        if let Ok(layout) = workspace::worktree::Layout::discover(cwd)
+            && let Some(branch) = layout.badge()
+        {
+            self.project.push_str(&format!(" · wt: {branch}"));
         }
         if let Some((start, ch)) = self.project.char_indices().rev().nth(99)
             && start > 0
@@ -208,6 +204,7 @@ impl Ui {
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;
+        self.show_workspace(&s.meta.cwd);
         self.connection = Default::default();
         self.prompt.models.clear();
         self.status(a).await

@@ -157,7 +157,5 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
         }
         Role::Other(_) => feed.line(text),
         _ => (),
-    })?;
-    feed.finish_tasks();
-    Ok(())
+    })
 }

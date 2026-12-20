@@ -187,7 +187,7 @@ fn one_blank_row_before_users_even_after_disclosures() {
     ui.feed.user("second");
     let screen = snapshot(&mut ui, 80, 36);
     let lines: Vec<_> = screen.lines().collect();
-    for (label, previous) in [("first", "▸ Tasks (1)"), ("second", "╰")] {
+    for (label, previous) in [("first", "ls"), ("second", "╰")] {
         let i = lines
             .iter()
             .position(|l| l.contains(label))

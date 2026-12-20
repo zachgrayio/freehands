@@ -60,7 +60,7 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
             diff.actions = journal::record_diff(
                 "diff",
                 &agent.session,
-                "Turn edits".into(),
+                "Turn changes".into(),
                 diff.text.clone(),
                 diff.actions,
             )
@@ -140,7 +140,7 @@ impl Ui {
             Update::Checkpoints(saved) => self.feed.checkpoints(saved),
             Update::Steered(text) => {
                 self.feed.end_response();
-                self.feed.user_message(&text);
+                self.feed.user(&text);
             }
             Update::Line(t) | Update::Retry(t) => {
                 self.feed.end_response();
@@ -243,7 +243,6 @@ impl Ui {
                             Some(Ok(e)) => self.handle(e, false),
                             _ => Input::Quit,
                         };
-                        let steer = matches!(&input, Input::Steer(_));
                         match input {
                             Input::Quit => { quit = true; control.cancel.cancel() }
                             Input::Cancel => {
@@ -256,12 +255,11 @@ impl Ui {
                                 }
                                 control.cancel.cancel();
                             }
-                            Input::Recall => if let Some(t) = control.recall().or_else(||self.followups.pop_back()) { self.prompt.set(&t) },
+                            Input::Recall => if let Some(t) = control.recall() { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
-                            Input::Submit(s) | Input::Steer(s) if s == "/copy" => self.start_copy(),
-                            Input::Submit(s) | Input::Steer(s) if !s.is_empty() => match self.expand(s) {
-                                Ok(t) if steer => control.enqueue(t),
-                                Ok(t) => self.followups.push_back(t),
+                            Input::Submit(s) if s == "/copy" => self.start_copy(),
+                            Input::Submit(s) if !s.is_empty() => match self.expand(s) {
+                                Ok(t) => control.enqueue(t),
                                 Err(s) => {
                                     self.feed.line("Commands unavailable during a turn");
                                     self.prompt.set(&s)
@@ -295,7 +293,7 @@ impl Ui {
                     }
                     if !diff.text.is_empty() {
                         self.peer_turns.displayed(&diff);
-                        self.feed.diff("Turn edits", diff.text, false);
+                        self.feed.diff("Turn changes", diff.text, false);
                         self.feed.checkpoints(diff.actions);
                     }
                 }
@@ -314,7 +312,7 @@ impl Ui {
                         .unwrap_or_else(|| "Interrupted".into())
                 ));
                 let mut restore = String::new();
-                while let Some(s) = control.pop().or_else(|| self.followups.pop_front()) {
+                while let Some(s) = control.pop() {
                     restore.push_str(&s);
                     restore.push('\n');
                 }
@@ -329,9 +327,7 @@ impl Ui {
                 "╰─ ✓ Worked for {:.1}s",
                 start.elapsed().as_secs_f32()
             ));
-            let Some(next) = control.pop().or_else(|| self.followups.pop_front()) else {
-                break;
-            };
+            let Some(next) = control.pop() else { break };
             text = next;
         }
         Ok((a, false))

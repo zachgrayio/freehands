@@ -199,22 +199,11 @@ impl Ui {
             return vec![];
         }
         let mut lines = Vec::new();
-        let steering = c.previews();
-        let active = if self.http { "next step" } else { "steer" };
-        let queued = self
-            .followups
-            .iter()
-            .skip(self.followups.len().saturating_sub(3 - steering.len()))
-            .map(|s| {
-                (
-                    s.chars().take(160).take_while(|c| *c != '\n').collect(),
-                    "queued",
-                )
-            });
-        for (q, label) in queued.chain(steering.into_iter().map(|q| (q, active))) {
+        for q in c.previews() {
             if lines.is_empty() {
                 lines.push(Line::default());
             }
+            let label = if self.http { "next step" } else { "steer" };
             lines.push(Line::from(vec![
                 "   ↳ ".fg(p.accent),
                 super::feed::clean(&q).fg(p.text),
@@ -234,8 +223,7 @@ impl Ui {
                 ("@", "Files"),
                 ("Tab", "Complete"),
                 ("↑ ↓", "Select"),
-                ("Enter", "Send / queue"),
-                ("Ctrl+Enter", "Steer"),
+                ("Enter", "Send"),
                 ("Alt+Enter", "New line"),
                 ("Esc", "Cancel"),
                 ("Alt+↑", "Recall queued"),

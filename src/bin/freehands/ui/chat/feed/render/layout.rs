@@ -122,7 +122,7 @@ impl Viewport {
         let mut tail = None;
         let mut top = match window.top {
             Some(mut a) if a.row < len => {
-                a.cut = a.cut.min(measure(a.row).saturating_sub(1));
+                a.cut = a.cut.min(measure(a.row) - 1);
                 a
             }
             _ => *tail.insert(end.back(height, &mut measure)),
@@ -141,7 +141,7 @@ impl Viewport {
             let first = Anchor {
                 row: range.start,
                 // A disclosure and a resize may arrive in the same frame.
-                cut: offset.min(measure(range.start).saturating_sub(1)),
+                cut: offset.min(measure(range.start) - 1),
             };
             let last = Anchor {
                 row: range.end,
@@ -152,9 +152,7 @@ impl Viewport {
         }
         // Only check the tail if it could fit. In particular, don't measure
         // incoming output while the user is reading older history.
-        // Hidden tasks take no physical rows. A tail anchor may span
-        // arbitrarily many logical rows; never pin it by logical length.
-        if tail.is_some() || len - top.row <= height {
+        if len - top.row <= height {
             let bottom = tail.unwrap_or_else(|| end.back(height, &mut measure));
             top = top.min(bottom);
             window.top = (top < bottom).then_some(top);
@@ -166,10 +164,6 @@ impl Viewport {
         let mut cut = top.cut;
         for i in top.row..len {
             let h = (measure(i) - cut).min(height - offset);
-            if h == 0 {
-                cut = 0;
-                continue;
-            }
             self.visible.push(Segment {
                 index: index(i),
                 cut,
