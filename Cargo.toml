@@ -23,7 +23,7 @@ shell-words = "1"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dotenvy = "0.15"
 futures-util = { version = "0.3", features = ["sink"] }
-git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2", "unstable-sha256"] }
 indexmap = "2"
 iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7", default-features = false, features = ["std"] }
 rkyv = "0.8"

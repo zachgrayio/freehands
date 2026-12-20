@@ -1,10 +1,17 @@
 use super::*;
 
 async fn fixture(count: usize) -> Result<Project> {
+    fixture_format(count, false).await
+}
+async fn fixture_format(count: usize, sha256: bool) -> Result<Project> {
     let mut p = Project::new()?;
     p.session.save().await?;
     let dir = &p.repo.root;
-    init(dir).await?;
+    if sha256 {
+        project_git(dir, &["init", "-q", "--object-format=sha256"]).await?;
+    } else {
+        init(dir).await?;
+    }
     commit_file(dir, "old\n").await?;
     project_git(dir, &["branch", "base"]).await?;
     for i in 1..count {
@@ -212,7 +219,16 @@ async fn staged_merge_survives_checks_and_only_rebases_incoming_changes() -> Res
 
 #[tokio::test]
 async fn staged_merge_recognizes_auto_merged_content_from_both_parents() -> Result<()> {
-    let p = fixture(3).await?;
+    staged_merge(false).await
+}
+
+#[tokio::test]
+async fn staged_merge_sha256() -> Result<()> {
+    staged_merge(true).await
+}
+
+async fn staged_merge(sha256: bool) -> Result<()> {
+    let p = fixture_format(3, sha256).await?;
     let dir = &p.repo.root;
     commit_file(dir, "old\n2\n3\n4\n5\n6\nours\n").await?;
     // Diverge from a common multiline file, so the result matches neither parent.
@@ -230,6 +246,11 @@ async fn staged_merge_recognizes_auto_merged_content_from_both_parents() -> Resu
     let summary = turn.finish().await?;
     assert_eq!(summary.git_updates.len(), 1);
     assert!(summary.text.is_empty() && summary.actions.is_empty());
+    let turn = p.start().await?;
+    p.write("tracked", "post-merge edit\n");
+    turn.finish().await?;
+    p.undo().await?;
+    assert_eq!(p.read("tracked"), "theirs\n2\n3\n4\n5\n6\nnew bottom\n");
     Ok(())
 }
 

@@ -224,7 +224,7 @@ impl<R: shell::Runner> Agent<R> {
                         (Some(code @ (400 | 422)), reason)
                             if (!plan
                                 || reason.is_none()
-                                || reason == Some("400_bad_request_empty"))
+                                || (*refreshed && reason == Some("400_bad_request_empty")))
                                 && self.session.rollback() =>
                         {
                             let note = format!(

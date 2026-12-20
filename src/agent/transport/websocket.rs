@@ -224,17 +224,7 @@ impl Transport {
                     }
                 }
                 Some("error" | "response.failed") => {
-                    // A structured, pre-generation context overflow can compact
-                    // local history even for a delta. Never replay after progress.
-                    self.rejected = initial
-                        && super::no_generation(&e)
-                        && (super::input_overflow(&e) || (!self.incremental && id.is_none()));
-                    self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
-                    if self.rejected
-                        && let Some(status) = self.status
-                    {
-                        self.refresh_reason = crate::auth::refresh_reason(status, failure(&e));
-                    }
+                    self.rejection(&e, initial, !self.incremental && id.is_none());
                     bail!("Response failed: {}", failure(&e))
                 }
                 _ => (),

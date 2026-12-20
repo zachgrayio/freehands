@@ -37,7 +37,7 @@ enum Owner {
 }
 
 pub(super) fn version(db: &Repository, commit: &str, path: &str) -> Result<Option<(Oid, i32)>> {
-    let tree = db.find_commit(Oid::from_str(commit)?)?.tree()?;
+    let tree = db.find_commit(super::oid(commit)?)?.tree()?;
     match tree.get_path(Path::new(path)) {
         Ok(e) => Ok(Some((e.id(), e.filemode_raw()))),
         Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
@@ -48,7 +48,7 @@ fn links_commands(db: &Repository, peer: &Interval, local: &Interval, path: &str
     let after = version(db, &peer.after, path)?;
     Ok(after != version(db, &peer.before, path)?
         && after == version(db, &local.before, path)?
-        && db.graph_descendant_of(Oid::from_str(&local.before)?, Oid::from_str(&peer.after)?)?)
+        && db.graph_descendant_of(super::oid(&local.before)?, super::oid(&peer.after)?)?)
 }
 
 #[derive(Default)]

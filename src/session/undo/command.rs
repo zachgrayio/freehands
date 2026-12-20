@@ -1,7 +1,7 @@
 //! Durable references for display, distinct from selective Undo rights. Never
 //! read current workspace contents when rendering or replaying a command.
 use super::{Result, Snapshots, ensure, restore, valid_id};
-use git2::{ErrorCode, ObjectType, Oid, Repository, Tree, TreeEntry};
+use git2::{ErrorCode, ObjectType, Repository, Tree, TreeEntry};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -74,7 +74,7 @@ impl CommandEdits {
         valid_id(&self.after)?;
         ensure!(self.paths.len() + self.ignored.len() <= MAX_FILES);
         let db = Repository::open_bare(&snapshots.git)?;
-        let tree = |id: &str| db.find_commit(Oid::from_str(id)?)?.tree();
+        let tree = |id: &str| db.find_commit(super::oid(id)?)?.tree();
         let (before, after) = (tree(&self.before)?, tree(&self.after)?);
         let mut budget = MAX_TOTAL;
         let mut files = vec![];

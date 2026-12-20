@@ -254,7 +254,15 @@ impl Snapshots {
             }
             return Ok(());
         }
-        self.git(&["init", "-q"]).await?;
+        // Matching formats let private snapshots compare tree entries and
+        // compute pending merges without mixing incompatible object stores.
+        if git2::Repository::discover(&self.root)
+            .is_ok_and(|db| db.object_format() == git2::ObjectFormat::Sha256)
+        {
+            self.git(&["init", "-q", "--object-format=sha256"]).await?;
+        } else {
+            self.git(&["init", "-q"]).await?;
+        }
         fs::create_dir_all(self.git.join("info"))?;
         self.exclude(IGNORED)?;
         fs::write(

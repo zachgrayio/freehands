@@ -59,13 +59,13 @@ struct Session {
     // Last field: hold this lock until all file-backed ports above have
     // closed. Never hold it while waiting for roster admission or a peer.
     #[cfg(windows)]
-    lifecycle: (PathBuf, Option<std::fs::File>),
+    lifecycle: crate::peer::roster::lifecycle_lock::Lifecycle,
 }
 
 #[cfg(windows)]
 impl Drop for Session {
     fn drop(&mut self) {
-        self.lifecycle.1 = crate::peer::roster::lifecycle_lock::closing(&self.lifecycle.0).ok();
+        self.lifecycle.closing();
     }
 }
 
@@ -80,7 +80,9 @@ impl Session {
             home.join(format!("ipc-ports-{hash:x}.lock"))
         };
         #[cfg(windows)]
-        let _guard = crate::peer::roster::lifecycle_lock::acquire(&path, Instant::now())?;
+        let lifecycle = crate::peer::roster::lifecycle_lock::Lifecycle::new(&path)?;
+        #[cfg(windows)]
+        let guard = lifecycle.acquire(Instant::now())?;
         let peer = Participant::open(home, root, sid)?;
         #[cfg(target_os = "macos")]
         let listener = crate::peer::roster::darwin::Wake::bind(peer.me.instance)?;
@@ -104,11 +106,14 @@ impl Session {
             )
         };
         let (updates, _) = watch::channel(0);
+        let exchange = Exchange::open(&peer, sid)?;
+        #[cfg(windows)]
+        drop(guard);
         Ok(Self {
             #[cfg(windows)]
-            lifecycle: (path, None),
+            lifecycle,
             abandoned: None,
-            exchange: Exchange::open(&peer, sid)?,
+            exchange,
             peer,
             listener,
             #[cfg(not(target_os = "macos"))]

@@ -125,8 +125,7 @@ impl Transport {
                         }
                         Some("response.incomplete") => return Err(incomplete(&e)),
                         Some("error" | "response.failed") => {
-                            self.rejected =
-                                initial && super::input_overflow(&e) && super::no_generation(&e);
+                            self.rejection(&e, initial, false);
                             bail!("Response failed: {}", failure(&e))
                         }
                         _ => (),

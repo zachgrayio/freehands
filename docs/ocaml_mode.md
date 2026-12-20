@@ -160,7 +160,9 @@ Sh.eval (Sh.fork (stdout (cmd "git" ["--version"]))
 
 Resuming a session restores the conversation, not the live notebook. Freehands
 does not replay old cells. The agent can save reusable source at `library_path`
-and call `load_library ();;` to load it as `Session`.
+and call `load_library ();;` to load it as `Session`. You can also start a
+phrase with `load_library ();` and use `Session` in the following expression.
+Environment changes made with `Unix.putenv` last only for the current cell.
 
 ### Managed jobs
 

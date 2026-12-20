@@ -23,7 +23,7 @@ impl Head {
             merge: std::fs::read_to_string(project.path().join("MERGE_HEAD"))
                 .ok()
                 .filter(|s| matches!(s.trim().len(), 40 | 64))
-                .and_then(|s| Oid::from_str(s.trim()).ok()),
+                .and_then(|s| super::oid(s.trim()).ok()),
             branch: head
                 .is_branch()
                 .then(|| head.shorthand().ok().map(str::to_owned))
@@ -288,7 +288,7 @@ pub(super) struct Movement {
 }
 
 fn tree<'a>(db: &'a Repository, id: &str) -> Result<Tree<'a>> {
-    Ok(db.find_commit(Oid::from_str(id)?)?.tree()?)
+    Ok(db.find_commit(super::oid(id)?)?.tree()?)
 }
 fn item(t: &Tree<'_>, path: &Path) -> Result<Option<(Oid, i32)>> {
     match t.get_path(path) {
@@ -307,10 +307,10 @@ fn overlay(
     after: &Tree<'_>,
     paths: &[std::path::PathBuf],
 ) -> Result<String> {
-    let parent = db.find_commit(Oid::from_str(base)?)?;
-    let mut index = Index::new()?;
+    let parent = db.find_commit(super::oid(base)?)?;
+    let mut index = Index::new_ext(db.object_format())?;
     index.read_tree(&parent.tree()?)?;
-    let mut src = Index::new()?;
+    let mut src = Index::new_ext(db.object_format())?;
     src.read_tree(after)?;
     for path in paths {
         if index.get_path(path, 0).is_some() {

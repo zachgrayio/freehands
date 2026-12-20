@@ -6,6 +6,18 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::auth::Auth;
 use serde_json::json;
+#[test]
+fn credential_failure_with_id_only_retries_before_generation() {
+    for (first, output, retry) in [(true, 0, true), (false, 0, false), (true, 1, false)] {
+        let mut t = Transport::default();
+        let e = json!({"type":"response.failed","response":{"id":"r","status":"failed",
+            "usage":{"output_tokens":output},"error":{"code":"token_expired"}}});
+        t.rejection(&e, first, false);
+        assert_eq!(t.rejected, retry);
+        assert_eq!(t.refresh_reason.is_some(), retry);
+    }
+}
+
 #[tokio::test]
 async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

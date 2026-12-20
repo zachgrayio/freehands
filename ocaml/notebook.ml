@@ -17,9 +17,27 @@ let phrase lexbuf =
   | Parsetree.Ptop_dir _ -> failwith "Toplevel directives are not supported"
   | Ptop_def items -> items
 
+(* Expand a top-level library load before typing so the rest of the same
+   phrase can refer to Session. Never match strings or nested function bodies. *)
+let expand_library item =
+  let open Parsetree in
+  let load = function
+    | { pexp_desc = Pexp_apply ({ pexp_desc = Pexp_ident {txt = Lident "load_library"; _}; _ },
+          [Nolabel, { pexp_desc = Pexp_construct ({txt = Lident "()"; _}, None); _ }]); _ } -> true
+    | _ -> false in
+  let library () =
+    let path = Filename.concat (Sys.getenv "FREEHANDS_SESSION") "session.ml" in
+    let contents = In_channel.with_open_bin path In_channel.input_all in
+    phrase (Lexing.from_string ("module Session = struct\n" ^ contents ^ "\nend;;")) in
+  match item.pstr_desc with
+  | Pstr_eval (expr, []) when load expr -> library ()
+  | Pstr_eval ({pexp_desc = Pexp_sequence (first, rest); _}, attrs) when load first ->
+    library () @ [Ast_helper.Str.eval ~attrs rest]
+  | _ -> [item]
+
 let parse source =
-    let items = phrase (Lexing.from_string source) in
-    let open Ppxlib.Selected_ast in
+    let items = phrase (Lexing.from_string source) |> List.concat_map expand_library in
+  let open Ppxlib.Selected_ast in
     Parsetree.Ptop_def (items |> of_ocaml Structure |> Ppxlib.Driver.map_structure |> to_ocaml Structure)
 
 let execute ~show source = Toploop.execute_phrase show Format.std_formatter (parse source)
@@ -51,16 +69,11 @@ let bindings initial env =
     | _ -> acc) None env (runtime [] (Env.summary env))
 
 let stack = ref []
-let source code = match String.trim code with
-    | "load_library ();;" ->
-      let path = Filename.concat (Sys.getenv "FREEHANDS_SESSION") "session.ml" in
-      "module Session = struct\n" ^ In_channel.with_open_bin path In_channel.input_all ^ "\nend;;"
-    | _ -> code
 
 let evaluate initial description code =
   let env = !Toploop.toplevel_env in
   let values = bindings initial env in
-  let ok = execute ~show:true (source code) in
+  let ok = execute ~show:true code in
   if ok then stack := (description, env, values) :: !stack;
   ok
 
@@ -115,7 +128,7 @@ let handle initial request =
   let field name = member name request |> to_string in
   match field "action" with
   (* Disposable workers need neither pop history nor inspector snapshots. *)
-  | "inspect" -> execute ~show:true (source (field "code"))
+  | "inspect" -> execute ~show:true (field "code")
   | "eval" -> evaluate initial (field "description") (field "code")
   | "stack" ->
     List.iteri (fun i (title, _, _) -> Printf.printf "#%d %s\n" (i+1) title) (List.rev !stack);
@@ -159,12 +172,35 @@ let notebook_rpc input reply =
     flush reply;
     input_line input
 
+(* Unix.putenv cannot remove a variable. Restore absence as well as values,
+   including changes made by a failed cell, not just harness overrides. *)
+external unsetenv : string -> unit = "freehands_unsetenv"
+let environment_vars () =
+  let vars = Hashtbl.create 64 in
+  Array.iter (fun entry -> match String.index_opt entry '=' with
+    | None | Some 0 -> () (* Windows drive pseudo-variables *)
+    | Some i ->
+      let name = String.sub entry 0 i in
+      let key = if Sys.win32 then String.uppercase_ascii name else name in
+      Hashtbl.replace vars key (name, String.sub entry (i+1) (String.length entry-i-1)))
+    (Unix.environment ());
+  vars
+
+let restore_vars baseline =
+  let current = environment_vars () in
+  Hashtbl.iter (fun key (name,_) ->
+    if not (Hashtbl.mem baseline key) then unsetenv name) current;
+  Hashtbl.iter (fun key (name,value) ->
+    match Hashtbl.find_opt current key with
+    | Some (_,v) when value = v -> ()
+    | _ -> Unix.putenv name value) baseline
+
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
   let reply = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
   let null = Unix.openfile Filename.null [Unix.O_RDONLY] 0 in
   dup2 null Unix.stdin; Unix.close null;
-  let cwd = Sys.getcwd () in
+  let cwd = Sys.getcwd () and baseline = environment_vars () in
   (* Startup failures must use a bounded, framed diagnostic rather than
      disappearing into the detached worker's null stderr. *)
   let startup () =
@@ -191,12 +227,11 @@ let serve () =
     dup2 Unix.stdout Unix.stderr;
     Sys.chdir cwd;
     let overrides = Yojson.Safe.Util.(member "env" request |> to_list |> List.map (function
-      | `List [`String key; `String value] -> key,value,Sys.getenv_opt key
+      | `List [`String key; `String value] -> key,value
       | _ -> failwith "Invalid command environment")) in
-    let ok = Fun.protect ~finally:(fun () ->
-      List.iter (fun (key,_,old) -> Unix.putenv key (Option.value old ~default:"")) overrides)
+    let ok = Fun.protect ~finally:(fun () -> restore_vars baseline)
       (fun () ->
-        List.iter (fun (key,value,_) -> Unix.putenv key value) overrides;
+        List.iter (fun (key,value) -> Unix.putenv key value) overrides;
         try handle initial request with exn -> report exn; false) in
     Format.pp_print_flush Format.std_formatter ();
     Format.pp_print_flush Format.err_formatter ();

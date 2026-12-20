@@ -18,55 +18,68 @@ pub(super) fn path(node: &Node<Ipc>, name: &ServiceName) -> PathBuf {
     Path::new(root.as_str()).join(format!("roster-{key:x}.lock"))
 }
 
-pub(super) fn acquire(path: &Path, start: Instant) -> Result<File> {
-    lock(path, start, false)
-}
+// Pin the file identity for the lifetime of the ports. Reopening the path
+// in Drop could fail (or open a replacement) during a home-directory move.
+pub(super) struct Lifecycle(File);
 
-// Last-close must exclude open, but independent sessions may close
-// together. Serializing teardown behind every other exiting process can
-// strand a retired instance's ports past its shutdown acknowledgement.
-pub(super) fn closing(path: &Path) -> Result<File> {
-    lock(path, Instant::now(), true)
-}
+impl Lifecycle {
+    pub(super) fn new(path: &Path) -> Result<Self> {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .context("Opening Windows IPC lifecycle lock")?;
+        Ok(Self(file))
+    }
 
-fn lock(path: &Path, start: Instant, shared: bool) -> Result<File> {
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
-        .context("Opening Windows IPC lifecycle lock")?;
-    loop {
-        match if shared {
-            file.try_lock_shared()
-        } else {
-            file.try_lock()
-        } {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-            Err(std::fs::TryLockError::WouldBlock) => (),
+    pub(super) fn acquire(&self, start: Instant) -> Result<Opening<'_>> {
+        loop {
+            match self.0.try_lock() {
+                Ok(()) => return Ok(Opening(&self.0)),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+                Err(std::fs::TryLockError::WouldBlock) => (),
+            }
+            ensure!(
+                start.elapsed() < JOIN_TIMEOUT,
+                "IPC lifecycle lock timed out"
+            );
+            thread::sleep(
+                (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
+            );
         }
-        ensure!(
-            start.elapsed() < JOIN_TIMEOUT,
-            "IPC lifecycle lock timed out"
-        );
-        thread::sleep(
-            (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
-        );
+    }
+
+    // Independent owners close together, but exclude new openers. Wait on
+    // the kernel rather than timing out and tearing down unlocked. This is
+    // the dedicated owner thread; no other session dispatches work on it.
+    pub(super) fn closing(&self) {
+        if let Err(error) = self.0.lock_shared() {
+            eprintln!("Cannot lock Windows IPC teardown: {error}");
+        }
+    }
+}
+
+pub(super) struct Opening<'a>(&'a File);
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            eprintln!("Cannot release Windows IPC opening lock: {error}");
+        }
     }
 }
 
 pub(super) struct Board {
     factory: Option<Factory>,
-    path: PathBuf,
+    lock: Lifecycle,
 }
 
 impl Board {
-    pub(super) fn new(factory: Factory, path: PathBuf) -> Self {
+    pub(super) fn new(factory: Factory, lock: Lifecycle) -> Self {
         Self {
             factory: Some(factory),
-            path,
+            lock,
         }
     }
 }
@@ -83,7 +96,7 @@ impl Drop for Board {
     fn drop(&mut self) {
         // The last factory removes the backing files. Keep a new opener out
         // through that removal. Cleanup must still run if the home is gone.
-        let _guard = acquire(&self.path, Instant::now());
+        self.lock.closing();
         drop(self.factory.take());
     }
 }
@@ -98,13 +111,16 @@ mod tests {
     fn teardown_can_overlap_but_reopen_waits_for_every_owner() -> Result<()> {
         let home = tempfile::tempdir()?;
         let path = home.path().join("ports.lock");
-        let first = closing(&path)?;
-        let second = closing(&path)?;
+        let first = Lifecycle::new(&path)?;
+        let second = Lifecycle::new(&path)?;
+        first.closing();
+        second.closing();
         assert!(crate::storage::try_lock(&path)?.is_none());
         drop(first);
         assert!(crate::storage::try_lock(&path)?.is_none());
         drop(second);
-        let _opened = acquire(&path, Instant::now())?;
+        let opener = Lifecycle::new(&path)?;
+        let _opened = opener.acquire(Instant::now())?;
         Ok(())
     }
 

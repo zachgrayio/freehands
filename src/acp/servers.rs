@@ -198,9 +198,11 @@ impl Bindings {
     async fn handle(&self, stream: TcpStream, nonce: &str, cwd: &Path) -> Result<()> {
         let mut wire = Framed::new(stream, LinesCodec::new_with_max_length(1 << 20));
         let msg = wire.next().await.context("Disconnected")??;
-        let (key, cmd): (String, mcp::Command) = serde_json::from_str(&msg)?;
-        ensure!(key == nonce, "Invalid binding");
         let response = async {
+            // Never echo the request (including the binding nonce) in diagnostics.
+            let (key, cmd): (String, mcp::Command) =
+                serde_json::from_str(&msg).context("Invalid editor MCP request")?;
+            ensure!(key == nonce, "Invalid binding");
             let server = match &cmd {
                 mcp::Command::Tools { server, .. } | mcp::Command::Call { server, .. } => server,
                 _ => bail!("Invalid operation"),

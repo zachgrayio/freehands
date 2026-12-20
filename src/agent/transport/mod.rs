@@ -127,6 +127,37 @@ async fn delta(
     }
 }
 impl Transport {
+    // Some gateways attach an ID but no HTTP status to a failed create.
+    // Only explicit credential codes can override the ID guard; never retry
+    // after generation or when an earlier event could have accepted input.
+    fn rejection(&mut self, e: &Value, first: bool, plain: bool) {
+        let auth = [&e["error"], &e["response"]["error"], e].iter().any(|err| {
+            matches!(
+                err["code"].as_str(),
+                Some(
+                    "invalid_api_key"
+                        | "invalid_token"
+                        | "invalid_access_token"
+                        | "token_expired"
+                        | "unauthorized"
+                )
+            )
+        });
+        self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
+        self.rejected = first
+            && self.ttft.is_none()
+            && no_generation(e)
+            && (plain || input_overflow(e) || auth || self.status == Some(401));
+        if self.rejected {
+            self.refresh_reason = if auth {
+                Some("credential_rejected")
+            } else {
+                self.status
+                    .and_then(|status| crate::auth::refresh_reason(status, failure(e)))
+            };
+        }
+    }
+
     pub fn pending(&self) -> bool {
         self.steer.is_some()
     }

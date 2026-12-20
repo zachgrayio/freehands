@@ -172,11 +172,11 @@ fn open(node: &Node<Ipc>, name: &ServiceName) -> Result<Board> {
 fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Result<Board> {
     let start = Instant::now();
     #[cfg(windows)]
-    let lock = lifecycle_lock::path(node, name);
+    let lock = lifecycle_lock::Lifecycle::new(&lifecycle_lock::path(node, name))?;
     let mut open_only = false;
     let factory = loop {
         #[cfg(windows)]
-        let guard = lifecycle_lock::acquire(&lock, start)?;
+        let guard = lock.acquire(start)?;
         match node
             .service_builder(name)
             .blackboard_opener::<u8>()

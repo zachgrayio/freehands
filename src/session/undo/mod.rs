@@ -71,6 +71,17 @@ impl Entry {
             .unwrap_or(&self.commit)
     }
 }
+// Persisted IDs are full hashes. Oid::from_str always assumes SHA-1,
+// even when the repository was opened with SHA-256 support.
+fn oid(id: &str) -> Result<git2::Oid, git2::Error> {
+    let format = match id.len() {
+        40 => git2::ObjectFormat::Sha1,
+        64 => git2::ObjectFormat::Sha256,
+        _ => return Err(git2::Error::from_str("Expected full Git object ID")),
+    };
+    git2::Oid::from_str_ext(id, format)
+}
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

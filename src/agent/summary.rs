@@ -18,15 +18,19 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             window.saturating_sub(1400).saturating_mul(2).min(1 << 20) as usize
         };
-        if prompt.len() > limit && limit >= 1024 {
-            let head = prompt.floor_char_boundary(limit / 2);
-            let tail = prompt.ceil_char_boundary(prompt.len() - limit / 2);
-            prompt.replace_range(head..tail, "\n[Middle omitted to fit summary request]\n");
-        }
-        let cap = compaction::summary_cap(&prompt, window)?;
+        let mut limit = limit.max(1024);
+        let mut reductions = 0;
         let start = Instant::now();
         let mut rejected = None;
         let mut segments = loop {
+            if prompt.len() > limit {
+                const OMITTED: &str = "\n[Middle omitted to fit summary request]\n";
+                let half = (limit - OMITTED.len()) / 2;
+                let head = prompt.floor_char_boundary(half);
+                let tail = prompt.ceil_char_boundary(prompt.len() - half);
+                prompt.replace_range(head..tail, OMITTED);
+            }
+            let cap = compaction::summary_cap(&prompt, window)?;
             let credentials = self
                 .credentials(Mode::Local, rejected.as_deref(), c)
                 .await?;
@@ -54,6 +58,18 @@ impl<R: shell::Runner> Agent<R> {
                 && self.transport.refresh_reason.is_some()
             {
                 rejected = Some(credentials.token);
+                continue;
+            }
+            // Byte estimates can still miss the provider's tokenizer. Only
+            // shrink and resubmit a clean rejection, never partial output.
+            if let Err(error) = &result
+                && self.transport.rejected
+                && compaction::overflow(self.transport.status, &error.to_string())
+                && prompt.len() > 2048
+                && reductions < 3
+            {
+                reductions += 1;
+                limit = prompt.len() / 2;
                 continue;
             }
             break result?;

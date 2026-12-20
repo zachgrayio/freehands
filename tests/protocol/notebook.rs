@@ -92,7 +92,20 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         assert_eq!(bindings[0].1, "x");
         assert_eq!(bindings[0].2, expected);
     }
+    std::fs::write(dir.path().join("session.ml"), "let answer = 42")?;
     for (action, code, expected) in [
+        (
+            "eval",
+            r#"Unix.putenv "FH_CELL_ONLY" "temporary"; Unix.putenv "FREEHANDS_SESSION" "wrong";;"#,
+            "unit",
+        ),
+        ("eval", r#"Sys.getenv_opt "FH_CELL_ONLY";;"#, "None"),
+        (
+            "inspect",
+            "load_library (* comment *) (); print_int Session.answer;;",
+            "42",
+        ),
+        ("eval", "load_library();;", "module Session"),
         (
             "eval",
             "module Data = struct let s = \"hi\" let n = 1 end;;",

@@ -20,7 +20,7 @@ pub(crate) struct Transfer {
 }
 
 fn changed(db: &Repository, base: &str, now: &str) -> Result<Vec<String>> {
-    let tree = |id: &str| db.find_commit(Oid::from_str(id)?)?.tree();
+    let tree = |id: &str| db.find_commit(super::oid(id)?)?.tree();
     let diff = db.diff_tree_to_tree(Some(&tree(base)?), Some(&tree(now)?), None)?;
     diff.deltas()
         .map(|d| {
@@ -59,7 +59,7 @@ impl Snapshots {
         // Materialize only the current project tree. A synthetic root
         // checkpoint needs neither the project's history nor an alternate.
         let repo = Repository::open(&self.root)?;
-        let head = repo.find_commit(Oid::from_str(&plan.head)?)?;
+        let head = repo.find_commit(super::oid(&plan.head)?)?;
         copy_objects(repo.path(), &self.git, &HashSet::from([head.tree_id()]))?;
         let signature = git2::Signature::now("Freehands", "snapshot@localhost")?;
         plan.base = db
@@ -271,13 +271,13 @@ impl Snapshots {
     fn references(&self) -> Result<HashSet<Oid>> {
         let mut roots = HashSet::new();
         for e in entries(&self.session)? {
-            roots.insert(Oid::from_str(&e.commit)?);
+            roots.insert(super::oid(&e.commit)?);
             if let Some(end) = e.end {
-                roots.insert(Oid::from_str(&end)?);
+                roots.insert(super::oid(&end)?);
             }
             if let Some(ev) = e.evidence {
                 for id in ev.references() {
-                    roots.insert(Oid::from_str(id)?);
+                    roots.insert(super::oid(id)?);
                 }
             }
         }
@@ -302,7 +302,7 @@ impl Snapshots {
                     serde_json::from_str(&header)?;
                 for (_, a) in actions.unwrap_or_default() {
                     for id in [&a.turn, &a.before, &a.after] {
-                        roots.insert(Oid::from_str(id)?);
+                        roots.insert(super::oid(id)?);
                     }
                 }
             }
