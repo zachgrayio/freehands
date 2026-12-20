@@ -106,9 +106,6 @@ struct Options {
     /// Advertise the optional editing field in workspace sessions.
     #[arg(long, env = "FREEHANDS_ADVERTISE_EDITING", global = true, action = clap::ArgAction::Set)]
     advertise_editing: Option<bool>,
-    /// Experimental: trust commands without editing paths to read, not overwrite, newer peer changes.
-    #[arg(long, env = "FREEHANDS_PEER_LATEST_READS", global = true)]
-    peer_latest_reads: bool,
     #[arg(long, env = "OPENAI_MODEL", global = true)]
     model: Option<String>,
     #[arg(long, env = "OPENAI_REASONING_EFFORT", global = true)]
@@ -291,7 +288,6 @@ async fn start() -> Result<()> {
                 std::num::NonZeroUsize::get,
             );
             s.peer_share = o.peer_share;
-            s.peer_latest_reads = o.peer_latest_reads;
             s.advertise_editing = match o.advertise_editing {
                 Some(value) => value,
                 None if cfg["advertise_editing"].is_null() => true,

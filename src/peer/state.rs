@@ -243,14 +243,6 @@ impl PeerState {
         self.generation
     }
     pub fn paths(&self) -> Vec<String> {
-        // Shared read markers are a wire detail, not user edit targets.
-        if self
-            .arena
-            .keys(self.active)
-            .eq([b".".as_slice(), b".\0read"])
-        {
-            return vec![];
-        }
         self.arena
             .keys(self.active)
             .map(|k| String::from_utf8_lossy(k).replace('\0', "/"))
@@ -263,7 +255,7 @@ impl PeerState {
         }
     }
 
-    pub fn check(&self, observed: Observation, request: &Paths, latest_reads: bool) -> Decision {
+    pub fn check(&self, observed: Observation, request: &Paths) -> Decision {
         // The gate validates the live state's epoch against the current roster.
         // History belongs to a physical instance and survives acknowledgement.
         if self.version != PROTOCOL || observed.instance != self.instance {
@@ -272,23 +264,15 @@ impl PeerState {
         if !(self.evicted_through..=self.generation).contains(&observed.generation) {
             return Decision::Conflict(Rejection::HistoryExpired);
         }
-        let reader = request.is_reader();
-        let mut grant = Decision::Clear;
         for change in &self.changes[..(self.generation - observed.generation) as usize] {
             if request.overlaps(self.arena.keys(*change)) {
-                // Never waive an unknown or workspace-wide change (e.g. a
-                // cancelled writer, failed verification or oversized batch).
-                if !reader || !latest_reads || self.arena.keys(*change).any(|k| k == b".") {
-                    return Decision::Conflict(Rejection::OverlappingChange);
-                }
-                grant = Decision::Revalidated;
+                return Decision::Conflict(Rejection::OverlappingChange);
             }
         }
-        let shared = reader && request.keys().eq(self.arena.keys(self.active));
-        if !shared && request.overlaps(self.arena.keys(self.active)) {
+        if request.overlaps(self.arena.keys(self.active)) {
             Decision::Wait
         } else {
-            grant
+            Decision::Clear
         }
     }
 
@@ -375,36 +359,29 @@ mod tests {
         let idle = PeerState::idle([1; 16], [2; 16], [3; 16], 1);
         let seen = idle.observe();
         let editing = idle.begin(1, &a)?;
-        let reader = idle.begin(2, &Paths::reader())?;
-        assert_eq!(reader.check(seen, &Paths::reader(), false), Decision::Clear);
-        assert_eq!(reader.check(seen, &a, false), Decision::Wait);
-        assert_eq!(editing.check(seen, &Paths::reader(), false), Decision::Wait);
-        assert_eq!(editing.check(seen, &a, false), Decision::Wait);
-        assert_eq!(editing.check(seen, &b, false), Decision::Clear);
+        assert_eq!(editing.check(seen, &a), Decision::Wait);
+        assert_eq!(editing.check(seen, &b), Decision::Clear);
         assert!(editing.complete(2, None).is_err());
-        assert_eq!(
-            editing.complete(1, None)?.check(seen, &a, false),
-            Decision::Clear
-        );
+        assert_eq!(editing.complete(1, None)?.check(seen, &a), Decision::Clear);
         let mut state = editing.complete(1, Some(&a))?;
         assert_eq!(
-            state.check(seen, &a, false),
+            state.check(seen, &a),
             Decision::Conflict(Rejection::OverlappingChange)
         );
-        assert_eq!(state.check(seen, &b, false), Decision::Clear);
+        assert_eq!(state.check(seen, &b), Decision::Clear);
         let refresh = state.observe();
         for _ in 0..HISTORY {
             state = state.begin(2, &a)?.complete(2, Some(&a))?;
         }
         assert_eq!(state.evicted_through, 1);
         assert_eq!(
-            state.check(seen, &b, false),
+            state.check(seen, &b),
             Decision::Conflict(Rejection::HistoryExpired)
         );
-        assert_eq!(state.check(refresh, &b, false), Decision::Clear);
+        assert_eq!(state.check(refresh, &b), Decision::Clear);
         state.instance = [9; 16];
         assert_eq!(
-            state.check(refresh, &b, false),
+            state.check(refresh, &b),
             Decision::Conflict(Rejection::OwnerChanged)
         );
         Ok(())
@@ -424,13 +401,11 @@ mod tests {
         let busy = idle.begin(2, &x)?.complete(2, Some(&full))?.begin(1, &x)?;
         assert_eq!(busy.evicted_through, 1);
         assert_eq!(
-            busy.check(seen, &x, false),
+            busy.check(seen, &x),
             Decision::Conflict(Rejection::HistoryExpired)
         );
         assert_eq!(
-            idle.begin(2, &x)?
-                .complete(2, Some(&huge))?
-                .check(seen, &x, false),
+            idle.begin(2, &x)?.complete(2, Some(&huge))?.check(seen, &x),
             Decision::Conflict(Rejection::OverlappingChange)
         );
         assert_eq!(PeerState::fit(huge), Paths::workspace());

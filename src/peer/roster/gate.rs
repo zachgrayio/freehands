@@ -39,17 +39,12 @@ pub(in crate::peer) struct Watermark {
 enum Policy {
     FixedRoster,
     Tool,
-    LatestReads,
 }
 
 impl Watermark {
     // Lifecycle and restore operations must keep their original roster.
-    pub(in crate::peer) fn for_tools(mut self, latest_reads: bool) -> Self {
-        self.policy = if latest_reads {
-            Policy::LatestReads
-        } else {
-            Policy::Tool
-        };
+    pub(in crate::peer) fn for_tools(mut self) -> Self {
+        self.policy = Policy::Tool;
         self
     }
 
@@ -424,8 +419,8 @@ impl Participant {
         })
     }
 
-    /// Reserve the whole workspace for solo work, including read waves. This
-    /// publishes the dispatch barrier *before* a potential competing join.
+    /// Publish the requested write paths even when alone: a peer joining
+    /// mid-command must see the claim, but can still edit disjoint files.
     pub fn admit(&mut self, seen: &Watermark, command: u64, paths: Paths) -> Result<Decision> {
         if self.health.uncertain() {
             return Ok(Decision::Wait);
@@ -443,7 +438,7 @@ impl Participant {
             return Ok(Decision::Wait);
         }
         let mut wait = false;
-        let mut revalidated = seen.epoch != r.epoch;
+        let revalidated = seen.epoch != r.epoch;
         for m in r
             .entries()
             .iter()
@@ -459,25 +454,16 @@ impl Participant {
                 },
                 None => return Ok(Decision::Conflict(Rejection::MembershipChanged)),
             };
-            match self
-                .peer(r, m)?
-                .check(observation, &paths, seen.policy == Policy::LatestReads)
-            {
+            match self.peer(r, m)?.check(observation, &paths) {
                 conflict @ Decision::Conflict(_) => return Ok(conflict),
                 Decision::Wait => wait = true,
-                Decision::Revalidated => revalidated = true,
-                Decision::Clear => (),
+                Decision::Clear | Decision::Revalidated => (),
             }
         }
         if wait {
             return Ok(Decision::Wait);
         }
-        let reservation = if r.count == 1 {
-            Paths::workspace()
-        } else {
-            paths
-        };
-        self.publish(self.state.begin(command, &reservation)?);
+        self.publish(self.state.begin(command, &paths)?);
         Ok(if revalidated {
             Decision::Revalidated
         } else {

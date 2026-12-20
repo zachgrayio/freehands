@@ -38,7 +38,7 @@ fn idle_membership_changes_do_not_invalidate_tool_requests() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let mut a = start(home)?;
-    let solo = a.observe()?.for_tools(false);
+    let solo = a.observe()?.for_tools();
     let mut b = start(home)?;
     assert!(a.reconcile()? && b.reconcile()?);
     assert_eq!(
@@ -46,9 +46,12 @@ fn idle_membership_changes_do_not_invalidate_tool_requests() -> Result<()> {
         Decision::Revalidated
     );
     assert!(a.complete(1, None)?);
-    let paired = a.observe()?.for_tools(false);
+    let paired = a.observe()?.for_tools();
     assert!(b.leave()? && a.reconcile()?);
-    assert_eq!(a.admit(&paired, 2, Paths::reader())?, Decision::Revalidated);
+    assert_eq!(
+        a.admit(&paired, 2, paths(home, "shared")?)?,
+        Decision::Revalidated
+    );
     assert!(a.complete(2, None)?);
     assert!(a.leave()?);
     Ok(())
@@ -59,7 +62,7 @@ fn admission_accounts_for_live_and_departed_writers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     let mut a = start(home)?;
-    let before = a.observe()?.for_tools(false);
+    let before = a.observe()?.for_tools();
     let mut b = start(home)?;
     assert!(a.reconcile()? && b.reconcile()?);
     let target = paths(home, "shared")?;
@@ -76,7 +79,7 @@ fn admission_accounts_for_live_and_departed_writers() -> Result<()> {
     );
     assert_eq!(a.admit(&before, 3, other)?, Decision::Revalidated);
     assert!(a.complete(3, None)?);
-    let observed = a.observe()?.for_tools(false);
+    let observed = a.observe()?.for_tools();
     // A third idle member cannot erase an existing peer's intervening changes.
     let mut c = start(home)?;
     assert!(!a.reconcile()?); // B still owes an acknowledgement.
@@ -112,39 +115,6 @@ fn admission_accounts_for_live_and_departed_writers() -> Result<()> {
 }
 
 #[test]
-fn latest_reads_wait_for_writers_and_never_relax_write_checks() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let home = dir.path();
-    let mut a = start(home)?;
-    let mut b = start(home)?;
-    assert!(a.reconcile()? && b.reconcile()?);
-    let seen = a.observe()?.for_tools(true);
-    let file = paths(home, "shared")?;
-    let read = Paths::reader();
-    assert_eq!(b.admit(&b.observe()?, 1, file.clone())?, Clear);
-    assert_eq!(a.admit(&seen, 2, read.clone())?, Wait);
-    assert!(b.complete(1, Some(&file))?);
-    let stale = Conflict(Rejection::OverlappingChange);
-    assert_eq!(
-        a.admit(&seen.clone().for_tools(false), 3, read.clone())?,
-        stale
-    );
-    assert_eq!(a.admit(&seen, 4, file.clone())?, stale);
-    assert_eq!(a.admit(&seen, 5, Paths::workspace())?, stale);
-    assert_eq!(b.admit(&b.observe()?, 6, file.clone())?, Clear);
-    assert_eq!(a.admit(&seen, 7, read.clone())?, Wait);
-    assert!(b.complete(6, None)?);
-    assert_eq!(a.admit(&seen, 8, read.clone())?, Decision::Revalidated);
-    assert_eq!(b.admit(&b.observe()?, 9, file.clone())?, Wait);
-    assert!(a.complete(8, None)?);
-    assert_eq!(b.admit(&b.observe()?, 10, file)?, Clear);
-    assert!(b.complete(10, Some(&Paths::workspace()))?);
-    assert_eq!(a.admit(&seen, 11, read)?, stale);
-    assert!(b.leave()? && a.leave()?);
-    Ok(())
-}
-
-#[test]
 fn solo_dispatch_and_membership_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
@@ -157,7 +127,9 @@ fn solo_dispatch_and_membership_changes() -> Result<()> {
     assert!(a.reconcile()?);
     assert!(b.reconcile()?);
     let paired = b.observe()?;
-    assert_eq!(b.admit(&paired, 2, paths(home, "two")?)?, Wait);
+    assert_eq!(b.admit(&paired, 2, paths(home, "one")?)?, Wait);
+    assert_eq!(b.admit(&paired, 2, paths(home, "two")?)?, Clear);
+    assert!(b.complete(2, None)?);
     assert!(a.leave().is_err());
     assert!(a.complete(1, Some(&paths(home, "one")?))?);
     assert_eq!(
@@ -368,7 +340,7 @@ fn death_in_idle_legacy_edit_and_unacknowledged_epoch() -> Result<()> {
         );
         assert!(a.reconcile()?);
         assert_eq!(a.sweep()?, Sweep::Healthy);
-        let old = a.observe()?.for_tools(true);
+        let old = a.observe()?.for_tools();
         let removed = a.roster()?.entries()[1];
         let mut input = child.stdin.take().context("child stdin")?;
         writeln!(input, "next")?;

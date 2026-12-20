@@ -17,7 +17,7 @@ async fn immediate_rejoin_with_an_independent_reader() -> Result<()> {
 }
 
 #[tokio::test]
-async fn readers_share_but_wait_for_writers_and_reject_stale_reads() -> Result<()> {
+async fn overlapping_writers_wait_and_recheck_the_original_observation() -> Result<()> {
     use tokio_util::sync::CancellationToken;
     let home = tempfile::tempdir()?;
     let root = home.path();
@@ -28,29 +28,22 @@ async fn readers_share_but_wait_for_writers_and_reject_stale_reads() -> Result<(
     let old = b.observe().await?;
     let cancel = CancellationToken::new();
     let wait = Duration::from_secs(3);
-    let first = a
-        .reserve(&seen, Paths::reader(), wait, &cancel, || {})
-        .await?;
-    b.reserve(&old, Paths::reader(), wait, &cancel, || {})
-        .await?
-        .complete(None)
-        .await?;
-    first.complete(None).await?;
     let writer = a
         .reserve(&seen, Paths::workspace(), wait, &cancel, || {})
         .await?;
     let (waiting, queued) = oneshot::channel();
-    let claim = b.reserve(&old, Paths::reader(), wait, &cancel, || {
+    let claim = b.reserve(&old, Paths::workspace(), wait, &cancel, || {
         let _ = waiting.send(());
     });
     let release = async {
         queued.await?;
         writer.complete(Some(Paths::workspace())).await
     };
-    let (read, released) = tokio::join!(claim, release);
+    let (write, released) = tokio::join!(claim, release);
     released?;
     assert!(
-        read.err()
+        write
+            .err()
             .is_some_and(|e| e.to_string().contains("invalidated"))
     );
     a.leave().await?;

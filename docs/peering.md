@@ -27,7 +27,7 @@ Workspace sessions use `editing` for the paths a command intends to change, even
 }
 ```
 
-[Freehands](../src/agent/tools.rs) reserves `src/parser.rs` **before launching Bash**.
+[Freehands](../src/agent/tools.rs) reserves `src/parser.rs` **before running the tool**.
 It doesn't infer intent from shell syntax or ask the model to call a lock tool.
 The model gets output and exit status, or a conflict instead of execution.
 
@@ -66,7 +66,7 @@ make unrelated work wait and still wouldn't catch a stale proposal.
 | Mechanism | Held for | Purpose |
 |---|---|---|
 | Roster gate | One short state update | Make checking and claiming indivisible. Never run Bash or Git under it. |
-| Path reservation | Bash through final checkpoint | Exclude overlapping declared edits, including during sleeps. Run long tests separately. |
+| Path reservation | Declared edit through final checkpoint | Exclude overlapping declared edits, including during sleeps. Run long tests separately. |
 | Private Git lock | Snapshot operations | Protect the shared snapshot index and history, not the working files. |
 
 The roster and each session's state are shared records called **Blackboards**.
@@ -79,6 +79,7 @@ Before each model request, Freehands records the membership **epoch** and each
 peer's `(instance, generation)`. Retries use that same observation:
 
 ```text
+if editing was offered and empty: run without a reservation
 paths = normalize(editing)                 # widen oversized claims to .
 with roster writer, or return WAIT:
     if recovery invalidated this observation:          return STALE
@@ -103,20 +104,17 @@ The original observation stays fixed. For model tools, check surviving peers fro
 
 - **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
 - [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
-- While peered with the default schema, omitted or empty `editing` takes a shared workspace read claim. Bash and OCaml readers can run together but not over a declared write. A write since the reader's observation invalidates that request. External editors and undeclared writes are not isolated from readers. Solo commands without declared paths reserve `.` in case a peer joins mid-command.
+- When `editing` is offered, omitted or empty `editing` takes **no reservation**.
+  Bash and OCaml reads neither wait for nor block edits, even to the same file.
+  A read may see a file mid-edit. It does not refresh the original observation
+  for a later write in the same response. A peer joining during an edit sees
+  the reserved paths, not a whole-workspace claim.
 
-### Experimental latest reads
-
-`--peer-latest-reads` or `FREEHANDS_PEER_LATEST_READS=true` opts a session into
-trusting the model's empty/omitted `editing` declaration when peers are present.
-After waiting for active writers, a read may proceed against newer verified
-file contents. It does **not** refresh the observation for any later write in
-that response. Declared writes, workspace-wide invalidations, missing history,
-unaccounted departures and crash recovery remain conservative. The option
-has no effect without the `editing` schema.
-
-This is not a sandbox. An undeclared write in a supposed read could overwrite
-newer work. The default is off. Neither mode expires a writer on a timer.
+Run polls, builds and tests separately from edits. They can observe concurrent
+changes, and their own tools may serialize work (for example, Cargo's target
+lock). If a command intentionally changes source files, declare them. This is
+cooperative, not a sandbox: undeclared writes can race. Snapshot verification
+still records observed changes without claiming authorship for a read.
 
 `events.jsonl` records `peer_admission` for contested or peered tool waves,
 including the request number, command and start counts, outcome, and, when
@@ -158,7 +156,7 @@ flowchart TD
 The final [tree comparison](../src/session/undo/evidence.rs) determines which
 paths changed. File notifications only drive live previews. A publishes the
 changed paths and advances its [counter](../src/peer/state.rs) **once**, whether
-one file changed or ten. If the trees match, A stays at **7**. If verification
+one file changed or ten. If the trees match, A stays at **7**. If verification of a reserved write
 fails, A advances to **8** with `.` (the whole checkout) as potentially changed.
 
 ### Is B’s proposed edit still valid?

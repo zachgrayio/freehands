@@ -116,6 +116,11 @@ impl PeerHandle {
         ReservationGuard {
             worker: self.worker.clone(),
             sid: self.sid,
+            // Even a read can launch the persistent notebook. On Windows it
+            // must be in the session job before a later reserved write reuses it.
+            #[cfg(windows)]
+            writers: self.notebook_job.clone(),
+            #[cfg(unix)]
             writers: None,
             revalidated: false,
             armed: false,
@@ -232,6 +237,10 @@ pub(crate) struct ReservationGuard {
 }
 
 impl ReservationGuard {
+    pub(in crate::peer) fn reserved(&self) -> bool {
+        self.armed
+    }
+
     pub(crate) async fn track<T>(&self, work: impl Future<Output = T>) -> T {
         writers::track(self.writers.iter().cloned().collect(), work).await
     }
@@ -240,7 +249,11 @@ impl ReservationGuard {
     /// workspace when a final observation could not be verified.
     pub async fn complete(mut self, changes: Option<Paths>) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
-        let command = self.writers.as_ref().map_or(0, |w| w.id);
+        let command = if self.armed {
+            self.writers.as_ref().context("Missing writer tracking")?.id
+        } else {
+            0
+        };
         if command == 0 && changes.is_none() {
             return Ok(());
         }

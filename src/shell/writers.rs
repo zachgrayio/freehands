@@ -67,11 +67,10 @@ pub(crate) async fn session_scope<T>(work: impl Future<Output = T>) -> T {
     ACTIVE.scope(Vec::new(), work).await
 }
 
-/// A managed background command must not outlive a peer reservation.
-pub(super) fn reserved() -> bool {
-    ACTIVE
-        .try_with(|groups| !groups.is_empty())
-        .unwrap_or(false)
+/// Peered cells must not start jobs that outlive their execution, even
+/// when a read has no writer group and takes no path reservation.
+pub(super) fn coordinated() -> bool {
+    ACTIVE.try_with(|_| ()).is_ok()
 }
 
 pub(super) fn attach(cmd: &mut CommandWrap) {

@@ -108,14 +108,14 @@ impl<R: shell::Runner> Agent<R> {
             // an empty declaration must never claim incidental workspace edits.
             let serial = !wave[0].read;
             let declared = args.editing.clone();
-            let no_edits = declared.is_empty() && self.settings.advertise_editing;
+            let no_edits = self.peer.as_ref().is_some_and(|p| p.is_read(&declared, c));
             let mut admission = None;
             let guard = if let Some(p) = &mut self.peer {
                 p.tool_phase(&self.session, &args.description, no_edits)
                     .await?;
-                let kind = if no_edits && !p.solo() {
+                let kind = if no_edits {
                     "reader"
-                } else if p.solo() || !self.settings.advertise_editing {
+                } else if declared.is_empty() || !self.settings.advertise_editing {
                     "workspace"
                 } else {
                     "declared"
