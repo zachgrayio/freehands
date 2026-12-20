@@ -20,6 +20,7 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: kqueue returned a new, non-negative descriptor.
     let queue = unsafe { OwnedFd::from_raw_fd(fd) };
     // Edge-triggered: stdin may also carry interpreter requests. Only the
     // interpreter consumes them. Cancellation and parent death deliver EOF.

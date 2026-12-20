@@ -20,6 +20,7 @@ pub(in crate::peer) mod client;
 pub(in crate::peer) mod exchange;
 use crate::peer::PeerView;
 use exchange::{Exchange, Update};
+type Control = local_threadsafe::Service;
 const SWEEP: Duration = Duration::from_secs(2);
 const CAPACITY: usize = 64;
 const CONTROL_RETRY: Duration = Duration::from_millis(100);
@@ -332,7 +333,7 @@ impl Owner {
     fn run(
         mut self,
         mut queue: mpsc::Receiver<Command>,
-        ready: oneshot::Sender<Notifier<Ipc>>,
+        ready: oneshot::Sender<Notifier<Control>>,
     ) -> Result<()> {
         // iceoryx2 changes umask while binding Unix datagram listeners. On
         // Linux give only this dedicated thread a private filesystem context:
@@ -345,14 +346,19 @@ impl Owner {
         }
         let nonce = Uuid::new_v4().simple();
         let name = format!("fh-ctl/{}/{nonce}", std::process::id());
-        let node = wake_node(&self.home, &name)?;
+        // No other process can issue owner commands. A local socket pair
+        // avoids two more file-backed services per session on Windows and
+        // a process-wide umask change on Darwin. Only peer wakes need IPC.
+        let node = NodeBuilder::new()
+            .signal_handling_mode(SignalHandlingMode::Disabled)
+            .create::<Control>()?;
         let ctl = node
             .service_builder(&name.as_str().try_into()?)
             .event()
             .max_notifiers(1)
             .max_listeners(1)
             .create()?;
-        let control = listener(&ctl)?;
+        let control = ctl.listener_builder().create()?;
         let wait = node
             .waitset_builder()
             .signal_handling_mode(SignalHandlingMode::Disabled)
@@ -421,7 +427,7 @@ impl std::ops::Deref for Worker {
 struct Driver {
     queue: Option<mpsc::Sender<Command>>,
     abandon: std::sync::mpsc::Sender<(Uuid, crate::shell::writers::Writers)>,
-    notifier: Notifier<Ipc>,
+    notifier: Notifier<Control>,
     handle: Option<thread::JoinHandle<Result<()>>>,
     stopped: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }

@@ -239,3 +239,59 @@ async fn launch_failures_release_slots_and_simultaneous_exits_preserve_history()
     }
     Ok(())
 }
+
+/// Start a disposable supervisor with SIGTERM blocked. A correctly launched
+/// command receives TERM, completes within the configured grace, and reports
+/// the real exit code separately from the timeout indication.
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    let dir = tempfile::tempdir()?;
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
+    command
+        .current_dir(dir.path())
+        .args([
+            "--internal-job",
+            "1",
+            "/bin/sh",
+            "-c",
+            "trap 'sleep 0.4; exit 23' TERM; while :; do sleep 0.05; done",
+        ])
+        .env("FREEHANDS_JOB_GRACE_MS", "2000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: change the child mask only, with async-signal-safe functions.
+    unsafe {
+        command.pre_exec(|| {
+            let mut mask = std::mem::zeroed();
+            if libc::sigemptyset(&mut mask) != 0
+                || libc::sigaddset(&mut mask, libc::SIGTERM) != 0
+                || libc::sigprocmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut supervisor = command.spawn()?;
+    let lease = supervisor.stdin.take().context("supervisor lease")?;
+    let mut reply = supervisor.stdout.take().context("supervisor reply")?;
+    let result = timeout(Duration::from_secs(7), async {
+        let pid = reply.read_u32().await?;
+        let code = reply.read_i32().await?;
+        let timed_out = reply.read_u8().await?;
+        Ok::<_, std::io::Error>((pid, code, timed_out))
+    })
+    .await;
+    drop(lease);
+    ensure!(supervisor.wait().await?.success());
+    let (pid, code, timed_out) = result??;
+    ensure!(
+        pid > 0 && code == 23 && timed_out == 1,
+        "pid={pid} exit={code} timeout={timed_out}"
+    );
+    Ok(())
+}

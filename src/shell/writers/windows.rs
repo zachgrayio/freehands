@@ -69,8 +69,8 @@ impl CommandWrapper for Attach {
     ) -> io::Result<()> {
         let process = child.raw_handle().ok_or(io::ErrorKind::BrokenPipe)?;
         for group in &self.0 {
-            // SAFETY: both handles remain owned and live during assignment.
             for job in [&group.group.session, &group.group.command] {
+                // SAFETY: both handles remain owned and live during assignment.
                 if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
                     let error = io::Error::last_os_error();
                     let _ = child.start_kill();
