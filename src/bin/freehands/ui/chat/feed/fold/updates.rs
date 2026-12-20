@@ -5,8 +5,24 @@ use freehands::shell::ToolMode;
 use std::sync::Arc;
 impl Feed {
     fn fold(&mut self, title: &str, content: Content, open: bool) {
+        let mut hidden = false;
+        if let Some(id) = self.active_tasks
+            && matches!(
+                &content,
+                Content::Tool { .. } | Content::Diff(Diff { inline: true, .. })
+            )
+        {
+            let header = &mut self.folds[id];
+            let Content::Tasks { rows, count } = &mut header.content else {
+                unreachable!()
+            };
+            rows.push(self.lines.len());
+            *count += usize::from(matches!(content, Content::Tool { .. }));
+            hidden = !header.open;
+        }
         self.push(Kind::Fold(self.folds.len()), "");
         self.folds.push(Fold {
+            hidden,
             title: clean(title),
             open,
             content,
@@ -46,17 +62,52 @@ impl Feed {
         if tool == ToolMode::Ocaml {
             command.ocaml = Some(Box::default());
         }
+        if self.active_tasks.is_none() {
+            self.active_tasks = Some(self.folds.len());
+            self.fold(
+                "Tasks",
+                Content::Tasks {
+                    rows: Vec::new(),
+                    count: 0,
+                },
+                true,
+            );
+        }
         self.running.push((id, self.lines.len()));
         self.fold(
             title,
             Content::Tool {
                 titled,
+                compact: false,
                 status: super::Status::new(resources),
                 command,
                 output: None,
             },
             false,
         );
+    }
+    // Toggle in place so messages, peer changes and Undo targets keep their row IDs.
+    pub(in crate::ui::chat::feed) fn toggle_tasks(&mut self, id: usize) {
+        let (prefix, tasks) = self.folds.split_at_mut(id + 1);
+        let header = &mut prefix[id];
+        let Content::Tasks { rows, .. } = &header.content else {
+            unreachable!()
+        };
+        header.open = !header.open;
+        for &row in rows {
+            let Kind::Fold(task) = self.lines[row].kind else {
+                unreachable!()
+            };
+            tasks[task - id - 1].hidden = !header.open;
+            self.viewport.invalidate(row);
+        }
+    }
+    pub fn finish_tasks(&mut self) {
+        if let Some(id) = self.active_tasks.take()
+            && self.folds[id].open
+        {
+            self.toggle_tasks(id);
+        }
     }
     pub fn replay_tool(
         &mut self,
@@ -86,10 +137,11 @@ impl Feed {
                 && let Content::Tool { status, output, .. } = &mut self.folds[id].content
             {
                 status.freeze();
-                *output = Some(Section::new(""));
+                *output = Some(super::Output::default());
                 self.viewport.invalidate(row);
             }
         }
+        self.finish_tasks();
     }
     // Don't expose the raw command fallback (which can include credentials)
     // or streamed reasoning in a terminal title.
@@ -141,7 +193,19 @@ impl Feed {
         };
         status.freeze();
         fold.title = clean(summary);
-        *result = Some(Section::new(output));
+        let failed = summary
+            .rsplit_once(" · exit ")
+            .and_then(|(_, exit)| exit.split_whitespace().next()?.parse::<i32>().ok())
+            .is_some_and(|code| code != 0);
+        fold.open |= failed;
+        let text = clean(output);
+        *result = Some(super::Output {
+            lines: text.lines().count(),
+            failed,
+            open: failed,
+            text,
+            ..Default::default()
+        });
         self.viewport.invalidate(row);
     }
     pub fn diff(&mut self, summary: &str, patch: Arc<String>, open: bool) {
@@ -216,6 +280,13 @@ impl Feed {
             let row = self.lines.len() - 1;
             self.viewport.invalidate(row);
             if patch.is_empty() {
+                // Discard membership before another fold can reuse this row ID.
+                if let Some(group) = self.active_tasks
+                    && let Content::Tasks { rows, .. } = &mut self.folds[group].content
+                    && rows.last() == Some(&row)
+                {
+                    rows.pop();
+                }
                 self.lines.pop();
                 self.folds.pop();
                 self.viewport.reveal = None;

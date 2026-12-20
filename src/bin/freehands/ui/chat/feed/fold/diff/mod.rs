@@ -91,6 +91,14 @@ impl Notice {
 }
 
 impl Diff {
+    // A workspace snapshot can contain both local edits and independent peer notices.
+    pub(super) fn peer_notices(&self) -> impl Iterator<Item = &str> {
+        self.files
+            .iter()
+            .filter(|file| file.notice == Some(Notice::Peer))
+            .map(File::name)
+    }
+
     pub(super) fn new(patch: Arc<String>, inline: bool, open: bool) -> Self {
         let mut files = Vec::<File>::new();
         let mut pos = 0;
@@ -286,6 +294,6 @@ impl File {
             Action::Undo(_) => 4,
             Action::Rejected => 8,
         };
-        (row.width >= 18).then(|| Rect::new(row.right() - width - 1, row.y, width, 1))
+        (row.width >= 18).then(|| Rect::new(row.right() - width + 1, row.y, width, 1))
     }
 }

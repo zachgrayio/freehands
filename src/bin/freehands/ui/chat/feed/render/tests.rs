@@ -132,7 +132,7 @@ fn clipped_fold_anchor_survives_height_changes() {
         .iter()
         .map(|c| c.symbol())
         .collect::<String>();
-    assert!(before.contains("three"));
+    assert!(before.contains("▸ Output (5 lines)") && !before.contains("three"));
     feed.click(Position::new(3, 17));
     paint(&mut feed, &mut short, Theme::Slate);
     assert!(

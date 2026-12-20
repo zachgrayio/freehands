@@ -272,3 +272,16 @@ fn up_respects_soft_wrap_suggestions_and_alt_up_recall() {
         crate::ui::chat::Input::Recall
     ));
 }
+
+#[test]
+fn busy_enter_queues_and_ctrl_enter_steers() {
+    use crate::ui::chat::Input;
+    let mut ui = Ui::default();
+    let enter = |m| InputEvent::Key(KeyEvent::new(KeyCode::Enter, m));
+    ui.prompt.set("later");
+    assert!(matches!(ui.handle(enter(KeyModifiers::NONE),false),Input::Submit(s) if s=="later"));
+    ui.prompt.set("now");
+    assert!(matches!(ui.handle(enter(KeyModifiers::CONTROL),false),Input::Steer(s) if s=="now"));
+    ui.prompt.set("idle");
+    assert!(matches!(ui.handle(enter(KeyModifiers::CONTROL),true),Input::Submit(s) if s=="idle"));
+}
