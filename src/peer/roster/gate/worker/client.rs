@@ -56,7 +56,12 @@ struct Retire<T: Send + 'static>(Option<T>);
 impl<T: Send + 'static> Drop for Retire<T> {
     fn drop(&mut self) {
         if let Some(value) = self.0.take() {
-            tokio::task::spawn_blocking(move || drop(value));
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || drop(value));
+            } else {
+                // A suspended future may be dropped outside the runtime.
+                drop(value);
+            }
         }
     }
 }
@@ -271,4 +276,11 @@ impl Drop for ReservationGuard {
         let _ = self.worker.abandon.send((self.sid, writers));
         let _ = self.worker.notifier.notify();
     }
+}
+
+#[test]
+fn retire_without_runtime_releases_owner() {
+    let owner = std::sync::Arc::new(());
+    drop(Retire(Some(owner.clone())));
+    assert_eq!(std::sync::Arc::strong_count(&owner), 1);
 }

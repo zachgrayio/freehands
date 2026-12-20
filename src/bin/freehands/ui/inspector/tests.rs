@@ -69,6 +69,23 @@ fn panes_copy_only_their_own_text_and_f2_switches_to_json() {
     assert!(view.interaction.clipboard.contains("command"));
 }
 #[test]
+fn live_notebook_cannot_edit_or_run_the_idle_draft() {
+    let mut view = Inspector::default();
+    view.open(Tab::Notebook, true);
+    view.enter_notebook(Default::default(), false);
+    view.input(Event::Paste("41+1;;".into()));
+    view.view_only = true;
+    let run = Event::Key(crossterm::event::KeyEvent::new(
+        Key::Enter,
+        KeyModifiers::CONTROL,
+    ));
+    assert!(view.input(Event::Paste("oops".into())).is_none());
+    assert!(view.input(run.clone()).is_none());
+    view.unlock();
+    assert!(matches!(view.input(run), Some(Intent::Send(Command::Eval(code))) if code == "41+1;;"));
+}
+
+#[test]
 fn repl_edits_multiline_input_and_retains_failed_drafts() {
     let mut view = Inspector::default();
     view.open(Tab::Notebook, true);

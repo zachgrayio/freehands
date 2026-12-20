@@ -139,6 +139,7 @@ impl Inspector {
                 .render(body, &mut buf);
         }
         let button = match self.link() {
+            _ if self.view_only => "",
             Link::Remove { .. } if self.confirm => " Confirm delete (Y) ",
             Link::Remove { .. } => " Delete item… ",
             Link::Turn(_) => " Show turn in chat ",
@@ -151,7 +152,9 @@ impl Inspector {
                 .areas(actions);
         self.action = action;
         self.notice_area = notice;
-        let note = if self.confirm {
+        let note = if self.view_only {
+            "Read only during turn · Ctrl+C interrupt · Esc chat"
+        } else if self.confirm {
             if matches!(self.link(), Link::Remove { paired: true, .. }) {
                 "Delete call AND output from transcript.json? Esc cancels. Chat history stays."
             } else {
@@ -170,7 +173,9 @@ impl Inspector {
             .bg(if self.confirm { p.warn } else { p.accent })
             .bold()
             .render(action, &mut buf);
-        let hint = if self.tab == Tab::Outbox {
+        let hint = if self.view_only {
+            "↑↓ select · PgUp/Dn read"
+        } else if self.tab == Tab::Outbox {
             "Tab pane · ↑↓ item · PgUp/Dn read"
         } else if self.ocaml {
             "↑↓ history · Ctrl+C copy"
