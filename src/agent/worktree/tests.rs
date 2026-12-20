@@ -571,18 +571,20 @@ async fn worktree_four_agents_split_edit_merge_and_reassemble() -> Result<()> {
 #[tokio::test]
 async fn verified_crash_does_not_pin_later_worktree_edits() -> Result<()> {
     let r = Repo::new().await?;
+    let mut next = r.agent(&r.root).await?;
+    edit(&next, &[("prior", b"before crash")]).await?;
     let first = r.agent(&r.root).await?;
     let snapshots = Snapshots::new(&first.session)?;
     let unfinished = snapshots.checkpoint_for("unfinished", true).await?;
     fs::write(r.root.join("b"), "interrupted")?;
     drop(unfinished);
     drop(first);
-    let mut next = r.agent(&r.root).await?;
     edit(&next, &[("a", b"later")]).await?;
     next.move_worktree(Some("after-interrupt"), None, Policy::Auto, true)
         .await?;
     assert_eq!(fs::read(next.session.meta.cwd.join("a"))?, b"later");
     assert_eq!(fs::read(r.root.join("a"))?, b"baseline");
     assert_eq!(fs::read(r.root.join("b"))?, b"interrupted");
+    assert_eq!(fs::read(r.root.join("prior"))?, b"before crash");
     Ok(())
 }

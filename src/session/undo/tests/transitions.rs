@@ -172,7 +172,8 @@ async fn mixed_fast_forward_keeps_independent_edits_and_withholds_ambiguous_over
         .verified(&before, true, Some(&["tracked".into(), "separate".into()]))
         .await?;
     assert_eq!(obs.edited, ["separate"]);
-    assert!(!inline.text.contains("tracked"));
+    assert!(inline.text.contains("Unknown: tracked") && inline.text.contains("+ambiguous"));
+    assert!(!inline.actions.contains_key("M tracked"));
     let summary = turn.finish().await?;
     assert_eq!(summary.actions.len(), 2);
     assert!(!summary.text.contains("added-") && !summary.text.contains("ambiguous"));
@@ -184,6 +185,24 @@ async fn mixed_fast_forward_keeps_independent_edits_and_withholds_ambiguous_over
     Ok(())
 }
 
+#[tokio::test]
+async fn staged_merge_plus_edit_shows_read_only_mixed_patch() -> Result<()> {
+    let p = fixture(3).await?;
+    let turn = p.repo.clone().checkpoint_for("mixed", true).await?;
+    let before = turn.boundary().await?;
+    project_git(
+        &p.repo.root,
+        &["merge", "--no-ff", "--no-commit", "incoming"],
+    )
+    .await?;
+    p.write("tracked", "extra\n");
+    let (inline, obs) = turn
+        .verified(&before, true, Some(&["tracked".into()]))
+        .await?;
+    assert!(inline.text.contains("Unknown: tracked") && inline.text.contains("+extra"));
+    assert!(inline.actions.is_empty() && obs.edited.is_empty());
+    Ok(())
+}
 #[tokio::test]
 async fn staged_merge_survives_checks_and_only_rebases_incoming_changes() -> Result<()> {
     let p = fixture(31).await?;

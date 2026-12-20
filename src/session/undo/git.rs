@@ -120,12 +120,13 @@ async fn run_with_index(
         "commit.gpgsign=false",
         "maintenance.auto=false",
     ] {
-        // Project merges use the developer's own identity, filters and signing policy.
+        // Project merges use the developer's own identity, but not executable filters or signing.
         if !project
             || matches!(
                 option,
                 "core.fsmonitor=false"
                     | "core.quotePath=false"
+                    | "commit.gpgsign=false"
                     | "maintenance.auto=false"
                     | "core.hooksPath=/dev/null"
             )
@@ -135,15 +136,18 @@ async fn run_with_index(
     }
     // Repository-local custom clean/smudge commands are executable code.
     // Do not invoke them while preparing an untrusted checkout.
-    if project && let Ok(db) = git2::Repository::discover(dir) {
+    if project && args.first() != Some(&"init") {
+        let db = git2::Repository::discover(dir)?;
         let cfg = db.config()?;
-        let mut entries = cfg.entries(Some("^filter\\."))?;
+        let mut entries = cfg.entries(Some("^(filter|merge)\\."))?;
         while let Some(entry) = entries.next() {
             let entry = entry?;
-            if let Ok(key) = entry.name()
-                && let Some((_, action)) = key.rsplit_once('.')
-            {
+            let key = entry.name()?;
+            if let Some((_, action)) = key.rsplit_once('.') {
+                // Fail closed on a custom merge instead of invoking a project program.
                 let value = match action {
+                    "driver" if key.starts_with("merge.") => "false",
+                    _ if !key.starts_with("filter.") => continue,
                     "smudge" | "clean" | "process" => "",
                     "required" => "false",
                     _ => continue,

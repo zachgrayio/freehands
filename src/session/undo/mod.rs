@@ -115,6 +115,12 @@ fn valid_id(id: &str) -> Result<()> {
     );
     Ok(())
 }
+fn verified_until(dir: &Path) -> f64 {
+    fs::read(dir.join("verified-until.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<f64>(&b).ok())
+        .unwrap_or_default()
+}
 fn entries(session: &Path) -> Result<Vec<Entry>> {
     let file = session.join("snapshots.json");
     if !file.try_exists()? {
@@ -252,6 +258,50 @@ impl Snapshots {
             session,
         })
     }
+    // Call only with the workspace lock held and a fresh tree. Never date a
+    // crash by mtime: it can precede the last write by an arbitrary interval.
+    fn verify_inactive(&self) -> Result<()> {
+        for (root, archive) in [
+            (
+                self.session
+                    .parent()
+                    .context("Missing sessions directory")?
+                    .to_owned(),
+                false,
+            ),
+            (self.git.join("departures"), true),
+        ] {
+            if archive && !root.try_exists()? {
+                continue;
+            }
+            for item in fs::read_dir(root)? {
+                let dir = item?.path();
+                let file = dir.join("snapshots.json");
+                if dir == self.session
+                    || !file.is_file()
+                    || (!archive && !restore::same_folder(&dir, &self.root))
+                {
+                    continue;
+                }
+                let marker = dir.join("verified-until.json");
+                if let Ok(recorded) = marker.metadata().and_then(|m| m.modified())
+                    && file.metadata()?.modified()? <= recorded
+                {
+                    continue;
+                }
+                if entries(&dir).is_ok_and(|v| v.iter().all(|e| e.end_time.is_some())) {
+                    continue;
+                }
+                // Departure archives are immutable between migrations under this lock.
+                if archive {
+                    storage::atomic(&marker, &now())?;
+                } else if let Ok(_inactive) = crate::session::discovery::lock_session(&dir) {
+                    storage::atomic(&marker, &now())?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn save(&self, entries: &[Entry]) -> Result<()> {
         storage::atomic(&self.session.join("snapshots.json"), &entries)
     }
@@ -281,30 +331,7 @@ impl Snapshots {
             self.timeouts.store(0, Relaxed);
         }
         let start = result?;
-        // The fresh tree is a lower bound for *future* attribution. Once
-        // per damaged history, record this verified boundary for inactive
-        // peers. Never infer a crash time from a checkpoint's file mtime.
-        if let Some(parent) = self.session.parent() {
-            for dir in fs::read_dir(parent)?.flatten().map(|e| e.path()) {
-                let file = dir.join("snapshots.json");
-                if dir == self.session || !file.is_file() || !restore::same_folder(&dir, &self.root)
-                {
-                    continue;
-                }
-                let marker = dir.join("verified-until.json");
-                if let Ok(recorded) = marker.metadata().and_then(|m| m.modified())
-                    && file.metadata()?.modified()? <= recorded
-                {
-                    continue;
-                }
-                if entries(&dir).is_ok_and(|v| v.iter().all(|e| e.end_time.is_some())) {
-                    continue;
-                }
-                if let Ok(_inactive) = crate::session::discovery::lock_session(&dir) {
-                    storage::atomic(&marker, &now())?;
-                }
-            }
-        }
+        self.verify_inactive()?;
         let mut list = entries(&self.session)?;
         list.push(Entry {
             commit: start.clone(),

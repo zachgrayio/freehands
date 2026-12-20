@@ -98,6 +98,10 @@ impl PendingMerge {
                 && index_item(&index, &full) == merged
             {
                 paths.push(path.to_owned());
+            } else if !conflict && item(&staged, path)? != merged {
+                change
+                    .mixed
+                    .insert(path.to_str().context("Non-UTF8 path")?.to_owned());
             }
         }
         change.git_only = !paths.is_empty() && paths.len() == delta.deltas().len();

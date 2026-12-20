@@ -158,7 +158,9 @@ impl Reader {
                         continue;
                     }
                     let Ok(list) = entries(&dir) else { continue };
-                    unfinished |= list.last().is_some_and(|e| e.end.is_none());
+                    unfinished |= list
+                        .last()
+                        .is_some_and(|e| e.end.is_none() && e.time > super::verified_until(&dir));
                     completed.extend(list.into_iter().filter(|e| {
                         Some(e.owner.as_ref()) == dir.file_name()
                             && e.end_time.is_some_and(|t| t > since)

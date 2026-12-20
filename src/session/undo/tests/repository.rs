@@ -298,3 +298,38 @@ async fn project_checkout_does_not_run_custom_hook_or_filter() -> Result<()> {
     assert!(!root.join("filter-ran").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn project_merge_disables_signing_and_custom_drivers() -> Result<()> {
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    p.write(".gitattributes", "tracked merge=project\n");
+    project_git(root, &["add", ".gitattributes"]).await?;
+    commit_file(root, "base").await?;
+    project_git(root, &["checkout", "-qb", "side"]).await?;
+    commit_file(root, "side").await?;
+    project_git(root, &["checkout", "-qb", "ours", "HEAD~1"]).await?;
+    commit_file(root, "ours").await?;
+    project_git(
+        root,
+        &["config", "merge.project.driver", "echo called > driver-ran"],
+    )
+    .await?;
+    project_git(root, &["config", "commit.gpgsign", "true"]).await?;
+    project_git(root, &["config", "gpg.program", "missing-program"]).await?;
+    for (name, value) in [
+        ("user.name", "fixture"),
+        ("user.email", "fixture@example.invalid"),
+    ] {
+        project_git(root, &["config", name, value]).await?;
+    }
+    git::project_git(root, &["commit", "--allow-empty", "-qm", "unsigned"]).await?;
+    assert!(
+        git::project_git(root, &["merge", "--no-edit", "side"])
+            .await
+            .is_err()
+    );
+    assert!(!p.path("driver-ran").exists());
+    Ok(())
+}
