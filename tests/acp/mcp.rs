@@ -3,7 +3,20 @@ use super::*;
 fn bash_path() -> std::path::PathBuf {
     std::env::var_os("FREEHANDS_BASH")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| which::which("bash").expect("bash should be on PATH"))
+        .unwrap_or_else(|| {
+            // Like the product, use Git Bash rather than a WindowsApps or
+            // System32 WSL launcher, which can start outside the fixture.
+            #[cfg(windows)]
+            if let Ok(git) = which::which("git")
+                && let Some(root) = git.parent().and_then(Path::parent)
+            {
+                let bash = root.join("bin/bash.exe");
+                if bash.is_file() {
+                    return bash;
+                }
+            }
+            which::which("bash").expect("bash should be on PATH")
+        })
 }
 fn cli() -> String {
     format!(

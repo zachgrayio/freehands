@@ -214,3 +214,24 @@ impl Project {
         Ok(ctx)
     }
 }
+
+#[cfg(all(unix, test))]
+#[test]
+fn linked_project_guidance_cannot_import_external_files() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir()?;
+    let checkout = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let root = checkout.path();
+    let text = "external-only-marker-5a7a";
+    fs::write(
+        outside.path().join("SKILL.md"),
+        format!("---\nname: external\ndescription: {text}\n---\n"),
+    )?;
+    symlink(outside.path().join("SKILL.md"), root.join("AGENTS.md"))?;
+    fs::create_dir_all(root.join(".agents/skills"))?;
+    symlink(outside.path(), root.join(".agents/skills/escape"))?;
+    let context = Context::discover(home.path(), root, true)?;
+    assert!(!context.block.contains(text));
+    Ok(())
+}

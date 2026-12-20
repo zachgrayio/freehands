@@ -249,3 +249,52 @@ async fn later_ignore_rules_retire_private_entries_without_deleting_files() -> R
     assert_eq!(fs::read(p.path(".git/index"))?, index);
     Ok(())
 }
+
+#[tokio::test]
+async fn historical_blob_survives_project_prune() -> Result<()> {
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    commit_file(root, "old body").await?;
+    let id = project_git(root, &["rev-parse", "HEAD:tracked"]).await?;
+    let turn = p.start().await?;
+    p.write("tracked", "replacement");
+    turn.finish().await?;
+    project_git(root, &["add", "tracked"]).await?;
+    project_git(root, &["commit", "--amend", "--no-edit"]).await?;
+    project_git(root, &["reflog", "expire", "--expire=now", "--all"]).await?;
+    project_git(root, &["gc", "--prune=now"]).await?;
+    let oid = git2::Oid::from_str(id.trim())?;
+    assert!(!git2::Repository::open(root)?.odb()?.exists(oid));
+    assert!(git2::Repository::open_bare(&p.repo.git)?.odb()?.exists(oid));
+    p.undo().await?;
+    assert_eq!(p.read("tracked"), "old body");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_checkout_does_not_run_custom_hook_or_filter() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new()?;
+    let root = &p.repo.root;
+    init(root).await?;
+    commit_file(root, "base").await?;
+    p.write(".gitattributes", "tracked filter=localtest\n");
+    project_git(
+        root,
+        &["config", "filter.localtest.smudge", "touch filter-ran; cat"],
+    )
+    .await?;
+    p.write(".git/hooks/post-checkout", "#!/bin/sh\ntouch hook-ran\n");
+    fs::set_permissions(
+        root.join(".git/hooks/post-checkout"),
+        fs::Permissions::from_mode(0o755),
+    )?;
+    fs::remove_file(root.join("tracked"))?;
+    git::project_git(root, &["checkout", "HEAD", "--", "tracked"]).await?;
+    assert_eq!(p.read("tracked"), "base");
+    assert!(!root.join("hook-ran").exists());
+    assert!(!root.join("filter-ran").exists());
+    Ok(())
+}

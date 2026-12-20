@@ -207,6 +207,14 @@ impl PeerState {
         self.generation
     }
     pub fn paths(&self) -> Vec<String> {
+        // Shared read markers are a wire detail, not user edit targets.
+        if self
+            .arena
+            .keys(self.active)
+            .eq([b".".as_slice(), b".\0read"])
+        {
+            return vec![];
+        }
         self.arena
             .keys(self.active)
             .map(|k| String::from_utf8_lossy(k).replace('\0', "/"))

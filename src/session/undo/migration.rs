@@ -75,12 +75,16 @@ impl Snapshots {
         let history = entries(&self.session)?;
         // A peer may already have finished before our first turn. Its WIP
         // must not become eligible for --move-all when that peer exits.
-        let others = self.competing(0.)?;
+        let (others, interrupted) =
+            self.competing_after(0., history.first().map_or_else(super::now, |t| t.time))?;
         let first = history.first().map_or(plan.now.as_str(), |e| &e.commit);
         let wip = changed(&db, &plan.base, first)?
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let alone = !peered
+        // Never claim pre-session WIP left by a crash. Later cleanly
+        // attributed files can still move independently.
+        let alone = !interrupted
+            && !peered
             && others.is_empty()
             && history
                 .iter()

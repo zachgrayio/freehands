@@ -19,6 +19,17 @@ pub(in crate::session::undo) fn same_folder(dir: &Path, root: &Path) -> bool {
 
 impl Snapshots {
     pub(in crate::session::undo) fn competing(&self, since: f64) -> Result<Vec<Entry>> {
+        Ok(self.competing_after(since, since)?.0)
+    }
+
+    // A migration needs all completed claims (even before the first turn),
+    // but a crash verified before the session's baseline is no longer active.
+    pub(in crate::session::undo) fn competing_after(
+        &self,
+        since: f64,
+        baseline: f64,
+    ) -> Result<(Vec<Entry>, bool)> {
+        let mut interrupted = false;
         let mut peers = vec![];
         let sessions_dir = self
             .session
@@ -43,14 +54,16 @@ impl Snapshots {
                         .modified()?
                         .duration_since(std::time::UNIX_EPOCH)?
                         .as_secs_f64();
-                    if modified > verified || verified > since {
+                    if modified > verified || verified > baseline {
                         return Err(e);
                     }
+                    interrupted = true;
                     continue;
                 }
             };
             for other in list {
-                if other.end_time.is_none() && other.time <= verified && verified <= since {
+                if other.end_time.is_none() && other.time <= verified && verified <= baseline {
+                    interrupted = true;
                     continue;
                 }
                 if Some(other.owner.as_ref()) == dir.file_name()
@@ -84,7 +97,7 @@ impl Snapshots {
                 }
             }
         }
-        Ok(peers)
+        Ok((peers, interrupted))
     }
     fn check_overlap(&self, range: &[Entry], paths: &BTreeSet<String>) -> Result<()> {
         let end = range
