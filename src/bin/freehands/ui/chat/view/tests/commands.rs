@@ -16,6 +16,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         .lines()
         .skip_while(|line| !line.contains("Inspect repo"));
     let description = rows.next().expect("description row");
+    assert!(rows.next().expect("status row").contains("running…"));
     let call = rows.next().expect("command row");
     assert!(call.contains("▸ echo hello"));
     assert!(
@@ -27,14 +28,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     let running = snapshot(&mut ui, 80, 20);
     assert_eq!(running.matches("echo hello").count(), 1);
     assert!(!running.contains("Command") && !running.contains("Show all"));
-    assert!(
-        running
-            .lines()
-            .skip_while(|l| !l.contains("▾ echo hello"))
-            .nth(1)
-            .expect("running output row")
-            .contains("Output · running")
-    );
+    assert!(running.contains("running…"));
     ui.event(Update::ToolResult {
         id: "first".into(),
         summary: "Inspect repo · exit 0".into(),
@@ -67,7 +61,7 @@ fn command_expands_in_place_independently_of_three_row_output() {
     assert!(closed.contains("▸ ls…") && !closed.contains("echo 1"));
     click(&mut ui, &closed, "▸ ls…");
     let running = snapshot(&mut ui, 80, 24);
-    assert!(!running.contains("Command") && running.contains("Output · running"));
+    assert!(!running.contains("Command") && running.contains("running…"));
     assert!(running.contains("+4 lines · Show all") && !running.contains("echo 1"));
     click(&mut ui, &running, "+4 lines");
     ui.feed.tool_result(
@@ -145,12 +139,12 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     assert_eq!(closed.matches("pwd").count(), 1);
     click(&mut ui, &closed, "▸ pwd");
     let running = snapshot(&mut ui, 80, 25);
-    assert!(running.contains("Output · running"));
+    assert!(running.contains("running…"));
     click(&mut ui, &running, "Show all");
     ui.feed.tool_result(summary, output);
     let preview = snapshot(&mut ui, 80, 25);
     assert_eq!(preview.matches("pwd").count(), 1);
-    assert!(preview.contains("echo   next") && preview.contains("Output · exit 1 · 0.2s"));
+    assert!(preview.contains("echo   next") && preview.contains("exit 1 · 0.2s"));
     click(&mut ui, &preview, "Show all");
     let full = snapshot(&mut ui, 80, 25);
     assert!(full.contains("line4"));
@@ -180,13 +174,15 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
     let mut resumed = Ui::default();
     history::replay(&mut resumed.feed, dir.path(), &Default::default())?;
     let screen = snapshot(&mut resumed, 80, 25);
-    let mut lines = screen.lines().skip_while(|l| !l.contains("pwd"));
+    let mut lines = screen.lines().skip_while(|l| !l.contains("exit 1"));
     for expected in [
-        "▸ pwd",
         "exit 1 · 0.2s",
-        "▸ echo",
+        "▸ pwd",
+        "Task",
         "exit 0 · 1.2s",
+        "▸ echo",
         "List files",
+        "exit 0 · 0.1s",
         "▸ ls",
     ] {
         assert!(
@@ -198,7 +194,7 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
         );
     }
     click(&mut resumed, &screen, "▸ pwd");
-    assert!(snapshot(&mut resumed, 80, 25).contains("Output · exit 1 · 0.2s"));
+    assert!(snapshot(&mut resumed, 80, 25).contains("exit 1 · 0.2s"));
     Ok(())
 }
 
@@ -309,7 +305,7 @@ fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
     ui.feed.user("new turn");
     ui.feed.tool("latest", "ls");
     for hidden in [7, 2] {
-        let screen = snapshot(&mut ui, 90, 40);
+        let screen = snapshot(&mut ui, 90, 55);
         let label = format!("Show {hidden} earlier tasks");
         assert!(screen.contains(&label) && screen.contains("latest"));
         for i in 0..12 {
@@ -317,10 +313,10 @@ fn earlier_tasks_are_per_turn_and_keep_results_after_reverse_completion() {
         }
         click(&mut ui, &screen, &label);
     }
-    let all = snapshot(&mut ui, 90, 40);
+    let all = snapshot(&mut ui, 90, 55);
     assert!(!all.contains("earlier tasks") && all.contains("task 0"));
     click(&mut ui, &all, "task 1");
-    let opened = snapshot(&mut ui, 90, 40);
+    let opened = snapshot(&mut ui, 90, 55);
     assert!(opened.contains("result 1") && !opened.contains("result 0"));
 }
 
@@ -347,7 +343,7 @@ fn replay_matches_reverse_completion_samples_to_repeated_commands() -> anyhow::R
     crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
     let screen = snapshot(&mut ui, 96, 24);
     let mut rows = screen.lines().skip_while(|line| !line.contains("First"));
-    for pct in ["42.0%", "17.0%", "13.0%", "29.0%"] {
+    for pct in ["42.0%", "17.0%", "▸ pwd", "13.0%", "29.0%"] {
         assert!(rows.next().expect("meter row").contains(pct));
     }
     assert_eq!(screen.matches("CPU").count(), 2);
@@ -362,13 +358,42 @@ fn active_turn_paging_keeps_latest_tasks_and_updates_hidden_count() {
     for i in 0..16 {
         ui.feed.tool(&format!("job-{i:02}"), "pwd");
     }
-    let screen = snapshot(&mut ui, 90, 50);
+    let screen = snapshot(&mut ui, 90, 60);
     click(&mut ui, &screen, "Show 11 earlier tasks");
     ui.feed.tool("job-16", "pwd");
-    let screen = snapshot(&mut ui, 90, 50);
+    let screen = snapshot(&mut ui, 90, 60);
     assert!(screen.contains("job-16") && screen.contains("job-07") && !screen.contains("job-06"));
     click(&mut ui, &screen, "Show 7 earlier tasks");
-    let screen = snapshot(&mut ui, 90, 50);
+    let screen = snapshot(&mut ui, 90, 60);
     assert!(screen.contains("Show 2 earlier tasks") && screen.contains("job-02"));
     assert!(!screen.contains("job-01"));
+}
+
+#[test]
+fn task_header_keeps_both_meters_above_the_command_when_expanded() {
+    let mut ui = Ui::default();
+    ui.feed.replay_tool(
+        "Inspect repo · exit 1 · 0.4s",
+        "git status --short",
+        freehands::shell::ToolMode::Bash,
+        "failed",
+        (Some(12.0), Some(8.0)),
+    );
+    for arrow in ["▸", "▾"] {
+        let screen = snapshot(&mut ui, 80, 20);
+        let mut rows = screen.lines().skip_while(|r| !r.contains("Inspect repo"));
+        let title = rows.next().expect("title");
+        let status = rows.next().expect("status");
+        let command = rows.next().expect("command");
+        assert!(title.contains("CPU") && title.contains("12.0%"));
+        assert!(status.contains("exit 1 · 0.4s") && status.contains("8.0%"));
+        assert_eq!(
+            title.split_once("CPU").expect("CPU").0.chars().count(),
+            status.split_once("RAM").expect("RAM").0.chars().count()
+        );
+        assert!(command.contains(&format!("{arrow} git status --short")));
+        assert_eq!(screen.matches("exit 1").count(), 1);
+        assert_eq!(screen.contains("failed"), arrow == "▾");
+        click(&mut ui, &screen, "git status");
+    }
 }

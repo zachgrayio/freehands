@@ -42,6 +42,9 @@ struct Section {
     omitted: usize,
 }
 
+// Description/CPU and status/RAM precede every command disclosure.
+const TOOL_HEADER: usize = 2;
+
 impl Fold {
     pub(super) fn layout(&mut self, width: u16) -> usize {
         if let Some(count) = self.earlier {
@@ -50,21 +53,18 @@ impl Fold {
         match &mut self.content {
             Content::Diff(diff) => diff.layout(width),
             Content::Tool {
-                command,
-                output,
-                titled,
-                ..
+                command, output, ..
             } => {
-                let header = usize::from(*titled);
+                let header = TOOL_HEADER;
                 if !self.open {
-                    return 2;
+                    return header + 1;
                 }
                 // The disclosure row is itself the first line of the command.
                 command.layout(width.saturating_sub(8), 1);
                 if let Some(out) = output {
                     out.layout(width.saturating_sub(10), 3);
                 }
-                header + 1 + command.height() + output.as_ref().map_or(0, Section::height)
+                header + command.height() + output.as_ref().map_or(0, |out| 1 + out.height())
             }
         }
     }
@@ -94,12 +94,9 @@ impl Fold {
         match &mut self.content {
             Content::Diff(diff) => return diff.toggle(offset, x, width),
             Content::Tool {
-                command,
-                output,
-                titled,
-                ..
+                command, output, ..
             } => {
-                let header = usize::from(*titled);
+                let header = TOOL_HEADER;
                 if !self.open || offset <= header {
                     command.full = false;
                     if let Some(output) = output {
@@ -146,43 +143,45 @@ impl Fold {
             );
             return;
         }
-        let (command, output, header, status) = match &self.content {
+        let (command, output, titled, status) = match &self.content {
             Content::Diff(diff) => return diff.draw(f, rect, cut, p, &self.title),
             Content::Tool {
                 command,
                 output,
                 titled,
                 status,
-            } => (command, output, usize::from(*titled), status),
+            } => (command, output, *titled, status),
         };
+        let header = TOOL_HEADER;
+        let (title, exit) = self
+            .title
+            .rsplit_once(" · exit ")
+            .map_or((self.title.as_str(), None), |(title, exit)| {
+                (title, Some(exit))
+            });
         for (i, mut row) in (cut..).zip(rect.rows()) {
             let mut line = Line::from(" │  ".fg(p.edge));
-            let (title, exit) = self
-                .title
-                .rsplit_once(" · exit ")
-                .map_or((self.title.as_str(), None), |(title, exit)| {
-                    (title, Some(exit))
-                });
-            // Full source uses the entire measured width; don't obscure text.
-            if i < 2 && (!self.open || i < header) {
-                status.draw(f, &mut row, &mut line, i, p);
-            }
             if i < header {
-                preview_line(&mut line, title, row.width, p.muted);
+                status.draw(f, &mut row, &mut line, i, p);
+                if i == 0 {
+                    preview_line(
+                        &mut line,
+                        if titled { title } else { "Task" },
+                        row.width,
+                        p.muted,
+                    );
+                } else if output.is_none() {
+                    line.push_span("running…".fg(p.muted));
+                } else if let Some(exit) = exit {
+                    line.push_span("exit ".fg(p.muted));
+                    preview_line(&mut line, exit, row.width, p.muted);
+                } else {
+                    line.push_span("exit not recorded".fg(p.muted));
+                }
             } else if i == header && (!self.open || !command.full) {
                 let arrow = if self.open { "  ▾ " } else { "  ▸ " };
                 line.push_span(arrow.fg(p.muted));
-                let suffix = exit
-                    .filter(|_| i == 1 && !self.open)
-                    .map(|s| format!(" · exit {s}"))
-                    .unwrap_or_default();
-                let width = row.width.saturating_sub(suffix.width() as u16);
-                preview_line(&mut line, &command.text, width, p.muted);
-                line.push_span(suffix.fg(p.muted));
-            } else if !self.open {
-                if let Some(exit) = exit {
-                    line.push_span(format!("    exit {exit}").fg(p.muted));
-                }
+                preview_line(&mut line, &command.text, row.width, p.muted);
             } else if i < header + command.height() {
                 line.push_span(if i == header { "  ▾ " } else { "    " }.fg(p.muted));
                 command.draw(&mut line, i - header, p);
@@ -191,9 +190,6 @@ impl Fold {
                 let offset = i - header - command.height();
                 if offset == 0 {
                     line.push_span("Output".fg(p.text).bold());
-                    if let Some(at) = self.title.rfind(" · exit ") {
-                        line.push_span(self.title[at..].fg(p.muted));
-                    }
                     if out.text.is_empty() {
                         line.push_span(" · not recorded".fg(p.muted));
                     }
@@ -201,8 +197,6 @@ impl Fold {
                     line.push_span("  ");
                     out.draw(&mut line, offset - 1, p);
                 }
-            } else {
-                line.push_span("    Output · running…".fg(p.muted));
             }
             f.render_widget(line, row);
         }
