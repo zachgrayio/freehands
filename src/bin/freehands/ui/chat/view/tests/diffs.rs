@@ -392,3 +392,42 @@ fn turn_edits_groups_unattributed_files_and_keeps_disclosures_clickable() {
     let expanded = snapshot(&mut ui, 90, 32);
     assert!(expanded.contains("+changed") && !expanded.contains("+ours"));
 }
+
+#[test]
+fn one_ownership_notice_covers_every_command_patch_for_the_same_file() {
+    let mut ui = Ui::default();
+    ui.feed.diff(
+        "Turn changes",
+        "Unknown: attribution.rs
+M attribution.rs +48 -0
+@@ first @@
++one
+M attribution.rs +25 -0
+@@ second @@
++two
+M attribution.rs +1 -1
+@@ third @@
+-old
++three
+M attribution.rs.bak +1 -0
++separate
+"
+        .to_owned()
+        .into(),
+        false,
+    );
+    let closed = snapshot(&mut ui, 96, 32);
+    let (local, other) = closed.split_once("Other changes").expect("section");
+    assert!(local.contains("attribution.rs.bak"));
+    assert!(!local.contains("attribution.rs "));
+    assert_eq!(other.matches("attribution.rs").count(), 1);
+    assert!(other.contains("+74 −1") && !other.contains("Undo"));
+    assert!(closed.contains("2 files · +75 −1"));
+    click(&mut ui, &closed, "▸ M attribution.rs ");
+    let expanded = snapshot(&mut ui, 96, 32);
+    let mut rows = expanded.lines();
+    for hunk in ["+one", "+two", "-old", "+three"] {
+        assert!(rows.any(|row| row.contains(hunk)), "{hunk}");
+    }
+    assert!(!expanded.contains("+separate"));
+}

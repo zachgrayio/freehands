@@ -165,7 +165,10 @@ impl Diff {
             }
             pos += line.len();
         }
-        files.sort_by_key(|file| file.other);
+        if files.iter().any(|file| file.other) {
+            files = combine_command_patches(files);
+            files.sort_by_key(|file| file.other);
+        }
         // Even /diff should first reveal a list, not every body in a large patch.
         if open && files.len() <= PREVIEW_FILES {
             for file in &mut files {
@@ -293,6 +296,42 @@ impl Diff {
         next.list_open = self.list_open;
         *self = next;
     }
+}
+
+// When a net diff cannot be attributed, the journal stores a single ownership
+// notice followed by the verified command patches for that path. Combine these
+// before grouping or pagination; never promote a continuation to a local edit.
+fn combine_command_patches(files: Vec<File>) -> Vec<File> {
+    let mut result = Vec::with_capacity(files.len());
+    let mut records = files.into_iter().peekable();
+    while let Some(mut file) = records.next() {
+        if file.other
+            && let Some(mut counts) = file.counts
+        {
+            let mut joined = None;
+            while let Some(next) = records
+                .next_if(|next| next.counts.is_some() && next.name()[2..] == file.name()[2..])
+            {
+                let text = joined.get_or_insert_with(|| {
+                    let mut text = file.name().to_owned();
+                    text.push_str(&file.patch[file.body.clone()]);
+                    text
+                });
+                text.push_str(&next.patch[next.body]);
+                let delta = next.counts.expect("command patch");
+                counts.plus += delta.plus;
+                counts.minus += delta.minus;
+            }
+            if let Some(text) = joined {
+                file.name = 0..file.name.len();
+                file.body = file.name.end..text.len();
+                file.patch = Arc::new(text);
+                file.counts = Some(counts);
+            }
+        }
+        result.push(file);
+    }
+    result
 }
 
 impl Counts {
