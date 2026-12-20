@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) struct Transfer {
+    head: String,
     base: String,
     now: String,
     pub copy: Vec<String>,
@@ -44,6 +45,7 @@ impl Snapshots {
     ) -> Result<Transfer> {
         let (_lock, now) = self.command_tree(super::Boundary::Before).await?;
         let mut plan = Transfer {
+            head: base.clone(),
             base,
             now,
             copy: vec![],
@@ -54,6 +56,22 @@ impl Snapshots {
             return Ok(plan);
         }
         let db = Repository::open_bare(&self.git)?;
+        // Materialize only the current project tree. A synthetic root
+        // checkpoint needs neither the project's history nor an alternate.
+        let repo = Repository::open(&self.root)?;
+        let head = repo.find_commit(Oid::from_str(&plan.head)?)?;
+        copy_objects(repo.path(), &self.git, &HashSet::from([head.tree_id()]))?;
+        let signature = git2::Signature::now("Freehands", "snapshot@localhost")?;
+        plan.base = db
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "worktree base",
+                &db.find_tree(head.tree_id())?,
+                &[],
+            )?
+            .to_string();
         let history = entries(&self.session)?;
         // A peer may already have finished before our first turn. Its WIP
         // must not become eligible for --move-all when that peer exits.
@@ -67,7 +85,6 @@ impl Snapshots {
             && history
                 .iter()
                 .all(|e| e.end.is_some() && e.evidence.is_some());
-        let repo = Repository::open(&self.root)?;
         let mut staged = git2::Status::INDEX_NEW
             | git2::Status::INDEX_MODIFIED
             | git2::Status::INDEX_DELETED
@@ -205,7 +222,7 @@ impl Transfer {
         let copy = Repository::open_bare(&to.git)?;
         let repo = Repository::open(&from.root)?;
         ensure!(
-            repo.head()?.peel_to_commit()?.id().to_string() == self.base,
+            repo.head()?.peel_to_commit()?.id().to_string() == self.head,
             "Source HEAD changed"
         );
         let index = repo.index()?;
@@ -328,7 +345,7 @@ impl Snapshots {
 }
 
 fn copy_objects(source: &Path, target: &Path, roots: &HashSet<Oid>) -> Result<()> {
-    let src = Repository::open_bare(source)?;
+    let src = Repository::open(source)?;
     let dst = Repository::open_bare(target)?;
     let input = src.odb()?;
     let output = dst.odb()?;

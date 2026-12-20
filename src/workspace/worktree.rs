@@ -417,7 +417,7 @@ impl Checkout {
     pub async fn includes(&mut self, from: &Path) -> Result<()> {
         let to = &self.root;
         use ignore::gitignore::GitignoreBuilder;
-        use std::io::Write;
+        use std::io::Read;
         let file = from.join(".worktreeinclude");
         match file.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -477,7 +477,16 @@ impl Checkout {
             let mut tmp = tempfile::NamedTempFile::new_in(
                 dest.parent().context("Invalid include destination")?,
             )?;
-            let bytes = fs::read(&src)?;
+            let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                let mut bytes = Vec::new();
+                fs::File::open(src)?
+                    .take((32 << 20) + 1)
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= 32 << 20, "Worktree include exceeds 32 MiB");
+                Ok(bytes)
+            })
+            .await??;
+            use std::io::Write;
             tmp.write_all(&bytes)?;
             tmp.persist_noclobber(&dest)?;
             self.installed.insert(

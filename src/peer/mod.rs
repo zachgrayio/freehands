@@ -46,6 +46,7 @@ pub(crate) struct Peering {
     outbox: notes::Outbox,
     pub(crate) advisory: bool,
     advertise_editing: bool,
+    #[cfg(windows)]
     notebook: bool,
 }
 
@@ -93,6 +94,7 @@ impl Peering {
             seen: None,
             advisory: false,
             advertise_editing: settings.advertise_editing,
+            #[cfg(windows)]
             notebook: settings.tool == crate::shell::ToolMode::Ocaml,
             outbox: notes::Outbox::new(s.dir.join("outbox.md")),
             status: bus::Snapshot {
@@ -209,12 +211,11 @@ impl Peering {
     }
     pub async fn claim(&mut self, editing: &[String], c: &Control) -> Result<ReservationGuard> {
         let seen = self.seen.as_ref().context("No peer observation")?;
-        // Without a write-intent field a command can write anywhere. Serialize
-        // with other workspace writers, but never pass this lock as intent.
-        if !self.notebook && self.advertise_editing && editing.is_empty() && !seen.alone() {
-            return Ok(self.handle.read());
-        }
-        let paths = if !self.advertise_editing || editing.is_empty() {
+        // Readers share a workspace fence but may not overlap a writer.
+        // Solo admissions still publish the full workspace barrier.
+        let paths = if self.advertise_editing && editing.is_empty() && !seen.alone() {
+            Paths::reader()
+        } else if editing.is_empty() || !self.advertise_editing {
             Paths::workspace()
         } else {
             self.paths(editing)?

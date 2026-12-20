@@ -52,7 +52,7 @@ pub(super) struct Totals {
     pub peak_bytes: u64,
 }
 #[cfg(windows)]
-pub(super) use windows::totals;
+pub(super) use windows::{notebook_members, totals};
 
 struct Reading {
     // Cumulative CPU seconds divided by the system's logical processor count.

@@ -75,7 +75,12 @@ impl<R: shell::Runner> Agent<R> {
         // Only the first full SELF submission measures this exact input. A
         // steered successor or a results-only request cannot validate a prefix.
         if self.session.meta.mode == Mode::Local
-            && self.session.meta.proactive()
+            && (self.session.meta.proactive()
+                || self
+                    .settings
+                    .context_window
+                    .or_else(|| self.session.meta.known_window())
+                    .is_some())
             && !self.transport.results_only
             && let Some(first) = segments.first()
             && first.before.is_none()
@@ -91,6 +96,7 @@ impl<R: shell::Runner> Agent<R> {
         let mut retry_empty = false;
         let mut outcome = Outcome::Answer;
         for (i, segment) in segments.into_iter().enumerate() {
+            let prior_calls = calls.len();
             let s = &mut self.session;
             if let Some(index) = segment.before {
                 let instruction = self.transport.instruction(index);
@@ -138,7 +144,7 @@ impl<R: shell::Runner> Agent<R> {
                             outcome = Outcome::Refusal;
                         }
                         *text = s.record_answer(std::mem::take(text)).await?;
-                        if !self.transport.streamed_text {
+                        if !segment.streamed {
                             // A local transcript and a queued UI event have independent lifetimes.
                             let display = match s.meta.mode {
                                 Mode::Local => text.clone(),
@@ -194,7 +200,7 @@ impl<R: shell::Runner> Agent<R> {
                 model: s.meta.model.clone(),
                 effort: s.meta.effort.clone(),
                 mode: s.meta.mode,
-                tool_calls: calls.len(),
+                tool_calls: calls.len() - prior_calls,
                 incremental: i == 0 && self.transport.incremental,
                 // Steered successors share one response.create submission.
                 request_bytes: if i == 0 {

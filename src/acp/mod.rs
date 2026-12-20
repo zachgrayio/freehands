@@ -90,8 +90,8 @@ pub async fn serve_at(
             biased;
             _=d.out.closed.cancelled()=>break,
             Some(done)=d.jobs.join_next(),if !d.jobs.is_empty()=>{
-                let Ok(done)=done else {break;};
-                d.out.reply(done.id,done.result);
+                let done = match done {Ok(v)=>v,Err(e)=>{eprintln!("ACP request task failed: {e}");break;}};
+                d.out.reply(done.id,done.result).await;
                 if let Some(agent)=done.lane {
                     let sid=agent.session.meta.id.clone();
                     d.busy.remove(&sid);
@@ -105,16 +105,16 @@ pub async fn serve_at(
                     }
                 } else if let Some(sid) = done.opening {
                     d.busy.remove(&sid);
-                    d.closed(&sid);
+                    d.closed(&sid).await;
                 }
             }
             Some(done)=d.releases.join_next(),if !d.releases.is_empty()=> {
-                let Ok(sid)=done else {break;};
-                d.closed(&sid);
+                let sid = match done {Ok(v)=>v,Err(e)=>{eprintln!("ACP release task failed: {e}");break;}};
+                d.closed(&sid).await;
             }
             frame=input.recv()=>match frame {
                 None=>break,
-                Some(frame)=>d.receive(frame),
+                Some(frame)=>d.receive(frame).await,
             }
         }
     }
@@ -147,9 +147,13 @@ pub async fn serve_at(
 
 async fn release(agents: impl Iterator<Item = Lane>) {
     // Drop the agents and their locks before waiting on idle MCP servers.
-    let clients: Vec<_> = agents
-        .flat_map(|agent| agent.into_runner().bindings.clients())
-        .collect();
+    let mut clients = Vec::new();
+    for mut agent in agents {
+        if let Err(error) = agent.leave_workspace().await {
+            eprintln!("ACP workspace departure failed: {error}");
+        }
+        clients.extend(agent.into_runner().bindings.clients());
+    }
     let close = stream::iter(clients).for_each_concurrent(32, |client| async move {
         let _ = client.cancel().await;
     });

@@ -137,12 +137,23 @@ impl Settings {
             let _ = webbrowser::open(url.as_str());
         })
         .await?;
-        let mut q=tokio::time::timeout(Duration::from_secs(180),async {
+        let (finish, done) = tokio::sync::oneshot::channel();
+        let mut listener = std::pin::pin!(
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = done.await;
+                })
+                .into_future()
+        );
+        let mut q = tokio::time::timeout(Duration::from_secs(180), async {
             tokio::select! {
-                r = axum::serve(listener,app).into_future() => {r?; bail!("Login listener stopped")},
+                r = &mut listener => {r?; bail!("Login listener stopped")},
                 q = rx.recv() => q.context("Login stopped"),
             }
-        }).await??;
+        })
+        .await??;
+        let _ = finish.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(2), listener).await;
         let client_id = q.remove("client_id").context("Missing issued client ID")?;
         ensure!(
             !client_id.is_empty() && client_id != "dynamic_agent_client",

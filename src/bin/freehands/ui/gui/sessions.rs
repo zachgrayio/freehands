@@ -54,7 +54,7 @@ impl Desktop {
                 )
                 .await?;
             }
-            let events = EventStream::new(futures_util::stream::poll_fn(move |cx| {
+            let events = EventStream::native(futures_util::stream::poll_fn(move |cx| {
                 input.poll_recv(cx).map(|e| e.map(Ok))
             }));
             let term = Terminal::Native {

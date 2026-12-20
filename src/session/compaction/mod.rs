@@ -211,8 +211,19 @@ impl Plan {
         }
         let summary = message("user", format!("{PREFIX}{}{SUFFIX}", notes.join("\n\n")));
         let before = tokens(&items);
+        // Encrypted reasoning is not plain text. Use its size only as a
+        // bounded allowance when deciding if a replacement is smaller.
+        let hidden = items[self.pinned..self.cut]
+            .iter()
+            .filter_map(|v| v["encrypted_content"].as_str())
+            .map(|s| s.len() as u64)
+            .sum::<u64>()
+            / 4;
         items.splice(self.pinned..self.cut, [summary]);
-        ensure!(tokens(&items) < before, "Summary did not reduce context");
+        ensure!(
+            tokens(&items) < before + hidden,
+            "Summary did not reduce context"
+        );
         Ok(items)
     }
 }

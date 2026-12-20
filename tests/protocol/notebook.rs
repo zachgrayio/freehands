@@ -76,7 +76,12 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         writeln!(input, "{request}")?;
         let mut header = [0; 9];
         output.read_exact(&mut header)?;
-        assert_eq!(header[0], status);
+        assert_eq!(
+            header[0],
+            status,
+            "{code}: {}",
+            std::fs::read_to_string(dir.path().join("output"))?
+        );
         assert_eq!(u32::from_be_bytes(header[1..5].try_into()?), depth);
         let size = u32::from_be_bytes(header[5..9].try_into()?) as usize;
         ensure!(size < 4096);
@@ -86,6 +91,43 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].1, "x");
         assert_eq!(bindings[0].2, expected);
+    }
+    for (action, code, expected) in [
+        (
+            "eval",
+            "module Data = struct let s = \"hi\" let n = 1 end;;",
+            "module Data",
+        ),
+        (
+            "eval",
+            "module Data = struct let s = 42 end;;",
+            "module Data",
+        ),
+        ("pop", "", "Removed"),
+        ("eval", "Data.s, Data.n;;", "\"hi\", 1"),
+        (
+            "eval",
+            "include struct module M = struct let n = 7 end end;;",
+            "module M",
+        ),
+        (
+            "eval",
+            "include struct module M = struct let n = 42 end end;;",
+            "module M",
+        ),
+        ("pop", "", "Removed"),
+        ("eval", "M.n;;", "int = 7"),
+    ] {
+        let path = dir.path().join("output");
+        let request =
+            json!({"action":action,"code":code,"description":"test","env":[],"output":path});
+        writeln!(input, "{request}")?;
+        let mut header = [0; 9];
+        output.read_exact(&mut header)?;
+        let mut data = vec![0; u32::from_be_bytes(header[5..9].try_into()?) as usize];
+        output.read_exact(&mut data)?;
+        let text = std::fs::read_to_string(path)?;
+        ensure!(header[0] == 0 && text.contains(expected), "{code}: {text}");
     }
     drop(input);
     ensure!(child.wait()?.success());

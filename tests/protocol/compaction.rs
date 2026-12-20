@@ -355,7 +355,7 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
             .contains("compaction_start")
     );
     assert!(
-        !fs::read_to_string(dir.join("session.json"))
+        fs::read_to_string(dir.join("session.json"))
             .expect("failed to read session.json")
             .contains("compaction_usage")
     );

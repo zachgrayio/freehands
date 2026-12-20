@@ -54,6 +54,8 @@ impl Project {
     }
     /// Render environment and MCP guidance without changing user instructions.
     pub fn context_for(&self, home: &Path, cwd: &Path, mode: ToolMode) -> Result<Context> {
+        let canonical = crate::session::undo::resolved(cwd)?;
+        let cwd = canonical.as_path();
         let project = self.root.as_path();
         let trusted = self.trusted == Some(true);
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
@@ -104,9 +106,15 @@ impl Project {
             }
         }
         ctx.block.push_str("<skills>\n");
+        let skill_end = ctx.block.len() + 96000;
         for (paths, is_skill) in [(skills, true), (commands, false)] {
             let mut seen = std::collections::HashSet::new();
             for dir in paths.iter().filter(|p| seen.insert(p.as_path())) {
+                if dir.starts_with(project)
+                    && !crate::session::undo::resolved(dir).is_ok_and(|p| p.starts_with(project))
+                {
+                    continue;
+                }
                 let Ok(entries) = fs::read_dir(dir) else {
                     continue;
                 };
@@ -119,6 +127,12 @@ impl Project {
                         entry
                     };
                     if path.extension().is_none_or(|e| e != "md") || !path.is_file() {
+                        continue;
+                    }
+                    if path.starts_with(project)
+                        && !crate::session::undo::resolved(&path)
+                            .is_ok_and(|p| p.starts_with(project))
+                    {
                         continue;
                     }
                     let Some(text) = read(&path, 128000) else {
@@ -152,10 +166,21 @@ impl Project {
                             && meta["model_invocation"] != false
                         {
                             let description = meta["description"].as_str().unwrap_or_default();
-                            ctx.block.push_str(&format!(
-                                "- {name}: {description} ({})\n",
-                                path.display()
-                            ))
+                            let escape = |s: &str| {
+                                s.replace('&', "&amp;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;")
+                                    .replace(['\n', '\r'], " ")
+                            };
+                            let row = format!(
+                                "- {}: {} ({})\n",
+                                escape(name),
+                                escape(description),
+                                escape(&path.to_string_lossy())
+                            );
+                            if ctx.block.len() + row.len() <= skill_end {
+                                ctx.block.push_str(&row);
+                            }
                         }
                         format!(
                             "Read {} and follow the skill instructions. $ARGUMENTS",

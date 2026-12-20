@@ -156,10 +156,7 @@ impl Agent {
                 format!("{report}, but session remains at {}", old.display())
             })?;
             report.push_str(&format!(" and moved session back to {}", main.display()));
-            self.rejoin(&mut report).await?;
-            if let Some(p) = &self.peer && let Err(e) = p.announce_merge(&notice).await {
-                report.push_str(&format!("; merge notification failed: {e}"));
-            }
+            self.leave_workspace().await?;
             let removal = async {
                 leases.exclusive(old, None).await?;
                 ensure!(worktree::active(&home, old)?.is_empty(), "Worktree in use");
@@ -177,8 +174,16 @@ impl Agent {
             }
             Ok(report)
         }).await;
-        leases.release(&changed, &notice).await?;
-        result
+        let released = leases.release(&changed, &notice).await;
+        let mut report = result?;
+        self.rejoin(&mut report).await?;
+        if let Some(p) = &self.peer
+            && let Err(e) = p.announce_merge(&notice).await
+        {
+            report.push_str(&format!("; merge notification failed: {e}"));
+        }
+        released?;
+        Ok(report)
     }
 }
 #[cfg(test)]

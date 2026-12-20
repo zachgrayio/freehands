@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn shared_objects_leave_project_staged_and_dirty_files_alone() -> Result<()> {
+async fn private_objects_leave_project_staged_and_dirty_files_alone() -> Result<()> {
     let p = Project::new()?;
     let root = &p.repo.root;
     init(root).await?;
@@ -13,17 +13,10 @@ async fn shared_objects_leave_project_staged_and_dirty_files_alone() -> Result<(
     let head = project_git(root, &["rev-parse", "HEAD"]).await?;
     let one = p.start().await?;
     one.finish().await?;
-    let alt = fs::read_to_string(p.repo.git.join("objects/info/alternates"))?;
-    assert_eq!(resolved(Path::new(alt.trim_end()))?, p.path(".git/objects"));
+    assert!(!p.repo.git.join("objects/info/alternates").exists());
     let blob = project_git(root, &["rev-parse", "HEAD:tracked"]).await?;
-    assert!(
-        !p.repo
-            .git
-            .join("objects")
-            .join(&blob[..2])
-            .join(blob[2..].trim())
-            .exists()
-    );
+    let db = git2::Repository::open_bare(&p.repo.git)?;
+    assert!(db.odb()?.exists(git2::Oid::from_str(blob.trim())?));
     let s = Session::open(
         p._tmp.path(),
         root,
@@ -104,6 +97,12 @@ async fn ignore_rules_large_literals_and_unborn_nested_repos() -> Result<()> {
     assert!(!p.path("data 1.bin").exists());
     assert_eq!(p.read("code"), "v1");
     assert_eq!(p.read("fresh/draft"), "preserve");
+    let next = p.start().await?;
+    assert_eq!(
+        p.repo.git(&["show", "HEAD:data [1].bin"]).await?,
+        "small now"
+    );
+    next.finish().await?;
     assert_eq!(p.read("docs/notes"), "edited");
     Ok(())
 }

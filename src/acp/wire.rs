@@ -149,28 +149,32 @@ impl Output {
             result=tokio::time::timeout(STALL,write)=> result.map_err(|_| Error::internal_error())?,
         }
     }
-    pub fn reply(&self, id: RequestId, result: Frame) {
+    pub async fn reply(&self, id: RequestId, result: Frame) {
         let message = match result {
             Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
             Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}),
         };
         let data = Self::encode(message);
-        if let Ok(bytes) = self
-            .replies
-            .clone()
-            .try_acquire_many_owned(data.len() as u32)
-            && self
-                .tx
-                .try_send(Line {
+        let send = async {
+            let bytes = self
+                .replies
+                .clone()
+                .acquire_many_owned(data.len() as u32)
+                .await
+                .ok()?;
+            self.tx
+                .send(Line {
                     data,
                     _bytes: bytes,
                     _slot: None,
                 })
-                .is_ok()
-        {
-            return;
+                .await
+                .ok()
+        };
+        tokio::select! {
+            _ = self.closed.cancelled() => return,
+            result = tokio::time::timeout(STALL,send) => if matches!(result,Ok(Some(()))) { return; },
         }
-        // With no space even for replies, the peer cannot make progress.
         self.closed.cancel();
     }
 }

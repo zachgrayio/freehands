@@ -120,6 +120,7 @@ impl Transport {
                             return Ok(vec![Segment {
                                 response: e["response"].take(),
                                 before: None,
+                                streamed: self.streamed_text,
                             }]);
                         }
                         Some("response.incomplete") => return Err(incomplete(&e)),

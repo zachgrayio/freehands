@@ -102,7 +102,7 @@ pub struct Painter {
     atlas: TextAtlas,
     renderer: TextRenderer,
     empty: Buffer,
-    symbols: [HashMap<String, Buffer>; 2],
+    symbols: [HashMap<String, Buffer>; 4],
 }
 
 // Round absolute edges, not the advance: at 125% a column is 11.25 pixels.
@@ -119,7 +119,11 @@ fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
     let mut fills = Vec::new();
     let x = |i| x(i, scale);
     let y = |i| y(i, scale);
-    for (line, row) in grid.content.chunks(grid.area.width as usize).enumerate() {
+    for (line, row) in grid
+        .content
+        .chunks(usize::from(grid.area.width).max(1))
+        .enumerate()
+    {
         let mut start = 0;
         for cells in row.chunk_by(|a, b| a.bg == b.bg) {
             let end = start + cells.len();
@@ -140,23 +144,27 @@ fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
         }
         // Underlines are cell decorations, not part of the shaped glyph. Keep
         // spaces in the run and draw over any selection background.
-        let ink =
-            |c: &ratatui::buffer::Cell| c.modifier.contains(Modifier::UNDERLINED).then_some(c.fg);
-        let mut start = 0;
-        for cells in row.chunk_by(|a, b| ink(a) == ink(b)) {
-            let end = start + cells.len();
-            if let Some(color) = ink(&cells[0]) {
-                fills.push(CustomGlyph {
-                    left: x(start),
-                    top: y(line + 1) - (3. * scale).round(),
-                    width: x(end) - x(start),
-                    height: scale.round().max(1.),
-                    color: Some(foreground(color)),
-                    snap_to_physical_pixel: true,
-                    ..Default::default()
-                });
+        for (decoration, offset) in [
+            (Modifier::UNDERLINED, 3.),
+            (Modifier::CROSSED_OUT, LINE / 2.),
+        ] {
+            let ink = |c: &ratatui::buffer::Cell| c.modifier.contains(decoration).then_some(c.fg);
+            let mut start = 0;
+            for cells in row.chunk_by(|a, b| ink(a) == ink(b)) {
+                let end = start + cells.len();
+                if let Some(color) = ink(&cells[0]) {
+                    fills.push(CustomGlyph {
+                        left: x(start),
+                        top: y(line + 1) - (offset * scale).round(),
+                        width: x(end) - x(start),
+                        height: scale.round().max(1.),
+                        color: Some(foreground(color)),
+                        snap_to_physical_pixel: true,
+                        ..Default::default()
+                    });
+                }
+                start = end;
             }
-            start = end;
         }
     }
     fills
@@ -166,7 +174,7 @@ fn backgrounds(grid: &Grid, scale: f32, base: Ink) -> Vec<CustomGlyph> {
 // and place it by column, so fallback fonts and bold runs cannot move borders.
 fn symbols(grid: &Grid, scale: f32) -> impl Iterator<Item = (TextBounds, &ratatui::buffer::Cell)> {
     grid.content
-        .chunks(grid.area.width as usize)
+        .chunks(usize::from(grid.area.width).max(1))
         .enumerate()
         .flat_map(move |(row, cells)| {
             let mut next = 0;
@@ -195,14 +203,17 @@ fn foreground(ink: Ink) -> Color {
     }
 }
 
-fn shape(fonts: &mut FontSystem, face: Face, symbol: &str, bold: bool) -> Buffer {
+fn shape(fonts: &mut FontSystem, face: Face, symbol: &str, style: usize) -> Buffer {
     let mut text = Buffer::new_empty(Metrics::new(f32::from(BASE_FONT), LINE));
     text.set_wrap(Wrap::None);
     let mut attrs = Attrs::new().family(match face {
         Face::System => Family::Monospace,
         _ => Family::Name(face.label()),
     });
-    if bold {
+    if style & 2 != 0 {
+        attrs = attrs.style(glyphon::Style::Italic);
+    }
+    if style & 1 != 0 {
         attrs = attrs.weight(Weight::BOLD);
     }
     text.set_text(symbol, &attrs, Shaping::Advanced, None);
@@ -249,15 +260,54 @@ impl Painter {
             }
         }
         self.face = face;
-        let base = grid.content.first().map_or(Ink::Reset, |cell| cell.bg);
+        // Only copy frames which require normalization. Use the active
+        // theme's colors for Reset, rather than substituting Phosphor.
+        let base = grid
+            .content
+            .iter()
+            .find_map(|c| matches!(c.bg, Ink::Rgb(..)).then_some(c.bg))
+            .unwrap_or(Ink::Rgb(0, 0, 0));
+        let mut normalized;
+        let grid = if grid.content.iter().any(|c| {
+            !matches!(c.fg, Ink::Rgb(..))
+                || !matches!(c.bg, Ink::Rgb(..))
+                || c.modifier.intersects(Modifier::REVERSED | Modifier::DIM)
+        }) {
+            normalized = grid.clone();
+            let text = grid
+                .content
+                .iter()
+                .find_map(|c| (c.symbol() != " " && matches!(c.fg, Ink::Rgb(..))).then_some(c.fg))
+                .unwrap_or(Ink::Rgb(230, 230, 230));
+            for c in &mut normalized.content {
+                if !matches!(c.fg, Ink::Rgb(..)) {
+                    c.fg = text;
+                }
+                if !matches!(c.bg, Ink::Rgb(..)) {
+                    c.bg = base;
+                }
+                if c.modifier.contains(Modifier::REVERSED) {
+                    std::mem::swap(&mut c.fg, &mut c.bg);
+                }
+                if c.modifier.contains(Modifier::DIM)
+                    && let (Ink::Rgb(r, g, b), Ink::Rgb(x, y, z)) = (c.fg, c.bg)
+                {
+                    c.fg = Ink::Rgb(r.midpoint(x), g.midpoint(y), b.midpoint(z));
+                }
+            }
+            &normalized
+        } else {
+            grid
+        };
         let fills = backgrounds(grid, scale, base);
         for (_, cell) in symbols(grid, scale) {
-            let bold = cell.modifier.contains(Modifier::BOLD);
-            let cache = &mut self.symbols[bold as usize];
+            let style = usize::from(cell.modifier.contains(Modifier::BOLD))
+                + 2 * usize::from(cell.modifier.contains(Modifier::ITALIC));
+            let cache = &mut self.symbols[style];
             if !cache.contains_key(cell.symbol()) {
                 cache.insert(
                     cell.symbol().to_owned(),
-                    shape(&mut self.fonts, face, cell.symbol(), bold),
+                    shape(&mut self.fonts, face, cell.symbol(), style),
                 );
             }
         }
@@ -275,9 +325,10 @@ impl Painter {
             custom_glyphs: &fills,
         };
         let text = symbols(grid, scale).map(|(bounds, cell)| {
-            let bold = cell.modifier.contains(Modifier::BOLD);
+            let style = usize::from(cell.modifier.contains(Modifier::BOLD))
+                + 2 * usize::from(cell.modifier.contains(Modifier::ITALIC));
             TextArea {
-                buffer: &self.symbols[bold as usize][cell.symbol()],
+                buffer: &self.symbols[style][cell.symbol()],
                 left: bounds.left as f32,
                 top: bounds.top as f32,
                 scale,

@@ -79,8 +79,10 @@ impl Transport {
                 // says nothing about transcript validity.
                 let status = response.status().as_u16();
                 self.status = Some(status);
-                if status == 401 {
-                    self.refresh_reason = crate::auth::refresh_reason(status, "");
+                let body = response.body().as_deref().unwrap_or_default();
+                self.refresh_reason =
+                    crate::auth::refresh_reason(status, &String::from_utf8_lossy(body));
+                if self.refresh_reason.is_some() || matches!(status, 429 | 500..=599) {
                     self.rejected = true;
                 }
                 bail!("WebSocket upgrade failed: HTTP {status}")
@@ -214,6 +216,7 @@ impl Transport {
                     segments.push(Segment {
                         response: e["response"].take(),
                         before: before.take(),
+                        streamed: std::mem::take(&mut self.streamed_text),
                     });
                     active = None;
                     if !self.pending() {
@@ -227,6 +230,11 @@ impl Transport {
                         && super::no_generation(&e)
                         && (super::input_overflow(&e) || (!self.incremental && id.is_none()));
                     self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
+                    if self.rejected
+                        && let Some(status) = self.status
+                    {
+                        self.refresh_reason = crate::auth::refresh_reason(status, failure(&e));
+                    }
                     bail!("Response failed: {}", failure(&e))
                 }
                 _ => (),

@@ -1,4 +1,4 @@
-//! One owner thread for a process's sessions. Notifications only wake the
+//! Isolated owner threads for live sessions. Notifications only wake the
 //! owner; membership, reservations and the local queue remain authoritative.
 use super::{Decision, Id, Ipc, Participant, Paths, Uuid, Watermark, recovery::Sweep};
 use crate::peer::roster::{JOIN_TIMEOUT, wake_node};
@@ -35,6 +35,7 @@ enum Command {
     Join(PathBuf, Uuid, Reply<watch::Receiver<u64>>),
     Observe(Uuid, Reply<Option<Watermark>>),
     Admit(Uuid, Watermark, u64, Paths, Reply<Decision>),
+    Abandon(Uuid, crate::shell::writers::Writers),
     Complete(Uuid, u64, Option<Paths>, Reply<bool>),
     Fence(Uuid, Option<Uuid>, Reply<()>),
     Leave(Uuid, Reply<bool>),
@@ -43,6 +44,7 @@ enum Command {
 }
 
 struct Session {
+    abandoned: Option<crate::shell::writers::Writers>,
     exchange: Exchange,
     peer: Participant,
     listener: Listener<Ipc>,
@@ -69,6 +71,7 @@ impl Session {
         let notifier = wake.notifier_builder().create()?;
         let (updates, _) = watch::channel(0);
         Ok(Self {
+            abandoned: None,
             exchange: Exchange::open(&peer, sid)?,
             peer,
             listener,
@@ -158,6 +161,13 @@ impl Owner {
                     }));
                 }
             }
+            Command::Abandon(sid, writers) => {
+                if let Ok(s) = self.session(sid)
+                    && s.peer.state.command() == writers.id
+                {
+                    s.abandoned = Some(writers);
+                }
+            }
             Command::Complete(sid, command, changes, reply) => {
                 let result = self.session(sid).and_then(|s| {
                     let settled = s.peer.complete(command, changes.as_ref())?;
@@ -199,7 +209,23 @@ impl Owner {
         let mut scopes = HashMap::<Id, (Uuid, bool)>::new();
         let mut retry = false;
         let mut interrupted = false;
-        self.sessions.retain(|_, s| {
+        self.sessions.retain(|sid, s| {
+            if let Some(writers) = &s.abandoned {
+                if s.peer.state.command() != writers.id {
+                    s.abandoned = None;
+                } else if writers.settled(*sid)
+                    && matches!(
+                        s.peer.complete(writers.id, Some(&Paths::workspace())),
+                        Ok(true)
+                    )
+                {
+                    s.abandoned = None;
+                    s.refresh_local();
+                    let _ = s.signal(RELEASED);
+                } else {
+                    retry = true;
+                }
+            }
             if s.updates.is_closed() && !s.peer.state.busy() {
                 if matches!(s.peer.leave(), Ok(true)) {
                     s.bye();
@@ -253,6 +279,9 @@ impl Owner {
                 continue;
             }
             let result = self.session(id)?.peer.sweep();
+            if let Err(ref error) = result {
+                eprintln!("Workspace recovery failed: {error:#}");
+            }
             interrupted |= matches!(result, Ok(Sweep::Interrupted(_)));
             let healthy = matches!(result, Ok(Sweep::Healthy));
             for session in self
@@ -361,7 +390,7 @@ impl Owner {
     }
 }
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 #[derive(Clone)]
 struct Worker(Arc<Driver>);
 impl std::ops::Deref for Worker {

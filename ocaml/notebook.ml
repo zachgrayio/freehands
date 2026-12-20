@@ -27,24 +27,40 @@ let execute ~show source = Toploop.execute_phrase show Format.std_formatter (par
 (* Toploop stores ordinary values by name, not identifier. Save the values as
    well as the typing environment so a pop restores shadowed bindings. Never
    replay cells or roll back file writes and mutations of pre-existing objects. *)
-let bindings env =
+let bindings initial env =
+  (* Ordinary modules and exceptions usually have unique runtime keys. An
+     include or recursive definition can instead reuse an earlier key. Do
+     not look up absent module aliases or persistent compilation units. *)
+  let rec runtime acc = function
+    | summary when summary == initial -> acc
+    | Env.Env_empty -> acc
+    | Env_module (prev, id, Types.Mp_present, _)
+    | Env_extension (prev, id, _) | Env_class (prev, id, _) ->
+      let key = Translmod.toplevel_name id in
+      runtime ((key, Toploop.getvalue key) :: acc) prev
+    | Env_value (prev, _, _) | Env_module (prev, _, _, _) | Env_type (prev, _, _)
+    | Env_modtype (prev, _, _) | Env_cltype (prev, _, _) | Env_open (prev, _)
+    | Env_functor_arg (prev, _) | Env_constraints (prev, _) | Env_copy_types prev
+    | Env_persistent (prev, _) | Env_value_unbound (prev, _, _)
+    | Env_module_unbound (prev, _, _) -> runtime acc prev
+  in
   Env.fold_values (fun _ path desc acc -> match path, desc.Types.val_kind with
     | Path.Pident id, Types.Val_reg ->
       let key = Translmod.toplevel_name id in
       (key, Toploop.getvalue key) :: acc
-    | _ -> acc) None env []
+    | _ -> acc) None env (runtime [] (Env.summary env))
 
 let stack = ref []
-let evaluate description code =
-  let env = !Toploop.toplevel_env in
-  let values = bindings env in
-  let source = match String.trim code with
+let source code = match String.trim code with
     | "load_library ();;" ->
       let path = Filename.concat (Sys.getenv "FREEHANDS_SESSION") "session.ml" in
       "module Session = struct\n" ^ In_channel.with_open_bin path In_channel.input_all ^ "\nend;;"
     | _ -> code
-  in
-  let ok = execute ~show:true source in
+
+let evaluate initial description code =
+  let env = !Toploop.toplevel_env in
+  let values = bindings initial env in
+  let ok = execute ~show:true (source code) in
   if ok then stack := (description, env, values) :: !stack;
   ok
 
@@ -59,7 +75,12 @@ let environment initial =
     if not (Hashtbl.mem seen key) then begin
       Hashtbl.add seen key ();
       let info = try detail () with _ -> "" in
-      let clip s = if String.length s > 160 then String.sub s 0 157 ^ "..." else s in
+      let clip s =
+        if String.length s <= 160 then s else
+        let rec boundary i =
+          if i > 0 && Char.code s.[i] land 0xc0 = 0x80 then boundary (i-1) else i
+        in String.sub s 0 (boundary 157) ^ "..."
+      in
       rows := `List [`String group; `String (clip name); `String (clip info)] :: !rows
     end
   in
@@ -89,13 +110,13 @@ let environment initial =
   Printtyp.wrap_printing_env ~error:true env (fun () -> walk (Env.summary env));
   Yojson.Safe.to_string (`List !rows)
 
-let handle request =
+let handle initial request =
   let open Yojson.Safe.Util in
   let field name = member name request |> to_string in
   match field "action" with
   (* Disposable workers need neither pop history nor inspector snapshots. *)
-  | "inspect" -> execute ~show:true (field "code")
-  | "eval" -> evaluate (field "description") (field "code")
+  | "inspect" -> execute ~show:true (source (field "code"))
+  | "eval" -> evaluate initial (field "description") (field "code")
   | "stack" ->
     List.iteri (fun i (title, _, _) -> Printf.printf "#%d %s\n" (i+1) title) (List.rev !stack);
     Printf.printf "%d cells\n" (List.length !stack); true
@@ -162,7 +183,7 @@ let serve () =
     Yojson.Safe.Util.(member "env" request |> to_list |> List.iter (function
       | `List [`String key; `String value] -> Unix.putenv key value
       | _ -> failwith "Invalid command environment"));
-    let ok = try handle request with exn -> report exn; false in
+    let ok = try handle initial request with exn -> report exn; false in
     Format.pp_print_flush Format.std_formatter ();
     Format.pp_print_flush Format.err_formatter ();
     flush_all ();

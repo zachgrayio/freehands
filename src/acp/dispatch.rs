@@ -21,15 +21,16 @@ fn params<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::invalid_params())
 }
 impl Dispatcher {
-    pub(super) fn receive(&mut self, frame: Frame) {
+    pub(super) async fn receive(&mut self, frame: Frame) {
         let mut msg = match frame {
             Ok(m) if m["jsonrpc"] == "2.0" && m["method"].is_string() => m,
             Ok(_) => {
                 return self
                     .out
-                    .reply(RequestId::Null, Err(Error::invalid_request()));
+                    .reply(RequestId::Null, Err(Error::invalid_request()))
+                    .await;
             }
-            Err(e) => return self.out.reply(RequestId::Null, Err(e)),
+            Err(e) => return self.out.reply(RequestId::Null, Err(e)).await,
         };
         let args = msg["params"].take();
         if msg.get("id").is_none() {
@@ -44,16 +45,18 @@ impl Dispatcher {
         let Ok(id) = params::<RequestId>(msg["id"].take()) else {
             return self
                 .out
-                .reply(RequestId::Null, Err(Error::invalid_request()));
+                .reply(RequestId::Null, Err(Error::invalid_request()))
+                .await;
         };
         let Some(method) = msg["method"].as_str() else {
             return self
                 .out
-                .reply(RequestId::Null, Err(Error::invalid_request()));
+                .reply(RequestId::Null, Err(Error::invalid_request()))
+                .await;
         };
         let result = self.dispatch(id.clone(), method, args);
         if let Some(reply) = result.transpose() {
-            self.out.reply(id, reply);
+            self.out.reply(id, reply).await;
         }
     }
     fn dispatch(
@@ -245,10 +248,10 @@ impl Dispatcher {
         });
     }
 
-    pub(super) fn closed(&mut self, sid: &str) {
+    pub(super) async fn closed(&mut self, sid: &str) {
         if let Some(waiters) = self.closing.remove(sid) {
             for id in waiters {
-                self.out.reply(id, Ok(json!({})));
+                self.out.reply(id, Ok(json!({}))).await;
             }
         }
     }
@@ -286,8 +289,9 @@ impl Dispatcher {
         if existing.is_none() && self.ready.len() + self.jobs.len() + self.releases.len() >= 64 {
             return Err(errors::capacity());
         }
+        let cancel = self.out.closed.child_token();
         if let Some(sid) = &resume {
-            self.busy.insert(sid.clone(), self.out.closed.child_token());
+            self.busy.insert(sid.clone(), cancel.clone());
         }
         let defaults = self.defaults.clone();
         let out = self.out.clone();
@@ -317,7 +321,12 @@ impl Dispatcher {
                     result,
                 };
             }
-            match open(defaults, cwd, servers, resume.clone(), replay, out).await {
+            let opening = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(Error::new(-32800, "Open cancelled")),
+                result = open(defaults, cwd, servers, resume.clone(), replay, out) => result,
+            };
+            match opening {
                 Ok(agent) => {
                     let mut result = management::config(&agent.session.meta);
                     if resume.is_none() {

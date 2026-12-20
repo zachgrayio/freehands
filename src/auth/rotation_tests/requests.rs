@@ -60,6 +60,28 @@ async fn validation_and_token_limit_errors_do_not_rotate() -> Result<()> {
 }
 
 #[tokio::test]
+async fn explicit_auth_failure_preserves_transcript_edits() -> Result<()> {
+    let mut f = Fixture::new(vec![(
+        400,
+        r#"{"error":{"message":"Access token expired"}}"#,
+    )])
+    .await?;
+    let s = &mut f.agent.session;
+    s.push(crate::session::message("user", "original"));
+    s.save().await?;
+    atomic(
+        &s.dir.join("transcript.json"),
+        &json!({"items":[crate::session::message("user","edited")]}),
+    )?;
+    f.agent.turn("continue", &Control::new().0).await?;
+    let h = f.log.lock().expect("history lock poisoned");
+    assert_eq!(h.bearers, ["Bearer access-0", "Bearer access-1"]);
+    assert_eq!(h.inputs[0], h.inputs[1]);
+    assert_eq!(h.inputs[1][1]["content"][0]["text"], "edited");
+    Ok(())
+}
+
+#[tokio::test]
 async fn edited_transcript_is_restored_before_auth_retry() -> Result<()> {
     let mut f = Fixture::new(vec![(400, ""), (400, "")]).await?;
     let s = &mut f.agent.session;

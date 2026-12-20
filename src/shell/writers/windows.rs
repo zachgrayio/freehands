@@ -5,7 +5,6 @@ use process_wrap::tokio::CommandWrapper;
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
-    sync::Arc,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError},
@@ -45,7 +44,7 @@ impl Group {
 }
 
 #[derive(Debug)]
-struct Attach(Vec<Arc<Group>>);
+struct Attach(Vec<Writers>);
 impl CommandWrapper for Attach {
     fn post_spawn(
         &mut self,
@@ -56,7 +55,7 @@ impl CommandWrapper for Attach {
         let process = child.raw_handle().ok_or(io::ErrorKind::BrokenPipe)?;
         for group in &self.0 {
             // SAFETY: both handles remain owned and live during assignment.
-            if unsafe { AssignProcessToJobObject(group.0.as_raw_handle(), process) } == 0 {
+            if unsafe { AssignProcessToJobObject(group.group.0.as_raw_handle(), process) } == 0 {
                 let error = io::Error::last_os_error();
                 let _ = child.start_kill();
                 return Err(error);
@@ -66,7 +65,7 @@ impl CommandWrapper for Attach {
     }
 }
 pub(super) fn attach(cmd: &mut CommandWrap, groups: &[Writers]) {
-    cmd.wrap(Attach(groups.iter().map(|g| g.group.clone()).collect()));
+    cmd.wrap(Attach(groups.to_vec()));
 }
 
 pub(super) fn quiet(_: u64, id: uuid::Uuid) -> io::Result<bool> {

@@ -124,10 +124,32 @@ async fn run_with_index(
         if !project
             || matches!(
                 option,
-                "core.fsmonitor=false" | "core.quotePath=false" | "maintenance.auto=false"
+                "core.fsmonitor=false"
+                    | "core.quotePath=false"
+                    | "maintenance.auto=false"
+                    | "core.hooksPath=/dev/null"
             )
         {
             git.arg("-c").arg(option);
+        }
+    }
+    // Repository-local custom clean/smudge commands are executable code.
+    // Do not invoke them while preparing an untrusted checkout.
+    if project && let Ok(db) = git2::Repository::discover(dir) {
+        let cfg = db.config()?;
+        let mut entries = cfg.entries(Some("^filter\\."))?;
+        while let Some(entry) = entries.next() {
+            let entry = entry?;
+            if let Ok(key) = entry.name()
+                && let Some((_, action)) = key.rsplit_once('.')
+            {
+                let value = match action {
+                    "smudge" | "clean" | "process" => "",
+                    "required" => "false",
+                    _ => continue,
+                };
+                git.arg("-c").arg(format!("{key}={value}"));
+            }
         }
     }
     if let Some(s) = repo {
@@ -223,6 +245,13 @@ impl Snapshots {
     }
     async fn init(&self) -> Result<()> {
         if self.git.join("HEAD").exists() {
+            // Migrate legacy shared object databases under freehand.lock.
+            // Never detach until every reachable object is private.
+            let alternates = self.git.join("objects/info/alternates");
+            if alternates.try_exists()? {
+                self.git(&["repack", "-a", "-d"]).await?;
+                fs::remove_file(alternates)?;
+            }
             return Ok(());
         }
         self.git(&["init", "-q"]).await?;
@@ -232,43 +261,8 @@ impl Snapshots {
             self.git.join("workdir"),
             format!("{}\n", self.root.display()),
         )?;
-        let Ok(data) = run(
-            &self.root,
-            None,
-            &[
-                "rev-parse",
-                "--git-common-dir",
-                "--git-dir",
-                "--show-prefix",
-            ],
-        )
-        .await
-        else {
-            return Ok(());
-        };
-        let text = String::from_utf8(data)?;
-        let mut lines = text.lines();
-        let (Some(common), Some(project)) = (lines.next(), lines.next()) else {
-            return Ok(());
-        };
-        let objects = resolved(&self.root.join(common).join("objects"))?;
-        if objects == self.git.join("objects") {
-            return Ok(());
-        }
-        let info = self.git.join("objects/info");
-        fs::create_dir_all(&info)?;
-        let path = objects
-            .to_str()
-            .context("Invalid project object path")?
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        ensure!(!path.contains(['\r', '\n']), "Invalid project object path");
-        fs::write(info.join("alternates"), format!("{path}\n"))?;
-        // A subfolder's project index also contains paths outside this worktree.
-        let project = self.root.join(project);
-        let dst = self.git.join("index");
-        if lines.next() == Some("") && !dst.exists() && !project.join("MERGE_HEAD").exists() {
-            let _ = fs::copy(project.join("index"), dst);
-        }
+        // Never import a project index referencing objects owned by a
+        // mutable checkout. Stage the real worktree into our own ODB.
         Ok(())
     }
     fn exclude(&self, patterns: &str) -> Result<()> {
@@ -284,6 +278,15 @@ impl Snapshots {
     pub(super) async fn refresh_ignores(&self) -> Result<()> {
         if !self.git.join("index").exists() {
             return Ok(());
+        }
+        // Reconsider oversize files at the next turn boundary, not halfway
+        // through an edit (which could make Undo delete a pre-existing file).
+        let exclude = self.git.join("info/exclude");
+        if let Ok(contents) = fs::read_to_string(&exclude)
+            && let Some((prefix, extra)) = contents.split_once(IGNORED)
+            && !extra.is_empty()
+        {
+            fs::write(exclude, format!("{prefix}{IGNORED}"))?;
         }
         let ignored = self
             .git(&["ls-files", "-ci", "--exclude-standard", "-z"])
@@ -354,7 +357,10 @@ impl Snapshots {
                     unborn.push(format!(":(exclude,literal){folder}"));
                 }
             } else if path.symlink_metadata().is_ok_and(|m| m.len() > 1 << 20) {
-                ensure!(!name.contains(['\r', '\n']), "Invalid exclusion path");
+                if name.contains(['\r', '\n']) {
+                    unborn.push(format!(":(exclude,literal){name}"));
+                    continue;
+                }
                 big.push_str(&literal(name));
                 big.push('\n');
             }

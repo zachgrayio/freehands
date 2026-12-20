@@ -28,6 +28,11 @@ struct Prepared {
 
 impl Snapshots {
     pub(super) async fn command_tree(&self, phase: Boundary) -> Result<(fs::File, String)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        ensure!(
+            self.timeouts.load(Relaxed) < 2,
+            "Undo is off for this session after two checkpoint timeouts"
+        );
         let lock = self.lock().await?;
         let snapshots = self.clone();
         // The blocking worker owns the lock until native I/O ends, even on
@@ -38,7 +43,11 @@ impl Snapshots {
         });
         let (lock, phase, result) = tokio::time::timeout(git::TIMEOUT, worker)
             .await
+            .inspect_err(|_| {
+                self.timeouts.fetch_add(1, Relaxed);
+            })
             .context("Snapshot took longer than 30s")??;
+        self.timeouts.store(0, Relaxed);
         // Unsupported staging (e.g. a nested repo) can fall back before index
         // or HEAD publication. Never retry a failed write to the private repo.
         let id = match result {

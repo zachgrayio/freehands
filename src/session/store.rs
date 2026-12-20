@@ -136,6 +136,9 @@ impl Session {
         }
         fs::create_dir_all(dir.join("outputs"))?;
         meta.models = super::models::Models::load(&cfg)?;
+        if cfg.get("compaction").is_some() {
+            meta.compaction = Policy::load(&cfg)?;
+        }
         if meta.mode == Mode::Api {
             if meta.clean.is_some() {
                 meta.clean_context.get_or_insert(meta.context);

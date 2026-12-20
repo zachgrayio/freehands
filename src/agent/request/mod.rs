@@ -103,6 +103,9 @@ impl<R: shell::Runner> Agent<R> {
             && self.settings.tool == shell::ToolMode::Ocaml
             && self.runner.take_notebook_reset()
         {
+            if mode == Mode::Api {
+                self.notes.push(super::NOTEBOOK_RESET.to_owned());
+            }
             self.session
                 .push(message("developer", super::NOTEBOOK_RESET));
         }
@@ -111,6 +114,17 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             String::new()
         };
+        if !eligible {
+            // Continue on the authenticated socket. connect() refuses to
+            // reconnect or fall back to HTTP for a pending steer.
+            let body = self.body();
+            c.emit(Event::Waiting).await;
+            return self
+                .transport
+                .request(&self.settings, self.plan_digest.is_some(), "", body, c)
+                .await;
+        }
+        let mut backoff = 0;
         let mut recovered = false;
         let mut replayed = false;
         let mut retry: Option<(String, &'static str)> = None;
@@ -181,6 +195,19 @@ impl<R: shell::Runner> Agent<R> {
                         .await;
                         continue;
                     }
+                    if self.transport.rejected
+                        && matches!(status, Some(429 | 500..=599))
+                        && backoff < 2
+                    {
+                        let delay = std::time::Duration::from_millis(500 << backoff);
+                        backoff += 1;
+                        c.emit(Event::Retry("Temporary API rejection; retrying.".into()))
+                            .await;
+                        tokio::select! {
+                            _ = c.cancel.cancelled() => bail!("Interrupted"),
+                            _ = tokio::time::sleep(delay) => continue,
+                        }
+                    }
                     if !self.transport.rejected
                         || status.is_some_and(|code| !(400..500).contains(&code))
                     {
@@ -194,7 +221,12 @@ impl<R: shell::Runner> Agent<R> {
                         return Err(e);
                     }
                     match (status, self.transport.refresh_reason) {
-                        (Some(code @ (400 | 422)), _) if self.session.rollback() => {
+                        (Some(code @ (400 | 422)), reason)
+                            if (!plan
+                                || reason.is_none()
+                                || reason == Some("400_bad_request_empty"))
+                                && self.session.rollback() =>
+                        {
                             let note = format!(
                                 "[harness] HTTP {code}: transcript edit rejected. Restored the unedited history with recent work."
                             );

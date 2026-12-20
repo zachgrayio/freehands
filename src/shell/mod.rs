@@ -283,6 +283,9 @@ impl Local {
         let err = file.try_clone()?;
         let mut cmd = executable.command();
         let shell = cmd.command_mut();
+        if is_parallel_read_safe(&args.command) {
+            shell.env("GIT_OPTIONAL_LOCKS", "0");
+        }
         shell.arg(if cfg!(windows) { "-c" } else { "-lc" });
         // Check for rg after login files set PATH. Failure to locate our own
         // executable should never prevent an unrelated Bash command running.
@@ -327,16 +330,20 @@ impl Local {
                 never = sample => match never {},
             }
         };
-        let (code, label) = if let Some(s) = status {
-            // Keep the leader's status, but don't leave its helpers behind.
-            #[cfg(windows)]
-            drop(child); // closing the job with KillOnDrop terminates remaining members
+        // Keep the leader's status but drain helpers before verification,
+        // including on normal exit. Racing process exit is already success.
+        if let Err(e) = child.start_kill() {
             #[cfg(unix)]
-            let _ = child.start_kill();
+            if e.raw_os_error() != Some(libc::ESRCH) {
+                return Err(e.into());
+            }
+            #[cfg(windows)]
+            return Err(e.into());
+        }
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+        let (code, label) = if let Some(s) = status {
             (s.code().unwrap_or(-1), "exit")
         } else {
-            child.start_kill()?;
-            tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
             (
                 124,
                 if cancel.is_cancelled() {

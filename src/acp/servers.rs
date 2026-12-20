@@ -186,7 +186,11 @@ impl Bindings {
                 result=&mut run=>return result,
                 Some(_)=calls.next(), if !calls.is_empty()=>{},
                 conn=listener.accept(), if calls.len()<64=>{
-                    calls.push(timeout(DEADLINE,self.handle(conn?.0,&nonce,cwd)));
+                    match conn {
+                        Ok((stream,_)) => calls.push(timeout(DEADLINE,self.handle(stream,&nonce,cwd))),
+                        Err(e) if matches!(e.kind(),std::io::ErrorKind::Interrupted|std::io::ErrorKind::ConnectionAborted|std::io::ErrorKind::ConnectionReset) => continue,
+                        Err(e) => return Err(e.into()),
+                    }
                 }
             }
         }
@@ -196,25 +200,30 @@ impl Bindings {
         let msg = wire.next().await.context("Disconnected")??;
         let (key, cmd): (String, mcp::Command) = serde_json::from_str(&msg)?;
         ensure!(key == nonce, "Invalid binding");
-        let server = match &cmd {
-            mcp::Command::Tools { server, .. } | mcp::Command::Call { server, .. } => server,
-            _ => bail!("Invalid operation"),
-        };
-        let slot = self.slots.get(server).context("Missing server")?;
-        let mut guard = slot.client.try_lock().context("Server busy")?;
-        let result = tokio::select! {
-            _=wire.next()=>bail!("Client disconnected"),
-            result=async {
-                let client=match guard.take(){
-                    Some(c) if !c.is_closed()=>c,
-                    _=>mcp::connect(&slot.spec,Some(cwd)).await?,
-                };
-                let data=mcp::invoke(&client,&cmd).await?;
-                *guard=Some(client);
-                Ok::<_,anyhow::Error>(data)
-            }=>result?,
-        };
-        wire.send(serde_json::to_string(&result)?).await?;
+        let response = async {
+            let server = match &cmd {
+                mcp::Command::Tools { server, .. } | mcp::Command::Call { server, .. } => server,
+                _ => bail!("Invalid operation"),
+            };
+            let slot = self.slots.get(server).context("Missing server")?;
+            let mut guard = slot.client.try_lock().context("Server busy")?;
+            let result = tokio::select! {
+                _=wire.next()=>bail!("Client disconnected"),
+                result=async {
+                    let client=match guard.take(){
+                        Some(c) if !c.is_closed()=>c,
+                        _=>shell::writers::session_scope(mcp::connect(&slot.spec,Some(cwd))).await?,
+                    };
+                    let data=mcp::invoke(&client,&cmd).await?;
+                    *guard=Some(client);
+                    Ok::<_,anyhow::Error>(data)
+                }=>result?,
+            };
+            Ok::<_, anyhow::Error>(result)
+        }
+        .await
+        .map_err(|e| e.to_string());
+        wire.send(serde_json::to_string(&response)?).await?;
         Ok(())
     }
 }

@@ -38,11 +38,15 @@ fn bootstrap() {
     lock.lock().expect("Lock OCaml build cache");
     // Windows' bash.exe alias launches WSL. Use the native Git installation.
     #[cfg(windows)]
-    let bash = PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
-        .ancestors()
-        .nth(3)
-        .expect("Git for Windows installation")
-        .join("bin/bash.exe");
+    let bash = env::var_os("FREEHANDS_BASH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
+                .ancestors()
+                .nth(3)
+                .expect("Git for Windows installation")
+                .join("bin/bash.exe")
+        });
     #[cfg(not(windows))]
     let bash = "bash";
     let status = Command::new(bash)
@@ -61,6 +65,7 @@ fn bootstrap() {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=FREEHANDS_BASH");
     println!("cargo:rerun-if-changed=build.rs");
     assert_eq!(
         env::var("HOST"),

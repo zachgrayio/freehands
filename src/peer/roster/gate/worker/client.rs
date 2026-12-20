@@ -52,20 +52,10 @@ impl Worker {
 
 impl PeerHandle {
     pub async fn connect(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
-        use super::{Driver, HashMap, PathBuf, Weak};
-        use std::sync::{Arc, LazyLock};
-        static WORKERS: LazyLock<tokio::sync::Mutex<HashMap<PathBuf, Weak<Driver>>>> =
-            LazyLock::new(Default::default);
-        let mut pool = WORKERS.lock().await;
-        pool.retain(|_, v| v.strong_count() > 0);
-        let worker = if let Some(v) = pool.get(home).and_then(Weak::upgrade) {
-            Worker(v)
-        } else {
-            let w = Worker::start(home).await?;
-            pool.insert(home.into(), Arc::downgrade(&w.0));
-            w
-        };
-        drop(pool);
+        // A join can perform blocking crash verification. Give each live
+        // session its own owner so neither recovery nor a failed transport
+        // can stall or poison sibling ACP/GUI sessions.
+        let worker = Worker::start(home).await?;
         worker.join(root, sid).await
     }
     pub async fn fence(&self, own: Option<Uuid>) -> Result<()> {
@@ -96,6 +86,7 @@ impl PeerHandle {
             worker: self.worker.clone(),
             sid: self.sid,
             writers: None,
+            armed: false,
         }
     }
 
@@ -141,23 +132,26 @@ impl PeerHandle {
         #[cfg(unix)]
         let writers = Writers::new(self.sid)?;
         let command = writers.id;
+        let mut guard = ReservationGuard {
+            worker: self.worker.clone(),
+            sid: self.sid,
+            writers: Some(writers),
+            armed: false,
+        };
         let mut report = Some(waiting);
         loop {
             ensure!(!cancel.is_cancelled(), "Interrupted");
             // Arm before the check to cover a release racing the reply. Never
             // cancel an in-flight admission: settle a raced grant explicitly.
             self.updates.borrow_and_update();
+            guard.armed = true;
             let decision = self
                 .worker
                 .request(|r| Command::Admit(self.sid, seen.clone(), command, paths.clone(), r))
                 .await?;
+            guard.armed = decision == Decision::Clear;
             match decision {
                 Decision::Clear => {
-                    let guard = ReservationGuard {
-                        worker: self.worker.clone(),
-                        sid: self.sid,
-                        writers: Some(writers),
-                    };
                     if cancel.is_cancelled() {
                         guard.complete(None).await?;
                         anyhow::bail!("Interrupted");
@@ -193,17 +187,18 @@ impl PeerHandle {
             ensure!(Instant::now() < deadline, "Peer departure gate timeout");
             sleep(Duration::from_millis(5)).await;
         }
+        tokio::task::spawn_blocking(move || drop(self)).await?;
         Ok(())
     }
 }
 
-/// Dropping this token cannot prove that all child processes have stopped.
-/// Leave the session busy until explicit completion after verification.
+/// On abandonment retain the writer evidence and invalidate conservatively.
 #[must_use = "complete the reservation after child settlement and final observation"]
 pub(crate) struct ReservationGuard {
     worker: Worker,
     sid: Uuid,
     pub(crate) writers: Option<Writers>,
+    armed: bool,
 }
 
 impl ReservationGuard {
@@ -213,7 +208,7 @@ impl ReservationGuard {
 
     /// None means verified unchanged or never launched. Invalidate the whole
     /// workspace when a final observation could not be verified.
-    pub async fn complete(self, changes: Option<Paths>) -> Result<()> {
+    pub async fn complete(mut self, changes: Option<Paths>) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
         let command = self.writers.as_ref().map_or(0, |w| w.id);
         if command == 0 && changes.is_none() {
@@ -230,6 +225,21 @@ impl ReservationGuard {
             );
             sleep(Duration::from_millis(5)).await;
         }
+        self.armed = false;
         Ok(())
+    }
+}
+
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(writers) = self.writers.take() else {
+            return;
+        };
+        // Keep the mapping alive through verification. Never release a
+        // different command, or infer quiescence from a disconnected client.
+        let _ = self.worker.enqueue(Command::Abandon(self.sid, writers));
     }
 }

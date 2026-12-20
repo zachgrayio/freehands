@@ -22,7 +22,7 @@ impl Head {
             // worktree's MERGE_HEAD lives in its own Git directory.
             merge: std::fs::read_to_string(project.path().join("MERGE_HEAD"))
                 .ok()
-                .filter(|s| s.trim().len() == 40)
+                .filter(|s| matches!(s.trim().len(), 40 | 64))
                 .and_then(|s| Oid::from_str(s.trim()).ok()),
             branch: head
                 .is_branch()
@@ -60,9 +60,11 @@ impl PendingMerge {
         external: bool,
     ) -> Result<(Self, Movement)> {
         let db = Repository::open_bare(&repo.git)?;
-        // Run the three-way merge in the private object store, which has the
-        // project's objects as alternates. Generated blobs stay private. The
-        // project index alone isn't proof: it may include hand edits.
+        // Temporary, read-only access only for this merge calculation.
+        // Never persist alternates in the snapshot database.
+        let objects = project.commondir().join("objects");
+        db.odb()?
+            .add_disk_alternate(objects.to_str().context("Invalid project object path")?)?;
         let ours = db.find_commit(parents.0)?;
         let theirs = db.find_commit(parents.1)?;
         let expected = db.merge_commits(&ours, &theirs, None)?;
@@ -212,6 +214,9 @@ impl Tracker {
             if a != b {
                 // A compound operation or dirty overlap must not grant Undo.
                 change.affected.insert(name.to_owned());
+                if item(&after, path)? != b {
+                    change.mixed.insert(name.to_owned());
+                }
                 if completing.is_none()
                     && item(&before, path)? == a
                     && item(&after, path)? == b
@@ -278,6 +283,7 @@ impl Tracker {
 #[derive(Default)]
 pub(super) struct Movement {
     pub affected: BTreeSet<String>,
+    pub mixed: BTreeSet<String>,
     pub git_only: bool,
 }
 

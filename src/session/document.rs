@@ -26,7 +26,14 @@ pub(super) fn changed(path: &Path, saved: Option<Fingerprint>) -> io::Result<Opt
         file.rewind()?;
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    const MAX: u64 = 32 << 20;
+    file.take(MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Edited transcript exceeds 32 MiB",
+        ));
+    }
     Ok(Some(bytes))
 }
 

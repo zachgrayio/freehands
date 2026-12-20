@@ -19,24 +19,26 @@ pub(crate) fn refresh_reason(status: u16, body: &str) -> Option<&'static str> {
         401 => Some("401_unauthorized"),
         400 => {
             let text = body.trim().to_ascii_lowercase();
-            let auth = text.is_empty()
-                || text == "null"
-                || [
-                    "authentication",
-                    "unauthorized",
-                    "invalid_token",
-                    "token_expired",
-                    "token expired",
-                    "expired token",
-                    "invalid token",
-                    "access token",
-                    "access_token",
-                    "token has expired",
-                    "token is expired",
-                    "token revoked",
-                ]
-                .iter()
-                .any(|part| text.contains(part));
+            if text.is_empty() || text == "null" {
+                return Some("400_bad_request_empty");
+            }
+            let auth = [
+                "authentication failed",
+                "authentication required",
+                "unauthorized",
+                "invalid_token",
+                "token_expired",
+                "token expired",
+                "expired token",
+                "invalid token",
+                "invalid access token",
+                "invalid_access_token",
+                "token has expired",
+                "token is expired",
+                "token revoked",
+            ]
+            .iter()
+            .any(|part| text.contains(part));
             auth.then_some("400_bad_request")
         }
         _ => None,

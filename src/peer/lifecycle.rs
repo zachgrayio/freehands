@@ -117,6 +117,9 @@ impl Leases {
 }
 
 impl super::Peering {
+    pub(crate) async fn leave(self) -> Result<()> {
+        self.handle.leave().await
+    }
     pub(crate) async fn depart(self, where_to: &Path) -> Result<()> {
         let _ = self
             .handle

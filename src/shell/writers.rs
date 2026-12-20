@@ -17,22 +17,31 @@ const MASK: u64 = 0x00ff_ffff_ffff_ffff;
 pub(crate) struct Writers {
     pub(crate) id: u64,
     group: Arc<os::Group>,
+    dispatch: Arc<()>,
 }
 
 tokio::task_local! { static ACTIVE: Vec<Writers>; }
 
 impl Writers {
+    pub(crate) fn settled(&self, sid: uuid::Uuid) -> bool {
+        Arc::strong_count(&self.dispatch) == 1 && matches!(quiet(self.id, sid), Ok(true))
+    }
     #[cfg(windows)]
     pub(crate) fn next_command(&self) -> Self {
         Self {
             id: TAG | (uuid::Uuid::new_v4().as_u128() as u64 & MASK),
             group: self.group.clone(),
+            dispatch: Arc::new(()),
         }
     }
     pub(crate) fn new(sid: uuid::Uuid) -> io::Result<Self> {
         let id = TAG | (uuid::Uuid::new_v4().as_u128() as u64 & MASK);
         let group = Arc::new(os::Group::create(id, sid)?);
-        Ok(Self { id, group })
+        Ok(Self {
+            id,
+            group,
+            dispatch: Arc::new(()),
+        })
     }
 }
 
@@ -41,6 +50,12 @@ pub(crate) async fn track<T>(groups: Vec<Writers>, work: impl Future<Output = T>
     let mut all = ACTIVE.try_with(Clone::clone).unwrap_or_default();
     all.extend(groups);
     ACTIVE.scope(all, work).await
+}
+
+/// A reusable editor server belongs to the session, not the command
+/// which happened to make the first MCP request.
+pub(crate) async fn session_scope<T>(work: impl Future<Output = T>) -> T {
+    ACTIVE.scope(Vec::new(), work).await
 }
 
 /// A managed background command must not outlive a peer reservation.

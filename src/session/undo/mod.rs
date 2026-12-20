@@ -165,6 +165,11 @@ impl Snapshots {
             Ok(repo) => {
                 let _lock = repo.lock().await?;
                 repo.commit("verify interrupted workspace edit").await?;
+                // Bound uncertainty only for checkpoints taken after verified
+                // recovery. Do not synthesize a completed turn or authorship.
+                if repo.session.is_dir() {
+                    storage::atomic(&repo.session.join("verified-until.json"), &now())?;
+                }
             }
             Err(_) => {
                 // Respect disabled snapshots: inspect without creating a private repository.

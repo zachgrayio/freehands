@@ -76,6 +76,7 @@ pub(super) struct Transport {
 pub(super) struct Segment {
     pub response: Value,
     pub before: Option<usize>,
+    pub streamed: bool,
 }
 
 #[derive(Serialize)]
@@ -174,7 +175,7 @@ impl Transport {
         let start = std::time::Instant::now();
         let url = settings.endpoint(&settings.base, "responses");
         let prefer_ws = !plan || settings.chatgpt_uses_websocket();
-        if prefer_ws {
+        if prefer_ws && !self.pending() {
             self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
         }
         let use_socket = prefer_ws && !(plan && self.http_fallback);
@@ -197,6 +198,7 @@ impl Transport {
                 Err(_)
                     if plan
                         && !self.pending()
+                        && self.refresh_reason.is_none()
                         && !self.incremental
                         && matches!(
                             self.status,

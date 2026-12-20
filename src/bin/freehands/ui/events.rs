@@ -4,6 +4,8 @@ use futures_util::{StreamExt, stream::BoxStream};
 
 type Item = std::io::Result<Event>;
 pub(super) struct EventStream {
+    #[cfg(windows)]
+    native: bool,
     keys: BoxStream<'static, Item>,
     #[cfg(any(windows, test))]
     pending: std::collections::VecDeque<Item>,
@@ -29,10 +31,22 @@ fn ignored_motion(item: &std::io::Result<Event>) -> bool {
 impl EventStream {
     pub(super) fn new(keys: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
         Self {
+            #[cfg(windows)]
+            native: false,
             keys: keys.map(normalize).boxed(),
             #[cfg(any(windows, test))]
             pending: Default::default(),
         }
+    }
+    #[cfg(feature = "gui")]
+    pub(super) fn native(events: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
+        let stream = Self::new(events);
+        #[cfg(windows)]
+        let stream = Self {
+            native: true,
+            ..stream
+        };
+        stream
     }
     pub(super) async fn next(&mut self) -> Option<Item> {
         #[cfg(any(windows, test))]
@@ -103,6 +117,9 @@ pub(super) async fn prompt_event(keys: &mut EventStream) -> Option<Item> {
     return next_event(keys).await;
     #[cfg(windows)]
     loop {
+        if keys.native {
+            return next_event(keys).await;
+        }
         let item = keys.burst().await?;
         if !ignored_motion(&item) {
             return Some(item);

@@ -116,10 +116,9 @@ struct Desktop {
 impl Desktop {
     fn find(&self, session: &str) -> Option<Id> {
         self.workers.iter().find_map(|(&id, w)| {
-            w.session
-                .as_ref()
-                .is_some_and(|m| m.id == session)
-                .then_some(id)
+            (w.opening.as_deref() == Some(session)
+                || w.session.as_ref().is_some_and(|m| m.id == session))
+            .then_some(id)
         })
     }
     fn active(&self) -> Option<&Worker> {

@@ -411,7 +411,13 @@ impl Turn {
                 let record = turn.evidence.get_or_insert_with(Evidence::new);
                 ensure!(record.version == 1, "Unsupported attribution format");
                 let mut paths = self.declared_paths(&diff, declared);
-                paths.retain(|path, _| !movement.affected.contains(path));
+                paths.retain(|path, declared| {
+                    if movement.mixed.contains(path) {
+                        *declared = false;
+                        return true;
+                    }
+                    !movement.affected.contains(path)
+                });
                 edited = diff
                     .paths
                     .iter()

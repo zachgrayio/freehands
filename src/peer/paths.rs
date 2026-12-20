@@ -25,7 +25,9 @@ impl Paths {
                 "Invalid editing path"
             );
             ensure!(
-                !name.starts_with('/') && !name.contains(':'),
+                !name.starts_with('/')
+                    && !name.as_bytes().get(1..3).is_some_and(|s| s == b":/")
+                    && (!cfg!(windows) || !name.contains(':')),
                 "Expected a workspace-relative path"
             );
             let mut path = root.to_owned();
@@ -55,7 +57,9 @@ impl Paths {
                         }
                         if cfg!(windows) {
                             ensure!(
-                                !part.ends_with([' ', '.']) && !part.contains('~'),
+                                !part.ends_with([' ', '.'])
+                                    && !part.split_once('~').is_some_and(|(_, suffix)| suffix
+                                        .starts_with(|c: char| c.is_ascii_digit())),
                                 "Ambiguous Windows path"
                             );
                         }
@@ -80,6 +84,11 @@ impl Paths {
         Ok(Self(keys))
     }
 
+    // The leading workspace key fences older clients too. The second key
+    // is impossible to spell as a normalized path and marks a shared read.
+    pub fn reader() -> Self {
+        Self(vec![b".".to_vec(), b".\0read".to_vec()])
+    }
     pub fn workspace() -> Self {
         Self(vec![b".".to_vec()])
     }

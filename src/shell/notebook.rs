@@ -93,8 +93,6 @@ struct Worker {
     leader: u32,
     #[cfg(windows)]
     stopped: bool,
-    #[cfg(windows)]
-    initial_members: u32,
 }
 
 impl Drop for Worker {
@@ -154,8 +152,6 @@ impl Worker {
             #[cfg(windows)]
             stopped: false,
             jobs: jobs::Jobs::new(cwd, session, exe),
-            #[cfg(windows)]
-            initial_members: 0,
         })
     }
 
@@ -195,12 +191,6 @@ impl Worker {
                 .read_u8()
                 .await?;
             ensure!(ready == 2, "Invalid notebook greeting");
-            // CREATE_NO_WINDOW can also start a private console host in the
-            // job. Measure membership before sending any model code.
-            #[cfg(windows)]
-            {
-                self.initial_members = self.members()?;
-            }
             self.ready = true;
         }
         let input = self
@@ -247,7 +237,7 @@ impl Worker {
         ensure!(size <= 2_000_000, "Oversized notebook snapshot");
         let mut data = vec![0; size];
         reply.read_exact(&mut data).await?;
-        let bindings = serde_json::from_slice(&data).unwrap_or_default();
+        let bindings = serde_json::from_slice(&data).context("Invalid notebook bindings")?;
         // A surviving subprocess must not write beyond this reservation. Stop
         // the entire notebook rather than silently leaving a background writer.
         ensure!(self.alone().await?, "Notebook left a subprocess running");
@@ -256,39 +246,20 @@ impl Worker {
 
     #[cfg(windows)]
     async fn alone(&self) -> Result<bool> {
-        Ok(self.members()? == self.initial_members)
-    }
-
-    #[cfg(windows)]
-    fn members(&self) -> Result<u32> {
-        use process_wrap::tokio::JobObjectChild;
-        use std::{
-            any::Any,
-            os::windows::io::{AsHandle, AsRawHandle},
-        };
-        use windows_sys::Win32::System::JobObjects::{
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
-            QueryInformationJobObject,
-        };
-        let job = (&*self.child as &dyn Any)
-            .downcast_ref::<JobObjectChild>()
-            .context("No notebook job")?
-            .job_handle();
-        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        // SAFETY: live job and a sized output buffer for this information class.
-        let ok = unsafe {
-            QueryInformationJobObject(
-                job.as_handle().as_raw_handle(),
-                JobObjectBasicAccountingInformation,
-                (&raw mut info).cast(),
-                size_of_val(&info) as u32,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(std::io::Error::last_os_error().into());
+        for delay in [0, 10, 30, 60] {
+            if delay != 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            if let Some(extra) = monitor::notebook_members(&*self.child) {
+                if extra.is_empty() {
+                    return Ok(true);
+                }
+                if delay == 60 {
+                    anyhow::bail!("Notebook left a subprocess running: {}", extra.join(", "));
+                }
+            }
         }
-        Ok(info.ActiveProcesses)
+        anyhow::bail!("Cannot verify notebook job membership")
     }
 
     #[cfg(unix)]
