@@ -136,11 +136,12 @@ impl Worker {
         #[cfg(unix)]
         let leader = tokio::time::timeout(
             Duration::from_secs(5),
-            child
-                .stderr()
-                .as_mut()
-                .context("Missing worker supervisor")?
-                .read_u32(),
+            process::leader(
+                child
+                    .stderr()
+                    .as_mut()
+                    .context("Missing worker supervisor")?,
+            ),
         )
         .await??;
         Ok(Self {
@@ -348,15 +349,19 @@ impl Notebook {
             output: &'a str,
             env: Vec<(&'a str, std::borrow::Cow<'a, str>)>,
         }
+        let mut overrides: Vec<_> = env
+            .iter()
+            .map(|(key, value)| (*key, value.to_string_lossy()))
+            .collect();
+        if inspect {
+            overrides.push(("GIT_OPTIONAL_LOCKS", "0".into()));
+        }
         let mut request = serde_json::to_vec(&Request {
             action: args.action,
             description: &title,
             code: &args.command,
             output: path.to_str().context("Non-UTF8 notebook output path")?,
-            env: env
-                .iter()
-                .map(|(key, value)| (*key, value.to_string_lossy()))
-                .collect(),
+            env: overrides,
         })?;
         request.push(b'\n');
         // OCaml's toplevel, working directory and stdout are process-global.

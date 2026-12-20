@@ -1,22 +1,4 @@
-module Sh = struct
-  include Shexp_process
-  let extensions () =
-    Option.value (Sys.getenv_opt "PATHEXT") ~default:".COM;.EXE;.BAT;.CMD"
-    |> String.split_on_char ';' |> Stdlib.List.map String.lowercase_ascii
-    |> Stdlib.List.filter (fun s -> String.length s > 1 && s.[0] = '.')
-  let find_executable program =
-    if not Sys.win32 then Shexp_process.find_executable program else
-    let suffixes = extensions () in
-    let rec search = function
-      | [] -> return None
-      | ext :: rest ->
-        bind (Shexp_process.find_executable (program ^ ext)) ~f:(function
-          | Some path when Sys.is_regular_file path -> return (Some path)
-          | _ -> search rest)
-    in
-    if Stdlib.List.mem (String.lowercase_ascii (Filename.extension program)) suffixes
-    then search [""] else search suffixes
-end
+module Sh = Shexp_process
 module Json = Yojson.Safe
 module Sexp = Sexplib0.Sexp
 open Sexplib0.Sexp_conv

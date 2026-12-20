@@ -216,9 +216,25 @@ fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus
     Ok(status)
 }
 
+// Until the PID is published the stream is binary, even if setup fails
+// before spawn. Jobs and persistent workers use the same errno frame.
+fn startup_error(mut pipe: impl Write, error: &io::Error) -> io::Result<()> {
+    pipe.write_all(&0u32.to_be_bytes())?;
+    pipe.write_all(&error.raw_os_error().unwrap_or(libc::EIO).to_be_bytes())?;
+    pipe.flush()
+}
+
 // Unlike a job, the worker reads requests from stdin. Poll only for hangup:
 // the supervisor must never consume a request or inject bytes into stdout.
 pub(super) fn worker() -> io::Result<()> {
+    let mut started = false;
+    run_worker(&mut started).inspect_err(|e| {
+        if !started {
+            let _ = startup_error(io::stderr().lock(), e);
+        }
+    })
+}
+fn run_worker(started: &mut bool) -> io::Result<()> {
     prepare()?;
     if stop_requested(0, true)? {
         return Ok(());
@@ -228,6 +244,7 @@ pub(super) fn worker() -> io::Result<()> {
     isolate(&mut cmd);
     let mut child = cmd.spawn()?;
     let result = (|| -> io::Result<()> {
+        *started = true;
         io::stderr().write_all(&child.id().to_be_bytes())?;
         wait(child.id() as i32, None)?;
         Ok(())
@@ -239,12 +256,16 @@ pub(super) fn worker() -> io::Result<()> {
 // stderr belongs to the user command. Keep supervisor diagnostics on
 // the separate control stream, including failed cleanup after launch.
 pub(super) fn run() -> io::Result<()> {
-    run_job().inspect_err(|error| {
-        let _ = writeln!(io::stdout().lock(), "{error}");
-    })
+    let mut started = false;
+    match run_job(&mut started) {
+        Err(e) if !started => startup_error(io::stdout().lock(), &e),
+        result => result.inspect_err(|error| {
+            let _ = writeln!(io::stdout().lock(), "{error}");
+        }),
+    }
 }
 
-fn run_job() -> io::Result<()> {
+fn run_job(started: &mut bool) -> io::Result<()> {
     let mut args = std::env::args_os().skip(2);
     let seconds = args
         .next()
@@ -262,13 +283,8 @@ fn run_job() -> io::Result<()> {
         .stdout(io::stderr().as_fd().try_clone_to_owned()?);
     isolate(&mut cmd);
     let mut reply = io::stdout().lock();
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            reply.write_all(&0u32.to_be_bytes())?;
-            return reply.write_all(&error.raw_os_error().unwrap_or(libc::EIO).to_be_bytes());
-        }
-    };
+    let mut child = cmd.spawn()?;
+    *started = true;
     let pid = child.id() as i32;
     // From this point every path runs cleanup, including a broken reply pipe.
     let result = (|| -> io::Result<bool> {
@@ -308,4 +324,15 @@ fn run_job() -> io::Result<()> {
     reply.write_all(&cpu.to_be_bytes())?;
     reply.write_all(&rss.to_be_bytes())?;
     reply.flush()
+}
+
+#[test]
+fn prelaunch_errors_use_pid_sentinel_and_errno() -> io::Result<()> {
+    let mut frame = vec![];
+    startup_error(&mut frame, &io::Error::from_raw_os_error(libc::EACCES))?;
+    assert_eq!(
+        frame,
+        [0u32.to_be_bytes(), libc::EACCES.to_be_bytes()].concat()
+    );
+    Ok(())
 }

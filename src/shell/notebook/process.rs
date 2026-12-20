@@ -44,6 +44,17 @@ struct Group {
     lease: Option<tokio::process::ChildStdin>,
 }
 
+#[cfg(unix)]
+pub(super) async fn leader(reply: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<u32> {
+    use tokio::io::AsyncReadExt;
+    let pid = reply.read_u32().await.context("Starting supervisor")?;
+    if pid == 0 {
+        return Err(std::io::Error::from_raw_os_error(reply.read_i32().await?).into());
+    }
+    anyhow::ensure!(pid <= i32::MAX as u32, "Invalid supervisor PID");
+    Ok(pid)
+}
+
 impl Group {
     fn launch(mut cmd: CommandWrap, stop: CancellationToken) -> Result<Option<Self>> {
         if stop.is_cancelled() {
@@ -62,17 +73,13 @@ impl Group {
 
     #[cfg(unix)]
     async fn leader(&mut self) -> Result<u32> {
-        use tokio::io::AsyncReadExt;
-        let reply = self
-            .child
-            .stdout()
-            .as_mut()
-            .context("Missing job supervisor")?;
-        let pid = reply.read_u32().await.context("Starting job supervisor")?;
-        if pid == 0 {
-            return Err(std::io::Error::from_raw_os_error(reply.read_i32().await?).into());
-        }
-        Ok(pid)
+        leader(
+            self.child
+                .stdout()
+                .as_mut()
+                .context("Missing job supervisor")?,
+        )
+        .await
     }
 
     #[cfg(unix)]

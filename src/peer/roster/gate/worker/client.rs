@@ -50,13 +50,36 @@ impl Worker {
     }
 }
 
+// Hold the potentially last reference across awaits. On cancellation the
+// owner thread still needs to be joined, never on the executor thread.
+struct Retire<T: Send + 'static>(Option<T>);
+impl<T: Send + 'static> Drop for Retire<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            tokio::task::spawn_blocking(move || drop(value));
+        }
+    }
+}
 impl PeerHandle {
     pub async fn connect(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
         // A join can perform blocking crash verification. Give each live
         // session its own owner so neither recovery nor a failed transport
         // can stall or poison sibling ACP/GUI sessions.
-        let worker = Worker::start(home).await?;
-        worker.join(root, sid).await
+        let mut guard = Retire(Some(Worker::start(home).await?));
+        let result = guard
+            .0
+            .as_ref()
+            .context("Missing worker")?
+            .join(root, sid)
+            .await;
+        if result.is_err()
+            && let Some(worker) = guard.0.take()
+        {
+            tokio::task::spawn_blocking(move || drop(worker)).await?;
+        }
+        // On success the new peer holds another reference.
+        drop(guard.0.take());
+        result
     }
     pub async fn fence(&self, own: Option<Uuid>) -> Result<()> {
         self.worker
@@ -183,11 +206,14 @@ impl PeerHandle {
 
     pub(in crate::peer) async fn leave(self) -> Result<()> {
         let deadline = Instant::now() + SETTLE;
-        while !self.worker.request(|r| Command::Leave(self.sid, r)).await? {
+        let mut guard = Retire(Some(self));
+        let peer = guard.0.as_ref().context("Missing peer")?;
+        while !peer.worker.request(|r| Command::Leave(peer.sid, r)).await? {
             ensure!(Instant::now() < deadline, "Peer departure gate timeout");
             sleep(Duration::from_millis(5)).await;
         }
-        tokio::task::spawn_blocking(move || drop(self)).await?;
+        let peer = guard.0.take();
+        tokio::task::spawn_blocking(move || drop(peer)).await?;
         Ok(())
     }
 }

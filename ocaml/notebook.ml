@@ -203,18 +203,26 @@ let serve () =
   let cwd = Sys.getcwd () and baseline = environment_vars () in
   (* Startup failures must use a bounded, framed diagnostic rather than
      disappearing into the detached worker's null stderr. *)
+  dup2 Unix.stderr Unix.stdout;
+  let diagnostics = Buffer.create 256 in
+  let preload source =
+    let fmt = Format.formatter_of_buffer diagnostics in
+    let ok = Toploop.execute_phrase false fmt (parse source) in
+    Format.pp_print_flush fmt ();
+    ok in
   let startup () =
   initialize ();
   (* Publish a typed binding before compiling the prelude. Like pop, install
      its actual runtime value in the toplevel's table, not in user source. *)
-  if not (execute ~show:false "let notebook_rpc : string -> string = fun _ -> failwith \"No runner\";;")
+  if not (preload "let notebook_rpc : string -> string = fun _ -> failwith \"No runner\";;")
     then failwith "Cannot initialize notebook RPC";
   Toploop.setvalue "notebook_rpc" (Obj.repr (notebook_rpc input reply));
-  if not (execute ~show:false (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
+  if not (preload (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
   Env.summary !Toploop.toplevel_env in
   let initial = try startup () with exn ->
     let message = try Format.asprintf "%a" Location.report_exception exn
       with _ -> Printexc.to_string exn in
+    let message = Buffer.contents diagnostics ^ message in
     let length = min (String.length message) 8192 in
     output_byte reply 4; output_binary_int reply length;
     output_substring reply message 0 length; flush reply; exit 1

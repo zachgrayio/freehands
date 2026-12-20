@@ -24,7 +24,16 @@ tokio::task_local! { static ACTIVE: Vec<Writers>; }
 
 impl Writers {
     pub(crate) fn settled(&self, sid: uuid::Uuid) -> bool {
-        Arc::strong_count(&self.dispatch) == 1 && matches!(quiet(self.id, sid), Ok(true))
+        if Arc::strong_count(&self.dispatch) != 1 {
+            return false;
+        }
+        // Only reached for a confirmed abandoned grant. Stop the reusable
+        // notebook, too: an idle leader cannot certify a cancelled evaluation.
+        #[cfg(windows)]
+        if matches!(quiet(self.id, sid), Ok(false)) {
+            self.group.stop_abandoned();
+        }
+        matches!(quiet(self.id, sid), Ok(true))
     }
     #[cfg(windows)]
     pub(crate) fn next_command(&self) -> Self {

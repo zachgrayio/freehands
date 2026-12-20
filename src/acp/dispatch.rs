@@ -324,12 +324,11 @@ impl Dispatcher {
                         "MCP bindings changed; close the session before reopening it",
                     ))
                 } else if replay {
-                    agent
-                        .runner()
-                        .updates
-                        .replay(&agent.session.dir)
-                        .await
-                        .map(|()| management::config(&agent.session.meta))
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(Error::new(-32800, "Open cancelled")),
+                        result=agent.runner().updates.replay(&agent.session.dir)=>result.map(|()| management::config(&agent.session.meta)),
+                    }
                 } else {
                     Ok(management::config(&agent.session.meta))
                 };

@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 fn name(value: String) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
+// SeCreateGlobalPrivilege is required for global file mappings and symbolic
+// links, not job objects. A Local fallback would hide writers from another login.
 fn session(id: uuid::Uuid) -> Vec<u16> {
     name(format!(r"Global\Freehand-writers-{id}"))
 }
@@ -35,6 +37,16 @@ pub(super) struct Group {
     command: OwnedHandle,
 }
 impl Group {
+    pub(super) fn stop_abandoned(&self) {
+        // SAFETY: this owned job only contains the abandoned command and
+        // its notebook. The caller still verifies the session is empty.
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(
+                self.command.as_raw_handle(),
+                1,
+            );
+        }
+    }
     pub(super) fn create(serial: u64, id: uuid::Uuid) -> io::Result<Self> {
         fn open(name: Vec<u16>, exclusive: bool) -> io::Result<OwnedHandle> {
             // SAFETY: default non-inheritable handle, terminated name.
@@ -128,5 +140,30 @@ fn delayed_close_does_not_block_next_command() -> io::Result<()> {
     let second = Writers::new(sid)?;
     assert_ne!(first.id, second.id);
     assert!(quiet(second.id, sid)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn abandoned_notebook_grant_reaps_persistent_leader() -> anyhow::Result<()> {
+    let sid = uuid::Uuid::new_v4();
+    let job = Writers::new(sid)?;
+    let grant = job.next_command();
+    let mut child = super::track(vec![grant.clone()], async {
+        let mut cmd = crate::shell::command("cmd.exe");
+        cmd.command_mut()
+            .args(["/D", "/Q", "/K"])
+            .stdin(std::process::Stdio::piped());
+        cmd.spawn()
+    })
+    .await?;
+    let _input = child.stdin().take();
+    assert!(!quiet(grant.id, sid)?);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !grant.settled(sid) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        child.wait().await
+    })
+    .await??;
     Ok(())
 }

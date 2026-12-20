@@ -85,12 +85,13 @@ pub async fn serve_at(
         releases: JoinSet::new(),
         jobs: JoinSet::new(),
     };
+    let mut failure = None;
     loop {
         tokio::select! {
             biased;
             _=d.out.closed.cancelled()=>break,
             Some(done)=d.jobs.join_next(),if !d.jobs.is_empty()=>{
-                let done = match done {Ok(v)=>v,Err(e)=>{eprintln!("ACP request task failed: {e}");break;}};
+                let done = match done {Ok(v)=>v,Err(e)=>{failure=Some(e);break;}};
                 d.out.reply(done.id,done.result).await;
                 if let Some(agent)=done.lane {
                     let sid=agent.session.meta.id.clone();
@@ -109,7 +110,7 @@ pub async fn serve_at(
                 }
             }
             Some(done)=d.releases.join_next(),if !d.releases.is_empty()=> {
-                let sid = match done {Ok(v)=>v,Err(e)=>{eprintln!("ACP release task failed: {e}");break;}};
+                let sid = match done {Ok(v)=>v,Err(e)=>{failure=Some(e);break;}};
                 d.closed(&sid).await;
             }
             frame=input.recv()=>match frame {
@@ -123,11 +124,16 @@ pub async fn serve_at(
     // Let the normal interruption path reap subprocesses and repair/save history.
     let drain = async {
         while let Some(done) = d.jobs.join_next().await {
-            if let Ok(Finished {
-                lane: Some(agent), ..
-            }) = done
-            {
-                d.ready.insert(agent.session.meta.id.clone(), agent);
+            match done {
+                Ok(Finished {
+                    lane: Some(agent), ..
+                }) => {
+                    d.ready.insert(agent.session.meta.id.clone(), agent);
+                }
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+                _ => {}
             }
         }
     };
@@ -138,10 +144,17 @@ pub async fn serve_at(
         d.jobs.shutdown().await;
     }
     tokio::join!(release(d.ready.drain().map(|(_, agent)| agent)), async {
-        while d.releases.join_next().await.is_some() {}
+        while let Some(done) = d.releases.join_next().await {
+            if let Err(e) = done {
+                failure.get_or_insert(e);
+            }
+        }
     });
     drop(d);
     tokio::time::timeout(std::time::Duration::from_secs(11), writer).await??;
+    if let Some(e) = failure {
+        return Err(e.into());
+    }
     Ok(())
 }
 

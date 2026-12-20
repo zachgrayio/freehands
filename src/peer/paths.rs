@@ -58,7 +58,7 @@ impl Paths {
                         if cfg!(windows) {
                             ensure!(
                                 !part.ends_with([' ', '.'])
-                                    && !part.split_once('~').is_some_and(|(_, suffix)| suffix
+                                    && !part.match_indices('~').any(|(i, _)| part[i + 1..]
                                         .starts_with(|c: char| c.is_ascii_digit())),
                                 "Ambiguous Windows path"
                             );
@@ -187,6 +187,8 @@ mod tests {
         assert_eq!(paths(&["-leading", ".", "x"])?, Paths::workspace());
         assert!(paths(&[".", "../outside"]).is_err());
         assert!(paths(&["C:/outside"]).is_err());
+        #[cfg(windows)]
+        assert!(paths(&["A~B~1.TXT"]).is_err());
         assert!(paths(&["x\0y"]).is_err());
         Ok(())
     }

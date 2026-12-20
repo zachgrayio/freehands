@@ -39,6 +39,7 @@ fn bootstrap() {
     // Windows' bash.exe alias launches WSL. Use the native Git installation.
     #[cfg(windows)]
     let bash = env::var_os("FREEHANDS_BASH")
+        .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(run(Command::new("git").arg("--exec-path")).trim())
@@ -48,7 +49,9 @@ fn bootstrap() {
                 .join("bin/bash.exe")
         });
     #[cfg(not(windows))]
-    let bash = "bash";
+    let bash = env::var_os("FREEHANDS_BASH")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "bash".into());
     let status = Command::new(bash)
         .arg("ocaml/bootstrap.sh")
         .env("OPAMROOT", cache)

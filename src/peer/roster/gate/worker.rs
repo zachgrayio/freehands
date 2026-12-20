@@ -155,9 +155,26 @@ impl Owner {
 
     fn join(&mut self, root: PathBuf, sid: Uuid) -> Result<watch::Receiver<u64>> {
         ensure!(!self.sessions.contains_key(&sid), "Already registered");
-        let mut session = Session::new(&self.home, &root, sid)?;
         let deadline = Instant::now() + JOIN_TIMEOUT;
         let mut backoff = Duration::from_millis(2);
+        // Readers in other workers can pin the previous board until LEFT
+        // is processed. Retry outside the Windows lifecycle lock.
+        let mut session = loop {
+            match Session::new(&self.home, &root, sid) {
+                Ok(s) => break s,
+                Err(e)
+                    if Instant::now() < deadline
+                        && matches!(
+                            e.downcast_ref::<crate::peer::roster::BlackboardCreateError>(),
+                            Some(crate::peer::roster::BlackboardCreateError::AlreadyExists)
+                        ) =>
+                {
+                    thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_millis(80));
+                }
+                Err(e) => return Err(e),
+            }
+        };
         while !session.peer.register()? {
             ensure!(Instant::now() < deadline, "Roster busy during join");
             // Avoid synchronized retries: each attempt enumerates OS nodes.

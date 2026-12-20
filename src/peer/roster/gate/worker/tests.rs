@@ -2,6 +2,21 @@ use super::*;
 use tokio::time::timeout;
 
 #[tokio::test]
+async fn immediate_rejoin_with_an_independent_reader() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let mut a = client::PeerHandle::connect(root, root, Uuid::new_v4()).await?;
+    let sid = Uuid::new_v4();
+    for _ in 0..3 {
+        let mut b = client::PeerHandle::connect(root, root, sid).await?;
+        b.observe().await?;
+        a.observe().await?;
+        b.leave().await?;
+    }
+    a.leave().await
+}
+
+#[tokio::test]
 async fn readers_share_but_wait_for_writers_and_reject_stale_reads() -> Result<()> {
     use tokio_util::sync::CancellationToken;
     let home = tempfile::tempdir()?;
@@ -266,9 +281,11 @@ async fn one_control_event_drains_more_than_one_batch() -> Result<()> {
         for rx in replies {
             ensure!(rx.await??.is_some());
         }
-        peer.leave().await
+        Ok::<_, anyhow::Error>(())
     })
     .await??;
+    // Shutdown has its own deadline and is not part of queue dispatch.
+    peer.leave().await?;
     worker.shutdown().await
 }
 
