@@ -11,7 +11,7 @@ impl Dotenv {
         let mut vars = Self::default();
         vars.read_dir(home)?;
         // A random project must not supply configuration before the trust prompt.
-        if cwd == Path::new(env!("CARGO_MANIFEST_DIR"))
+        if option_env!("FREEHANDS_CARGO_ROOT").is_some_and(|root| cwd == Path::new(root))
             || freehands::workspace::trust(home, cwd)? == Some(true)
         {
             vars.read_dir(cwd)?;

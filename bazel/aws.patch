@@ -1,0 +1,23 @@
+--- a/builder/main.rs
++++ b/builder/main.rs
+@@ -694,4 +694,3 @@
+     let out = PathBuf::from(cargo_env("OUT_DIR"));
+-    #[cfg(windows)]
+-    let out = to_short_path(&out);
++    // Bazel needs OUT_DIR verbatim to relocate build metadata.
+     out
+@@ -1430,3 +1429,3 @@
+ fn manifest_dir() -> PathBuf {
+-    #[cfg(not(windows))]
++    // Use the runner's exact CARGO_MANIFEST_DIR on Windows too.
+     if let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) {
+--- a/builder/cc_builder.rs
++++ b/builder/cc_builder.rs
+@@ -253,2 +253,7 @@
+ 
++        // Keep the Bazel execution root out of native __FILE__ strings.
++        if is_cl_like {
++            build_options.push(BuildOption::flag(&format!("/clang:-ffile-prefix-map={}=.", self.manifest_dir.display())));
++        }
++
+         if !is_cl_like && !matches!(cargo_env("OPT_LEVEL").as_str(), "0" | "1" | "2") {

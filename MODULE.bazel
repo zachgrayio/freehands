@@ -1,9 +1,15 @@
 module(name = "freehands")
 
+bazel_dep(name = "bazel_lib", version = "3.2.2")
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "llvm", version = "0.8.28")
 bazel_dep(name = "rules_rs", version = "0.2.7")
 bazel_dep(name = "platforms", version = "1.1.0")
+
+bazel_dep(name = "rules_python", version = "1.8.0")
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.11")
+use_repo(python, "python_3_11")
 
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(
@@ -55,6 +61,7 @@ crate.from_cargo(
     ],
 )
 use_repo(crate, "crates")
+inject_repo(crate, "python_3_11")
 
 # zgui lists crates/* in its Git workspace; rules_rs needs explicit member paths.
 [crate.annotation(crate = name, strip_prefix = "crates/" + name) for name in [
@@ -107,4 +114,19 @@ use_repo(crate, "crates")
     "zgui-vocab",
     "zgui-wgpu",
     "zgui-wgsl",
+]]
+
+# Use declared tool and data inputs rather than machine-specific paths.
+crate.annotation(
+    crate = "stylo",
+    build_script_tools = ["@python_3_11//:python3"],
+    build_script_env = {"PYTHON3": "$(execpath @python_3_11//:python3)"},
+)
+
+[crate.annotation(crate = name, patches = ["//bazel:" + patch + ".patch"], patch_args = ["-p1"]) for name, patch in [
+    ("cc", "cc"),
+    ("libgit2-sys", "libgit2"),
+    ("aws-lc-sys", "aws"),
+    ("vello_shaders", "vello"),
+    ("khronos_api", "khronos"),
 ]]

@@ -1,3 +1,4 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
@@ -23,13 +24,40 @@ rust_library(
     version = "0.1.0",
 )
 
-rust_binary(
+# Match the Cargo distribution layout next to the host executable.
+_PROVIDERS = ["bash", "starlark"]
+
+[copy_file(
+    name = mode + "_worker" + suffix,
+    src = "//code_modes/%s:freehands_%s" % (mode, mode),
+    out = "dist/freehands_" + mode + suffix,
+    is_executable = True,
+    tags = ["manual"],
+) for mode in _PROVIDERS for suffix in ["", ".exe"]]
+
+[copy_file(
+    name = mode + "_manifest",
+    src = "//code_modes/%s:plugin.toml" % mode,
+    out = "dist/code_modes/%s.toml" % mode,
+) for mode in _PROVIDERS]
+
+alias(
     name = "freehands",
+    actual = ":dist/freehands",
+)
+
+rust_binary(
+    name = "dist/freehands",
+    crate_name = "freehands",
     srcs = glob(["src/bin/freehands/**/*.rs"]),
     crate_root = "src/bin/freehands/main.rs",
     compile_data = ["icons/mark.rs"],
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
+    data = [":" + mode + "_manifest" for mode in _PROVIDERS] + select({
+        "@platforms//os:windows": [":" + mode + "_worker.exe" for mode in _PROVIDERS],
+        "//conditions:default": [":" + mode + "_worker" for mode in _PROVIDERS],
+    }),
     deps = [":core"] + all_crate_deps(normal = True),
     rustc_flags = select({
         "@platforms//os:windows": ["-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
