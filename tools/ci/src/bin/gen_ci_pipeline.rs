@@ -250,9 +250,10 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 depends_on: ["run-macos"],
-                cache: { name: "freehands-macos", paths: ["bazel-cache"], size: "50g" },
+                cache: { name: "freehands-macos", paths: ["/Users/Shared/freehands-cache"], size: "50g" },
                 timeout_in_minutes: 90,
                 env: {
+                    BAZELISK_HOME: "/Users/Shared/freehands-cache/bazelisk",
                     TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64",
                     TOOLCHAIN_COMMIT: "d6d656c2ec1801f782bc36951f997dd20953ddea",
                     TOOLCHAIN_SHA256: "b5a9f9a2beed0c22ce4214275f9739f1be34f60736248d52c134d83d18e44519"
@@ -464,6 +465,11 @@ mod tests {
             let job = step(&yaml, &format!("check-{os}"))?;
             if os == "macos" {
                 assert_eq!(job["cache"]["name"], "freehands-macos");
+                assert_eq!(job["cache"]["paths"][0], "/Users/Shared/freehands-cache");
+                assert_eq!(
+                    job["env"]["BAZELISK_HOME"],
+                    "/Users/Shared/freehands-cache/bazelisk"
+                );
             } else {
                 assert!(job["cache"].is_null());
             }

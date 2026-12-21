@@ -76,7 +76,7 @@ The generator uses the rust-buildkite Bazel DSL with runtime target patterns:
 Buildkite generates the pipeline with Cargo **before** Bazel is installed.
 The Linux image supplies Bazelisk. `--config=ci_linux` selects the disk and
 repository caches on `/cache/bkcache`. Hosted macOS uses `--config=ci_macos`
-with its own persistent cache volume. Windows has no shared cache. Native
+with its persistent volume mounted outside the checkout at `/Users/Shared/freehands-cache`. Windows has no shared cache. Native
 checks are gated by `[windows]`, `[macos]`, `[all-platforms]`, a release tag
 or manual approval. Local builds never select hosted cache paths.
 The `[cpp]` commit marker requests Linux Clang checks. `[bench-modes]`

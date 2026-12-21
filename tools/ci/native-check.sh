@@ -10,9 +10,6 @@ case "$(uname -s):$(uname -m)" in
         platform=macos
         asset=bazelisk-darwin-arm64
         digest=c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8
-        # Buildkite mounts a sparse bundle at the declared checkout-relative path.
-        cache=$(cd bazel-cache && pwd -P)
-        export BAZELISK_HOME="$cache/bazelisk"
         ;;
     MINGW*:x86_64|MSYS*:x86_64)
         root=/c/fhci
@@ -33,13 +30,14 @@ esac
 archive="$TOOLCHAIN_PACKAGE-0.0.0-g$TOOLCHAIN_COMMIT.tgz"
 url="https://packages.buildkite.com/zachgray/freehands-toolchains/files/$archive"
 echo "Restoring $archive"
+mkdir "$root"
+archive="$root/$archive"
 # Do not pass the registry credential to Cargo, tests or the redirected host.
 token=$(buildkite-agent secret get PACKAGES_TOKEN)
 printf 'Authorization: Bearer %s\n' "$token" | curl --fail --silent --show-error \
     --location --retry 3 --header @- --output "$archive" "$url"
 unset token
 echo "$TOOLCHAIN_SHA256  $archive" | "${checksum[@]}" -c -
-mkdir "$root"
 # Only the locked opam switch is needed; Bazel supplies Rust.
 "$unpack" -xzf "$archive" -C "$root" opam
 rm "$archive"
@@ -55,16 +53,11 @@ chmod +x "$bazel"
 export MSYS2_ARG_CONV_EXCL='//'
 config=("--config=ci_$platform")
 startup=()
-if [[ $platform == macos ]]; then
-    # Bazel rejects a repository contents cache under the checkout. Keep
-    # the download and action caches on the mounted volume, not expanded repos.
-    config+=("--disk_cache=$cache/actions" "--repository_cache=$cache/repos" --repo_contents_cache=)
-else
+if [[ $platform == windows ]]; then
     # Use the largest local volume. Keep the output prefix short on Windows.
     drive=$(powershell.exe -NoProfile -Command '(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 } | Sort-Object Free -Descending | Select-Object -First 1).Name' | tr -d '\r')
     [[ $drive =~ ^[A-Za-z]$ ]]
     startup+=("--output_user_root=$drive:/fhbz")
-    config+=(--repository_cache= --nokeep_going)
     df -h
 fi
 bz() { "$bazel" "${startup[@]}" "$@"; }
