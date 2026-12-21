@@ -79,6 +79,7 @@ fn main() -> Result<()> {
             } if !ready => {
                 ready = true;
                 Worker::Ready {
+                    pid: None,
                     protocol: wire::VERSION,
                     name: "bash".into(),
                     capabilities: Capabilities {

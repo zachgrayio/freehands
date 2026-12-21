@@ -33,7 +33,7 @@ while header := source.read(4):
              instructions="Evaluate Python in a persistent interpreter. Use print for output.")
         break
     if request["type"] == "initialize" and request["protocol"] == 1:
-        send(type="ready", protocol=1, name="python", capabilities={"persistent": True, "bindings": True, "diagnostics": True})
+        send(type="ready", pid=os.getpid(), protocol=1, name="python", capabilities={"persistent": True, "bindings": True, "diagnostics": True})
         continue
     if request["type"] == "check":
         code = request["code"]

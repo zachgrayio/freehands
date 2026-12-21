@@ -104,6 +104,8 @@ pub enum Worker {
         jobs: String,
     },
     Ready {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
         protocol: u32,
         name: String,
         capabilities: Capabilities,

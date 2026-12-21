@@ -272,5 +272,13 @@ pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
     let n = unsafe {
         libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
     };
-    Ok(n == 1 && pids[0] == leader)
+    if n != 1 || pids[0] != leader {
+        return Ok(false);
+    }
+    // A direct child may have called setsid and left the original group.
+    // SAFETY: the same writable buffer and byte capacity as above.
+    let children = unsafe {
+        libc::proc_listchildpids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
+    };
+    Ok(children == 0)
 }

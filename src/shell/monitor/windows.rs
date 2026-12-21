@@ -143,10 +143,30 @@ fn pids(job: HANDLE, active: usize) -> Option<Vec<usize>> {
     Some(buf)
 }
 
+// A launcher may own the job's initial PID while the interpreter owns the
+// protocol. Pin exactly one verified process before sending any user code.
+pub(in crate::shell) fn interpreter(child: &dyn ChildWrapper, pid: u32) -> Option<OwnedHandle> {
+    let job = (child as &dyn Any)
+        .downcast_ref::<JobObjectChild>()?
+        .job_handle();
+    let mut member = 0;
+    // SAFETY: own the returned handle once and verify it against the private job.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let handle = OwnedHandle::from_raw_handle(h);
+        (IsProcessInJob(h, job.as_handle().as_raw_handle(), &mut member) != 0 && member != 0)
+            .then_some(handle)
+    }
+}
+
 // Compare identities, not counts: the console host can start or exit
 // between cells. Only exempt the actual system executable, never a basename.
 pub(in crate::shell) fn notebook_members(
     child: &dyn ChildWrapper,
+    interpreter: Option<&OwnedHandle>,
     terminate: bool,
 ) -> Option<Vec<String>> {
     use windows_sys::Win32::System::{
@@ -170,8 +190,21 @@ pub(in crate::shell) fn notebook_members(
     if !ids.contains(&leader) {
         return None;
     }
+    let interpreter = match interpreter {
+        Some(handle) => {
+            // SAFETY: the verified handle remains open for the worker lifetime.
+            let id = unsafe {
+                windows_sys::Win32::System::Threading::GetProcessId(handle.as_raw_handle())
+            } as usize;
+            if !ids.contains(&id) {
+                return None;
+            }
+            id
+        }
+        None => leader,
+    };
     let mut extra = Vec::new();
-    for pid in ids.into_iter().filter(|&p| p != leader) {
+    for pid in ids.into_iter().filter(|&p| p != leader && p != interpreter) {
         let mut member = 0;
         let mut len = path.len() as u32;
         let handle;

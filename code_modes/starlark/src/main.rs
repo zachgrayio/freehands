@@ -385,6 +385,7 @@ fn main() -> Result<()> {
             } if !ready => {
                 ready = true;
                 Worker::Ready {
+                    pid: None,
                     name: "starlark".into(),
                     protocol: wire::VERSION,
                     capabilities: Capabilities::FULL,

@@ -23,6 +23,12 @@ fn install(home: &Path, script: &str) -> Result<()> {
         .or_else(|| which::which("python3").ok())
         .or_else(|| which::which("python").ok())
         .context("Python 3 required")?;
+    #[cfg(windows)]
+    let python = if home.join("venv/Scripts/python.exe").exists() {
+        home.join("venv/Scripts/python.exe")
+    } else {
+        python
+    };
     let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
         .replace("\"/usr/bin/python3\"", &serde_json::to_string(&python)?);
     fs::write(dir.join("plugin.toml"), spec)?;
@@ -36,6 +42,14 @@ fn install(home: &Path, script: &str) -> Result<()> {
 #[tokio::test]
 async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
     let home = tempfile::tempdir()?;
+    #[cfg(windows)]
+    ensure!(
+        Command::new(std::env::var_os("PYTHON3").unwrap_or_else(|| "python".into()))
+            .args(["-m", "venv", "--without-pip"])
+            .arg(home.path().join("venv"))
+            .status()?
+            .success()
+    );
     install(
         home.path(),
         include_str!("../../../code_modes/examples/python/worker.py"),
@@ -145,7 +159,7 @@ async fn stateless_worker_and_descriptor_mismatch() -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn external_worker_cannot_keep_a_detached_child_between_cells() -> Result<()> {
     let home = tempfile::tempdir()?;
@@ -167,10 +181,14 @@ with open('pid', 'w') as f:
     .await?;
     ensure!(text.contains("notebook reset"), "{text}");
     let pid: u32 = fs::read_to_string(dir.path().join("pid"))?.parse()?;
-    ensure!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
-        "detached subprocess survived"
-    );
+    timeout(Duration::from_secs(3), async {
+        // SAFETY: signal zero probes existence without sending a signal.
+        while unsafe { libc::kill(pid as i32, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("detached subprocess survived")?;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())

@@ -262,6 +262,10 @@ fn run_worker(started: &mut bool) -> io::Result<()> {
         wait(child.id() as i32, None)?;
         Ok(())
     })();
+    #[cfg(target_os = "macos")]
+    if !exited(child.id() as i32)? {
+        darwin::stop_helpers(child.id() as i32);
+    }
     drain(&mut child)?;
     result
 }

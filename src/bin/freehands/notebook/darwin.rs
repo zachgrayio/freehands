@@ -172,3 +172,60 @@ pub(super) fn drain_group(pid: i32) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Stop the worker before taking a child census: once stopped it cannot
+/// spawn more helpers or reap and recycle the PIDs we are about to signal.
+/// Always let the normal group teardown proceed if this census fails.
+pub(super) fn stop_helpers(pid: i32) {
+    if signal(pid, libc::SIGSTOP).is_err() {
+        return;
+    }
+    for _ in 0..100 {
+        // SAFETY: only observe our own child, never reap the group leader.
+        let stopped = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            if libc::waitid(
+                libc::P_PID,
+                pid as _,
+                &mut info,
+                libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            ) != 0
+            {
+                return;
+            }
+            if info.si_pid() == pid && info.si_code != libc::CLD_STOPPED {
+                return;
+            }
+            info.si_pid() == pid
+        };
+        if stopped {
+            let mut children = vec![0i32; 256];
+            loop {
+                // SAFETY: libproc accepts a writable array and its size in bytes.
+                let n = unsafe {
+                    libc::proc_listchildpids(
+                        pid,
+                        children.as_mut_ptr().cast(),
+                        size_of_val(children.as_slice()) as i32,
+                    )
+                };
+                if n < 0 {
+                    return;
+                }
+                if (n as usize) < children.len() || children.len() >= 65536 {
+                    children.truncate(n as usize);
+                    break;
+                }
+                children.resize(children.len() * 2, 0);
+            }
+            for child in children.into_iter().filter(|&c| c > 1) {
+                if !matches!(exited(pid), Ok(false)) {
+                    return;
+                }
+                let _ = signal(child, libc::SIGKILL);
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

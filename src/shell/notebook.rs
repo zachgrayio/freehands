@@ -105,6 +105,8 @@ struct Worker {
     leader: u32,
     #[cfg(windows)]
     stopped: bool,
+    #[cfg(windows)]
+    interpreter: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl Drop for Worker {
@@ -168,6 +170,8 @@ impl Worker {
             ready: false,
             #[cfg(windows)]
             stopped: false,
+            #[cfg(windows)]
+            interpreter: None,
             jobs: jobs::Jobs::new(cwd, session, exe),
         })
     }
@@ -225,6 +229,10 @@ impl Worker {
         })
         .await?;
         let Response::Ready {
+            #[cfg(windows)]
+            pid,
+            #[cfg(not(windows))]
+                pid: _,
             protocol,
             name,
             capabilities,
@@ -239,6 +247,15 @@ impl Worker {
             "Code mode registration mismatch for {}",
             self.mode.name()
         );
+        #[cfg(windows)]
+        if let Some(pid) = pid
+            && Some(pid) != self.child.id()
+        {
+            self.interpreter = Some(
+                monitor::interpreter(&*self.child, pid)
+                    .context("Interpreter is not in the worker job")?,
+            );
+        }
         self.ready = true;
         Ok(())
     }
@@ -317,7 +334,8 @@ impl Worker {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            remaining = monitor::notebook_members(&*self.child, terminate);
+            remaining =
+                monitor::notebook_members(&*self.child, self.interpreter.as_ref(), terminate);
             if remaining.as_ref().is_some_and(Vec::is_empty) {
                 return Ok(true);
             }

@@ -106,7 +106,7 @@ Host first, then worker:
 {"type":"ready","protocol":1,"name":"python","capabilities":{"persistent":true,"bindings":true,"diagnostics":true}}
 ```
 
-The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds. Missing flags default to false. All workers support `eval`.
+The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds. A Windows worker behind a launcher should include its own numeric `pid` in `ready`. The host verifies job membership before evaluation and keeps both processes under supervision. Missing flags default to false. All workers support `eval`.
 
 | Flag | Contract |
 |---|---|
