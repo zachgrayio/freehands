@@ -6,20 +6,30 @@ A path reservation prevents two agents from making overlapping **declared** edit
 
 ## Try it
 
-Open two sessions in the same directory under the same `FREEHANDS_HOME`. For example, ask one to add an API route and the other to update the same router's logging. The terminal, desktop and [ACP](acp.md) join automatically. One-shot tasks must opt in:
+Use a disposable project directory and open two terminals there. Leave `FREEHANDS_HOME` at its default in both, or set it to the same directory. Run `freehands` in the first terminal and `freehands --tool javascript` in the second. Leave both sessions open.
 
-```sh
-freehands                         # Terminal A
-freehands --tool javascript       # Terminal B, same directory
-freehands peer list               # Inspect from another shell
-freehands exec --peer "Review the route changes"
-```
+Open **Peers** (`/peers` or `/outbox`) in either session. You should see yourself and one other participant. To check from a third shell in the same directory, run `freehands peer list`. If the other session is missing, check that both sessions started in the same directory, not just somewhere in the same repository.
 
-Up to 16 sessions can join the same resolved working directory. They coordinate through local `iceoryx2` shared memory without a broker. Separate Freehands homes prevent discovery but do not isolate files. Use a separate worktree when changes must stay independent.
+### Try two changes to one file
 
-Open **Peers** (`/peers` or `/outbox`) to see plans, reservations and verified edits. Filter by participant and use Tab to switch timelines. The inspector is read-only. History starts when you connect, not when another agent started work.
+Save the [five sample measurements](collaborative-notebooks.md#prepare-the-sample) as `routes.json` in the project directory before starting either task. Send one request to each session:
 
-![Two peers announce their plans while one holds a reservation on export.js](images/peers.png)
+- **First session:** "In routes.json, add a boolean `cacheable` field set to `true` on the `/search` record. Preserve every other field and record."
+- **Second session:** "In routes.json, add a boolean `streaming` field set to `true` on the `/export` record. Preserve every other field and record."
+
+Both tasks edit `routes.json`. If one agent changes the file while the other is deciding how to edit it, Freehands rejects the second agent's stale proposal to write that path. The agent can then reread the file and try again. If the edits happen in sequence, you may see no conflict at all. Once both finish, check the file: the two affected records should each have their new field, and the five original measurements should be unchanged.
+
+### Read the Peers tab
+
+**Outbox** shows what the other agents plan to do. **Current locks** shows paths reserved right now. **Locks & edits** records recent activity, including releases. A plan is not a lock, and releasing a lock does not by itself prove that the file changed.
+
+For example, in a larger project one agent is caching search results and another is streaming exports. The first has released `search.js`. The second still holds `export.js`, so a third agent could edit `search.js` but would have to wait to edit `export.js`.
+
+![Peers shows a released reservation on search.js and an active reservation on export.js](images/peers.png)
+
+The inspector is read-only. Use **Tab** to switch panes and select a participant to filter the activity. History begins when you connect. The desktop and [ACP](acp.md) join automatically, like the terminal. A one-shot task must opt in, for example `freehands exec --peer "Review the route changes"`.
+
+Up to 16 sessions coordinate in one resolved working directory through local `iceoryx2` shared memory, without a broker. Separate Freehands homes prevent discovery but do not isolate files. Use a separate worktree when changes must stay independent.
 
 ### What to expect
 

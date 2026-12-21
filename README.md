@@ -47,7 +47,7 @@ Freehands defaults to [OCaml](docs/images/ocaml.png). To use JavaScript, run `fr
 
 Open **Code** (`/code`) to inspect the agent's cells. In OCaml, JavaScript and [Starlark](docs/images/starlark.png), you can run your own cells in the same REPL while the agent is idle. [Bash](docs/images/bash.png) shows command history but starts a fresh shell for each call.
 
-Here the agent stores routes that take longer than 100 ms in `slow`. In the next cell, you use `slow[1].ms - 100` to find how far `/export` exceeded that limit: 310 ms.
+In the [latency example](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). To check how far the second route exceeds the 100 ms budget, run `slow[1].ms - 100` in your own cell. It returns `310` without reading the file again.
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
@@ -55,7 +55,7 @@ Here the agent stores routes that take longer than 100 ms in `slow`. In the next
 
 In Freehand's model-managed approach, the model decides what to retain, shorten or reorganize between requests. Freehands extends this approach by letting you inspect the same working transcript and make targeted edits in the default memory mode (SELF).
 
-Open **Context** (`/context`) to see what the model will receive next. When the agent is idle, you can remove individual items. For example, you can delete the tool call that produced the raw latency measurements along with its output, while keeping the agent's summary. Your chat history and live variables such as `slow` remain intact.
+Open **Context** (`/context`) to see what the model will receive next. When the agent is idle, you can remove individual items. For example, you can remove the call that filtered the routes and its output, `["/search", "/export"]`, while keeping the agent's summary. Your chat history and live variables such as `slow` remain intact.
 
 ![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
 

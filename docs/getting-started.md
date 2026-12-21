@@ -30,27 +30,38 @@ Alternatively, set `OPENAI_API_KEY` in the environment and skip `login`. The def
 
 ## Start a session
 
-Start in your project directory:
+Open a terminal in a project you trust and run `freehands`. For a first task, ask: "Which file starts this application? Show me how you found it without changing anything." Open **Code** (`/code`) to review the commands the agent ran. Press **Esc** to return to chat.
 
-```sh
-freehands                         # Terminal, new session
-freehands --gui                   # Desktop workspace chooser
-freehands -c                      # Continue the latest session here
-freehands --resume                # Browse saved sessions
-freehands --tool javascript       # Override the launch mode
-freehands exec "Run the tests"    # One task, solo unless you add --peer
-freehands exec --json - < task.txt
-```
+Use one of these commands instead if you want a different starting point:
+
+| Goal | Command |
+|---|---|
+| Choose a project in the desktop app | `freehands --gui` |
+| Continue the latest session in this directory | `freehands -c` |
+| Browse saved sessions | `freehands --resume` |
+| Start with JavaScript instead of OCaml | `freehands --tool javascript` |
+| Run one task and exit | `freehands exec "Run the tests"` |
+| Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
 
 `exec` saves a session and prints the final answer. `--json` includes the session ID, usage and tool counts. Failures exit nonzero. Use `freehands --help` for CLI commands, `/help` in chat, or see [editor setup](acp.md).
 
-The default [notebook](collaborative-notebooks.md) uses OCaml. In the terminal or desktop, open **Code** to follow the agent's work. To have two sessions coordinate edits, start them in the same directory with the same Freehands home. See [peering](peering.md) for what they share.
+To run two agents in the same directory, see [peering](peering.md#try-it). Interactive sessions join automatically. A one-shot task only joins if you pass `freehands exec --peer`.
 
 ## Shared context
 
-With `--memory self` (the default), the agent can edit its local `transcript.json` between model requests. For example, ask it to keep a failing test and the diagnosis but trim the build logs.
+Freehands keeps a record of your conversation for **Chat** and a separate working transcript for the model. With `--memory self` (the default), the agent can edit the working transcript between requests. For example, you can ask it to keep a failing test and the diagnosis but remove the build log. You can also make that edit yourself.
 
-Open **Context** (`/context`) to review what the model will see next. While the agent is idle, select an item and confirm **Delete item**. Removing either a tool call or its result removes the pair. The prompt prefix is read-only.
+### Remove one tool result
+
+In the [route latency example](collaborative-notebooks.md#share-a-repl), the agent saved the routes over 100 ms in `slow` and reported their names in chat. To keep the summary but remove the intermediate calculation, select the **agent's** tool call, not a cell you ran yourself.
+
+1. When the agent is idle, open **Context** (`/context` in the terminal). Select the JavaScript call that filtered the routes. In this example it contains `routes.filter(r => r.ms > 100)` and the next item is its output, `["/search", "/export"]`.
+2. Choose **Delete item** or press **Delete**. Freehands asks to remove both the call and its output. Press **Esc** to cancel, or **y** to confirm. Selecting the output instead of the call removes the same pair.
+3. After confirming, check that both items are gone and the assistant's summary remains. Return to **Code** in the same session and run `slow.length`. It still returns `2`: deleting a message does not reset the interpreter.
+
+![The Context tab asks for confirmation before removing the route filter and its output together](images/context.png)
+
+### What changes on the next request
 
 ```mermaid
 flowchart LR
@@ -60,9 +71,9 @@ flowchart LR
     J[Session journal] --> C[Chat history]
 ```
 
-![Review a tool call and its result in the Context tab](images/context.png)
+The next request uses the edited transcript. Chat history, files, notebook variables and diagnostic logs are unchanged. Deleting an item cannot retract data already sent to the provider. The instruction prefix is read-only.
 
-`/context path` shows the file path. Editing context does not undo files, change live [notebook bindings](collaborative-notebooks.md) or erase the chat journal, diagnostics or previously sent data. With `--memory api`, the server manages history instead; there is no editable local transcript. See [model and compaction settings](models.md).
+`/context path` shows where Freehands stores `transcript.json`. With `--memory api`, the server manages history instead and there is no editable local transcript. See [model and compaction settings](models.md).
 
 ## Settings
 

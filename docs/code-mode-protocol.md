@@ -15,10 +15,12 @@ A plugin can execute arbitrary code as your user. Review its manifest, model ins
    freehands code_mode add python ./python
    freehands code_mode list
    freehands code_mode check python
-   freehands --tool python
    ```
 
-3. Run `freehands code_mode remove python` to delete the managed registration. This does not delete the executable or directory. If selected as your default, change the setting before removing it.
+   The list should include `python`. The check should report `persistent`, `bindings` and `diagnostics` as enabled. If the check fails, verify that `command` points to the interpreter itself and that `worker.py` is still beside the original manifest.
+
+3. In a separate, disposable project directory, start `freehands --tool python`. Open **Code** (`/code` in the terminal). Run `x = 21` with **Ctrl+Enter**, then run `print(x * 2)` in a second cell. You should see `42`. The second cell can read `x` because the same worker handled both calls. The example worker uses `print` for output, so `x * 2` alone produces no visible result.
+4. Close the test session. Run `freehands code_mode remove python` to delete the managed registration. This does not delete the executable or directory. If selected as your default, change the setting before removing it.
 
 `add` writes a resolved manifest to `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy or run code. To update a manifest, remove the registration, add it again and restart Freehands.
 
