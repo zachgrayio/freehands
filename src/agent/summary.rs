@@ -22,6 +22,7 @@ impl<R: shell::Runner> Agent<R> {
         };
         let mut limit = limit.max(1024);
         let mut reductions = 0;
+        let mut budget = super::transport::RetryBudget::default();
         let start = Instant::now();
         let mut rejected = None;
         let mut segments = loop {
@@ -55,6 +56,9 @@ impl<R: shell::Runner> Agent<R> {
                 && self.transport.refresh_reason.is_some()
             {
                 rejected = Some(credentials.token);
+                continue;
+            }
+            if result.is_err() && budget.wait(&self.transport, c).await? {
                 continue;
             }
             // Byte estimates can still miss the provider's tokenizer. Only

@@ -293,6 +293,12 @@ async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() -> Result<()> {
         vec![other_lane],
         vec![wrong_field],
         vec![wrong_code],
+        vec![json!({"type":"error","status":429,"error":{"code":"insufficient_quota"}})],
+        vec![json!({"type":"error","status":503,"headers":{"Retry-After":"120"}})],
+        vec![
+            json!({"type":"response.output_text.delta","delta":"started"}),
+            json!({"type":"error","status":503}),
+        ],
         vec![identified],
         vec![done("parent")],
         vec![
@@ -474,5 +480,32 @@ async fn queued_close_discards_the_socket_before_selecting_a_delta() -> Result<(
         Ok::<_, anyhow::Error>(())
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_upgrade_retries_before_the_only_submission() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let (_dir, listener, mut agent) = setup(false).await?;
+    let (control, mut events) = Control::new();
+    let server = async {
+        let (mut stream, _) = listener.accept().await?;
+        stream.read_exact(&mut [0; 4]).await?;
+        drop(stream);
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("ok")).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::try_join!(server, agent.turn("once", &control))
+    })
+    .await??;
+    assert_eq!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, Event::Retry(_)))
+            .count(),
+        1
+    );
     Ok(())
 }

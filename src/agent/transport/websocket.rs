@@ -1,7 +1,7 @@
 //! Socket lifecycle and the duplex response loop.
 use super::{
-    Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transport, WRITE,
-    WebSocketClosed, correlate, decode, delta, failure, incomplete, progress,
+    Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transient, Transport,
+    WRITE, WebSocketClosed, correlate, decode, delta, failure, incomplete, progress,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -68,6 +68,7 @@ impl Transport {
         session: &str,
         token: &str,
     ) -> Result<(Socket, Option<Duration>)> {
+        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
         // A long command can outlive an idle socket. Replace it *before* sending
         // anything, never replay an ambiguous request. A pending steer, however,
         // is bound to its parent on this exact connection.
@@ -95,7 +96,8 @@ impl Transport {
             Duration::from_secs(20),
             connect_async_with_config(req, Some(config), true),
         )
-        .await?
+        .await
+        .inspect_err(|_| self.transient = Some(Transient::Connect))?
         {
             Ok((stream, _)) => Ok((
                 Socket {
@@ -104,7 +106,7 @@ impl Transport {
                 },
                 None,
             )),
-            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            Err(Error::Http(response)) => {
                 // Preserve auth rejection for token refresh; a failed upgrade
                 // says nothing about transcript validity.
                 let status = response.status().as_u16();
@@ -113,10 +115,21 @@ impl Transport {
                 let body = response.body().as_deref().unwrap_or_default();
                 self.refresh_reason =
                     crate::auth::refresh_reason(status, &String::from_utf8_lossy(body));
-                if self.refresh_reason.is_some() || matches!(status, 429 | 500..=599) {
+                self.transient = Transient::http(
+                    status,
+                    response.headers().get(reqwest::header::RETRY_AFTER),
+                    body,
+                );
+                if self.refresh_reason.is_some() || self.transient.is_some() {
                     self.rejected = true;
                 }
                 bail!("WebSocket upgrade failed: HTTP {status}")
+            }
+            // No response.create was sent. Never classify an I/O error in the
+            // established socket's send/read loop as a connect failure.
+            Err(e @ (Error::Io(_) | Error::Protocol(ProtocolError::HandshakeIncomplete))) => {
+                self.transient = Some(Transient::Connect);
+                Err(e.into())
             }
             Err(e) => Err(e.into()),
         }

@@ -1,9 +1,9 @@
 //! Plan requests use an HTTP/2 stream with a bounded SSE body.
-use super::sse::Events;
 use super::{
     Control, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transport, WRITE, correlate,
     decode, delta, failure, incomplete, progress,
 };
+use super::{Transient, sse::Events};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -50,7 +50,13 @@ impl Transport {
                 .send(),
         )
         .await
-        .context("Timed out waiting for model headers")??;
+        .context("Timed out waiting for model headers")?
+        .inspect_err(|error| {
+            // A response timeout or a failed body write is not a connect error.
+            if error.is_connect() {
+                self.transient = Some(Transient::Connect);
+            }
+        })?;
         self.read_http(r, c, start).await
     }
 
@@ -67,9 +73,11 @@ impl Transport {
         if !r.status().is_success() {
             let status = r.status();
             self.status = Some(status.as_u16());
+            let after = r.headers().get(reqwest::header::RETRY_AFTER).cloned();
             let bytes = timeout(WRITE, crate::auth::read_body(r, 64 << 10)).await??;
             let body = String::from_utf8_lossy(&bytes);
             self.rejected = true;
+            self.transient = Transient::http(status.as_u16(), after.as_ref(), &bytes);
             self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
             if self.refresh_reason.is_some() {
                 bail!(

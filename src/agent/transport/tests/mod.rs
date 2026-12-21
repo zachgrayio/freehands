@@ -449,3 +449,55 @@ async fn empty_upgrade_failure_is_not_a_transcript_rejection() -> Result<()> {
     assert!(r.is_err() && t.upgrade_failed && t.status == Some(400));
     Ok(())
 }
+
+#[tokio::test]
+async fn http_retry_after_does_not_follow_the_next_request() -> Result<()> {
+    use axum::{Router, http::StatusCode, routing::post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = Router::new()
+        .route(
+            "/busy/responses",
+            post(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [("retry-after", "17")],
+                    "busy",
+                )
+            }),
+        )
+        .route(
+            "/quota/responses",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(json!({"error":{"code":"insufficient_quota"}})),
+                )
+            }),
+        );
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings::new(dir.path().into(), base.clone(), Auth::Api, None)?;
+    settings.chatgpt_websocket = false;
+    settings.http = http_builder().http2_prior_knowledge().build()?;
+    let mut t = Transport::default();
+    for path in ["busy", "quota"] {
+        settings.base = format!("{base}/{path}");
+        let req = Request::summary("s".into(), "m".into(), "low".into(), "text".into());
+        assert!(
+            t.request(&settings, true, "fake", req, &Control::new().0)
+                .await
+                .is_err()
+        );
+        if path == "busy" {
+            assert!(
+                matches!(t.transient, Some(Transient::Rejected{status:503, after:Some(d)}) if d == Duration::from_secs(17))
+            );
+        } else {
+            assert_eq!(t.status, Some(429));
+            assert!(t.transient.is_none());
+        }
+    }
+    server.abort();
+    Ok(())
+}
