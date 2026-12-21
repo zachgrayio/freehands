@@ -15,6 +15,7 @@ The host, Bash, Starlark, JavaScript and OCaml executables and plugin manifests 
 for normal workspace discovery; `bazel run` starts inside the runfiles tree.
 Install Git, Bash, curl and the [native OCaml prerequisites](../code_modes/ocaml/README.md).
 The first build downloads the locked opam toolchain and a pinned V8 archive.
+On macOS, install Xcode Command Line Tools (`xcode-select --install`); the LLVM toolchain uses the SDK selected by `xcrun`.
 The supported V8 targets are Linux x64, macOS arm64 and Windows x64.
 
 ```sh

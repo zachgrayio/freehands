@@ -35,6 +35,9 @@ use_repo(llvm, "llvm-project")
 # This tag replaces the minimal SDK selection. Keep its defaults alongside
 # the frameworks linked by winit, the renderer and the clipboard backend.
 osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+# Use Xcode's intact framework symlinks on Darwin. The trimmed package leaves
+# dangling resource aliases inside ApplicationServices (ATS/libFontParser).
+osx.from_host()
 osx.frameworks(names = [
     "AppKit",
     "ApplicationServices",
