@@ -47,15 +47,11 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         },
         default_plugins: [
             {
-                "docker-login#v3.1.0": {
-                    server: "packages.buildkite.com/zachgray/freehands-ci",
-                    username: "buildkite",
-                    "password-env": "DOCKER_LOGIN_PASSWORD"
-                }
-            },
-            {
                 "docker#v5.14.0": {
-                    image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1",
+                    // Expand this fixed hosted variable on the job's agent,
+                    // not inside the pipeline upload's bootstrap container.
+                    image: "$${BUILDKITE_HOSTED_REGISTRY_URL}/freehands/toolchain:1.100.1-r1",
+                    "expand-image-vars": true,
                     chown: true,
                     "mount-buildkite-agent": false,
                     // Peer workers isolate their umask with unshare(CLONE_FS).
@@ -87,6 +83,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 timeout_in_minutes: 90,
+                r#if: r"build.message =~ /\[publish-toolchains\]/i",
                 if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
                              "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
                              "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh"],
@@ -99,6 +96,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "windows-medium" },
                 no_default_plugins: true,
                 timeout_in_minutes: 120,
+                r#if: r"build.message =~ /\[publish-toolchains\]/i",
                 if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
                              "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
                              "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh",
@@ -113,9 +111,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 no_default_plugins: true,
                 timeout_in_minutes: 60,
                 commands: [
-                    cmd!("buildkite-agent secret get PACKAGES_TOKEN | docker login packages.buildkite.com/zachgray/freehands-ci --username buildkite --password-stdin"),
-                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1 --push tools/ci"),
-                    cmd!("docker logout packages.buildkite.com/zachgray/freehands-ci")
+                    cmd!("docker manifest inspect \"$${BUILDKITE_HOSTED_REGISTRY_URL}/freehands/toolchain:1.100.1-r1\" >/dev/null 2>&1 || docker buildx build --tag \"$${BUILDKITE_HOSTED_REGISTRY_URL}/freehands/toolchain:1.100.1-r1\" --push tools/ci")
                 ]
             },
             command {
@@ -187,6 +183,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 depends_on: ["run-macos"],
+                cache: { name: "freehands-macos-toolchain", paths: ["toolchain-cache"], size: "10g" },
                 timeout_in_minutes: 90,
                 env: {
                     TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64",
@@ -227,8 +224,6 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             }
         ]
     };
-    // The pinned DSL only supports pipeline-wide secrets. Scope registry
-    // access to jobs using the Docker login plugin, not the native hosts.
     let mut yaml = serde_yaml::to_value(pipeline)?;
     let steps = yaml["steps"].as_sequence_mut().expect("pipeline steps");
     for (key, pin) in [
@@ -244,11 +239,6 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             steps.retain(|step| step["key"] != key);
         } else {
             eprintln!("{key} candidate inputs: {current}");
-        }
-    }
-    for step in steps {
-        if !step["plugins"][0]["docker-login#v3.1.0"].is_null() {
-            step["secrets"]["DOCKER_LOGIN_PASSWORD"] = "PACKAGES_TOKEN".into();
         }
     }
     Ok(serde_yaml::to_string(&yaml)?)
@@ -297,24 +287,28 @@ mod tests {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         let publish = step(&yaml, "publish")?;
         assert!(publish["plugins"].is_null());
-        let build = publish["commands"][1].as_str().unwrap_or_default();
+        let build = publish["command"].as_str().unwrap_or_default();
         let dockerfile = include_str!("../../Dockerfile");
         let toolchain = include_str!("../../../../rust-toolchain.toml");
         let rust = toolchain.split('"').nth(1).unwrap_or_default();
         assert!(dockerfile.contains(&format!("FROM rust:{rust}-bookworm")));
-        for key in ["lint", "build-tests", "test", "package-linux"] {
+        assert!(!generate()?.contains("packages.buildkite.com"));
+        for key in [
+            "lint",
+            "build-tests",
+            "test",
+            "package-linux",
+            "release-test-linux",
+        ] {
             let job = step(&yaml, key)?;
-            assert_eq!(job["secrets"]["DOCKER_LOGIN_PASSWORD"], "PACKAGES_TOKEN");
-            let plugins = &job["plugins"];
-            assert_eq!(
-                plugins[0]["docker-login#v3.1.0"]["password-env"],
-                "DOCKER_LOGIN_PASSWORD"
-            );
-            let docker = &plugins[1]["docker#v5.14.0"];
+            assert!(job["secrets"].is_null());
+            let docker = &job["plugins"][0]["docker#v5.14.0"];
+            assert_eq!(docker["expand-image-vars"], true);
             let image = docker["image"].as_str().unwrap_or_default();
+            assert!(image.starts_with("$${BUILDKITE_HOSTED_REGISTRY_URL}/freehands/"));
             assert!(image.contains(&format!("toolchain:{rust}-")));
-            assert!(build.contains(&format!("manifest inspect {image} ")));
-            assert!(build.contains(&format!("--tag {image} ")));
+            assert!(build.contains(&format!("manifest inspect \"{image}\" ")));
+            assert!(build.contains(&format!("--tag \"{image}\" ")));
             assert_eq!(docker["mount-buildkite-agent"], false);
             assert_eq!(docker["volumes"][0], "/cache/bkcache:/cache/bkcache");
             assert_eq!(job["cache"]["name"], "freehands-linux");
@@ -339,6 +333,7 @@ mod tests {
             for key in ["plugins", "cache", "secrets", "depends_on"] {
                 assert!(job[key].is_null(), "unexpected {os} {key}");
             }
+            assert_eq!(job["if"], r"build.message =~ /\[publish-toolchains\]/i");
             assert!(job["command"].as_str().unwrap().ends_with(script));
             assert!(job["artifact_paths"].is_null());
             assert_eq!(
@@ -381,6 +376,11 @@ mod tests {
                     .contains(&format!("({os}|all-platforms)"))
             );
             let job = step(&yaml, &format!("check-{os}"))?;
+            if os == "macos" {
+                assert_eq!(job["cache"]["paths"][0], "toolchain-cache");
+            } else {
+                assert!(job["cache"].is_null());
+            }
             assert_eq!(job["depends_on"], serde_yaml::to_value([gate])?);
             assert_eq!(job["agents"]["queue"], format!("{os}-medium"));
             assert_eq!(

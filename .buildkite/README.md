@@ -10,10 +10,8 @@ its stdout. No Freehands build or opam installation is needed for this job.
 - Configure the `linux-medium` x86-64 queue, hosted cache volumes, Docker and
   Buildx. Use trusted builds only. The bootstrap can read `GITHUB_LFS_TOKEN`
   for the private diff-base fetch. The repository does not require any LFS pull.
-- Grant `PACKAGES_TOKEN` push/pull access to the
-  `packages.buildkite.com/zachgray/freehands-ci` Docker registry. The host publishes the toolchain on
-  the first cache miss. Bump the image revision in the generator when editing
-  [Dockerfile](../tools/ci/Dockerfile); existing tags are reused, not rebuilt.
+- Linux jobs use the cluster's [internal container registry](https://buildkite.com/docs/agent/buildkite-hosted/internal-container-registry), not Package Registries. Keep the producer and consumers on hosted agents in the same cluster. The Docker plugin expands the fixed `BUILDKITE_HOSTED_REGISTRY_URL` reference at runtime. Do not interpolate branch names or other user-controlled input into the image.
+  The host publishes the toolchain on a cache miss. Bump the image revision in the generator when editing [Dockerfile](../tools/ci/Dockerfile). No Linux job needs `PACKAGES_TOKEN`.
 - The UI uses `bard-generator`, `/cache/bkcache/cargo-home` and
   `/cache/bkcache/target`. Keep these paths. The root Cargo config selects
   `host-tuple` because the UI runs Cargo from the checkout root, then executes
@@ -89,7 +87,7 @@ only on its own block. Once selected, test failures count. Include `[macos]`,
 `[windows]` or `[all-platforms]` in the commit message to skip the corresponding
 prompt. Tags run both checks automatically.
 
-Each native job downloads the pinned Files package, verifies SHA-256 and
+Windows downloads the pinned Files archive for each check. macOS keeps one copy in the `freehands-macos-toolchain` cache volume and downloads it only on a cache miss or checksum mismatch. Each platform verifies SHA-256 before extraction and
 restores the original prefix before building the CLI and running the workspace
 suite. The private OCaml switch must already work offline. Windows runs the
 normal peer test but skips the three extra capacity repeats. Build and test
@@ -104,7 +102,7 @@ Buildkite's inline `if_changed` lists, not a diff plugin. Both jobs watch the
 Rust pin, the shared installer and all four inputs to the opam
 stamp (including `windows.patch` on both platforms). Only Windows watches the
 PowerShell launcher. A normal application or docs change does not request a
-native toolchain. Since the upload diff spans a whole PR, the generator omits
+native toolchain. To publish candidates, include `[publish-toolchains]` in a trusted commit that changes the producer inputs. `[all-platforms]` runs checks but does not authorize publication. Since the upload diff spans a whole PR, the generator omits
 any producer whose input fingerprint already matches its pin. It hashes the
 listed files in order, normalizing CRLF to LF and separating each with NUL.
 
@@ -133,6 +131,14 @@ After reviewing a new pair of packages, update `TOOLCHAIN_COMMIT`, each
 `TOOLCHAIN_SHA256` from the registry and the `MAC_INPUTS` / `WINDOWS_INPUTS`
 fingerprints printed by the generator in `gen_ci_pipeline.rs`. If updating
 only one platform, keep the other platform on its own verified package SHA.
+
+## Controlling Package Registries usage
+
+Review **Organization → Plan usage** for package storage and transfer. A package record is not a GB; downloads can be charged repeatedly. Deleting an unused version cannot undo earlier transfers.
+
+- For native cleanup, [list Files versions](https://buildkite.com/organizations/zachgray/packages/registries/freehands-toolchains) and check the `TOOLCHAIN_COMMIT` and `TOOLCHAIN_SHA256` pairs above against every supported branch and release tag. Preserve pinned versions regardless of age, pending upgrades and any required rollback pair. Delete only reviewed, unreferenced candidates. A keep-newest rule can remove the active pins.
+- After validating the internal registry on Linux, retire the legacy `freehands-ci` Docker images only if no supported checkout or in-flight job still uses them. Multiple manifest records can belong to one tag. Do not prune another pipeline's registry.
+- Use platform-specific markers for development. A Windows check still downloads its archive on a fresh VM. Keep the native Files token available for cache misses, but do not grant CI deletion permission.
 
 ## Check locally
 
