@@ -4,7 +4,7 @@ use super::{Action, AgentState, Navigation, SessionEntry, Tab, Workspace};
 use std::path::PathBuf;
 use zgui::{
     prelude::*,
-    reactive::{Memo, RenderEffect, RwSignal, Signal},
+    reactive::{LocalStorage, Memo, RenderEffect, RwSignal, Signal},
 };
 use zgui_ui::prelude::*;
 use zgui_ui_icons::{
@@ -34,6 +34,15 @@ pub(super) fn filtered(group: &Workspace, query: &str) -> Vec<SessionEntry> {
         .collect()
 }
 
+// Keep every open session reachable even after selection changes or a
+// generated title moves it below the first five alphabetical rows.
+pub(super) fn preview(rows: &[SessionEntry]) -> impl Iterator<Item = &SessionEntry> {
+    rows.iter()
+        .enumerate()
+        .filter(|(i, row)| *i < 5 || row.active || row.state != AgentState::Stopped)
+        .map(|(_, row)| row)
+}
+
 pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
     let filter = RwSignal::new_local(String::new());
     let query = Memo::new(move |_| filter.with(|s| s.trim().to_lowercase()));
@@ -57,7 +66,7 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
                     }
                     SidebarGroupContent {SidebarMenu {
                         for group in move || nav.state.with(|s|s.workspaces.iter().map(|g|g.path.clone()).collect::<Vec<_>>()), key=|path:&PathBuf|path.clone() {
-                            {workspace_group(nav, group,query)}
+                            {workspace_group(nav, group,query,filter)}
                         }
                     }}
                 }
@@ -75,7 +84,12 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
     }
 }
 
-fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl IntoView {
+fn workspace_group(
+    nav: Navigation,
+    path: PathBuf,
+    query: Memo<String>,
+    filter: RwSignal<String, LocalStorage>,
+) -> impl IntoView {
     // Keep expansion, menus and focus attached to the folder across status updates.
     let folder = path.clone();
     let sessions = Memo::new(move |_| {
@@ -113,8 +127,7 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned();
-    const SHOWN: usize = 5;
-    let extra = move || sessions.with(|rows| rows.len().saturating_sub(SHOWN));
+    let extra = move || sessions.with(|rows| rows.len() - preview(rows).count());
     let count_path = path.clone();
     let count = Memo::new(move |_| {
         nav.state.with(|s| {
@@ -140,25 +153,21 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
             nav.folded.with(|paths| paths.contains(&key))
         }
     });
-    // Keep a chosen search result visible when the filter is cleared, even
-    // if it would normally fall below the five-row preview.
+    // Only a selection change should reopen a manually folded folder.
     let selected = Memo::new(move |_| {
         nav.state.with(|s| {
             s.workspaces
                 .iter()
                 .find(|w| w.path == repo)
-                .and_then(|w| w.sessions.iter().enumerate().find(|(_, r)| r.active))
-                .map(|(i, r)| (r.id.clone(), i))
+                .and_then(|w| w.sessions.iter().find(|r| r.active))
+                .map(|r| r.id.clone())
         })
     });
     let reveal = RenderEffect::new(move |_| {
-        if let Some((_, index)) = selected.get() {
+        if selected.get().is_some() {
             nav.folded.update(|paths| {
                 paths.remove(&target.get_untracked());
             });
-            if index >= SHOWN {
-                more.set(true);
-            }
         }
     });
     on_cleanup_local(move || drop(reveal));
@@ -194,18 +203,24 @@ fn workspace_group(nav: Navigation, path: PathBuf, query: Memo<String>) -> impl 
                         MenuItem(on_select=UnsyncCallback::new(move |()| {
                             let path=target.get_untracked();
                             nav.folded.update(|paths|{paths.remove(&path);});
+                            filter.set(String::new());
                             nav.request(Action::NewIn(path));
                         })) {"New session"}
                         MenuItem(on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
                     }
                 }
             }
-            {worktree_dialog(nav,target,worktree)}
+            {worktree_dialog(nav,target,worktree,filter)}
             text(class="folder-path") {{compact}}
             SidebarMenuSub(class="sessions",class:hidden=move ||folded.get()) {
                 for id in move || {
-                    let n=if folded.get(){0}else if more.get()||filtering(){usize::MAX}else{SHOWN};
-                    sessions.with(|rows|rows.iter().take(n).map(|s|s.id.clone()).collect::<Vec<_>>())
+                    if folded.get() { Vec::new() } else {
+                        sessions.with(|rows| if more.get() || filtering() {
+                            rows.iter().map(|s|s.id.clone()).collect::<Vec<_>>()
+                        } else {
+                            preview(rows).map(|s|s.id.clone()).collect::<Vec<_>>()
+                        })
+                    }
                 }, key=|id:&String|id.clone() {
                     {session_row(nav,sessions,id)}
                 }

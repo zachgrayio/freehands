@@ -52,3 +52,24 @@ fn full_menu_reports_rejection_without_replacing_prior_click() {
     assert!(matches!(rx.try_recv(), Ok(Action::View(Tab::Chat))));
     assert!(enqueue(&tx, Action::View(Tab::Processes)).is_ok());
 }
+
+#[test]
+fn preview_keeps_background_workers_and_elsewhere_visible_after_switching() {
+    let mut rows: Vec<_> = (0..9)
+        .map(|i| SessionEntry {
+            id: i.to_string(),
+            title: i.to_string(),
+            active: i == 0,
+            state: AgentState::Stopped,
+        })
+        .collect();
+    rows[6].state = AgentState::Working;
+    rows[7].state = AgentState::Idle;
+    rows[8].state = AgentState::Elsewhere;
+    assert_eq!(
+        sidebar::preview(&rows)
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["0", "1", "2", "3", "4", "6", "7", "8"]
+    );
+}
