@@ -188,9 +188,13 @@ pub(super) fn stop_helpers(pid: i32) {
                 libc::P_PID,
                 pid as _,
                 &mut info,
-                libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
+                libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             ) != 0
             {
+                return;
+            }
+            if info.si_pid() == pid && info.si_code != libc::CLD_STOPPED {
+                // Already exited. Leave the leader waitable for drain_group.
                 return;
             }
             info.si_pid() == pid

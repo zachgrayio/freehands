@@ -202,7 +202,12 @@ impl Worker {
         // stopped the worker and collected direct children, even across wait()
         // (which normally closes stdin). The lease still covers host death.
         #[cfg(target_os = "macos")]
-        let _lease = {
+        let _lease = if self.leader == 0 {
+            // Disposable probes never evaluate cells. Close their request stream
+            // so both the interpreter and supervisor observe EOF independently.
+            drop(self.child.stdin().take());
+            None
+        } else {
             let lease = self.child.stdin().take();
             if let Some(pid) = self.child.id() {
                 // SAFETY: our unreaped supervisor owns this PID and handles SIGTERM.

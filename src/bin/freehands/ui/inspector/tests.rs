@@ -155,6 +155,37 @@ fn repl_edits_multiline_input_and_retains_failed_drafts() {
 }
 
 #[test]
+fn journal_syntax_uses_legacy_trailers_only_without_an_explicit_mode() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let session = Session::open(
+        tmp.path(),
+        tmp.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    std::fs::create_dir_all(&session.dir)?;
+    std::fs::write(
+        session.dir.join("journal.jsonl"),
+        r#"{"role":"tool","command":"ls","output":"files","edits":{}}
+{"role":"tool","command":"1;;","output":"[cell 0]","edits":{}}
+{"role":"tool","command":"echo","output":"[cell 0]","tool":"bash","edits":{}}
+"#,
+    )?;
+    for tab in [Tab::Edits, Tab::Trace] {
+        let page = data::session(&session.dir, &session.meta, tab, String::new())?;
+        let langs: Vec<_> = page
+            .rows
+            .iter()
+            .filter_map(|row| row.code.as_ref().map(|(_, lang)| *lang))
+            .collect();
+        assert_eq!(langs, ["sh", "ml", "sh"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn history_tracks_stack_operations_and_restarts() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let session = Session::open(

@@ -13,6 +13,13 @@ use std::{
 };
 
 use super::transcript::{context, pretty, short, text};
+fn journal_mode(v: &Value) -> freehands::shell::ToolMode {
+    v["tool"].as_str().map_or_else(
+        || journal::legacy_tool(text(v, "output")),
+        |id| id.parse().unwrap_or_default(),
+    )
+}
+
 fn time(v: &Value) -> String {
     chrono::DateTime::from_timestamp(v["ts"].as_i64().unwrap_or_default(), 0)
         .map(|t| {
@@ -68,10 +75,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     last,
                     "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]"
                 );
-                let mode = v["tool"].as_str().map_or_else(
-                    || freehands::session::journal::legacy_tool(output),
-                    |id| id.parse().unwrap_or_default(),
-                );
+                let mode = journal_mode(&v);
                 let code = text(&v, "command");
                 let title = message
                     .split_once(" · exit ")
@@ -177,7 +181,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                 let mut row = Row::new(format!("T{turn}  {title}"), body);
                 if role == "tool" {
                     let cmd = text(&v, "command");
-                    row = row.code(cmd, super::transcript::language(text(&v, "tool")));
+                    row = row.code(cmd, crate::ui::shared::syntax::extension(journal_mode(&v)));
                 }
                 if turn > 0 {
                     row.link = Link::Turn(turn);
@@ -189,8 +193,10 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                 let mut row = if role == "tool" {
                     let command = text(&v, "command");
                     let output = text(&v, "output");
-                    Row::new(label, format!("{message}\n\n{command}\n\n{output}"))
-                        .code(command, super::transcript::language(text(&v, "tool")))
+                    Row::new(label, format!("{message}\n\n{command}\n\n{output}")).code(
+                        command,
+                        crate::ui::shared::syntax::extension(journal_mode(&v)),
+                    )
                 } else {
                     Row::new(label, message.into())
                 };
