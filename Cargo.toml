@@ -207,6 +207,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 portable-pty.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 vt100.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
