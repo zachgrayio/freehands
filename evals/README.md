@@ -1,6 +1,6 @@
 # Harbor comparison
 
-For multiple sessions editing one checkout, see [PeerBench](peerbench/README.md).
+For the [four code modes vs Codex](../docs/benchmarks.md), see the separate 16-task comparison. For multiple sessions editing one checkout, see [PeerBench](peerbench/README.md).
 
 **Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
 

@@ -1,20 +1,40 @@
 # Code modes
 
-Each interactive session has its own code mode. Use `/code` to inspect it or `/code NAME` between turns to switch and save the selection. Switching discards live bindings and stops the old worker and its managed jobs. Files and chat history remain. The next model request includes the new tool, instructions and a reset notice.
+A session exposes one programming tool to the model. The **Code** tab (`/code` in the terminal) shows what it ran. Select a screenshot below to see each bundled mode in use.
 
-Set `tool` in global settings for new sessions. `parallel_reads` controls independent reads (default: four with inspection support, otherwise one). The app reads these settings on session open or switch, without changing other open sessions. `--tool NAME` and `FREEHANDS_TOOL` override saved modes at launch, in that order, without rewriting them.
+| Mode | Session behavior | Screenshot |
+|---|---|---|
+| [OCaml](ocaml_mode.md) (default) | Persistent notebook with Shexp. End each phrase with `;;`. | [Grove](images/ocaml.png) |
+| [JavaScript](#try-javascript) | V8 notebook with top-level `await`. No Node.js required. | [Midnight](images/code.png) |
+| [Starlark](#try-starlark) | Persistent notebook with frozen checkpoints. | [Light](images/starlark.png) |
+| Bash | Fresh shell per command. Code shows read-only history, not a REPL. | [Slate](images/bash.png) |
 
-- `ocaml` (default): [OCaml notebook](ocaml_mode.md). Submit one phrase ending in `;;`.
-- `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.
-- `javascript`: persistent V8 notebook with binding checkpoints and top-level `await`.
-- `bash`: a fresh shell per command. Use `inspect` for independent reads (up to four at once by default), and `eval` for writes or ordered commands. The provider does not analyze shell syntax.
-- An installed executable plugin, for example `python` below.
+## Share a REPL
 
-Bash, JavaScript, OCaml and Starlark ship as separate executables alongside Freehands. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
+Ask the agent to save a value as `peak`. When the agent is idle, open **Code** and run `peak - 100` (`peak - 100;;` in OCaml) with Ctrl+Enter or **Run cell**. Both of you can reuse the same live bindings. The agent gets a notice that you ran a cell, not a model tool result. Tell it which binding to use next.
+
+During a turn the notebook is read-only. **Pop** restores previous bindings, not files or process effects. History survives a restart; live bindings do not. [Peers](peering.md) have separate interpreters. A human cell reserves the entire checkout in a peered session, even for a read.
+
+## Select a provider
+
+```sh
+freehands code_mode list
+freehands --tool javascript
+```
+
+Between turns, `/code starlark` switches and saves the mode for this session. Switching stops the old worker and its managed jobs and clears bindings, not files or chat. The next request includes the new tool, instructions and a reset notice.
+
+Launch precedence: `--tool`, `FREEHANDS_TOOL`, saved session mode, `tool` in [settings](getting-started.md#settings), bundled priority. For example, to default to JavaScript with two concurrent read workers:
+
+```json
+{"tool": "javascript", "parallel_reads": 2}
+```
+
+`inspect` calls run independent reads in fresh workers (default concurrency four if supported, otherwise one). Use `eval` for ordered work or writes. The host manages [edit declarations](peering.md#write-intent-starts-with-the-model), deadlines, output previews and jobs. There is no daemon or security sandbox. Bundled and external executables use the same [protocol](#protocol-v1).
 
 ## Build and distribute
 
-`cargo build --locked` builds the host only. Build one provider with `cargo build --locked -p freehands_starlark`, or build the distribution with `cargo xtask build`. Each provider stages its manifest under `code_modes/` beside the binaries. Run `cargo run --locked -- code_mode list` to inspect the result.
+`cargo build --locked` builds the host only. Build one provider with `cargo build --locked -p freehands_starlark`, or build the distribution with `cargo xtask build`. Each provider stages its manifest under `code_modes/` beside the binaries. Run `cargo xtask run -- code_mode list` to inspect the distribution.
 
 Use `cargo xtask run --release` to build and launch together. Pass Freehands options after `--`. To verify and install all workers alongside the application use `cargo xtask install` (or `cargo xtask install --root DIR` to install into `DIR/bin`). This replaces matching files; close running copies before upgrading on Windows. Cargo does not track this installation. Plain `cargo install --path .` installs the host alone.
 
@@ -44,7 +64,7 @@ Use `print` or `console.log` for output. The worker also prints the final expres
 
 - `read(path)`, `read_lines(path, start, count)` and `write(path, text)` use UTF-8. `read_many(paths)` prints labeled files. Line numbers start at 1. `count_matches` and `replace_once` follow the Starlark literal matching rules below.
 - `run(program, args)` returns `{code, stdout, stderr}`. `parallel([[program, ...args], ...])` prints results in order for up to eight commands. `parallel_capture` returns `[code, output]` pairs with combined stdout and stderr.
-- Helpers are synchronous. To overlap work across cells, use `const job = spawn("cargo", ["check"], 300)` in a cell without edits. `poll(job)` reports completion. `wait(job)` returns `{code, output}`. Collect or `cancel(job)` before the turn ends. See the [managed job instructions](../code_modes/javascript/jobs.txt).
+- Helpers are synchronous. In an unpeered session, to overlap work across cells use `const job = spawn("cargo", ["check"], 300)` in a cell without edits. `poll(job)` reports completion. `wait(job)` returns `{code, output}`. Collect or `cancel(job)` before the turn ends. See the [managed job instructions](../code_modes/javascript/jobs.txt).
 - Promises must settle through microtasks before the cell ends. Unhandled rejections fail the cell. **Pending promises reset the notebook**, even for detached tasks. This prevents a continuation from a previous cell from running during a later edit.
 
 `eval` saves top-level declarations, including functions and classes. A later declaration can shadow a name. Closures see their original lexical bindings. `stack` lists successful cells. `pop` restores the previous bindings, including reassigned top-level `let` variables, without replay. A normal cell failure also restores these bindings. Neither operation reverses mutations to objects, private closure state, globals, files or processes. `inspect` runs in a fresh worker.
@@ -68,8 +88,6 @@ len(rust_files)
 ```
 
 The [Starlark prompt](../code_modes/starlark/prompt.txt) explains the dialect and command helpers to the model. Bash and the JavaScript, OCaml and Starlark helpers prefer an installed `rg`. If missing, they use the host's `freehands rg` with the original arguments. This works with `run`, `spawn`, and Bash scripts passed with `-c` or `-lc`. No executable is added to PATH. Third-party plugins can use `FREEHANDS_EXE` with `rg` as the first argument.
-
-The agent and user share the same live interpreter. During a turn the inspector is read-only. History survives a restart; bindings do not. The inspector reads a local snapshot, not the interpreter, on each repaint.
 
 `print` and the last non-None expression produce output. Successful evaluations freeze a checkpoint. Rebind a value (`xs = xs + [1]`) rather than mutating a previous cell's list. A failed evaluation does not replace the checkpoint. `pop` restores bindings, **not** filesystem or process effects. `inspect` uses a fresh worker with no live bindings.
 
@@ -112,9 +130,28 @@ bindings = true
 diagnostics = true
 ```
 
-Use 1–64 lowercase ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. All providers use `{action, code}` for evaluation and send `execute` frames.
+Use 1-64 lowercase ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. All providers use `{action, code}` for evaluation and send `execute` frames.
 
 ## Protocol v1
+
+```mermaid
+sequenceDiagram
+    participant H as Freehands
+    participant P as Prompt worker
+    participant W as Execution worker
+    H->>P: prompt
+    P-->>H: prompt with instructions
+    Note over P: Discard worker
+    H->>W: initialize
+    W-->>H: ready with capabilities
+    loop One call at a time
+        H->>W: execute with output path
+        Note over W: Write and flush output file
+        W-->>H: completed with status and optional bindings
+    end
+```
+
+Only persistent workers repeat the loop. Inspection and draft checks never use the live interpreter.
 
 The [Rust types and framing helpers](../code_modes/protocol/src/lib.rs) and [Python example](../code_modes/examples/python/worker.py) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
 
@@ -195,4 +232,4 @@ During an evaluation the worker can send a job request **instead of** a completi
 {"type":"job_result","result":{"code":0,"output":"..."}}
 ```
 
-`spawn` returns an integer ID. `poll` with `id` returns a boolean, `await` collects the result, `cancel` stops and collects it and returns null. Errors have `result` equal to `{"error":"..."}`. Use 1–86,400 seconds and at most eight outstanding jobs. These jobs belong to the host, not the worker's foreground process group. A notebook reset, interruption or turn end stops uncollected jobs.
+`spawn` returns an integer ID. `poll` with `id` returns a boolean, `await` collects the result, `cancel` stops and collects it and returns null. Errors have `result` equal to `{"error":"..."}`. Use 1 to 86,400 seconds and at most eight outstanding jobs. These jobs belong to the host, not the worker's foreground process group. A notebook reset, interruption or turn end stops uncollected jobs.

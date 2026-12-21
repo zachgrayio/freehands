@@ -2,7 +2,7 @@
 
 The [scripted smoke test](#run-the-offline-smoke-test) exercises stale writes.
 For the two-agent [CooperBench pilot](#cooperbench-shared-checkout-pilot), use `evals.peerbench.cooper`.
-See [peered vs. unpeered results](../../docs/peering.md#peering-benchmark) for the five same-build comparisons.
+See [the three-scenario Codex rerun](../../docs/benchmarks.md#peerbench) for all four code modes and [peered vs. unpeered results](../../docs/peering.md#peering-benchmark) for the five same-build comparisons.
 The original Docker pilot supports four live scenarios: [DLSS-G](#scenario-002-live-solari-dlss-g-repairs)
 and [surface receipts, streaming, and middleware](#scenarios-003005-cross-component-changes).
 
