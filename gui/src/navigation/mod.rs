@@ -26,6 +26,7 @@ pub struct SessionEntry {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Workspace {
     pub path: PathBuf,
+    pub managed: bool,
     pub sessions: Vec<SessionEntry>,
 }
 
@@ -69,6 +70,7 @@ pub enum Action {
     Worktree(PathBuf, String),
     Stop(String),
     Delete(String),
+    InspectWorktree(PathBuf),
     RemoveWorktree(String),
     Rename(String, String),
     NewIn(PathBuf),

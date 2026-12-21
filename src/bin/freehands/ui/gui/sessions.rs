@@ -159,6 +159,22 @@ impl Desktop {
                     self.trash(session);
                 }
             }
+            Action::InspectWorktree(path) => {
+                let home = self.settings.home.clone();
+                let launch = self.launch.clone();
+                self.writes.spawn_blocking(move || {
+                    let preview = Cleanup::inspect(&home, &path)?
+                        .context("Worktree unavailable or still has saved sessions")?;
+                    ensure!(
+                        preview.root() == path && !launch.starts_with(preview.root()),
+                        "Cannot remove this workspace"
+                    );
+                    Ok(Write::Offer(
+                        uuid::Uuid::new_v4().to_string(),
+                        Box::new(preview),
+                    ))
+                });
+            }
             Action::RemoveWorktree(id) => {
                 ensure!(
                     self.cleanup.as_ref().is_some_and(|(key, _)| key == &id),

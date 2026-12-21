@@ -13,6 +13,13 @@ struct Comparison {
 }
 
 impl Layout {
+    /// Check the repository-specific location without computing a Git diff.
+    /// Destructive actions must still validate registration and session state.
+    pub fn is_managed(&self, home: &Path) -> Result<bool> {
+        Ok(self.current != self.main
+            && self.current.parent() == Some(self.managed_parent(&resolved(home)?)?.as_path()))
+    }
+
     fn comparison(&self) -> Result<Comparison> {
         let repo = Repository::open(&self.main)?;
         let (base, base_tip) = match repo.find_reference("refs/heads/main") {
@@ -61,9 +68,7 @@ impl Cleanup {
             return Ok(None);
         };
         let root = &layout.current;
-        if root == &layout.main
-            || root.parent() != Some(layout.managed_parent(&resolved(home)?)?.as_path())
-        {
+        if !layout.is_managed(home)? {
             return Ok(None);
         }
         let Ok(name) = branch(root) else {
@@ -116,7 +121,7 @@ impl Cleanup {
             "Removal deletes the checkout, including ignored files. The local branch and its commits are kept."
         };
         format!(
-            "Last session deleted from {}. {commits} {action}",
+            "No saved sessions remain in {}. {commits} {action}",
             self.root.display()
         )
     }
