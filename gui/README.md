@@ -20,7 +20,7 @@ Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/m
 
 ## Navigation
 
-- **Workspaces** groups all saved sessions by full working directory, including folders with the same name. The list also includes the launch directory and configured project roots. Click a folder to collapse or expand it. **Show more** reveals the rest of that folder’s sessions.
+- **Workspaces** groups all saved sessions by full working directory, including folders with the same name. The list includes the launch directory and existing configured project roots. Open sessions appear immediately. Changes saved outside this window are checked every 10 seconds. Click a folder to collapse or expand it. The preview shows the first five sessions plus all open sessions. **Show more** reveals the rest.
 - **New session** starts an agent in the folder above it. Selecting a saved session resumes it or focuses its existing agent. Switching leaves other agents and drafts running in this window. A colored stripe marks the selected session, independent of hover or agent activity. Only the selected session receives chat input.
 - **New worktree** creates a managed Git checkout from the workspace’s HEAD and starts a session there. Enter a new branch name or leave it blank to generate one. The checkout has its own path in the sidebar. Stopping an agent does not remove its worktree.
 - **Right-click a session** for **Rename session…**, **Start session** or **End session**. You can also use `/rename New title` in chat. If the agent is busy, a sidebar rename waits until it is idle. Ending a session cancels the active turn and releases the session. Saved history remains; unsent drafts do not survive stopping. Closing the window stops all agents it owns.
