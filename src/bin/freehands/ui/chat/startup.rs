@@ -7,7 +7,7 @@ use freehands::{agent::Agent, auth::Settings, session::Session, workspace};
 use std::path::{Path, PathBuf};
 
 pub(in crate::ui) async fn drive(
-    settings: Settings,
+    mut settings: Settings,
     cwd: PathBuf,
     options: crate::Options,
     model: String,
@@ -36,6 +36,15 @@ pub(in crate::ui) async fn drive(
         None => Session::open(&root, &cwd, options.memory, model, effort, None),
     })
     .await??;
+    let code_options = crate::preferences::CodeOptions {
+        tool: options.agent_tool,
+        reads: options.parallel_reads,
+    };
+    (settings.tool, settings.max_parallel_reads) =
+        code_options.resolve(home, session.meta.code_mode).await?;
+    if code_options.tool.is_none() {
+        session.meta.code_mode = Some(settings.tool);
+    }
     // --worktree already created a checkout. Make its session resumable even
     // if the user exits before sending a message, as the /worktree picker does.
     if options.worktree.is_some() {
@@ -71,6 +80,7 @@ pub(in crate::ui) async fn drive(
     let mut agent = Agent::new(settings, session, ctx.block);
     agent.join_workspace().await?;
     let mut ui = Ui {
+        code_options,
         theme,
         prompt: Prompt {
             commands: ctx.commands,
@@ -216,6 +226,7 @@ impl Ui {
         self.recovery = None;
         self.connection = Default::default();
         self.prompt.models.clear();
+        self.prompt.code_modes = freehands::shell::ToolMode::installed(&a.settings.home);
         self.status(a).await
     }
 }

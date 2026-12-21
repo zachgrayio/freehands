@@ -6,7 +6,7 @@
 
 ## JetBrains AI Chat
 
-1. Run `cargo install --path . --locked` from the repository root. Make sure the editor can find `freehands` and `bash` on its `PATH`.
+1. Run `cargo xtask install` from the repository root. Make sure the editor can find `freehands` and `bash` on its `PATH`.
 2. Run `freehands login` separately for ChatGPT, or configure `OPENAI_API_KEY` in the editor process environment or the Freehands home `.env`. There is no interactive login on the ACP connection. The process reads settings at startup, not from each requested project.
 3. In AI Chat, open `acp.json` and register the Rust CLI. If you already have an `agent_servers` object, add just the `Freehands` entry to it.
 

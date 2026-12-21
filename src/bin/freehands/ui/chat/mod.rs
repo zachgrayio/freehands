@@ -44,6 +44,7 @@ fn spinner(elapsed: Duration) -> &'static str {
 pub(super) struct Ui {
     theme: Theme,
     preferences: super::settings::Menu,
+    code_options: crate::preferences::CodeOptions,
     feed: Feed,
     drawer: drawer::Drawer,
     notebook_draft: ratatui_textarea::TextArea<'static>,

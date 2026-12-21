@@ -15,7 +15,7 @@ executes its tool calls and appends the results. The model decides what to do ne
 
 ## What changes in the prompt
 
-The [notebook prompt](../src/agent/request/ocaml.txt) replaces the Bash tool
+The [notebook prompt](../code_modes/ocaml/prompt.txt) replaces the Bash tool
 instructions. It explains which bindings persist and gives a short example of
 keeping large results outside the conversation. It also makes the preference
 for native OCaml explicit:
@@ -74,7 +74,7 @@ OCaml may cost more tokens than Bash. The agent chooses how much to combine.
 
 ## What's in the notebook
 
-The [prelude](../ocaml/prelude.ml) is already open. Its helpers are ordinary
+The [prelude](../code_modes/ocaml/src/prelude.ml) is already open. Its helpers are ordinary
 OCaml functions, not additional model tools.
 
 - `read`, `read_lines` and `write` handle files. `count_matches text ~pattern` counts
@@ -120,15 +120,9 @@ pipelines and redirection. It does not install a program for arbitrary scripts,
 an executable on PATH. Like other commands, the fallback requires permission
 to start the executable and read the files.
 
-The older `search` helper remains available for saved cells. It runs [ripgrep](https://github.com/BurntSushi/ripgrep)'s `grep-regex`,
-`grep-searcher` and `ignore` libraries inside the notebook. It uses Rust regex
-syntax (not PCRE), printing `path:line:text` for up to 80 matching lines by
-default across all paths. Up to eight threads search files, so file order can
-vary. It honors ignore files even in source archives without `.git`, skips
-hidden entries, symlinks, `target`, `node_modules` and `__pycache__` when
-descending, and stops at binary data. This helper does not invoke the CLI.
-`read_many` prints files in order with path headings. Both report missing paths
-and continue. Neither needs external programs.
+The old in-process `search` helper has been removed. Replace saved calls such
+as `search "struct Worker" ["src"]` with `run "rg" ["-nF"; "struct Worker"; "src"]`.
+`read_many` still prints files in order with path headings and continues after missing files.
 
 ### Concurrent reads
 
@@ -177,7 +171,7 @@ can overlap later notebook cells and model responses:
 
 ```ocaml
 let tests = spawn "cargo" ["nt"; "--lib"];;
-search "struct Worker" ["src"];;
+run "rg" ["-nF"; "struct Worker"; "src"];;
 await tests;;
 ```
 
@@ -238,5 +232,5 @@ freehands --tool ocaml   # Override a configured Bash default
 freehands --tool bash    # Use Bash for this launch instead
 ```
 
-Both modes use the [same executable](../ocaml/README.md) and the same
+Both modes use [standalone providers](../code_modes/ocaml/README.md) and the same
 [peer coordination](peering.md). **Code runs as your user, without a sandbox.**

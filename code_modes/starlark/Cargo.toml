@@ -1,0 +1,15 @@
+[package]
+name = "freehands_starlark"
+version.workspace = true
+edition.workspace = true
+publish = false
+build = "../bundle.rs"
+
+[dependencies]
+anyhow.workspace = true
+freehands_code_mode = { workspace = true, features = ["worker"] }
+serde_json.workspace = true
+starlark.workspace = true
+
+[lints]
+workspace = true

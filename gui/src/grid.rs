@@ -198,7 +198,10 @@ fn symbols(grid: &Grid, scale: f32) -> impl Iterator<Item = (TextBounds, &ratatu
 
 // Map ANSI colors to the xterm palette. Only Reset inherits the theme.
 fn normalize(ink: Ink, fallback: Ink) -> Ink {
-    use Ink::*;
+    use Ink::{
+        Black, Blue, Cyan, DarkGray, Gray, Green, Indexed, LightBlue, LightCyan, LightGreen,
+        LightMagenta, LightRed, LightYellow, Magenta, Red, Reset, Rgb, White, Yellow,
+    };
     let index = match ink {
         Reset => return fallback,
         Rgb(..) => return ink,

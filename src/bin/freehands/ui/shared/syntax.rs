@@ -1,4 +1,4 @@
-//! Display-only OCaml cells. Token boundaries are byte offsets in the cleaned
+//! Display-only notebook cells. Token boundaries are byte offsets in the cleaned
 //! source, so wrapping and palette changes do not need another syntax parse.
 use super::markdown::color;
 use super::{push_text, theme::Palette};
@@ -15,9 +15,12 @@ pub(in crate::ui) struct Cell {
     tokens: Vec<(usize, Color)>,
 }
 
+pub(in crate::ui) fn extension(mode: freehands::shell::ToolMode) -> &'static str {
+    &mode.editor().extension
+}
 impl Cell {
-    pub fn new(source: &str) -> Self {
-        Self::syntax(format_cell(source), "ml")
+    pub fn notebook(source: &str, mode: freehands::shell::ToolMode) -> Self {
+        Self::syntax(source.to_owned(), extension(mode))
     }
     pub fn syntax(text: String, extension: &str) -> Self {
         let syntax = SYNTAX
@@ -77,38 +80,4 @@ impl Cell {
         }
         push_text(line, &self.text[start..end], p.text);
     }
-}
-
-// Preserve explicit formatting. For long single-line cells only, replace
-// separator spaces with line breaks. Leave comments, character literals and
-// delimited strings alone rather than guessing what's OCaml inside them.
-fn format_cell(source: &str) -> String {
-    if source.len() < 76 || source.contains(['\n', '\'', '{']) || source.contains("(*") {
-        return source.to_owned();
-    }
-    let mut formatted = String::with_capacity(source.len());
-    let mut quoted = false;
-    let mut escaped = false;
-    for (i, ch) in source.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if ch == '"' {
-            quoted = !quoted;
-        } else if quoted {
-            escaped = ch == '\\';
-        } else if ch == ' ' {
-            let before = &source[..i];
-            let after = &source[i + 1..];
-            if after.starts_with("|> ") || after.starts_with("|- ") {
-                formatted.push_str("\n  ");
-                continue;
-            }
-            if before.ends_with(" in") || before.ends_with(';') {
-                formatted.push('\n');
-                continue;
-            }
-        }
-        formatted.push(ch);
-    }
-    formatted
 }

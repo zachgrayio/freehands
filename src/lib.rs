@@ -1,3 +1,4 @@
+#![warn(missing_docs, clippy::exhaustive_enums, clippy::exhaustive_structs)]
 //! Freehands engine and integrations. CLI startup and terminal state live in the binary.
 pub mod acp;
 pub mod agent;

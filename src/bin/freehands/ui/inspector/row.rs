@@ -63,11 +63,7 @@ impl Row {
         if let Some((range, ext)) = &self.code {
             let syntax = self.syntax.get_or_init(|| {
                 let s = &self.body[range.clone()];
-                Box::new(if *ext == "ml" {
-                    Syntax::new(s)
-                } else {
-                    Syntax::syntax(s.into(), ext)
-                })
+                Box::new(Syntax::syntax(s.into(), ext))
             });
             let mut lines: Vec<_> = self.body[..range.start].lines().map(Line::raw).collect();
             lines.extend(syntax.lines(p));

@@ -1,0 +1,18 @@
+[package]
+name = "worker_bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+freehands_code_mode = { path = "../../code_modes/protocol", features = ["worker"] }
+memchr = "2"
+simdutf8 = "0.1"
+tempfile = "3"
+
+[[bench]]
+name = "helpers"
+harness = false

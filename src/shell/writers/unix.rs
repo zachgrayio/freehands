@@ -245,7 +245,24 @@ fn sessions_quiet(sessions: &[i32], exclude: Option<i32>) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
-    sessions_quiet(&[leader], Some(leader))
+    if !sessions_quiet(&[leader], Some(leader))? {
+        return Ok(false);
+    }
+    // A native plugin can start a new session. A setsid child is absent from
+    // the session census but is still owned by this worker (a subreaper).
+    // Check every thread, including the one which adopted an orphan.
+    for thread in std::fs::read_dir(format!("/proc/{leader}/task"))? {
+        let path = thread?.path().join("children");
+        match std::fs::read(path) {
+            Ok(ids) if !ids.is_empty() => return Ok(false),
+            Ok(_) => (),
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "macos")]
@@ -255,5 +272,31 @@ pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
     let n = unsafe {
         libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
     };
-    Ok(n == 1 && pids[0] == leader)
+    let group_only = n == 1 && pids[0] == leader;
+    // A detached child cannot be drained with a group signal. Do not send
+    // Drain: an unsupported request could make the worker exit and orphan it.
+    let mut direct = [0i32; 256];
+    // SAFETY: writable array, byte capacity, no retained pointers.
+    let children = unsafe {
+        libc::proc_listchildpids(
+            leader,
+            direct.as_mut_ptr().cast(),
+            size_of_val(&direct) as i32,
+        )
+    };
+    if children < 0 || children as usize >= direct.len() {
+        return Err(io::Error::other("Cannot verify worker children"));
+    }
+    for &child in &direct[..children as usize] {
+        // SAFETY: only query membership; the supervisor owns teardown.
+        if unsafe { libc::getpgid(child) } != leader {
+            return Err(io::Error::other(
+                "Notebook left a detached subprocess running",
+            ));
+        }
+    }
+    if !group_only {
+        return Ok(false);
+    }
+    Ok(children == 0)
 }

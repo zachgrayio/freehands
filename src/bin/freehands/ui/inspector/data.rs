@@ -13,6 +13,13 @@ use std::{
 };
 
 use super::transcript::{context, pretty, short, text};
+fn journal_mode(v: &Value) -> freehands::shell::ToolMode {
+    v["tool"].as_str().map_or_else(
+        || journal::legacy_tool(text(v, "output")),
+        |id| id.parse().unwrap_or_default(),
+    )
+}
+
 fn time(v: &Value) -> String {
     chrono::DateTime::from_timestamp(v["ts"].as_i64().unwrap_or_default(), 0)
         .map(|t| {
@@ -43,7 +50,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
         return context(dir, m, prefix);
     }
     let mut page = Page::new(match tab {
-        Tab::Notebook => "OCaml history".into(),
+        Tab::Notebook => "Code history".into(),
         Tab::Edits => "Edits".into(),
         _ => format!(
             "{} requests · {} input · {} cached · {} output · ${:.4}",
@@ -68,14 +75,29 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     last,
                     "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]"
                 );
-                if v["tool"] != "ocaml" && !(v["tool"].is_null() && tagged) {
+                let mode = journal_mode(&v);
+                let code = text(&v, "command");
+                let title = message
+                    .split_once(" · exit ")
+                    .map_or(message, |(title, _)| title);
+                let language = crate::ui::shared::syntax::extension(mode);
+                if !mode.is_notebook()
+                    || last.starts_with("[eval ")
+                    || last.starts_with("[inspect ")
+                {
+                    page.rows.push(
+                        Row::new(
+                            format!("{}  {}", mode.label(), short(title)),
+                            format!("{message}\n\n{code}\n\n{output}"),
+                        )
+                        .code(code, language),
+                    );
                     return;
                 }
                 if last.starts_with("[new notebook ") || runtime == 0 {
                     runtime += 1;
                     depth = 0;
                 }
-                let code = text(&v, "command");
                 let reset = last.contains("notebook reset, effects may persist");
                 let label = if reset {
                     "Reset".into()
@@ -104,15 +126,12 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                 } else {
                     output
                 };
-                let title = message
-                    .split_once(" · exit ")
-                    .map_or(message, |(title, _)| title);
                 page.rows.push(
                     Row::new(
-                        format!("R{runtime}  {label}  {}", short(title)),
+                        format!("R{runtime}  {label}  {}  {}", mode.label(), short(title)),
                         format!("{message}\n\n{code}\n\n{result}"),
                     )
-                    .code(code, "ml"),
+                    .code(code, language),
                 );
             }
             Tab::Edits => {
@@ -162,7 +181,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                 let mut row = Row::new(format!("T{turn}  {title}"), body);
                 if role == "tool" {
                     let cmd = text(&v, "command");
-                    row = row.code(cmd, super::transcript::language(text(&v, "tool"), cmd));
+                    row = row.code(cmd, crate::ui::shared::syntax::extension(journal_mode(&v)));
                 }
                 if turn > 0 {
                     row.link = Link::Turn(turn);
@@ -176,7 +195,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     let output = text(&v, "output");
                     Row::new(label, format!("{message}\n\n{command}\n\n{output}")).code(
                         command,
-                        super::transcript::language(text(&v, "tool"), command),
+                        crate::ui::shared::syntax::extension(journal_mode(&v)),
                     )
                 } else {
                     Row::new(label, message.into())
@@ -199,10 +218,8 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                 label.push_str(&format!("  {tokens} tok"));
             }
             let command = text(data, "command");
-            let mut row = Row::new(label, command.into()).code(
-                command,
-                super::transcript::language(text(data, "tool"), command),
-            );
+            let mut row = Row::new(label, command.into())
+                .code(command, super::transcript::language(text(data, "tool")));
             row.record(&v);
             timeline.push((v["ts"].as_u64(), row));
         })?;

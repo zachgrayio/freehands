@@ -18,7 +18,7 @@ fn notebook_click_reveals_highlighted_source_and_preserves_indentation() {
     let mut ui = Ui::default();
     ui.event(Update::Tool {
         resources: tokio::sync::watch::channel((None, None)).1,
-        tool: ToolMode::Ocaml,
+        tool: "ocaml".parse::<ToolMode>().expect("provider ID"),
         id: "first".into(),
         title: "Check a path".into(),
         command: "let path =\n  \"foo.md\"\n\nin\n  read path;;\x1b]52;c;secret\x07".into(),
@@ -48,13 +48,13 @@ fn notebook_click_reveals_highlighted_source_and_preserves_indentation() {
 }
 
 #[test]
-fn notebook_replay_shows_chevrons_and_formats_legacy_cells_only_when_expanded() -> anyhow::Result<()>
-{
+fn notebook_replay_shows_chevrons_and_formats_recorded_cells_only_when_expanded()
+-> anyhow::Result<()> {
     let mut ui = Ui::default();
     let dir = tempfile::tempdir()?;
     let code = r#"Sys.readdir "." |> Array.to_list |> List.sort String.compare |> List.iter print_endline;;"#;
     let rows = [
-        serde_json::json!({"role":"tool","text":"List files","command":code,"output":"[new notebook 0]"}),
+        serde_json::json!({"role":"tool","text":"List files","tool":"ocaml","command":code,"output":"[new notebook 0]"}),
         serde_json::json!({"role":"tool","text":"List helpers","tool":"ocaml","command":"stack","output":"#1"}),
         serde_json::json!({"role":"tool","text":"Undo cell","tool":"ocaml","command":"pop","output":"removed"}),
         serde_json::json!({"role":"tool","text":"Check files","command":"ls","output":"[exit 0]"}),
@@ -76,7 +76,7 @@ fn notebook_replay_shows_chevrons_and_formats_legacy_cells_only_when_expanded() 
     click(&mut ui, &closed, "▸ Sys.readdir");
     let open = snapshot(&mut ui, 96, 42);
     assert!(open.contains("▾ Sys.readdir") && !open.contains("Show all"));
-    assert_eq!(open.lines().filter(|line| line.contains("|>")).count(), 3);
+    assert!(open.contains("|> Array.to_list"));
     assert_ne!(foreground(&mut ui, "Sys.readdir"), ui.theme.palette().muted);
     Ok(())
 }

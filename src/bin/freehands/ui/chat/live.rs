@@ -3,12 +3,7 @@ use super::{Input, Terminal, Ui, host::Tab, prompt::Slash};
 use crate::ui::inspector::{Inspector, Intent};
 use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
-use freehands::{
-    agent::Agent,
-    peer::PeerView,
-    session::Meta,
-    shell::{NotebookView, ToolMode},
-};
+use freehands::{agent::Agent, peer::PeerView, session::Meta, shell::NotebookView};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -20,7 +15,7 @@ pub(super) struct Views {
     meta: Meta,
     prefix: String,
     peers: Option<watch::Receiver<PeerView>>,
-    notebook: Option<NotebookView>,
+    notebook: NotebookView,
     browser: Option<Box<Inspector>>,
     refresh: Option<Instant>,
 }
@@ -32,7 +27,7 @@ impl Views {
             meta: a.session.meta.clone(),
             prefix: a.context_prefix(),
             peers: a.peer_view(),
-            notebook: (a.settings.tool == ToolMode::Ocaml).then(|| a.notebook_view()),
+            notebook: a.notebook_view(),
             browser: None,
             refresh: None,
         }
@@ -46,7 +41,7 @@ impl Views {
             (Ok(Slash::Peers), "" | "list") | (Ok(Slash::Outbox), "") => Tab::Outbox,
             (Ok(Slash::Trace), "") => Tab::Trace,
             (Ok(Slash::Edits), "") => Tab::Edits,
-            (Ok(Slash::Ocaml), "") => Tab::Notebook,
+            (Ok(Slash::Code), "") => Tab::Notebook,
             (Ok(Slash::Context), "") => Tab::Context,
             (Ok(Slash::Settings), "") => {
                 ui.open_settings(&self.home, term).await;
@@ -133,7 +128,7 @@ impl Views {
             }
         };
         ui.interaction.selection.clipboard = std::mem::take(&mut browser.interaction.clipboard);
-        if browser.ocaml {
+        if browser.live_notebook {
             ui.notebook_draft = browser.leave_notebook();
         }
         self.browser = None;

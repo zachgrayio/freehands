@@ -40,5 +40,6 @@ rustc -Vv
 cargo nextest --version
 bash tools/ci/test.sh run
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    CARGO_NET_OFFLINE=true bash tools/ci/package.sh
+    archive=$(CARGO_NET_OFFLINE=true bash tools/ci/v8.sh cargo xtask package)
+    buildkite-agent artifact upload "$archive"
 fi

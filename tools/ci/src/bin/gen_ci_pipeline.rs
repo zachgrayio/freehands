@@ -87,9 +87,9 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 timeout_in_minutes: 90,
-                if_changed: ["rust-toolchain.toml", "ocaml/bootstrap.sh",
-                             "ocaml/freehands.opam", "ocaml/freehands.opam.locked",
-                             "ocaml/windows.patch", "tools/ci/native-toolchain.sh"],
+                if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
+                             "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
+                             "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh"],
                 commands: [cmd!("bash tools/ci/native-toolchain.sh")],
                 env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64" }
             },
@@ -99,9 +99,9 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "windows-medium" },
                 no_default_plugins: true,
                 timeout_in_minutes: 120,
-                if_changed: ["rust-toolchain.toml", "ocaml/bootstrap.sh",
-                             "ocaml/freehands.opam", "ocaml/freehands.opam.locked",
-                             "ocaml/windows.patch", "tools/ci/native-toolchain.sh",
+                if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
+                             "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
+                             "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh",
                              "tools/ci/native-windows.ps1"],
                 commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1")],
                 env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc" }
@@ -126,11 +126,9 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
                 commands: [
                     cmd!("cargo fmt --all --check"),
-                    cmd!("cargo fmt --manifest-path gui/Cargo.toml --check"),
                     cmd!("cargo fmt --manifest-path tools/ci/Cargo.toml --check"),
-                    cmd!("cargo clippy --locked --all-targets -- -D warnings"),
+                    cmd!("bash tools/ci/v8.sh cargo clippy --locked --workspace --all-targets -- -D warnings"),
                     cmd!("cargo clippy --locked --no-default-features --all-targets -- -D warnings"),
-                    cmd!("cargo clippy --locked --manifest-path gui/Cargo.toml --all-targets -- -D warnings"),
                     cmd!("cargo clippy --locked --manifest-path tools/ci/Cargo.toml --all-targets -- -D warnings")
                 ]
             },
@@ -171,7 +169,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish", "release-test-linux"],
                 preset: "linux",
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
-                commands: [cmd!("bash tools/ci/package.sh")],
+                commands: [cmd!("bash tools/ci/v8.sh cargo xtask package")],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
             },
             // Independent gates, not a global wait. Skipped gates on tags or
@@ -349,10 +347,10 @@ mod tests {
             );
             let mut expected = vec![
                 "rust-toolchain.toml",
-                "ocaml/bootstrap.sh",
-                "ocaml/freehands.opam",
-                "ocaml/freehands.opam.locked",
-                "ocaml/windows.patch",
+                "code_modes/ocaml/toolchain/bootstrap.sh",
+                "code_modes/ocaml/toolchain/freehands.opam",
+                "code_modes/ocaml/toolchain/freehands.opam.locked",
+                "code_modes/ocaml/toolchain/windows.patch",
                 "tools/ci/native-toolchain.sh",
             ];
             if os == "windows" {

@@ -16,6 +16,8 @@ impl Inspector {
             .inner(Margin::new(if buf.area.width >= 60 { 2 } else { 0 }, 0));
         let b = &mut self.book;
         let state = b.runtime.shared_snapshot();
+        let mode = b.runtime.mode();
+        let caps = mode.capabilities();
         if state.running.is_some()
             || state.depth == 0
             || self.pending
@@ -27,7 +29,7 @@ impl Inspector {
         let padding = if area.width >= 32 { 3 } else { 1 };
         let width = area.width.saturating_sub(4 + padding * 2).max(1);
         let mut source = self.field.lines().join("\n");
-        b.draft.update(&source);
+        b.draft.update(&source, mode);
         source.push(' ');
         let rows = Paragraph::new(source)
             .wrap(Wrap { trim: false })
@@ -46,14 +48,25 @@ impl Inspector {
         .areas(area);
         let [title, env, history, pop] = Layout::horizontal([
             Constraint::Min(0),
-            Constraint::Length(14),
+            Constraint::Length(if caps.bindings { 14 } else { 0 }),
             Constraint::Length(10),
-            Constraint::Length(if b.confirm_pop { 12 } else { 5 }),
+            Constraint::Length(if !caps.pop {
+                0
+            } else if b.confirm_pop {
+                12
+            } else {
+                5
+            }),
         ])
         .areas(head);
         b.history_button = history;
         b.env_button = env;
-        b.pop = if state.depth > 0 && state.running.is_none() && !self.pending && !self.view_only {
+        b.pop = if caps.pop
+            && state.depth > 0
+            && state.running.is_none()
+            && !self.pending
+            && !self.view_only
+        {
             pop
         } else {
             Rect::default()
@@ -66,7 +79,7 @@ impl Inspector {
             "Ready"
         };
         Line::from(vec![
-            "OCaml  ".bold(),
+            format!("{}  ", mode.label()).bold(),
             status.fg(p.good),
             format!(
                 "  ·  {} cell{}",
@@ -76,7 +89,7 @@ impl Inspector {
             .fg(p.muted),
         ])
         .render(title, &mut buf);
-        let visible = !b.hide_env && main.width >= 58;
+        let visible = caps.bindings && !b.hide_env && main.width >= 58;
         Line::from("Environment".underlined())
             .fg(if visible { p.accent } else { p.muted })
             .render(env, &mut buf);
@@ -123,7 +136,7 @@ impl Inspector {
         if !warning.is_empty() {
             Line::raw(warning).fg(p.warn).render(note, &mut buf);
         } else if !b.filtering {
-            let choices = editor::suggestions(&self.field, &state);
+            let choices = editor::suggestions(&self.field, &state, mode);
             if !choices.is_empty() {
                 Line::raw(format!(
                     "Tab  {}",
@@ -151,9 +164,13 @@ impl Inspector {
         b.draft.paint(&self.field, editor, &mut buf, p);
         if self.view_only {
             self.action = Rect::default();
-            Line::raw("  F6 history · F7 environment · PgUp/Dn read")
-                .fg(p.muted)
-                .render(foot, &mut buf);
+            Line::raw(if caps.bindings {
+                "  F6 history · F7 environment · PgUp/Dn read"
+            } else {
+                "  F6 history · PgUp/Dn read"
+            })
+            .fg(p.muted)
+            .render(foot, &mut buf);
             return buf;
         }
         let [run, help] =
@@ -163,9 +180,13 @@ impl Inspector {
             .fg(p.accent)
             .underlined()
             .render(run, &mut buf);
-        Line::raw("  Tab complete · Ctrl+Enter run · F6 history · F7 environment · Esc chat")
-            .fg(p.muted)
-            .render(help, &mut buf);
+        Line::raw(if caps.bindings {
+            "  Tab complete · Ctrl+Enter run · F6 history · F7 environment · Esc chat"
+        } else {
+            "  Ctrl+Enter run · F6 history · Esc chat"
+        })
+        .fg(p.muted)
+        .render(help, &mut buf);
         buf
     }
 }

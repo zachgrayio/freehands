@@ -1,5 +1,5 @@
 //! Local tool selection, execution and terminal isolation.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 #[cfg(unix)]
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
@@ -10,35 +10,16 @@ pub use cell::Cell;
 mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;
-pub use notebook::{NotebookCell, NotebookState, NotebookView};
+pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
 
-/// The model sees exactly one tool, selected at launch.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    clap::ValueEnum,
-    serde::Deserialize,
-    serde::Serialize,
-    schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-#[non_exhaustive]
-pub enum ToolMode {
-    /// Run each command in its own shell.
-    Bash,
-    /// Submit OCaml phrases directly to a persistent notebook.
-    Ocaml,
-}
-pub(crate) fn notebook_mcp(exe: &str) -> String {
+mod plugin;
+pub use plugin::ToolMode;
+pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
     format!(
-        r#"Use `run {exe:?} ["mcp"; "tools"; server]` or `run {exe:?} ["mcp"; "call"; server; tool; json]`."#
+        "Use {} to invoke {exe:?} mcp tools SERVER or {exe:?} mcp call SERVER TOOL JSON.",
+        mode.label()
     )
 }
-mod classify;
-pub(crate) use classify::is_parallel_read_safe;
-mod launcher;
 mod monitor;
 pub(crate) mod writers;
 pub use monitor::Running;
@@ -47,50 +28,35 @@ pub(crate) use monitor::history::track;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-/// Shared execution request. Bash arguments decode directly; notebook cells are validated separately.
+/// Runner input decoded from a provider cell or an internal command.
 #[non_exhaustive]
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 pub struct Args {
-    /// Shell command string executed via Bash.
+    /// Command to execute in the workspace.
     pub command: String,
     #[serde(skip)]
     pub(crate) action: Option<cell::Action>,
+    #[serde(skip)]
+    pub(crate) mode: Option<ToolMode>,
     /// Optional human-readable description.
     #[serde(default)]
-    #[schemars(
-        default,
-        skip_serializing_if = "String::is_empty",
-        description = include_str!("description.txt").trim_end()
-    )]
     pub description: String,
     /// Relative workspace paths this command intends to create, modify, rename, or delete.
     /// Name individual files for deliberate writes even if Git ignores them.
     /// Omit incidental build/test artifacts and leave empty for read-only commands.
     #[serde(default)]
-    #[schemars(default, skip_serializing_if = "Vec::is_empty")]
     pub editing: Vec<String>,
     /// The default timeout is 120 seconds.
-    #[schemars(
-        with = "u64",
-        default,
-        skip_serializing_if = "Option::is_none",
-        range(min = 1, max = 86400)
-    )]
     pub timeout_s: Option<u64>,
 }
 impl Args {
-    pub(crate) fn tool(&self) -> ToolMode {
-        if self.action.is_some() {
-            ToolMode::Ocaml
-        } else {
-            ToolMode::Bash
-        }
+    /// Mode selected for this request, including external plugin IDs.
+    pub fn tool(&self) -> ToolMode {
+        self.mode.unwrap_or(ToolMode::command_mode())
     }
 }
 /// The model always sees one tool. A runner controls where commands
@@ -130,7 +96,6 @@ pub trait Runner: Sync {
 /// Local noninteractive runner using OS process-group isolation.
 #[derive(Default)]
 pub struct Local {
-    executable: tokio::sync::RwLock<Option<launcher::Bash>>,
     max_parallel_reads: usize,
     monitor: Option<monitor::Monitor>,
     pub(crate) notebook: notebook::Notebook,
@@ -193,30 +158,6 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     cmd
 }
 
-fn is_wsl_stub(path: &Path) -> bool {
-    let path = path
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .replace(char::from(92), "/");
-    path.ends_with("/system32/bash.exe") || path.ends_with("/windowsapps/bash.exe")
-}
-fn bash() -> Result<PathBuf> {
-    #[cfg(windows)]
-    if let Ok(git) = which::which("git")
-        && let Some(root) = git.parent().and_then(Path::parent)
-    {
-        let p = root.join("bin/bash.exe");
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-    let path = which::which("bash").context("Install bash or Git Bash")?;
-    ensure!(
-        !cfg!(windows) || !is_wsl_stub(&path),
-        "Set FREEHANDS_BASH to the Git Bash executable"
-    );
-    Ok(path)
-}
 #[cfg(test)]
 async fn run(
     args: &Args,
@@ -228,17 +169,6 @@ async fn run(
     Local::default()
         .run_with_env(args, cwd, dir, path, cancel, &[])
         .await
-}
-
-// A library embedder's executable need not implement the private command
-// protocol. Only the CLI registers itself, before serving any sessions.
-#[cfg(unix)]
-static SUPERVISOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-#[cfg(unix)]
-#[doc(hidden)]
-pub fn register_supervisor() -> Result<()> {
-    let _ = SUPERVISOR.set(std::env::current_exe()?);
-    Ok(())
 }
 
 impl Local {
@@ -254,32 +184,6 @@ impl Local {
         rx
     }
 
-    // PATH discovery is pinned per runner, not per process. Explicit overrides
-    // always win. Never cache a failed lookup or retry a submitted command.
-    async fn executable(&self) -> Result<launcher::Bash> {
-        if let Some(path) = std::env::var_os("FREEHANDS_BASH").filter(|v| !v.is_empty()) {
-            return Ok(launcher::Bash::literal(path.into()));
-        }
-        let cached = self.executable.read().await.clone();
-        if let Some(path) = &cached
-            && tokio::fs::try_exists(&path.path).await?
-        {
-            return Ok(path.clone());
-        }
-        // Serialize initial discovery, never process creation or execution.
-        let mut slot = self.executable.write().await;
-        if let Some(path) = slot.as_ref()
-            && cached.as_ref().is_none_or(|old| old.path != path.path)
-        {
-            return Ok(path.clone());
-        }
-        *slot = None;
-        let path = tokio::task::spawn_blocking(launcher::Bash::discover).await??;
-        if path.path.is_absolute() {
-            *slot = Some(path.clone());
-        }
-        Ok(path)
-    }
     pub(crate) async fn run_with_env(
         &self,
         args: &Args,
@@ -292,119 +196,10 @@ impl Local {
         let secs = args.timeout_s.unwrap_or(120);
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
         ensure!(!cancel.is_cancelled(), "Interrupted");
-        if args.action.is_some() {
-            return self
-                .notebook
-                .run(self.monitor.as_ref(), args, cwd, dir, path, cancel, env)
-                .await;
-        }
-        let executable = self.executable().await?;
-        let file = tokio::fs::File::create(path).await?.into_std().await;
-        let direct = |file: std::fs::File| -> Result<CommandWrap> {
-            let mut cmd = executable.command();
-            cmd.command_mut().stdout(file.try_clone()?).stderr(file);
-            Ok(cmd)
-        };
-        #[cfg(unix)]
-        let supervisor = SUPERVISOR.get();
-        #[cfg(unix)]
-        let mut cmd = match supervisor {
-            Some(exe) => notebook::process::command(exe, &executable.path, secs, file)?,
-            None => direct(file)?,
-        };
-        #[cfg(windows)]
-        let mut cmd = direct(file)?;
-        let shell = cmd.command_mut();
-        if is_parallel_read_safe(&args.command) {
-            shell.env("GIT_OPTIONAL_LOCKS", "0");
-        }
-        shell.arg(if cfg!(windows) { "-c" } else { "-lc" });
-        // Check for rg after login files set PATH. Failure to locate our own
-        // executable should never prevent an unrelated Bash command running.
-        if let Ok(exe) = std::env::current_exe() {
-            let init = include_str!("../../ocaml/rg.bash");
-            shell
-                .env("FREEHANDS_EXE", exe)
-                .arg(format!("{init}{}", args.command));
-        } else {
-            shell.arg(&args.command);
-        }
-        shell
-            .current_dir(cwd)
-            .env("FREEHANDS_SESSION", dir)
-            .env("FREEHAND_SESSION", dir) // Commands in imported transcripts.
-            .env("ASSISTANT_SESSION", dir)
-            .envs(env.iter().copied());
-        #[cfg(unix)]
-        if supervisor.is_some() {
-            let (code, label) = notebook::process::foreground(
-                cmd,
-                self.monitor.as_ref(),
-                path,
-                &args.command,
-                cancel,
-                secs,
-            )
-            .await?;
-            return command_output(path, code, label).await;
-        }
-        let stop = cancel.clone();
-        let mut child = tokio::task::spawn_blocking(move || -> Result<_> {
-            ensure!(!stop.is_cancelled(), "Interrupted");
-            Ok(cmd.spawn()?)
-        })
-        .await??;
-        let status = {
-            let sample = monitor::observe(
-                self.monitor.as_ref(),
-                path,
-                &args.command,
-                &*child,
-                #[cfg(unix)]
-                None,
-                true,
-            );
-            tokio::select! {
-                // The wrapper waits for the entire group. A compiler cache or other
-                // background helper may outlive a successful foreground command.
-                r = child.inner_mut().wait() => Some(r?),
-                _ = cancel.cancelled() => None,
-                _ = tokio::time::sleep(Duration::from_secs(secs)) => None,
-                never = sample => match never {},
-            }
-        };
-        // Keep the leader's status but drain helpers before verification,
-        // including on normal exit. Racing process exit is already success.
-        if let Err(e) = child.start_kill() {
-            #[cfg(unix)]
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                return Err(e.into());
-            }
-            #[cfg(windows)]
-            return Err(e.into());
-        }
-        tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
-        let (code, label) = if let Some(s) = status {
-            (s.code().unwrap_or(-1), "exit")
-        } else {
-            (
-                124,
-                if cancel.is_cancelled() {
-                    "interrupted"
-                } else {
-                    "timeout"
-                },
-            )
-        };
-        command_output(path, code, label).await
+        self.notebook
+            .run(self.monitor.as_ref(), args, cwd, dir, path, cancel, env)
+            .await
     }
-}
-
-async fn command_output(path: &Path, code: i32, label: &str) -> Result<(String, i32)> {
-    let mut out = preview(path, 40_000).await?;
-    use std::fmt::Write;
-    write!(out, "\n[{label} {code}]")?;
-    Ok((out, code))
 }
 
 // Keep both ends without reading an arbitrarily large file into memory.

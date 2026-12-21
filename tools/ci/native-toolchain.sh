@@ -72,7 +72,8 @@ fetch "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$ve
 tar -xzf nextest.tar.gz -C "$root/cargo/bin"
 cargo nextest --version
 
-# Exercise build.rs, linking and the embedded interpreter, not just rustc.
+# Exercise the standalone worker before publishing this toolchain.
+cargo build --locked -p freehands_ocaml
 cargo nt --no-default-features --test protocol -- --exact \
     notebook::inspector_snapshots_follow_the_actual_interpreter_stack
 

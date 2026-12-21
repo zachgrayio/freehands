@@ -13,8 +13,7 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<bool> {
-        let notebook =
-            (a.settings.tool == freehands::shell::ToolMode::Ocaml).then(|| a.notebook_view());
+        let notebook = a.notebook_view();
         let Some(browser) = self.open_browser(tab, notebook, term).await else {
             return Ok(false);
         };
@@ -24,7 +23,7 @@ impl Ui {
     pub(in crate::ui::chat) async fn open_browser(
         &mut self,
         tab: Tab,
-        notebook: Option<freehands::shell::NotebookView>,
+        notebook: freehands::shell::NotebookView,
         _term: &mut Terminal,
     ) -> Option<Inspector> {
         #[cfg(feature = "gui")]
@@ -33,11 +32,9 @@ impl Ui {
             return None;
         }
         let mut browser = Inspector::default();
-        browser.open(tab, notebook.is_some());
-        if tab == Tab::Notebook
-            && let Some(view) = notebook
-        {
-            browser.attach(view);
+        browser.open(tab, notebook.mode().is_notebook());
+        browser.attach(notebook);
+        if browser.live_notebook {
             browser.enter_notebook(std::mem::take(&mut self.notebook_draft), false);
         }
         browser.interaction.clipboard = std::mem::take(&mut self.interaction.selection.clipboard);
@@ -61,7 +58,7 @@ impl Ui {
                 self.switch_session(a, Slash::Resume, &id, keys, term)
                     .await?;
             }
-            Exit::Chat if browser.ocaml => self.notebook_draft = browser.leave_notebook(),
+            Exit::Chat if browser.live_notebook => self.notebook_draft = browser.leave_notebook(),
             _ => (),
         }
         Ok(false)

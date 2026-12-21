@@ -100,11 +100,10 @@ impl Book {
             Paragraph::new(vec![
                 Line::raw("No live cells yet").bold(),
                 Line::default(),
-                Line::raw("Run a phrase below or let the agent start the notebook.").fg(p.muted),
+                Line::raw("Run a cell below or let the agent start the notebook.").fg(p.muted),
                 Line::raw("History is saved. Bindings only live in this runtime.").fg(p.muted),
                 Line::default(),
-                Line::raw("  let x = 21;;"),
-                Line::raw("  x * 2;;"),
+                Line::raw(format!("  {}", self.runtime.mode().editor().example)),
             ])
             .wrap(Wrap { trim: false })
             .render(area, buf);
@@ -148,7 +147,12 @@ impl Book {
                 let entry = cached
                     .remove(&i)
                     .filter(|(old, _)| Arc::ptr_eq(old, cell))
-                    .unwrap_or_else(|| (cell.clone(), Syntax::new(&clean(&cell.code))));
+                    .unwrap_or_else(|| {
+                        (
+                            cell.clone(),
+                            Syntax::notebook(&clean(&cell.code), self.runtime.mode()),
+                        )
+                    });
                 lines.extend(entry.1.lines(p));
                 self.visible_code.insert(i, entry);
                 if !cell.output.trim().is_empty() {

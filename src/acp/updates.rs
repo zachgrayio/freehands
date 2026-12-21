@@ -372,12 +372,9 @@ impl shell::Runner for Editor {
         cancel: &CancellationToken,
     ) -> anyhow::Result<(String, i32)> {
         let id = self.updates.tool_id(output);
+        let tool = args.tool();
         let title = if args.description.trim().is_empty() {
-            if args.action.is_some() {
-                "OCaml"
-            } else {
-                "Bash"
-            }
+            tool.label()
         } else {
             &args.description
         };

@@ -75,13 +75,18 @@ impl Desktop {
         }
         let worker = self.selected.and_then(|id| self.workers.get_mut(&id));
         let draft = (self.inspector.tab == Tab::Notebook).then(|| self.inspector.leave_notebook());
-        self.inspector
-            .open(tab, self.settings.tool == freehands::shell::ToolMode::Ocaml);
+        self.inspector.open(
+            tab,
+            worker
+                .as_ref()
+                .is_some_and(|w| w.notebook.mode().is_notebook()),
+        );
         if let Some(w) = worker {
             if let Some(draft) = draft {
                 w.draft = draft;
             }
             if tab == Tab::Notebook {
+                self.inspector.attach(w.notebook.clone());
                 self.inspector
                     .enter_notebook(std::mem::take(&mut w.draft), w.evaluating);
             }
@@ -132,6 +137,7 @@ impl Desktop {
                     .requests
                     .try_send(Request::Inspector {
                         session,
+                        mode: worker.notebook.mode(),
                         tab: self.inspector.tab,
                         command,
                     })

@@ -48,7 +48,7 @@ fn generated_controls_cover_missing_nested_fields_and_dynamic_keys() {
             .find(|f| f.path.join(".") == name)
             .expect("generated field")
     };
-    assert!(matches!(&field("tool").kind,Kind::Choice(c) if c.contains(&json!("ocaml"))));
+    assert!(matches!(&field("tool").kind, Kind::Text));
     assert!(matches!(field("openai_model").kind, Kind::Text));
     assert!(matches!(field("compaction.enabled").kind, Kind::Choice(_)));
     assert!(matches!(field("projects.C:/work").kind, Kind::Choice(_)));
@@ -172,5 +172,31 @@ async fn navigation_and_failed_edits_do_not_change_the_draft() -> Result<()> {
     assert_eq!(menu.page.as_ref().expect("open").data, json!({}));
     press(&mut menu, Key::Esc);
     assert!(!menu.active());
+    Ok(())
+}
+
+#[tokio::test]
+async fn code_defaults_apply_to_new_sessions_only() -> Result<()> {
+    use crate::preferences::CodeOptions;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let bash = "bash".parse().expect("mode");
+    assert_eq!(
+        CodeOptions::default().resolve(home, Some(bash)).await?,
+        (bash, 4)
+    );
+    let mut menu = open(home).await;
+    click(&mut menu, "tool");
+    click(&mut menu, "starlark");
+    click(&mut menu, "parallel_reads");
+    menu.input(Event::Paste("7".into()));
+    press(&mut menu, Key::Enter);
+    ctrl(&mut menu, 's');
+    assert!(menu.changed().await.is_some());
+    let options = CodeOptions::default();
+    let (default, reads) = options.resolve(home, None).await?;
+    assert_eq!((default.name(), reads), ("starlark", 7));
+    let saved = "bash".parse().expect("mode");
+    assert_eq!(options.resolve(home, Some(saved)).await?, (saved, 7));
     Ok(())
 }

@@ -94,7 +94,7 @@ pub(super) struct Inspector {
     action: Rect,
     book: notebook::Book,
     confirm: bool,
-    pub(super) ocaml: bool,
+    pub(super) live_notebook: bool,
     field: TextArea<'static>,
     pub notice: String,
     pub pending: bool,
@@ -115,15 +115,17 @@ impl Inspector {
         self.field = field;
         self.pending = pending;
         self.field.set_wrap_mode(WrapMode::WordOrGlyph);
-        self.field
-            .set_placeholder_text("Evaluate an OCaml phrase ending in ;;");
+        self.field.set_placeholder_text(format!(
+            "Evaluate a cell · {}",
+            self.book.runtime.mode().label()
+        ));
     }
-    pub fn open(&mut self, tab: Tab, ocaml: bool) {
+    pub fn open(&mut self, tab: Tab, live_notebook: bool) {
         let clipboard = std::mem::take(&mut self.interaction.clipboard);
         *self = Self {
             tab,
             split: self.split,
-            ocaml: ocaml && tab == Tab::Notebook,
+            live_notebook: live_notebook && tab == Tab::Notebook,
             tail: matches!(tab, Tab::Context | Tab::Notebook | Tab::Edits | Tab::Trace),
             ..Default::default()
         };
@@ -142,7 +144,7 @@ impl Inspector {
         let tab = self.tab;
         match tab {
             Tab::Chat => return,
-            Tab::Notebook if self.ocaml && !self.book.history => return,
+            Tab::Notebook if self.live_notebook && !self.book.history => return,
             Tab::Outbox => {
                 let next = self.feeds.load(peers());
                 let previous = self.page.rows.get(self.selected);
@@ -210,7 +212,7 @@ impl Inspector {
     pub fn complete(&mut self, result: anyhow::Result<String>, eval: bool) {
         self.pending = false;
         self.loading = JoinSet::new();
-        if self.ocaml {
+        if self.live_notebook {
             self.book.offset = 0;
         }
         if result.is_ok() && eval {

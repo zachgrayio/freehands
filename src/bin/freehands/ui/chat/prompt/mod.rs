@@ -27,7 +27,8 @@ pub enum Slash {
     Mcp,
     Peers,
     Outbox,
-    Ocaml,
+    #[value(alias = "notebook")]
+    Code,
     Edits,
     Trace,
     #[value(alias = "subprocesses")]
@@ -62,7 +63,7 @@ impl Slash {
             Self::Skills => "Show skills and prompts",
             Self::Worktree => "Manage Git worktrees",
             Self::Outbox => "Outbox and activity",
-            Self::Ocaml => "OCaml cells and REPL",
+            Self::Code => "Code view · /code NAME switches provider",
             Self::Edits => "Inspect patches by turn",
             Self::Trace => "Inspect session events",
             Self::Processes => "Inspect subprocesses",
@@ -99,6 +100,7 @@ pub struct Prompt {
     pub files: Vec<Candidate>,
     pub(super) layout: Option<(u16, usize)>,
     pub models: Vec<String>,
+    pub code_modes: Vec<freehands::shell::ToolMode>,
     pub menu: Vec<String>,
     pub index: usize,
 }
@@ -181,6 +183,7 @@ impl Prompt {
                     let mut add = |arg: &str| choices.push(format!("/{name} {arg}"));
                     match name {
                         "theme" => Theme::value_variants().iter().for_each(|t| add(t.name())),
+                        "code" => self.code_modes.iter().for_each(|mode| add(mode.name())),
                         "mode" => ["self", "api"].into_iter().for_each(add),
                         "effort" => EFFORTS.into_iter().for_each(add),
                         "model" => self.models.iter().for_each(|s| add(s)),
@@ -202,6 +205,9 @@ impl Prompt {
         let Some(name) = item.strip_prefix('/') else {
             return "";
         };
+        if name.starts_with("code ") {
+            return "Switch session · resets live bindings";
+        }
         if let Some(theme) = name.strip_prefix("theme ")
             && let Ok(theme) = Theme::from_str(theme, false)
         {

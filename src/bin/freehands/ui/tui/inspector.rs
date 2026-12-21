@@ -71,7 +71,7 @@ pub(in crate::ui) async fn inspect(
                 let result = loop {
                     tokio::select! {
                         result = &mut run => break result,
-                        _ = tick.tick(), if browser.ocaml => draw(browser,term)?,
+                        _ = tick.tick(), if browser.live_notebook => draw(browser,term)?,
                         event = next_event(keys) => match event.transpose()? {
                             None => { cancel.cancel(); run.await.ok(); return Ok(Exit::Quit); }
                             Some(Event::Key(k)) if k.code == Key::Esc => cancel.cancel(),

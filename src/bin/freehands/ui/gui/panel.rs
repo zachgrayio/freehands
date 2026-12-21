@@ -90,9 +90,17 @@ impl Panel {
             }
             Request::Inspector {
                 session,
+                mode,
                 tab,
                 command,
-            } => (tab, command, check(&session)),
+            } => (
+                tab,
+                command,
+                check(&session).and_then(|()| {
+                    ensure!(a.settings.tool == mode, "Code mode changed");
+                    Ok(())
+                }),
+            ),
         };
         self.working(true).await;
         let eval = matches!(command, Command::Eval(_));

@@ -63,13 +63,21 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
             return Ok(false);
         }
-        let timeout = deadline.map(|end| {
-            let d = end.saturating_duration_since(Instant::now());
-            libc::timespec {
-                tv_sec: d.as_secs() as _,
-                tv_nsec: d.subsec_nanos() as _,
+        // NOTE_EXIT can race registration for prompt-only workers. Don't
+        // sleep indefinitely on a shared, edge-triggered request pipe if the
+        // worker consumes EOF first. Recheck WNOWAIT on a bounded interval.
+        let mut delay = Duration::from_millis(250);
+        if let Some(end) = deadline {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(true);
             }
-        });
+            delay = delay.min(left);
+        }
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: delay.subsec_nanos() as _,
+        };
         let mut events = changes;
         // SAFETY: both arrays have five entries, timeout lives through call.
         let n = unsafe {
@@ -79,9 +87,7 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
                 0,
                 events.as_mut_ptr(),
                 events.len() as _,
-                timeout
-                    .as_ref()
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
+                &timeout,
             )
         };
         if n < 0 {
@@ -90,9 +96,6 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
                 continue;
             }
             return Err(e);
-        }
-        if n == 0 {
-            return Ok(true);
         }
         for ev in &events[..n as usize] {
             if ev.flags & libc::EV_ERROR != 0 {
@@ -171,4 +174,62 @@ pub(super) fn drain_group(pid: i32) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(1));
     }
     Ok(())
+}
+
+// Do not waitid(WNOWAIT) for a stop notification on Darwin. A stopped
+// child may keep a pending stop event until it resumes. Query its state
+// directly instead of going through the exit/reaping path during the census.
+fn stopped(pid: i32) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the unreaped leader pins pid. Read only a complete record.
+    unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        ) == size
+            && info.assume_init().pbi_status == libc::SSTOP
+    }
+}
+
+/// Freeze the interpreter so it cannot fork or reap during the census.
+/// The caller must still drain the group even if the census fails.
+pub(super) fn stop_helpers(pid: i32) {
+    if signal(pid, libc::SIGSTOP).is_err() {
+        return;
+    }
+    for _ in 0..100 {
+        if stopped(pid) {
+            let mut children = vec![0i32; 256];
+            loop {
+                // SAFETY: libproc accepts a writable array and its size in bytes.
+                let n = unsafe {
+                    libc::proc_listchildpids(
+                        pid,
+                        children.as_mut_ptr().cast(),
+                        size_of_val(children.as_slice()) as i32,
+                    )
+                };
+                if n < 0 {
+                    return;
+                }
+                if (n as usize) < children.len() || children.len() >= 65536 {
+                    children.truncate(n as usize);
+                    break;
+                }
+                children.resize(children.len() * 2, 0);
+            }
+            for child in children.into_iter().filter(|&c| c > 1) {
+                if !stopped(pid) {
+                    return;
+                }
+                let _ = signal(child, libc::SIGKILL);
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

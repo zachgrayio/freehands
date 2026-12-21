@@ -1,105 +1,98 @@
-[package]
-name = "freehands"
+[workspace]
+resolver = "3"
+members = [
+    ".",
+    "gui",
+    "xtask",
+    "code_modes/protocol",
+    "code_modes/bash",
+    "code_modes/ocaml",
+    "code_modes/starlark",
+    "code_modes/javascript",
+]
+default-members = ["."]
+exclude = ["tools/ci", "code_modes/examples"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = ["gui"]
-gui = ["dep:freehands-gui"]
-
-[dependencies]
-freehands-gui = { path = "gui", optional = true }
+[workspace.dependencies]
 agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+arrayvec = "0.7"
 async-openai = { version = "0.43", default-features = false, features = ["response-types"] }
 axum = "0.8"
 base64 = "0.22"
-brush-parser = "0.5"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-clap = { version = "4", features = ["derive", "env"] }
-shell-words = "1"
-crossterm = { version = "0.29", features = ["event-stream"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = { version = "0.29", default-features = false }
 dotenvy = "0.15"
+embed-resource = "3"
 fastrand = "2"
-httpdate = "1"
+freehands-gui = { path = "gui" }
+freehands_code_mode = { path = "code_modes/protocol" }
 futures-util = { version = "0.3", features = ["sink"] }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2", "unstable-sha256"] }
-indexmap = "2"
+glyphon = "0.12"
+httpdate = "1"
 iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7", default-features = false, features = ["std"] }
-rkyv = "0.8"
+# Pin ignore and ripgrep to the same revision to share the search engine.
+ignore = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
+indexmap = "2"
 itertools = "0.14"
+libc = "0.2"
 memchr = "2"
 notify = "8.2"
+oxc_allocator = "0.163"
+oxc_ast = "0.163"
+oxc_ast_visit = "0.163"
+oxc_parser = "0.163"
+oxc_span = "0.163"
+portable-pty = "0.9"
 process-wrap = { version = "11.1", features = ["tokio1"] }
-ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
+ratatui = { version = "0.30", default-features = false }
 ratatui-textarea = "0.9"
 rayon = "1"
 reqwest = { version = "0.13", features = ["json", "stream", "form", "http2"] }
+ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
+rkyv = "0.8"
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "which-command"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 sha2 = "0.10"
+shell-words = "1"
+simdutf8 = "0.1"
 similar = "2"
-# Same grammar and theme bundle as tui-markdown, without reparsing source as Markdown.
+starlark = "0.14.3"
+# Reuse tui-markdown's grammar and theme bundle for code previews.
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "fs", "time", "signal", "sync", "io-util", "net"] }
+tokio = "1"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["codec", "rt", "io"] }
+toml = "1"
 tui-markdown = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
+v8 = "=158.1.0"
+vt100 = "0.16.2"
 vte = "0.14"
 webbrowser = "1"
 which = "8"
+windows-sys = "0.61"
+zgui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-image = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui-icons = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+zgui-ui-tokens = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
 
-# Use one revision for the linked CLI and its search crates to avoid duplicate engines.
-ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
-ignore = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
-grep-regex = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
-grep-searcher = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
-
-[profile.dev]
-debug = 0
-
-[profile.profiling]
-inherits = "release"
-debug = 2
-strip = "none"
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.build-dependencies]
-embed-resource = "3"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Security",
-    "Win32_System_SystemServices",
-    "Win32_System_JobObjects",
-    "Win32_System_ProcessStatus",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["io-std"] }
-portable-pty = "0.9"
-vt100 = "0.16.2"
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
-
-[lints.rust]
-missing_docs = "warn"
-
-[lints.clippy]
+[workspace.lints.clippy]
 # glob imports
 wildcard_imports = "warn"
 enum_glob_use = "warn"
@@ -116,8 +109,6 @@ missing_panics_doc = "warn"
 undocumented_unsafe_blocks = "warn"
 missing_safety_doc = "warn"
 # API shape
-exhaustive_enums = "warn"
-exhaustive_structs = "warn"
 new_without_default = "warn"
 derivable_impls = "warn"
 wrong_self_convention = "warn"
@@ -126,3 +117,101 @@ needless_for_each = "warn"
 string_add = "warn"
 # banned APIs, configured in clippy.toml
 disallowed_methods = "warn"
+
+[profile.dev]
+debug = 0
+
+[profile.profiling]
+inherits = "release"
+debug = 2
+strip = "none"
+
+[package]
+name = "freehands"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["gui"]
+gui = ["dep:freehands-gui"]
+
+[dependencies]
+agent-client-protocol-schema.workspace = true
+anyhow.workspace = true
+arboard.workspace = true
+arrayvec.workspace = true
+async-openai.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clap = { workspace = true, features = ["env"] }
+crossterm = { workspace = true, features = ["default", "event-stream"] }
+dotenvy.workspace = true
+fastrand.workspace = true
+freehands-gui = { workspace = true, optional = true }
+freehands_code_mode.workspace = true
+futures-util.workspace = true
+git2.workspace = true
+httpdate.workspace = true
+iceoryx2.workspace = true
+ignore.workspace = true
+indexmap.workspace = true
+itertools.workspace = true
+memchr.workspace = true
+notify.workspace = true
+process-wrap.workspace = true
+ratatui = { workspace = true, features = ["default", "unstable-rendered-line-info"] }
+ratatui-textarea.workspace = true
+rayon.workspace = true
+reqwest.workspace = true
+ripgrep.workspace = true
+rkyv.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+sha2.workspace = true
+shell-words.workspace = true
+similar.workspace = true
+syntect.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs", "time", "signal", "sync", "io-util", "net"] }
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+tui-markdown.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+uuid.workspace = true
+vte.workspace = true
+webbrowser.workspace = true
+which.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Security",
+    "Win32_System_SystemServices",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+portable-pty.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+vt100.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
+[lints]
+workspace = true

@@ -24,7 +24,7 @@ impl Inspector {
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
         let area = buf.area;
         Block::new().bg(p.base).fg(p.text).render(area, &mut buf);
-        if self.ocaml && !self.book.history {
+        if self.live_notebook && !self.book.history {
             return self.draw_repl(buf, p);
         }
         if self.tab == Tab::Processes {
@@ -32,7 +32,7 @@ impl Inspector {
             return buf;
         }
         let [head, main, foot] = Layout::vertical([
-            Constraint::Length(if self.ocaml { 2 } else { 1 }),
+            Constraint::Length(if self.live_notebook { 2 } else { 1 }),
             Constraint::Min(1),
             Constraint::Length(2),
         ])
@@ -75,11 +75,16 @@ impl Inspector {
         } else {
             &self.page.title
         };
-        Paragraph::new(title)
+        let heading = if self.tab == Tab::Notebook {
+            Line::raw(format!("{} · {title}", self.book.runtime.mode().label()))
+        } else {
+            Line::raw(title)
+        };
+        Paragraph::new(heading)
             .fg(p.accent)
             .bold()
             .render(head, &mut buf);
-        if self.ocaml {
+        if self.live_notebook {
             self.book.history_button = Rect::new(0, head.y + 1, 16, 1).intersection(head);
             Line::raw("Back to live  F6")
                 .fg(p.accent)
@@ -162,8 +167,8 @@ impl Inspector {
             }
         } else if self.pending {
             "Waiting for the agent…"
-        } else if self.tab == Tab::Notebook && !self.ocaml && self.notice.is_empty() {
-            "Read only · start with --tool ocaml to use the REPL"
+        } else if self.tab == Tab::Notebook && !self.live_notebook && self.notice.is_empty() {
+            "Read only · select a persistent code mode to use the REPL"
         } else {
             &self.notice
         };
@@ -177,7 +182,7 @@ impl Inspector {
             "↑↓ select · PgUp/Dn read"
         } else if self.tab == Tab::Outbox {
             "Tab pane · ↑↓ item · PgUp/Dn read"
-        } else if self.ocaml {
+        } else if self.live_notebook {
             "↑↓ history · Ctrl+C copy"
         } else if self
             .page
@@ -193,7 +198,7 @@ impl Inspector {
         } else {
             "↑↓ select · PgUp/Dn read"
         };
-        let back = if self.ocaml { "live" } else { "chat" };
+        let back = if self.live_notebook { "live" } else { "chat" };
         Line::raw(format!("  {hint} · Drag ↔ · F5 refresh · Esc {back}"))
             .fg(p.muted)
             .render(help, &mut buf);

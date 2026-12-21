@@ -42,16 +42,10 @@ impl Ui {
             self.wait(keys, term, a.settings.token(next.meta.mode, None))
                 .await?;
         }
+        let selection = self.code_options.resolve(home, next.meta.code_mode).await?;
         let (trusted, context) = if resume {
-            let Some(project) = startup::project(
-                home,
-                &next.meta.cwd,
-                a.settings.tool,
-                self.theme,
-                keys,
-                term,
-            )
-            .await?
+            let Some(project) =
+                startup::project(home, &next.meta.cwd, selection.0, self.theme, keys, term).await?
             else {
                 return Ok(());
             };
@@ -64,7 +58,7 @@ impl Ui {
                 self.trusted
             };
             let (home, cwd) = (home.clone(), cwd.clone());
-            let tool = a.settings.tool;
+            let tool = selection.0;
             let context = self
                 .wait(keys, term, async move {
                     tokio::task::spawn_blocking(move || {
@@ -75,7 +69,7 @@ impl Ui {
                 .await?;
             (trusted, context)
         };
-        self.activate_session(a, next, resume, (trusted, context), keys, term)
+        self.activate_session(a, next, resume, (trusted, context, selection), keys, term)
             .await
     }
 
@@ -84,11 +78,16 @@ impl Ui {
         a: &mut Agent,
         next: Session,
         resume: bool,
-        (trusted, context): (bool, Context),
+        (trusted, context, selection): (bool, Context, (freehands::shell::ToolMode, usize)),
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<()> {
-        let mut agent = Agent::new(a.settings.clone(), next, context.block);
+        let mut settings = a.settings.clone();
+        (settings.tool, settings.max_parallel_reads) = selection;
+        let mut agent = Agent::new(settings, next, context.block);
+        if self.code_options.tool.is_none() {
+            agent.session.meta.code_mode = Some(selection.0);
+        }
         #[cfg(feature = "gui")]
         if matches!(term, Terminal::Native { .. }) && !resume {
             agent.session.save().await?;

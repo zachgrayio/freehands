@@ -92,7 +92,7 @@ impl Model {
             if read {
                 // This call reads a reserved file and writes only to its own outbox.
                 let args = json!({"description":"read during edit", "editing":[],
-                    "command": r#"cat own-0.txt && echo 'Read during edit' > "$FREEHANDS_SESSION/outbox.md""#});
+                    "action":"eval","code": r#"cat own-0.txt && echo 'Read during edit' > "$FREEHANDS_SESSION/outbox.md""#});
                 self.reply(json!({"type":"function_call","id":"fc_read","call_id":"read","name":"bash","arguments":args.to_string()})).await?;
                 let followup = self.request().await?;
                 ensure!(
@@ -102,7 +102,7 @@ impl Model {
                             == "function_call_output"
                             && v["call_id"] == "read"
                             && v["output"].as_str().is_some_and(
-                                |text| text.starts_with("done") && text.contains("exit 0")
+                                |text| text.starts_with("done") && text.contains("eval 0")
                             ))),
                     "read did not complete during edit"
                 );
@@ -110,7 +110,7 @@ impl Model {
             if let Some(g) = contention {
                 // Every request must be frozen before a contender can write.
                 g.barrier("observed").await?;
-                let args = json!({"description":"contend for winner", "command":format!("echo {} >> winner",g.i),"editing":["winner"]});
+                let args = json!({"description":"contend for winner", "action":"eval","code":format!("echo {} >> winner",g.i),"editing":["winner"]});
                 self.reply(json!({"type":"function_call","id":"fc_win","call_id":"win","name":"bash","arguments":args.to_string()})).await?;
                 let followup = self.request().await?;
                 let result = followup["input"]
@@ -122,7 +122,7 @@ impl Model {
                     .and_then(|v| v["output"].as_str())
                     .context("missing Bash result")?;
                 ensure!(
-                    result.contains("exit 0") || result.contains("invalidated"),
+                    result.contains("eval 0") || result.contains("invalidated"),
                     "unexpected Bash result: {result}"
                 );
             }
@@ -180,7 +180,8 @@ impl Model {
                 "incorrect peer tail: {text}"
             );
             let id = Uuid::new_v4().to_string();
-            let args = json!({"description":description,"command":command,"editing":editing});
+            let args =
+                json!({"description":description,"action":"eval","code":command,"editing":editing});
             self.reply(json!({"type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":"bash","arguments":args.to_string()})).await?;
             let followup = self.request().await?;
             let output = followup["input"]
@@ -191,7 +192,7 @@ impl Model {
                 })
                 .and_then(|v| v["output"].as_str())
                 .context("no execution result")?;
-            ensure!(output.contains("exit 0"), "{command}: {output}");
+            ensure!(output.contains("eval 0"), "{command}: {output}");
             self.reply(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await
         };
         timeout(WAIT, async {

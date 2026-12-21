@@ -78,7 +78,7 @@ impl Desktop {
             Worker {
                 draft: Default::default(),
                 evaluating: false,
-                notebook: Default::default(),
+                notebook: freehands::shell::NotebookView::empty(self.settings.tool),
                 trash_on_exit: None,
                 requests,
                 cancel,
@@ -268,11 +268,13 @@ impl Desktop {
                 if worker.state == AgentState::Starting {
                     worker.state = AgentState::Idle;
                 }
+                let changed = worker.notebook.mode() != notebook.mode();
                 worker.notebook = notebook;
-                let switched = worker
-                    .session
-                    .as_ref()
-                    .is_some_and(|prev| prev.id != meta.id);
+                let switched = changed
+                    || worker
+                        .session
+                        .as_ref()
+                        .is_some_and(|prev| prev.id != meta.id);
                 if switched {
                     worker.draft = Default::default();
                     worker.evaluating = false;

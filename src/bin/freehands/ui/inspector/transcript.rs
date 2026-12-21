@@ -82,7 +82,7 @@ pub(super) fn context(dir: &Path, m: &Meta, prefix: String) -> Result<Page> {
             } else {
                 format!("{desc}\n\n{command}")
             };
-            Row::new(label, body).code(command, language(name, command))
+            Row::new(label, body).code(command, language(name))
         } else if let Some(value) = args
             .or_else(|| serde_json::from_str::<Value>(&content).ok())
             .filter(|v| v.is_array() || v.is_object())
@@ -102,10 +102,7 @@ pub(super) fn context(dir: &Path, m: &Meta, prefix: String) -> Result<Page> {
     Ok(page)
 }
 
-pub(super) fn language(name: &str, command: &str) -> &'static str {
-    if name == "ocaml" || command.trim_end().ends_with(";;") {
-        "ml"
-    } else {
-        "sh"
-    }
+pub(super) fn language(name: &str) -> &'static str {
+    name.parse::<freehands::shell::ToolMode>()
+        .map_or("txt", crate::ui::shared::syntax::extension)
 }

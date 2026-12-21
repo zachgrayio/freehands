@@ -41,9 +41,16 @@ pub(super) static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
         .to_value()
 });
 
-pub(super) fn validate(value: &Value) -> Result<Theme> {
+pub(super) fn validate(value: &Value, plugins: &[freehands::shell::ToolMode]) -> Result<Theme> {
     ensure!(value.is_object(), "Expected a config object");
     let cfg = Global::deserialize(value)?;
+    if let Some(mode) = cfg.launch.tool {
+        ensure!(
+            plugins.contains(&mode),
+            "Unknown code mode: {}",
+            mode.name()
+        );
+    }
     if let Some(wait) = cfg.launch.peer_claim_wait_ms {
         preferences::check_wait(wait)?;
     }

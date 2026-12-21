@@ -4,7 +4,10 @@ use super::*;
 async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
     let expected_prompt = include_str!("../../src/agent/request/prompt.txt")
-        .replace("{tool}", "Tool: bash.")
+        .replace(
+            "{tool}",
+            include_str!("../../code_modes/bash/prompt.txt").trim(),
+        )
         .replace(
             "{transcript_path}",
             &a.session.dir.join("transcript.json").display().to_string(),
@@ -35,7 +38,7 @@ async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
         assert_eq!(spec["name"], "bash");
         let parameters = &spec["parameters"];
         assert_eq!(parameters["additionalProperties"], false);
-        assert_eq!(parameters["required"], json!(["command"]));
+        assert_eq!(parameters["required"], json!(["action"]));
         assert_eq!(parameters["properties"]["description"]["type"], "string");
         assert!(parameters["properties"].get("editing").is_none());
         let timeout = &parameters["properties"]["timeout_s"];
@@ -238,7 +241,10 @@ async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
             .expect("failed to complete websocket handshake");
             let first = recv(&mut ws).await;
             let prompt = include_str!("../../src/agent/request/prompt.txt")
-                .replace("{tool}", "Tool: bash.")
+                .replace(
+                    "{tool}",
+                    include_str!("../../code_modes/bash/prompt.txt").trim(),
+                )
                 .replace("{image_part}", "an input_image part")
                 .replace("{transcript_path}", &path.to_string_lossy());
             assert_eq!(
@@ -247,7 +253,7 @@ async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
             );
             let mut calls = tool();
             let args = json!({
-                "command": r#"echo once >> marker
+                "action":"eval","code": r#"echo once >> marker
 file="$ASSISTANT_SESSION/transcript.json"
 if grep -q function_call "$file"; then exit 91; fi
 echo '[{"role":"user","content":"bad edit"}]' > "$file"
@@ -584,7 +590,8 @@ async fn astra_uses_low_verbosity_and_all_turns_without_changing_effort() {
             .await
             .expect("websocket handshake");
         let mut command_only = tool();
-        command_only[0]["arguments"] = json!(json!({"command":"echo hello"}).to_string());
+        command_only[0]["arguments"] =
+            json!(json!({"action":"eval","code":"echo hello"}).to_string());
         for (id, output) in [("tool", command_only), ("end", say("done"))] {
             let body = recv(&mut ws).await;
             assert_eq!(

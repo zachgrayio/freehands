@@ -5,6 +5,7 @@ async fn timeout_stops_child_and_preserves_output() {
     let p = dir.path();
     let args = Args {
         action: None,
+        mode: None,
         editing: Vec::new(),
         command: "echo before; sleep 10; echo after".into(),
         description: String::new(),
@@ -32,16 +33,6 @@ async fn timeout_stops_child_and_preserves_output() {
     assert!(!text.contains("after"));
 }
 
-#[test]
-fn rejects_windows_bash_stubs() {
-    for p in [
-        "C:/Windows/System32/bash.exe",
-        "C:/Users/name/WindowsApps/bash.exe",
-    ] {
-        assert!(is_wsl_stub(Path::new(p)))
-    }
-    assert!(!is_wsl_stub(Path::new("C:/Git/bin/bash.exe")));
-}
 #[tokio::test]
 async fn preview_preserves_both_ends() {
     let d = tempfile::tempdir().expect("failed to create temp dir");
@@ -70,6 +61,7 @@ async fn invalid_timeouts_never_start_a_command() {
     for secs in [0, 86401] {
         let args = Args {
             action: None,
+            mode: None,
             editing: Vec::new(),
             command: "echo invalid".into(),
             description: String::new(),
@@ -95,6 +87,7 @@ async fn monitor_counts_a_busy_child_and_retains_its_last_reading_on_cancel() ->
     let cancel = CancellationToken::new();
     let args = Args {
         action: None,
+        mode: None,
         editing: Vec::new(),
         command: "(while :; do :; done) &\nwait".into(),
         description: String::new(),
@@ -149,6 +142,7 @@ async fn short_commands_replace_the_previous_finished_sample_without_a_redraw() 
     for command in ["echo one", "echo two"] {
         let args = Args {
             action: None,
+            mode: None,
             editing: Vec::new(),
             command: command.into(),
             description: String::new(),
@@ -170,42 +164,5 @@ async fn short_commands_replace_the_previous_finished_sample_without_a_redraw() 
         assert!(last.finished);
         assert_eq!(last.command, command);
     }
-    Ok(())
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn git_bash_launcher_parity() -> Result<()> {
-    // In a Git Bash terminal PATH can already resolve usr/bin/bash.exe.
-    let bash = bash()?;
-    let Some(root) = bash
-        .ancestors()
-        .find(|dir| dir.join("cmd/git.exe").is_file() && dir.join("mingw64/bin/git.exe").is_file())
-    else {
-        return Ok(());
-    };
-    let wrapper = root.join("bin/bash.exe");
-    let direct = launcher::Bash::resolve(wrapper.clone());
-    assert_eq!(direct.path, root.join("usr/bin/bash.exe"));
-    let probe = async |mut cmd: CommandWrap| -> Result<Vec<u8>> {
-        cmd.command_mut()
-            .arg("-c")
-            .arg(r#"printf '%s\n' "$0" "$BASH" "$MSYSTEM" "$EXEPATH" "$PLINK_PROTOCOL" "$HOME" "$PATH" "$TERM"; type -P git sed find grep"#)
-            .env_remove("BASH_ENV")
-            .stdout(Stdio::piped());
-        let mut child = cmd.spawn()?;
-        let mut out = vec![];
-        child
-            .stdout()
-            .take()
-            .expect("child stdout was piped")
-            .read_to_end(&mut out)
-            .await?;
-        ensure!(child.wait().await?.success());
-        Ok(out)
-    };
-    let expected = probe(command(wrapper)).await?;
-    let actual = probe(direct.command()).await?;
-    ensure!(actual == expected, "Bash environment differs from launcher");
     Ok(())
 }

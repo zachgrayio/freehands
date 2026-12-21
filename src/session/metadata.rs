@@ -67,6 +67,9 @@ pub struct Meta {
     /// Compaction thresholds and per-model overrides.
     #[serde(default)]
     pub compaction: Policy,
+    /// Explicit interactive code mode selection. Independent of API history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<crate::shell::ToolMode>,
     // Only a completed, tool-free boundary can be resumed after a crash.
     pub(super) clean: Option<String>,
     #[serde(default)]

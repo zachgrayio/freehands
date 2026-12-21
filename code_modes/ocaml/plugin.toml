@@ -1,0 +1,19 @@
+name = "ocaml"
+label = "OCaml"
+protocol = 1
+command = "../freehands_ocaml"
+priority = 30
+description = "Use eval in the live notebook, inspect for independent read-only phrases in fresh workers, stack to list cells, or pop to restore bindings. Batch independent inspections in one response."
+terminator = ";;"
+[editor]
+extension = "ml"
+keywords = "let rec in and fun function match with try raise if then else begin end type module struct sig open include true false None Some Ok Error print_endline print_int string_of_int int_of_string failwith read read_lines write run capture cmd load_library library_path Base Json Sexp Sh List.map List.iter List.filter List.fold_left List.rev List.length List.find_opt List.concat_map String.split_on_char String.concat String.length String.trim Printf.printf Printf.sprintf Json.from_string Json.to_string Json.Util.member Base.String.split_lines"
+example = "let x = 21;;"
+[capabilities]
+persistent = true
+inspect = true
+stack = true
+pop = true
+bindings = true
+managed_jobs = true
+diagnostics = true

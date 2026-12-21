@@ -99,8 +99,13 @@ mod tests {
         ui.feed.phase = "private reasoning".into();
         assert_eq!(ui.tab_title(busy, false), "⠋ Thinking | repo");
         for (id, title) in [("a", "Run tests"), ("b", "Check files")] {
-            ui.feed
-                .start_tool(id.into(), title, "echo secret", ToolMode::Bash, None);
+            ui.feed.start_tool(
+                id.into(),
+                title,
+                "echo secret",
+                "bash".parse::<ToolMode>().expect("provider ID"),
+                None,
+            );
         }
         assert_eq!(ui.tab_title(busy, false), "⠋ Check files | repo");
         ui.feed.finish_tool("b", "done", "");

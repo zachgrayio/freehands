@@ -1,5 +1,5 @@
 //! Native containment for a managed command. Only the foreground
-//! notebook speaks OCaml RPC; a job has its own lifetime and output file.
+//! notebook speaks code-mode RPC; a job has its own lifetime and output file.
 use super::super::monitor;
 use anyhow::{Context, Result};
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -163,32 +163,6 @@ impl Group {
     }
 }
 
-#[cfg(unix)]
-pub(in crate::shell) async fn foreground(
-    cmd: CommandWrap,
-    monitor: Option<&monitor::Monitor>,
-    path: &Path,
-    command: &str,
-    stop: &CancellationToken,
-    seconds: u64,
-) -> Result<(i32, &'static str)> {
-    let cancel = stop.clone();
-    let Some(mut group) = tokio::task::spawn_blocking(move || Group::launch(cmd, cancel)).await??
-    else {
-        return Ok((124, "interrupted"));
-    };
-    let Some(leader) = group.start(stop).await? else {
-        return Ok((124, "interrupted"));
-    };
-    let sample = monitor::observe(monitor, path, command, &*group.child, Some(leader), true);
-    tokio::select! {
-        result = group.wait(stop, seconds) => result.map(|(code, label)| {
-            (code, if label == "cancelled" { "interrupted" } else { label })
-        }),
-        never = sample => match never {},
-    }
-}
-
 pub(super) struct Launch {
     pub cmd: CommandWrap,
     pub id: u64,
@@ -216,7 +190,7 @@ impl Launch {
         #[cfg(windows)]
         let leader = group.child.id().context("Missing job leader")?;
         // Do not log argument vectors; they can include credentials.
-        let label = format!("OCaml job {} · {}", self.id, self.program);
+        let label = format!("Notebook job {} · {}", self.id, self.program);
         let tracking = monitor::history::track(output, &label, self.log);
         if ready.send(()).is_err() {
             stop.cancel();

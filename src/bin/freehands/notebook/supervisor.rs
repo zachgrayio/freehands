@@ -195,17 +195,27 @@ fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus
     signal(-pid, libc::SIGKILL)?;
     #[cfg(target_os = "macos")]
     {
-        // Darwin returns EPERM for killpg when the only member is a
-        // zombie. Stop the leader first and let the group census below
-        // decide whether there are descendants left to signal.
-        if !exited(pid)?
-            && let Err(e) = signal(pid, libc::SIGKILL)
+        // Signal the unreaped leader directly, without waiting for another
+        // child event while it is suspended for the helper census. An exited
+        // leader may reject the signal; its PID stays pinned until child.wait.
+        if let Err(e) = signal(pid, libc::SIGKILL)
             && !exited(pid)?
         {
             return Err(e);
         }
+        let _ = signal(pid, libc::SIGCONT);
         // Do not decide the group is empty while the leader can still fork.
+        let start = Instant::now();
+        let mut retry = Duration::from_millis(50);
         while !exited(pid)? {
+            if start.elapsed() >= retry {
+                if retry >= Duration::from_secs(2) {
+                    eprintln!("Waiting for group leader {pid} to exit after SIGKILL");
+                }
+                let _ = signal(pid, libc::SIGKILL);
+                let _ = signal(pid, libc::SIGCONT);
+                retry = retry.saturating_mul(2);
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
         drain_group(pid)?;
@@ -226,21 +236,26 @@ fn startup_error(mut pipe: impl Write, error: &io::Error) -> io::Result<()> {
 
 // Unlike a job, the worker reads requests from stdin. Poll only for hangup:
 // the supervisor must never consume a request or inject bytes into stdout.
-pub(super) fn worker() -> io::Result<()> {
+pub(super) fn worker(probe: bool) -> io::Result<()> {
     let mut started = false;
-    run_worker(&mut started).inspect_err(|e| {
-        if !started {
+    run_worker(&mut started, probe).inspect_err(|e| {
+        if !probe && !started {
             let _ = startup_error(io::stderr().lock(), e);
         }
     })
 }
-fn run_worker(started: &mut bool) -> io::Result<()> {
+fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
     prepare()?;
     if stop_requested(0, true)? {
         return Ok(());
     }
-    let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("--internal-ocaml").stderr(Stdio::null());
+    let mut args = std::env::args_os().skip(2);
+    let mut cmd = Command::new(args.next().ok_or(io::ErrorKind::InvalidInput)?);
+    cmd.args(args).stderr(if probe {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    });
     // Adopt helper grandchildren in the worker while it is alive, so it
     // can reap them between cells. The supervisor remains the final backstop.
     #[cfg(target_os = "linux")]
@@ -257,10 +272,29 @@ fn run_worker(started: &mut bool) -> io::Result<()> {
     let mut child = cmd.spawn()?;
     let result = (|| -> io::Result<()> {
         *started = true;
-        io::stderr().write_all(&child.id().to_be_bytes())?;
+        if !probe {
+            io::stderr().write_all(&child.id().to_be_bytes())?;
+        }
         wait(child.id() as i32, None)?;
         Ok(())
     })();
+    #[cfg(target_os = "macos")]
+    if probe || !INTERRUPTED.load(Ordering::Relaxed) {
+        // An idle worker or a prompt/check probe exits on EOF. Don't race
+        // shutdown with SIGSTOP. A host that dies can also close the lease;
+        // still freeze and census any worker that doesn't exit promptly.
+        let start = Instant::now();
+        while !exited(child.id() as i32)? {
+            if start.elapsed() >= Duration::from_millis(100) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if !probe && !exited(child.id() as i32)? {
+        darwin::stop_helpers(child.id() as i32);
+    }
     drain(&mut child)?;
     result
 }

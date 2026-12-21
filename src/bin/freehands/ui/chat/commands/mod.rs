@@ -61,7 +61,42 @@ impl Ui {
             Slash::Peers if arg.is_empty() => return self.browse(Tab::Outbox, a, keys, term).await,
             Slash::Peers if arg == "list" => self.feed.line(a.peers("").await?),
             Slash::Outbox => return self.browse(Tab::Outbox, a, keys, term).await,
-            Slash::Ocaml => return self.browse(Tab::Notebook, a, keys, term).await,
+            Slash::Code if arg.is_empty() => {
+                return self.browse(Tab::Notebook, a, keys, term).await;
+            }
+            Slash::Code => {
+                let mode = arg
+                    .parse::<freehands::shell::ToolMode>()
+                    .map_err(anyhow::Error::msg)?;
+                if mode == a.settings.tool {
+                    self.feed.line(format!("Already using {}", mode.label()));
+                    return Ok(false);
+                }
+                let options = crate::preferences::CodeOptions {
+                    tool: Some(mode),
+                    ..self.code_options
+                };
+                let (home, cwd, trusted) = (home.clone(), m.cwd.clone(), self.trusted);
+                let (prepared, reads, context) = self
+                    .wait(keys, term, async {
+                        let (_, reads) = options.resolve(&home, None).await?;
+                        let prepared = a.prepare_code_mode(mode).await?;
+                        let context = tokio::task::spawn_blocking(move || {
+                            workspace::Context::discover_for(&home, &cwd, trusted, mode)
+                        })
+                        .await??;
+                        Ok((prepared, reads, context))
+                    })
+                    .await?;
+                a.switch_code_mode(prepared, reads, context.block).await?;
+                self.notebook_draft = Default::default();
+                #[cfg(feature = "gui")]
+                term.listen(a).await;
+                self.feed.line(format!(
+                    "Code mode · {} · live bindings reset",
+                    mode.label()
+                ));
+            }
             Slash::Edits => return self.browse(Tab::Edits, a, keys, term).await,
             Slash::Trace => return self.browse(Tab::Trace, a, keys, term).await,
             Slash::Processes => return self.browse(Tab::Processes, a, keys, term).await,

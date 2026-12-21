@@ -69,6 +69,40 @@ fn panes_copy_only_their_own_text_and_f2_switches_to_json() {
     assert!(view.interaction.clipboard.contains("command"));
 }
 #[test]
+fn code_view_labels_active_language_and_completes_only_its_keywords() {
+    use freehands::shell::{NotebookView, ToolMode};
+    let mut view = Inspector::default();
+    for (mode, prefix, expected) in [
+        (
+            "starlark".parse::<ToolMode>().expect("provider ID"),
+            "json.de",
+            "json.decode",
+        ),
+        (
+            "ocaml".parse::<ToolMode>().expect("provider ID"),
+            "Json.fr",
+            "Json.from_string",
+        ),
+        ("bash".parse::<ToolMode>().expect("provider ID"), "", ""),
+    ] {
+        view.open(Tab::Notebook, mode.is_notebook());
+        view.attach(NotebookView::empty(mode));
+        if mode.is_notebook() {
+            view.enter_notebook(Default::default(), false);
+            view.input(Event::Paste(prefix.into()));
+            view.input(Event::Key(Key::Tab.into()));
+            assert_eq!(view.field.lines(), &[expected]);
+        }
+        let buf = view.draw(
+            (100, 32),
+            crate::ui::shared::theme::Theme::default().palette(),
+        );
+        let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains(mode.label()), "{text}");
+    }
+}
+
+#[test]
 fn live_notebook_cannot_edit_or_run_the_idle_draft() {
     let mut view = Inspector::default();
     view.open(Tab::Notebook, true);
@@ -121,6 +155,37 @@ fn repl_edits_multiline_input_and_retains_failed_drafts() {
 }
 
 #[test]
+fn journal_syntax_uses_legacy_trailers_only_without_an_explicit_mode() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let session = Session::open(
+        tmp.path(),
+        tmp.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    std::fs::create_dir_all(&session.dir)?;
+    std::fs::write(
+        session.dir.join("journal.jsonl"),
+        r#"{"role":"tool","command":"ls","output":"files","edits":{}}
+{"role":"tool","command":"1;;","output":"[cell 0]","edits":{}}
+{"role":"tool","command":"echo","output":"[cell 0]","tool":"bash","edits":{}}
+"#,
+    )?;
+    for tab in [Tab::Edits, Tab::Trace] {
+        let page = data::session(&session.dir, &session.meta, tab, String::new())?;
+        let langs: Vec<_> = page
+            .rows
+            .iter()
+            .filter_map(|row| row.code.as_ref().map(|(_, lang)| *lang))
+            .collect();
+        assert_eq!(langs, ["sh", "ml", "sh"]);
+    }
+    Ok(())
+}
+
+#[test]
 fn history_tracks_stack_operations_and_restarts() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let session = Session::open(
@@ -139,7 +204,7 @@ fn history_tracks_stack_operations_and_restarts() -> anyhow::Result<()> {
         ("2;;", "[cell 0]"),
         ("3;;", "[new notebook 0]"),
     ];
-    let log = rows.map(|(cmd,status)|serde_json::json!({"role":"tool","tool":"ocaml","command":cmd,"text":"test","output":format!("result\n{status}")}).to_string()).join("\n");
+    let log = rows.map(|(cmd,status)|serde_json::json!({"role":"tool","command":cmd,"text":"test","output":format!("result\n{status}")}).to_string()).join("\n");
     std::fs::create_dir_all(&session.dir)?;
     std::fs::write(session.dir.join("journal.jsonl"), log)?;
     let page = data::session(&session.dir, &session.meta, Tab::Notebook, String::new())?;
@@ -238,7 +303,7 @@ fn outbox_is_a_live_read_only_projection_even_with_ocaml_enabled() {
         (100, 24),
         crate::ui::shared::theme::Theme::default().palette(),
     );
-    assert!(!browser.ocaml && browser.action.is_empty());
+    assert!(!browser.live_notebook && browser.action.is_empty());
     for event in [
         Event::Paste("replace".into()),
         Event::Key(Key::Char('x').into()),

@@ -46,8 +46,7 @@ async fn wait_for_file(path: &Path) -> anyhow::Result<()> {
 }
 
 async fn run_tool(ws: &mut Socket, id: &str, command: &str) {
-    let mut args =
-        json!({"command": command, "description": "Check terminal isolation", "timeout_s": 20});
+    let mut args = json!({"action":"eval","code": command, "description": "Check terminal isolation", "timeout_s": 20});
     if id == "edit" {
         args["editing"] = json!(["keep.txt", "added.txt"]);
     }
@@ -194,13 +193,42 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn switch_session_code_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/code starlark\r");
+    term.until("live bindings reset").await;
+    term.type_keys("switch test\r");
+    let mut ws = connect(&server).await?;
+    let request = recv(&mut ws).await;
+    assert_eq!(request["tools"][0]["name"], "starlark");
+    assert!(self_history(&request).iter().any(|item| {
+        item["role"] == "developer"
+            && item
+                .to_string()
+                .contains("Code mode changed from bash to starlark")
+    }));
+    term.type_keys("/code bash\r");
+    term.until("Command unavailable during a turn").await;
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Worked for").await;
+    let sessions = freehands::session::browse(home.path(), None)?;
+    assert_eq!(
+        sessions[0].code_mode.expect("saved mode").name(),
+        "starlark"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
     let (_server, mut term) = launch(dir.path(), home.path()).await?;
     for (command, marker) in [
         ("context", "Instructions · read only"),
-        ("ocaml", "OCaml history"),
+        ("code", "Bash · Code history"),
         ("edits", "Edits"),
         ("trace", "requests"),
         ("processes", "Processes"),
@@ -231,7 +259,7 @@ async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::
     term.until("Read only during turn").await;
     term.type_keys("\x1b");
     term.until("Thinking").await;
-    term.type_keys("/ocaml\r");
+    term.type_keys("/code\r");
     term.until("Read only during turn").await;
     let args = json!({"action":"eval","code":"let visible_in_browser = 42;;"});
     send(&mut ws, done("eval", json!([{"type":"function_call", "name":"ocaml", "call_id":"cell", "arguments":args.to_string()}]))).await;
@@ -298,7 +326,7 @@ async fn live_inspector_completes_and_checks_drafts_in_the_tui() -> anyhow::Resu
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
-    term.type_keys("/ocaml\r");
+    term.type_keys("/code\r");
     term.until("Run cell").await;
     term.type_keys("List.ma");
     term.until("List.map").await;
@@ -898,5 +926,35 @@ async fn resumed_peer_shutdown_does_not_chmod_wake_sockets() -> anyhow::Result<(
     a.type_keys("/quit\r");
     let tail = a.exit_output().await?;
     assert!(!tail.contains("SetFileSecurityA"), "{tail}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn starlark_inspector_sees_model_bindings_and_unlocks() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("start notebook\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "starlark");
+    let prompt = first["input"][0].to_string();
+    assert!(prompt.contains("Starlark notebook") && !prompt.contains("spawn("));
+    term.type_keys("/code\r");
+    term.until("Read only during turn").await;
+    let args = json!({"action":"eval","code":"answer = 6 * 7"});
+    send(&mut ws,done("star",json!([{"type":"function_call","name":"starlark","call_id":"cell","arguments":args.to_string()}]))).await;
+    recv(&mut ws).await;
+    term.until("int = 42").await;
+    send(&mut ws, done("end", say("answer behind inspector"))).await;
+    term.until("Run cell").await;
+    term.type_keys("answ");
+    term.until("Tab  answer").await;
+    term.type_keys("\t = )");
+    term.until("Parse error").await;
     Ok(())
 }

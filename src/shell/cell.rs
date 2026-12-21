@@ -1,25 +1,17 @@
-//! The notebook has one tool and a live stack plus independent inspections. Never pass these to Bash.
+//! Shared model-facing request schema for all code modes.
 use super::Args;
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-#[schemars(inline)]
-pub(crate) enum Action {
-    Eval,
-    Inspect,
-    Stack,
-    Pop,
-}
-
-/// Serializable notebook request for runners that execute in another environment.
-#[derive(Deserialize, Serialize, JsonSchema)]
+use super::ToolMode;
+pub(crate) use freehands_code_mode::Action;
+/// Model request validated against the selected provider's capabilities.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cell {
     action: Action,
-    /// One OCaml phrase ending in ;; for eval or inspect. Omit for stack and pop.
+    /// Source for eval or inspect. Omit for stack and pop.
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "String::is_empty")]
     code: String,
@@ -31,7 +23,7 @@ pub struct Cell {
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "Vec::is_empty")]
     editing: Vec<String>,
-    /// Timeout in seconds. Default: 120. An inspect timeout discards only that worker. Other timeouts reset the notebook.
+    /// Timeout in seconds. Default: 120.
     #[schemars(
         with = "u64",
         default,
@@ -42,18 +34,25 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// Validate a notebook call, keeping it distinct from shell commands.
-    pub fn decode(json: &str) -> Result<Args> {
+    /// Decode and check the request against the selected worker's contract.
+    pub fn decode_for(json: &str, mode: ToolMode) -> Result<Args> {
         let cell: Self = serde_json::from_str(json)?;
+        let caps = mode.capabilities();
+        ensure!(caps.supports(cell.action), "Unsupported notebook action");
         let command = match cell.action {
             Action::Eval | Action::Inspect => {
+                ensure!(
+                    !cell.code.trim().is_empty(),
+                    "Provide code for eval or inspect"
+                );
                 ensure!(
                     !matches!(cell.action, Action::Inspect) || cell.editing.is_empty(),
                     "Use eval for edits; inspect is read-only"
                 );
                 ensure!(
-                    cell.code.trim_end().ends_with(";;"),
-                    "Submit one phrase ending in ;;"
+                    cell.code.trim_end().ends_with(mode.terminator()),
+                    "Submit one phrase ending in {}",
+                    mode.terminator()
                 );
                 cell.code
             }
@@ -76,24 +75,7 @@ impl Cell {
             editing: cell.editing,
             timeout_s: cell.timeout_s,
             action: Some(cell.action),
-        })
-    }
-}
-
-impl Args {
-    /// Reconstruct the wire request for an external notebook, never a Bash command.
-    pub fn cell(&self) -> Option<Cell> {
-        let action = self.action?;
-        Some(Cell {
-            action,
-            code: if matches!(action, Action::Eval | Action::Inspect) {
-                self.command.clone()
-            } else {
-                String::new()
-            },
-            description: self.description.clone(),
-            editing: self.editing.clone(),
-            timeout_s: self.timeout_s,
+            mode: Some(mode),
         })
     }
 }

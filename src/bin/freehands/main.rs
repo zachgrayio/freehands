@@ -1,9 +1,10 @@
+#![warn(missing_docs, clippy::exhaustive_enums, clippy::exhaustive_structs)]
 //! Freehands CLI and terminal user interface.
 
+mod code_mode;
 mod dotenv;
 mod exec;
 mod legacy;
-mod notebook;
 mod preferences;
 mod sessions;
 #[cfg(unix)]
@@ -25,7 +26,7 @@ use std::path::PathBuf;
     version,
     subcommand_precedence_over_arg = true,
     after_help = "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Run ripgrep; see 'freehands rg --help'",
-    about = "Freehands · coding assistant with unsandboxed OCaml or Bash"
+    about = "Freehands · coding assistant with unsandboxed code modes"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -89,16 +90,15 @@ struct Options {
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
     self_continuation: Option<bool>,
-    /// Choose the single agent tool (default: ocaml).
+    /// Choose an installed code mode (see code_mode list).
     #[arg(
         long = "tool",
         env = "FREEHANDS_TOOL",
         global = true,
-        value_enum,
         value_name = "TOOL"
     )]
     agent_tool: Option<freehands::shell::ToolMode>,
-    /// Run up to N independent reads at once (default: OCaml 4, Bash 1; bare flag: 4).
+    /// Run up to N independent reads at once (default: inspect-capable providers 4, otherwise 1; bare flag: 4).
     #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4")]
     parallel_reads: Option<std::num::NonZeroUsize>,
     /// Allow explicit peer requests for up to 8 KiB of recent conversation.
@@ -116,6 +116,12 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Manage trusted executable code modes.
+    #[command(name = "code_mode", alias = "code-mode")]
+    CodeMode {
+        #[command(subcommand)]
+        command: code_mode::Command,
+    },
     /// Start the interactive terminal (default).
     Tui,
     /// Run one unsandboxed task in the current directory and print the final answer.
@@ -156,10 +162,11 @@ fn main() -> Result<std::process::ExitCode> {
     {
         Some("rg") => return Ok(ripgrep::run(std::env::args_os().skip(2))),
         #[cfg(unix)]
-        Some("--internal-worker") => supervisor::worker()?,
+        Some("--internal-worker") => supervisor::worker(false)?,
+        #[cfg(unix)]
+        Some("--internal-probe") => supervisor::worker(true)?,
         #[cfg(unix)]
         Some("--internal-job") => supervisor::run()?,
-        Some("--internal-ocaml") => notebook::start(),
         _ => freehands::run(start())?,
     }
     Ok(std::process::ExitCode::SUCCESS)
@@ -167,8 +174,6 @@ fn main() -> Result<std::process::ExitCode> {
 
 async fn start() -> Result<()> {
     let cli = Cli::parse();
-    #[cfg(unix)]
-    freehands::shell::register_supervisor()?;
     legacy::on_start(&cli)?;
     let mut o = cli.options;
     if o.gui {
@@ -199,6 +204,9 @@ async fn start() -> Result<()> {
         o.base.is_none() || o.worktree.is_some(),
         "Use --base with --worktree or worktree add"
     );
+    if let Some(Action::CodeMode { command }) = cli.command {
+        return command.run(&home).await;
+    }
     if let Some(Action::Sessions(args)) = cli.command {
         return sessions::run(&home, &cwd, args);
     }
@@ -222,7 +230,7 @@ async fn start() -> Result<()> {
     s.custom_continuation = o.self_continuation == Some(true);
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
-        Action::Sessions(_) | Action::Worktree(_) => unreachable!(),
+        Action::CodeMode { .. } | Action::Sessions(_) | Action::Worktree(_) => unreachable!(),
         Action::Doctor => {
             let models = s.models(o.memory).await?;
             println!(
@@ -255,6 +263,9 @@ async fn start() -> Result<()> {
                 if o.agent_tool.is_some() {
                     fields.remove("tool");
                 }
+                if o.parallel_reads.is_some() {
+                    fields.remove("parallel_reads");
+                }
                 if o.advertise_editing.is_some() {
                     fields.remove("advertise_editing");
                 }
@@ -264,12 +275,18 @@ async fn start() -> Result<()> {
             }
             let cfg: preferences::Launch =
                 serde_json::from_value(cfg).context("Invalid launch settings")?;
-            s.tool = o
-                .agent_tool
-                .or(cfg.tool)
-                .unwrap_or(freehands::shell::ToolMode::Ocaml);
-            if s.tool == freehands::shell::ToolMode::Ocaml {
-                freehands::shell::prepare_notebook().await;
+            // Interactive sessions select after loading their own metadata. The
+            // GUI workspace chooser must not start an unused default provider.
+            if !matches!(action, Action::Tui) {
+                s.tool = o
+                    .agent_tool
+                    .or(cfg.tool)
+                    .map_or_else(freehands::shell::ToolMode::preferred, Ok)?;
+                s.tool.register(&s.home).await?;
+                s.max_parallel_reads = preferences::CodeOptions::limit(
+                    s.tool,
+                    o.parallel_reads.or(cfg.parallel_reads),
+                );
             }
             let model = o
                 .model
@@ -291,13 +308,6 @@ async fn start() -> Result<()> {
                         .and_then(|v| v.parse().ok())
                 })
                 .map(|v| v.max(1));
-            s.max_parallel_reads = o.parallel_reads.map_or_else(
-                || match s.tool {
-                    freehands::shell::ToolMode::Ocaml => 4,
-                    _ => 1,
-                },
-                std::num::NonZeroUsize::get,
-            );
             s.peer_share = o.peer_share;
             s.advertise_editing = o
                 .advertise_editing

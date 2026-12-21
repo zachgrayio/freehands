@@ -3,5 +3,4 @@
 /tools/ci/*.sh text eol=lf
 /evals/selection.json text eol=lf
 /evals/native-linux-*.csv text eol=lf
-/ocaml/* text eol=lf
-/src/agent/request/ocaml.txt text eol=lf
+/code_modes/** text eol=lf

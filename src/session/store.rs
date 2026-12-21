@@ -121,6 +121,7 @@ impl Session {
                 clean: None,
                 clean_context: None,
                 clean_tool: None,
+                code_mode: None,
             }
         };
         let dir = home.join("sessions").join(&meta.id);
@@ -382,6 +383,22 @@ impl Session {
     /// Atomically persist session metadata and local transcript state to disk.
     pub async fn save(&mut self) -> Result<()> {
         self.save_state(false).await
+    }
+
+    // Persist a local preference without committing stale transcript content
+    // or changing a clean API response boundary.
+    pub(crate) async fn set_code_mode(&mut self, mode: crate::shell::ToolMode) -> Result<()> {
+        let mut meta = self.meta.clone();
+        meta.code_mode = Some(mode);
+        let path = self.dir.join("session.json");
+        let lock = Arc::clone(&self.lock);
+        tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            crate::atomic(&path, &meta)
+        })
+        .await??;
+        self.meta.code_mode = Some(mode);
+        Ok(())
     }
 
     pub(crate) async fn save_before_tools(&mut self) -> Result<()> {

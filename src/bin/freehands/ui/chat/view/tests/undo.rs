@@ -26,7 +26,9 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     let mut ui = Ui::default();
     ui.event(Update::Tool {
         resources: tokio::sync::watch::channel((Some(5.), Some(80.))).1,
-        tool: freehands::shell::ToolMode::Bash,
+        tool: "bash"
+            .parse::<freehands::shell::ToolMode>()
+            .expect("provider ID"),
         id: "edit".into(),
         title: "change".into(),
         command: "write".into(),

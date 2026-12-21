@@ -30,7 +30,13 @@ impl Feed {
     }
     #[cfg(test)]
     pub fn tool(&mut self, title: &str, command: &str) {
-        self.start_tool(String::new(), title, command, ToolMode::Bash, None);
+        self.start_tool(
+            String::new(),
+            title,
+            command,
+            "bash".parse::<ToolMode>().expect("provider ID"),
+            None,
+        );
     }
     pub fn start_tool(
         &mut self,
@@ -59,9 +65,7 @@ impl Feed {
         if command.text.is_empty() {
             command.text.push_str("Details");
         }
-        if tool == ToolMode::Ocaml {
-            command.ocaml = Some(Box::default());
-        }
+        command.notebook = Some(Box::new((tool, Default::default())));
         if self.active_tasks.is_none() {
             self.active_tasks = Some(self.folds.len());
             self.fold(

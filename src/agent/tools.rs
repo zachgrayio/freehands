@@ -26,18 +26,12 @@ struct Completed {
 }
 
 fn arguments(v: &Value, mode: shell::ToolMode) -> Result<shell::Args, String> {
-    if mode == shell::ToolMode::Ocaml {
-        if v["name"] != "ocaml" {
-            return Err("Unknown tool: use ocaml".into());
-        }
-        return shell::cell::Cell::decode(v["arguments"].as_str().unwrap_or_default())
-            .map_err(|e| format!("Invalid ocaml arguments: {e}"));
+    let name = mode.name();
+    if v["name"] != name {
+        return Err(format!("Unknown tool: use {name}"));
     }
-    if v["name"] != "bash" {
-        return Err("Unknown tool".into());
-    }
-    serde_json::from_str(v["arguments"].as_str().unwrap_or_default())
-        .map_err(|e| format!("Invalid bash arguments: {e}"))
+    let json = v["arguments"].as_str().unwrap_or_default();
+    shell::Cell::decode_for(json, mode).map_err(|e| format!("Invalid {name} arguments: {e}"))
 }
 
 impl<R: shell::Runner> Agent<R> {
@@ -61,10 +55,7 @@ impl<R: shell::Runner> Agent<R> {
                 Ok(args) => Ok(Job {
                     read: limit > 1
                         && args.editing.is_empty()
-                        && match args.action {
-                            None => shell::is_parallel_read_safe(&args.command),
-                            Some(action) => matches!(action, shell::cell::Action::Inspect),
-                        },
+                        && matches!(args.action, Some(shell::cell::Action::Inspect)),
                     path: self
                         .session
                         .dir

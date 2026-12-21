@@ -75,7 +75,9 @@ pub(super) async fn setup(
 async fn chatgpt_delta_can_steer_and_requeues_a_failed_successor_once() -> Result<()> {
     let (dir, listener, mut agent) = setup(true).await?;
     agent.settings.auth = Auth::Chatgpt;
-    agent.settings.tool = crate::shell::ToolMode::Ocaml;
+    agent.settings.tool = "ocaml"
+        .parse::<crate::shell::ToolMode>()
+        .expect("provider ID");
     crate::atomic(
         &dir.path().join("auth.json"),
         &json!({
@@ -156,7 +158,7 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
             .expect("failed to accept websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("previous_response_id").is_none());
-        send(&mut ws,json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"command":"echo once >> marker","description":"count"}).to_string()}]}})).await;
+        send(&mut ws,json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"action":"eval","code":"echo once >> marker","description":"count"}).to_string()}]}})).await;
         let delta = recv(&mut ws).await;
         assert_eq!(delta["previous_response_id"], "one");
         assert_eq!(

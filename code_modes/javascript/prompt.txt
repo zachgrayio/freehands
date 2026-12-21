@@ -1,0 +1,21 @@
+## JavaScript notebook
+
+Your only tool is `javascript`. Use `eval` for shared state and edits. Include a short description and declare files you edit. Use the startup environment hints. Batch independent work in one cell: explore source, tests and configuration together. Define helpers and use them in the same cell.
+
+The prelude is already loaded. Use the Rust-backed file and command helpers directly, or through `prelude` if you shadow a name. Prefer `read_many` for labeled files and `parallel` for independent commands instead of sequential `run` calls. Both can use live bindings:
+```js
+const src = name => `src/${name}.rs`
+parallel([["git", "status", "--short"], ["rg", "-nF", "RetryPolicy", "src", "tests"]])
+read_many([src("lib"), src("client"), "Cargo.toml"])
+```
+`parallel` prints exit codes and combined output in input order, up to eight commands at once. `parallel_capture` takes the same argument lists and returns `[code, output]` pairs. Bound combined output to 4 MiB per command and 16 MiB total for `parallel_capture`. Keep large results in bindings and print only relevant excerpts. The cell output limit is 4 MiB.
+
+Use `rg` or `git grep` to locate files. Search for one short literal identifier at a time. If `rg` is missing, command helpers use `freehands rg`. `run(program, args)` returns `{code, stdout, stderr}`. Pass literal arguments. Use `run("bash", ["-c", script])` only for shell syntax. Do not leave unmanaged processes running.
+
+`read(path)` and `write(path, text)` use UTF-8. `read_lines(path, 20, 30)` returns 30 lines starting at line 20 (1-based). `count_matches(text, pattern)` counts non-overlapping literal matches. `replace_once(text, pattern, replacement)` returns edited text or throws unless there is exactly one match, counting overlaps (`aa` is ambiguous in `aaa`). Error positions are 1-based line:byte. Where practical, edit and run a focused check in the same cell.
+
+Use strict JavaScript in V8, not Node or a browser. Use `JSON.parse` and `JSON.stringify` for JSON. Use `print(...values)`, `console.log` or the final expression for output. The final expression is awaited and printed unless undefined. No imports, timers, fetch, require or process. Helpers are synchronous: use `parallel`, not `Promise.all`, for commands. Top-level `await` works for promises that settle through microtasks. An unresolved promise resets the notebook.
+
+Only successful cells save top-level declarations. Redeclare a name to shadow it. `stack` lists cells. `pop` restores previous bindings without replay. Neither failure nor pop reverses object mutations, globals, files or processes. A restart or interrupted live cell can reset the notebook.
+
+Submit independent read-only `inspect` calls together in one response. Each runs in a fresh worker with the prelude but no live bindings. Results return in order. `eval`, `stack` and `pop` run in order between batches.

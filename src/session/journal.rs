@@ -243,7 +243,7 @@ impl Session {
                 (text, command, exit, output, edits, tool),
                 |(text, command, exit, output, edits, tool)| Entry::Tool {
                     text,
-                    tool: (*tool == ToolMode::Ocaml).then_some(*tool),
+                    tool: Some(*tool),
                     command: Some(command),
                     exit: *exit,
                     output,
@@ -274,6 +274,15 @@ pub fn replay(
     replay_with_tools(dir, stop, |role, text, command, output, _| {
         display(role, text, command, output)
     })
+}
+
+/// Only journals predating provider IDs need this compatibility rule.
+pub fn legacy_tool(output: &str) -> ToolMode {
+    let id = match output.lines().next_back() {
+        Some("[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]") => "ocaml",
+        _ => "bash",
+    };
+    id.parse().unwrap_or_default()
 }
 
 /// Replay with each call's original language, independent of the current tool.
@@ -311,13 +320,7 @@ pub fn replay_with_tools(
         }
         ensure!(n <= MAX_LINE, "Journal entry too large");
         if let Ok(row) = serde_json::from_slice::<Line>(&line) {
-            // The first notebook builds only tagged results, not journal rows.
-            let tool = row.tool.unwrap_or_else(|| match row.output.lines().last() {
-                Some("[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]") => {
-                    ToolMode::Ocaml
-                }
-                _ => ToolMode::Bash,
-            });
+            let tool = row.tool.unwrap_or_else(|| legacy_tool(&row.output));
             display(row.role, &row.text, &row.command, &row.output, tool);
         }
     }
