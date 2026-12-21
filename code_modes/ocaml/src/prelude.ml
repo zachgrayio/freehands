@@ -59,12 +59,27 @@ let count_matches text ~pattern =
   List.length (Base.String.substr_index_all text ~pattern ~may_overlap:false)
 let replace_once text ~pattern ~with_ =
   if pattern = "" then invalid_arg "replace_once: empty pattern";
+  let fail reason =
+    (* Bound and escape only the search term, never the input or replacement. *)
+    let preview = Base.String.prefix pattern 80 in
+    invalid_arg (Printf.sprintf "replace_once: %s for %S%s" reason preview
+      (if String.length pattern > 80 then "..." else "")) in
   match Base.String.substr_index text ~pattern with
-  | None -> invalid_arg "replace_once: no match"
+  | None -> fail "no match"
   | Some i ->
-    if Base.String.substr_index text ~pos:(i + 1) ~pattern <> None then
-      invalid_arg "replace_once: multiple matches";
-    Base.String.substr_replace_first text ~pattern ~with_
+    (* Even overlapping occurrences make a replacement ambiguous. *)
+    match Base.String.substr_index text ~pos:(i + 1) ~pattern with
+    | None -> Base.String.substr_replace_first text ~pattern ~with_
+    | Some j ->
+      let line = ref 1 and start = ref 0 in
+      let position from offset =
+        for k = from to offset - 1 do
+          if text.[k] = '\n' then (incr line; start := k + 1)
+        done;
+        Printf.sprintf "%d:%d" !line (offset - !start + 1) in
+      let first = position 0 i in
+      fail (Printf.sprintf "multiple matches (first two at %s and %s, line:byte)"
+        first (position i j))
 let read_many paths =
   List.iter (fun path ->
     Printf.printf "--- %s ---\n" path;

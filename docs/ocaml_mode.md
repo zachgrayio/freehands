@@ -79,17 +79,23 @@ OCaml functions, not additional model tools.
 
 - `read`, `read_lines` and `write` handle files. `count_matches text ~pattern` counts
   non-overlapping literal matches. `replace_once text ~pattern ~with_` returns a new
-  string, rejecting missing or ambiguous matches (including overlaps). Neither
-  accepts an empty pattern.
+  string only for a unique match, counting overlaps. For example, `count_matches`
+  counts `aa` once in `aaa`, but `replace_once` rejects both possible starting
+  positions as ambiguous. Neither helper accepts an empty pattern.
+  Replacement errors show an escaped preview of up to 80 bytes of the pattern.
+  For ambiguous matches, the first two positions are 1-based `line:byte` in the
+  supplied text, which may differ from the file on disk after earlier edits.
 - `run` streams program output and returns the exit code. `cmd`, `|-` and
   `capture` compose Shexp pipelines and collect stdout.
 - `Base`, `Re` and `Json` (Yojson.Safe) support collections, regular expressions
   and JSON. Syntax extensions include `[%string]`, `[%sexp]` and `[%message]`.
 
 The `ocaml` tool has four actions. `eval` runs one phrase ending in `;;`.
-`stack` lists cells. `pop` restores previous bindings without undoing mutations,
-file writes or process effects. These three actions run in order, including when the
-model submits several in one response.
+`stack` lists successful cells. A failed `eval` does not save new bindings,
+including helpers defined before an exception in the same phrase. `pop` restores
+previous bindings. Neither failure nor `pop` undoes mutations, file writes or
+process effects. These three actions run in order, including when the model
+submits several in one response.
 
 ### Batch file discovery
 

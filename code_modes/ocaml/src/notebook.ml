@@ -9,6 +9,22 @@ let initialize () =
   Toploop.initialize_toplevel_env ();
   Toploop.max_printer_steps := 200
 
+(* Enable source locations for notebook code, not the generated prelude.
+   The bytecode toplevel prints its saved backtrace after print_out_phrase.
+   Filter only that trace, never text printed by a cell or a subprocess. *)
+let enable_cell_locations () =
+  Clflags.debug := true;
+  let print = !Toploop.print_out_phrase in
+  Toploop.print_out_phrase := (fun fmt outcome ->
+    print fmt outcome;
+    match outcome, !Topcommon.backtrace with
+    | Outcometree.Ophr_exception _, Some trace ->
+      let lines = String.split_on_char '\n' trace
+        |> List.filter (fun line -> not (String.ends_with ~suffix:"at unknown location" line
+          || String.ends_with ~suffix:"from unknown location" line)) in
+      Topcommon.backtrace := Some (String.concat "\n" lines)
+    | _ -> ())
+
 let phrase lexbuf =
   Location.init lexbuf "cell";
   let phrase = Parse.toplevel_phrase lexbuf in
@@ -289,6 +305,7 @@ let serve () =
     let length = min (String.length message) 8192 in
     send reply ["type", `String "error"; "message", `String (String.sub message 0 length)]; exit 1
   in
+  if not checking then enable_cell_locations ();
   send reply ["type", `String "ready"; "name", `String "ocaml"; "protocol", `Int 1;
     "capabilities", `Assoc ["persistent", `Bool true; "inspect", `Bool true; "bindings", `Bool true;
       "stack", `Bool true; "pop", `Bool true; "managed_jobs", `Bool true; "diagnostics", `Bool true]];
@@ -319,6 +336,8 @@ let serve () =
         try handle initial request with exn -> report exn; false) in
     Format.pp_print_flush Format.std_formatter ();
     Format.pp_print_flush Format.err_formatter ();
+    if not ok && Yojson.Safe.Util.member "action" request = `String "eval" then
+      print_endline "Cell failed. New bindings were not saved; side effects may persist.";
     flush_all ();
     redirect Filename.null Unix.stdout;
     dup2 Unix.stdout Unix.stderr;

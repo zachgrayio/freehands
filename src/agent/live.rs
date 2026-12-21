@@ -17,6 +17,7 @@ pub(super) struct Live {
     turn: Arc<Turn>,
     before: Option<(String, usize, IgnoredTargets)>,
     latest: Option<Arc<String>>,
+    verified: Option<String>,
     signals: mpsc::Receiver<()>,
     _watcher: Option<RecommendedWatcher>,
 }
@@ -61,6 +62,7 @@ impl Live {
             turn,
             before: None,
             latest: None,
+            verified: None,
             signals,
             _watcher: watcher,
         }
@@ -78,6 +80,7 @@ impl Live {
         commands: usize,
         declared: Option<&[String]>,
     ) -> F::Output {
+        self.verified = None;
         self.before = self.turn.boundary().await.ok().map(|id| {
             let ignored = self.turn.ignored_targets(declared.unwrap_or_default());
             (id, commands, ignored)
@@ -134,6 +137,7 @@ impl Live {
             .await
         {
             Ok((mut diff, change)) => {
+                self.verified = Some(change.after.clone());
                 if commands > 1 {
                     // A read wave has only one boundary. Never guess which tool wrote.
                     diff.edits = None;
@@ -153,6 +157,16 @@ impl Live {
                 None
             }
         }
+    }
+    // The previous local command's boundary is evidence of changes, not of
+    // their author. Never attribute a preview to a particular peer or ticket.
+    pub async fn overlap(&self, declared: &[String]) -> Option<String> {
+        let from = self.verified.as_deref()?;
+        self.turn
+            .preview_diff(from)
+            .await
+            .ok()?
+            .overlap_preview(declared)
     }
     pub async fn save(&mut self, s: &Session, c: &Control, diff: Diff, commands: usize) {
         self.publish(c, diff.text.clone()).await;

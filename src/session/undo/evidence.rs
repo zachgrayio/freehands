@@ -345,6 +345,26 @@ impl Evidence {
     }
 }
 impl Diff {
+    pub(crate) fn overlap_preview(&self, declared: &[String]) -> Option<String> {
+        // Only exact file declarations, never directory contents or additions.
+        let mut out = String::new();
+        for (i, path) in self.paths.iter().enumerate() {
+            if path.contains(char::REPLACEMENT_CHARACTER)
+                || path.contains(char::is_control)
+                || !declared.contains(path)
+            {
+                continue;
+            }
+            let patch = self.patch(i);
+            if patch.starts_with("M ") && patch.contains("\n@@ ") {
+                if out.len() + patch.len() > 4096 {
+                    return None;
+                }
+                out.push_str(patch);
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
     pub(super) fn patch(&self, idx: usize) -> &str {
         let end = self
             .offsets
@@ -393,11 +413,7 @@ impl Turn {
             .collect()
     }
 
-    pub(crate) async fn live_patch(
-        &self,
-        from: &str,
-        declared: Option<&[String]>,
-    ) -> Result<std::sync::Arc<String>> {
+    pub(crate) async fn preview_diff(&self, from: &str) -> Result<Diff> {
         let diff = self.command(from, true).await?;
         if self
             .git
@@ -407,6 +423,15 @@ impl Turn {
         {
             return Ok(Default::default());
         }
+        Ok(diff)
+    }
+
+    pub(crate) async fn live_patch(
+        &self,
+        from: &str,
+        declared: Option<&[String]>,
+    ) -> Result<std::sync::Arc<String>> {
+        let diff = self.preview_diff(from).await?;
         if declared.is_none() || diff.paths.is_empty() {
             return Ok(diff.text);
         }
