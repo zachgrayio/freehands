@@ -202,27 +202,38 @@ impl Worker {
         // stopped the worker and collected direct children, even across wait()
         // (which normally closes stdin). The lease still covers host death.
         #[cfg(target_os = "macos")]
-        let _lease = if self.leader == 0 {
-            // Disposable probes never evaluate cells. Close their request stream
-            // so both the interpreter and supervisor observe EOF independently.
-            drop(self.child.stdin().take());
-            None
-        } else {
+        let _lease = {
             let lease = self.child.stdin().take();
             if let Some(pid) = self.child.id() {
-                // SAFETY: our unreaped supervisor owns this PID and handles SIGTERM.
+                // SAFETY: this is our unreaped supervisor. Wake it explicitly
+                // even for probes; stdin readiness is shared with the worker.
                 unsafe {
                     libc::kill(pid as i32, libc::SIGTERM);
                 }
             }
-            lease
+            // Disposable probes never evaluate cells and may also exit on EOF.
+            lease.filter(|_| self.leader != 0)
         };
         #[cfg(windows)]
         {
             self.stopped = self.child.start_kill().is_ok();
         }
         let (status, jobs) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(self.child.wait(), self.jobs.shutdown())
+            #[cfg(target_os = "macos")]
+            let wait = async {
+                // A short-lived probe may already have exited by the time the
+                // signal listener runs. Poll only during bounded shutdown and
+                // reap the supervisor itself, not its isolated workload group.
+                loop {
+                    if let Some(status) = self.child.inner_mut().try_wait()? {
+                        break std::io::Result::Ok(status);
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            #[cfg(not(target_os = "macos"))]
+            let wait = self.child.wait();
+            tokio::join!(wait, self.jobs.shutdown())
         })
         .await
         .context("Timed out stopping notebook processes")?;

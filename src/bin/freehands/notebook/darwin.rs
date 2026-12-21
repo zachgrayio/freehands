@@ -63,13 +63,21 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
             return Ok(false);
         }
-        let timeout = deadline.map(|end| {
-            let d = end.saturating_duration_since(Instant::now());
-            libc::timespec {
-                tv_sec: d.as_secs() as _,
-                tv_nsec: d.subsec_nanos() as _,
+        // NOTE_EXIT can race registration for prompt-only workers. Don't
+        // sleep indefinitely on a shared, edge-triggered request pipe if the
+        // worker consumes EOF first. Recheck WNOWAIT on a bounded interval.
+        let mut delay = Duration::from_millis(250);
+        if let Some(end) = deadline {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(true);
             }
-        });
+            delay = delay.min(left);
+        }
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: delay.subsec_nanos() as _,
+        };
         let mut events = changes;
         // SAFETY: both arrays have five entries, timeout lives through call.
         let n = unsafe {
@@ -79,9 +87,7 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
                 0,
                 events.as_mut_ptr(),
                 events.len() as _,
-                timeout
-                    .as_ref()
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
+                &timeout,
             )
         };
         if n < 0 {
@@ -90,9 +96,6 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
                 continue;
             }
             return Err(e);
-        }
-        if n == 0 {
-            return Ok(true);
         }
         for ev in &events[..n as usize] {
             if ev.flags & libc::EV_ERROR != 0 {
