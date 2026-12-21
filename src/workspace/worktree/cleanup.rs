@@ -69,17 +69,9 @@ impl Cleanup {
         let Ok(name) = branch(root) else {
             return Ok(None);
         };
-        let slug = Layout::slug(&name)?;
-        let folder = root
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or_default();
-        if !(folder == slug
-            || folder
-                .strip_prefix(&format!("{slug}-"))
-                .and_then(|s| s.parse::<u16>().ok())
-                .is_some_and(|n| (2..=9999).contains(&n)))
-            || layout.branches()?.get(root) != Some(&name)
+        // The checkout stays registered in our repository-specific directory
+        // even when Git switches or renames its branch after creation.
+        if layout.branches()?.get(root) != Some(&name)
             || session::inventory(home, None)?.iter().any(|m| {
                 m.cwd.starts_with(root) || resolved(&m.cwd).is_ok_and(|p| p.starts_with(root))
             })

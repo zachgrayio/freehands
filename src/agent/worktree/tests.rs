@@ -595,7 +595,8 @@ async fn worktree_cleanup_after_last_trash_keeps_unmerged_branch() -> Result<()>
     let home = r.home.path();
     workspace::set_trust(home, &r.root, true)?;
     project_git(&r.root, &["branch", "main"]).await?;
-    let wt = worktree::add(home, &r.root, Some("feat/settings"), None).await?;
+    let wt = worktree::add(home, &r.root, Some("settingsui"), None).await?;
+    project_git(&wt, &["branch", "-m", "feat/settings"]).await?;
     fs::write(wt.join("a"), "local commit")?;
     commit(&wt).await?;
     let tip = worktree::head(&wt)?;
