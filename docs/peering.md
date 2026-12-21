@@ -314,7 +314,7 @@ Time runs to the last agent's handoff, excluding setup and grading. Costs are
 estimates in USD summed over both agents. Across all five scenarios, model
 calls fell from 132 to 112, input tokens from 3,131,284 to 2,217,490 and output
 tokens from 69,561 to 58,768 (including 27,560 vs. 20,802 reasoning tokens).
-The [README reductions](../README.md#peering) use the unrounded
+The [README reductions](../README.md#peering-on-vs-off) use the unrounded
 [per-run measurements](../evals/peerbench/peering-v10.csv): subtract the peered
 total from the unpeered total and divide by the unpeered total.
 

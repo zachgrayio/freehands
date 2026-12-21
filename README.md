@@ -4,40 +4,72 @@
 </h1>
 
 <p align="center">
-  A Rust coding agent for the terminal, desktop and ACP editors.<br>
-  Share a REPL with your agent, edit its context and run peers in one checkout.
+  A coding agent for the terminal, desktop and ACP-compatible editors.
 </p>
 
 <p align="center">
   <a href="docs/getting-started.md">Get started</a> &nbsp; / &nbsp;
-  <a href="docs/code_modes.md">Code modes</a> &nbsp; / &nbsp;
-  <a href="docs/peering.md">Peering</a> &nbsp; / &nbsp;
-  <a href="docs/benchmarks.md">Benchmarks</a>
+  <a href="#pluggable-code-modes">Code modes</a> &nbsp; / &nbsp;
+  <a href="#shared-context">Context</a> &nbsp; / &nbsp;
+  <a href="#peering">Peering</a> &nbsp; / &nbsp;
+  <a href="#benchmarks">Benchmarks</a>
 </p>
 
-Freehands builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442): give the model a programming tool and let it manage its own context.
+Freehands is written in Rust and builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442). The model writes programs to interact with the repository and decides what to keep in its working context. You can work alongside the model in a shared interpreter, edit the transcript it uses, and run multiple agents in one checkout.
+
+## Getting started
+
+After installing the [build prerequisites](docs/getting-started.md#install), run these commands from the repository root:
 
 ```sh
 cargo xtask install
 freehands login
-freehands             # Or freehands --gui
 ```
 
-**Tools run as your user without a sandbox or confirmation.**
+From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
+
+**Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
 
 ## Pluggable code modes
 
-The agent writes code to search, edit and test. Open **Code** (`/code`) and run the next cell yourself. Here the agent finds two slow routes. You reuse its `slow` binding to check how far `/export` exceeded the budget: 310 ms.
+A code mode is the programming environment the agent uses to search, edit and test a project. Freehands defaults to [OCaml](docs/images/ocaml.png). To use JavaScript instead, run `freehands --tool javascript` or switch between turns with `/code javascript`.
 
-You and the agent share a live REPL in [OCaml](docs/images/ocaml.png) (default), JavaScript or [Starlark](docs/images/starlark.png). [Bash](docs/images/bash.png) shows command history and starts a fresh shell per call. All four use the same [plugin protocol](docs/code_modes.md#protocol-v1).
+OCaml, JavaScript and [Starlark](docs/images/starlark.png) each provide a persistent interpreter (REPL). In the **Code** tab (`/code` in the terminal), you can inspect the agent's cells and run your own when the agent is idle. [Bash](docs/images/bash.png) shows command history but starts a new shell for each call. All four modes use the same [plugin protocol](docs/code_modes.md#protocol-v1).
+
+Here the agent stores routes that take longer than 100 ms in `slow`. In the next cell, you use `slow[1].ms - 100` to find how far `/export` exceeded that limit: 310 ms.
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
+## Shared context
+
+In the default memory mode (SELF), the model's working transcript is separate from the chat history. The model can shorten or reorganize the transcript between requests. For example, you can ask it to keep the latency budget and the two slow routes but discard the raw measurements.
+
+Open **Context** (`/context`) to review the transcript. When the agent is idle, you can remove a tool call and its output together. This changes the next request without erasing the chat or clearing variables such as `slow` from the live interpreter.
+
+![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
+
+## Peering
+
+Agents can work on overlapping tasks in one checkout without merging separate branches. Interactive sessions in the same directory discover each other automatically when they use the same `FREEHANDS_HOME`. Each session keeps its own conversation and interpreter.
+
+Before editing, each agent declares which files it intends to change. Freehands reserves those paths, leaving other files available. If a second agent requests the same file, it waits for the reservation to end. If the file changed, Freehands rejects the pending edit so the agent can reread the file and revise its plan. Undeclared writes can still conflict.
+
+The **Peers** tab (`/peers`) shows plans, reservations and recent edits. Here one agent is caching search results while another changes how exports are streamed.
+
+![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
+
+## Benchmarks
+
+We used GPT-6.3-Astra at high reasoning effort for all trials. Each configuration ran once per task or scenario, so the results do not measure run-to-run variation. Times exclude setup and grading. Costs are estimates based on API pricing, not subscription charges.
+
 ### Code modes vs Codex
 
-**OCaml passed 13 of 16 tasks.** On the 14 tasks all five finished, it used 38% fewer model calls and cost 33% less than Codex.
+We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks. The table distinguishes outcomes from resource use:
 
-| Code mode | Pass rate | Time (14 tasks) | Failed grading | Calls | Input tokens | Est. cost |
+- **Pass and failure rates** use all 16 attempts per configuration. A timeout or provider refusal counts as an incomplete attempt, not a grading failure.
+- **Time, model calls, input tokens and cost** are totals for the 14 tasks every configuration finished, including runs that failed grading.
+
+| Code mode | Pass rate | Total time | Grading failures | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|---:|
 | Bash | 10/16 (62.5%) | 2502.3 s | 4/16 (25%) | 221 | **5.78M** | $9.39 |
 | Starlark | 11/16 (68.75%) | 2321.9 s | 4/16 (25%) | 286 | 7.94M | $9.67 |
@@ -45,12 +77,12 @@ You and the agent share a live REPL in [OCaml](docs/images/ocaml.png) (default),
 | JavaScript | 10/16 (62.5%) | 2275.6 s | 4/16 (25%) | 239 | 7.29M | $9.72 |
 | Codex | 10/16 (62.5%) | 2504.8 s | 4/16 (25%) | 339 | 14.22M | $13.29 |
 
-Rates include all 16 attempts. Timeouts and refusals count as neither passes nor grader failures. Resource totals cover the 14 shared completions, where a stale test file explains the difference between 11 and 10 passes.
+Across the 14 completed tasks, Freehands with OCaml used 38% fewer model calls and cost an estimated 33% less than Codex. OCaml passed 11 of these tasks; the others passed 10. The difference was [a grading issue in Requests](docs/benchmarks.md#single-agent-tasks): all five passed the target tests, but four failed an unrelated check against a stale file.
 
 <details>
-<summary>All 16 problems: times, failures and interruptions</summary>
+<summary>Results by task and totals for the 10 tasks every configuration passed</summary>
 
-Numbers are seconds. **Bold** marks the fastest passing run. `F` marks a failed grade. The last two problems had interruptions and are excluded from the 14-task totals.
+Times are in seconds. Bold marks the fastest passing run for each task. `F` indicates a grading failure. The 14-task totals exclude Tauri and Tree-sitter because some runs did not finish.
 
 | Suite | Problem | Bash | Starlark | OCaml | JS | Codex |
 |---|---|---:|---:|---:|---:|---:|
@@ -71,7 +103,7 @@ Numbers are seconds. **Bold** marks the fastest passing run. `F` marks a failed 
 | SWE-Gen Rust | Tauri: cookies | Timeout | Timeout | **538.0** | Timeout | Timeout |
 | SWE-Gen Rust | Tree-sitter: WASM realloc | Refused | **286.9** | 329.2 | Refused | Refused |
 
-On the **10 tasks all five passed**, every Freehands mode used fewer calls and cost less than Codex.
+On the 10 tasks all five configurations passed, total times ranged from 1,316 to 1,368 seconds. Each Freehands mode used fewer model calls and cost less than Codex on this subset.
 
 | Code mode | Pass rate | Total time | Model calls | Est. cost |
 |---|---:|---:|---:|---:|
@@ -83,17 +115,11 @@ On the **10 tasks all five passed**, every Freehands mode used fewer calls and c
 
 </details>
 
-One run per configuration per problem with GPT-6.3-Astra high and Codex CLI 0.178.0. [Grading notes and measurements](docs/benchmarks.md)
-
-## Peering
-
-Give two agents conflicting tasks in **one checkout**, without separate worktrees or a merge step. Agents can publish plans. Freehands reserves declared write paths so unrelated edits run together. If a peer changes the same file during inference, Freehands rejects the stale write so the agent can replan.
-
-![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
-
 ### Peering on vs off
 
-**Peered pairs finished sooner and cost less in all five PeerBench scenarios.** Each pair shared one checkout and used the same Freehands build with independent OCaml notebooks.
+We ran five PeerBench scenarios with peering enabled and disabled. In both conditions, two agents used the same Freehands build and independent OCaml notebooks to implement different features in one checkout. With peering disabled, the agents still saw each other's changes on disk but did not share plans or reservations.
+
+We graded the combined changes with two feature checks per scenario. Total time is the sum of the five scenario durations. Each scenario ends when the last agent finishes. Token counts and costs include both agents.
 
 | Freehands | Check pass rate | Total time | Input tokens | Reasoning tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
@@ -101,12 +127,12 @@ Give two agents conflicting tasks in **one checkout**, without separate worktree
 | Peered | 9/10 (90%) | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
 | **Savings** | No change | **21.8%** | **29.2%** | **24.5%** | **18.0%** |
 
-One run per configuration per scenario. [Per-scenario results and limitations](docs/peering.md#peering-benchmark)
+Peered pairs finished sooner and cost less in all five scenarios. Both configurations passed the same nine checks. One scenario accounted for half the time saved. The configurations also differed in [how they reused previous model responses](docs/peering.md#peering-benchmark), so the comparison does not isolate the effect of peering alone.
 
 <details>
 <summary>PeerBench by code mode vs Codex</summary>
 
-In a [separate three-scenario comparison](docs/benchmarks.md#peerbench), every configuration solved two scenarios outright and passed 9 of 10 checks. Freehands sessions used peering. Codex sessions shared only the checkout.
+A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering. Codex sessions shared only the checkout. Every configuration passed all checks on two scenarios and missed the same check on the third.
 
 | Code mode | Check pass rate | Total time | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
@@ -118,10 +144,4 @@ In a [separate three-scenario comparison](docs/benchmarks.md#peerbench), every c
 
 </details>
 
-## Edit context together
-
-In **SELF**, the default Freehand-style mode, you and the model edit the same working transcript. Ask the agent to condense a long investigation into its conclusions. Open **Context** (`/context`) to review what remains and remove a stale tool call and its output together. Your chat history stays intact.
-
-![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
-
-[Editor setup](docs/acp.md) | [Session guide](docs/getting-started.md#shared-context) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
+[Session guide](docs/getting-started.md#shared-context) | [Code modes](docs/code_modes.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
