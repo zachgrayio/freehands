@@ -53,14 +53,14 @@ def codex_version(folder, trial):
 
 def extract(root, *, partial=False):
     checks = json.loads((root / 'extended-checks.json').read_text())
-    draw = Path(__file__).with_name('selection.json').read_bytes()
+    matrix = checks.get('matrix', False)
+    draw = Path(__file__).with_name('matrix.json' if matrix else 'selection.json').read_bytes()
     if hashlib.sha256(draw).hexdigest() != checks['selection_sha256']:
         raise ValueError('Selection hash mismatch')
-    names = {
-        x['id']: x['task']
-        for suite in json.loads(draw)['suites'].values()
-        for x in suite['candidates']
-    }
+    tasks = json.loads(draw)
+    if not matrix:
+        tasks = [x for suite in tasks['suites'].values() for x in suite['candidates']]
+    names = {x['id']: x['task'] for x in tasks}
     usage = [json.loads(line) for line in (root / 'usage.jsonl').read_text().splitlines()]
     plan = checks.get('auth') == 'chatgpt'
     if any((r.get('auth') == 'chatgpt') != plan for r in usage):

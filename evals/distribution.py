@@ -5,6 +5,7 @@ import re
 import tomllib
 from pathlib import Path
 
+CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript')
 
 # @openai/codex 0.178.0, Linux x86-64
 CODEX_FILES = {

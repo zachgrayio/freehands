@@ -25,6 +25,28 @@ If startup fails with `Cannot join workspace`, check whether Docker blocks `unsh
 
 For live trials, set `OPENAI_API_KEY` on the host or add [the host login helper](../README.md#optional-host-chatgpt-login). `--ticket-budget` is an estimated USD stop threshold **per agent**, not a hard cap. It defaults to $2. The published code-mode comparison used $8. Agents can reach the host meter through a local relay but have no external network. They are not isolated from each other.
 
+## Published matrices
+
+The [matrix launcher](matrix.py) lists the groups without running them:
+
+```bash
+python -m evals.peerbench.matrix peering    # 5 cases x peered and isolated OCaml
+python -m evals.peerbench.matrix code-modes # 3 cases x four peered modes and Codex
+```
+
+Prepare the [CooperBench inputs](#cooperbench-pairs) below. For `code-modes`, also clone `bevy_solarik` and `reqwest` under `$root` and prepare [both Rust registries](#three-agent-rust-scenarios). The following commands run **offline probes**. Add `--seccomp` to `common` if needed.
+
+```bash
+common=(--sources "$root" --cooperbench "$root/CooperBench" --wheels "$root/wheels"
+        --codex "$CODEX_VENDOR" --image "$IMAGE")
+rust_inputs=(--rust-image "$RUST_IMAGE" --rust "$(rustc --print sysroot)"
+             --surface-registry "$SURFACE_REGISTRY" --middleware-registry "$MIDDLEWARE_REGISTRY")
+python -m evals.peerbench.matrix peering "${common[@]}" --output "$root/pairs-probe"
+python -m evals.peerbench.matrix code-modes "${common[@]}" "${rust_inputs[@]}" --output "$root/modes-probe"
+```
+
+Use `--only methods` to restrict either preset to Chi. For **live trials**, choose a new `--output` and add `--paid`. The peering comparison used the API route ($2 per ticket, 8,192 output tokens per response or 2,048 for groupby). The code-mode comparison used `--chatgpt-helper "$helper"` ($8 per ticket). These are per-agent thresholds, not a shared spending cap. Live runs grade each group and write `results.csv`. If a batch fails, check the individual logs before continuing.
+
 ## CooperBench pairs
 
 Two agents each receive one feature description from the [pinned dataset](https://github.com/cooperbench/CooperBench/tree/5dc92519f5970f441063af6370fd46c52fc7cb6f/dataset). The [case definitions](cooper.py) pin project revisions and feature IDs. CooperBench's `test_solo` grades one patch against both features. Here that patch comes from the final shared checkout, not a solo agent or a merge of private branches.

@@ -30,12 +30,13 @@ def digest(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def preflight(args):
+def preflight(args, checks=None):
     if harbor.__version__ != '0.28.0' or not HARBOR.is_file():
         raise SystemExit('Use the Harbor 0.28.0 virtualenv')
-    checks = json.loads((HERE / 'controls.json').read_text())
-    if digest(HERE / 'selection.json') != checks['selection_sha256']:
-        raise SystemExit('Frozen selection changed')
+    if checks is None:
+        checks = json.loads((HERE / 'controls.json').read_text())
+        if digest(HERE / 'selection.json') != checks['selection_sha256']:
+            raise SystemExit('Frozen selection changed')
     if args.only:
         if not set(args.only) <= set(checks['selected']):
             raise SystemExit('Unknown or ineligible task ID')
@@ -78,10 +79,10 @@ def preflight(args):
     return checks, bridge
 
 
-async def launch(args, key, bridge, task, arm):
+async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
     root = args.run
     job = f'{task}-{arm}'
-    meter = Meter(
+    meter = meter_type(
         root, job, key, args.budget, plan_helper=args.chatgpt_helper, codex=arm == 'codex',
         expected_tool=args.tool if arm == 'self' else None,
     )

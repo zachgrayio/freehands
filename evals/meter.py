@@ -160,6 +160,8 @@ async def plan_socket(helper):
 
 
 class Meter:
+    output_cap = OUTPUT_CAP
+
     def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False, expected_tool=None):
         if plan_helper is not None and key is not None:
             raise ValueError('Choose one authentication route')
@@ -204,7 +206,7 @@ class Meter:
         if self.plan_helper is not None:
             prepare_plan(obj, self.codex)
         else:
-            obj['max_output_tokens'] = min(obj.get('max_output_tokens') or OUTPUT_CAP, OUTPUT_CAP)
+            obj['max_output_tokens'] = min(obj.get('max_output_tokens') or self.output_cap, self.output_cap)
         if obj.get('service_tier') == 'auto':
             obj['service_tier'] = 'default'
         # Both transports hold the meter lock for the entire request/response.
@@ -261,7 +263,7 @@ class Meter:
         ) / 1e6
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
         row.update(self.diagnostics)
-        row['output_cap'] = OUTPUT_CAP if self.plan_helper is None else None
+        row['output_cap'] = self.output_cap if self.plan_helper is None else None
         if self.plan_helper is not None:
             row.update(
                 auth='chatgpt', usd_basis='api_equivalent',

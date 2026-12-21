@@ -2,5 +2,6 @@
 /tools/check.sh text eol=lf
 /tools/ci/*.sh text eol=lf
 /evals/harbor/selection.json text eol=lf
+/evals/harbor/matrix.json text eol=lf
 /evals/results/*.csv text eol=lf
 /code_modes/** text eol=lf

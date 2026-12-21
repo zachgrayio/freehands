@@ -6,7 +6,7 @@
 | Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [15 groups](results/peerbench-code-modes.csv) |
 | Peering on vs off | [CooperBench pairs](../docs/peering.md#benchmark-details) | [10 groups](results/peering.csv) |
 
-For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The Harbor runner below compares one Freehands mode with Codex on 26 control-checked tasks. This is a different selection from the published 16-task comparison.
+For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
 
 ## Setup
 
@@ -24,6 +24,24 @@ export FREEHANDS_BINARY="$INSTALL/bin/freehands"
 ```
 
 Set `CODEX_VENDOR` to `vendor/x86_64-unknown-linux-musl` from `@openai/codex@0.178.0-linux-x64`. Both suites [verify](distribution.py) the CLI, code-mode host and `rg` against pinned hashes. Freehands needs the complete install, not a standalone executable. Use `--tool bash`, `--tool javascript`, `--tool ocaml` (default) or `--tool starlark` to select the provider.
+
+## Published Harbor matrix
+
+The [manifest](harbor/matrix.json) pins eight SWE-bench Verified and eight SWE-Gen Rust tasks by content reference and control-validated checksum. The [launcher](harbor/matrix.py) applies the [Rayon verifier correction](../docs/benchmarks.md#grading-notes) on download. Use a new task path outside the checkout. From the setup shell:
+
+```bash
+matrix=(python -m evals.harbor.matrix --tasks "$RUNS/swe16" --codex "${CODEX_VENDOR:?}")
+"${matrix[@]}" --fetch  # download once and preflight, no inference
+"${matrix[@]}"          # recheck existing tasks
+```
+
+The published run used [host login](#optional-host-chatgpt-login). After building `helper`, run the following **only to spend quota**. Set `BUDGET` to the estimated USD threshold for the whole matrix. For the API route, export `OPENAI_API_KEY` and omit `--chatgpt-helper`.
+
+```bash
+"${matrix[@]}" --chatgpt-helper "$helper" --budget "${BUDGET:?}" --run "$RUNS/swe16-live"
+```
+
+Each task runs all four providers and Codex in parallel with four CPUs each. Use `--only v22` for just Flask. Results go to `results.csv` in the new run directory. A timeout, refusal or audit error is marked `incomplete`, not a grading failure. The launcher finishes that batch and stops. Review the private logs, then select remaining IDs with `--only` in a new directory and adjust the remaining budget. Concurrent requests can overshoot the threshold.
 
 ## Harbor preflight
 
@@ -54,7 +72,7 @@ OUT=$(mktemp -d "$RUNS/harbor-XXXXXX")
     python -m evals.harbor.export "$OUT" > "$OUT/results.csv"
 ```
 
-Harbor runs serially. `--budget` applies to the whole run. Omit `--only` for all tasks and choose a suitable budget. `--override-cpus N` applies to both agents. `--include-python` adds the upstream `freehand-ai==0.1.6` adapter if installed (API key only).
+The 26-task runner runs serially. `--budget` applies to the whole run. Omit `--only` for all tasks and choose a suitable budget. `--override-cpus N` applies to both agents. `--include-python` adds the upstream `freehand-ai==0.1.6` adapter if installed (API key only).
 
 Resume between trials with the same command, directory and binaries. A partial job, unresolved usage or token mismatch stops the run. Inspect the logs rather than deleting markers or counting an interruption as a grading failure. The exporter requires complete pairs and writes summaries to stderr.
 

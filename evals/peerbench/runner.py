@@ -15,7 +15,7 @@ from pathlib import Path
 from aiohttp import web
 
 from ..distribution import CODEX_FILES, distribution_files, installed_binary
-from ..meter import EFFORT, LIMIT, MODEL, Meter, check_plan, spent
+from ..meter import EFFORT, LIMIT, MODEL, OUTPUT_CAP, Meter, check_plan, spent
 from .scenarios import SCENARIOS
 
 HERE = Path(__file__).resolve().parent
@@ -257,6 +257,7 @@ def add_trial_options(parser):
         '--ticket-budget', type=float, default=2.0,
         help='Estimated USD stop threshold per participant (default: 2)',
     )
+    parser.add_argument('--api-output-cap', type=int, choices=(2048, 8192, OUTPUT_CAP), default=OUTPUT_CAP)
     parser.add_argument('--paid', action='store_true', help='Enable live inference')
     parser.add_argument('--chatgpt-helper', type=Path, help='Trusted host pilot_plan executable')
 
@@ -281,6 +282,7 @@ async def trial(args, scenario=None):
         'mode': args.mode,
         'tool': tool,
         'ticket_budget': args.ticket_budget,
+        'api_output_cap': None if helper else args.api_output_cap,
         'paid': args.paid,
         'auth': ('chatgpt' if helper else 'api') if args.paid else 'fixture',
         'repository': scenario.repository,
@@ -356,6 +358,7 @@ async def trial(args, scenario=None):
                 folder, ticket, key, args.ticket_budget, plan_helper=helper,
                 codex=args.mode == 'codex', expected_tool=tool,
             )
+            meter.output_cap = args.api_output_cap
             app = web.Application(client_max_size=LIMIT)
             app.router.add_route('*', '/v1/responses', meter.handle if args.paid else meter.probe)
             runner = web.AppRunner(app, access_log=None, shutdown_timeout=3)
