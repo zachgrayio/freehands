@@ -22,6 +22,10 @@ public:
   }
   uint8_t *allocateDataSection(uintptr_t n, unsigned align, unsigned id,
                                llvm::StringRef name, bool ro) override {
+    // RTDyld emits the external __CxxFrameHandler3 jump stub in the
+    // referencing .xdata section. Finalize it RX, not read-only/NX.
+    if (name.starts_with(".xdata"))
+      return allocateCodeSection(n, align, id, name);
     return track(SectionMemoryManager::allocateDataSection(n, align, id, name, ro));
   }
   void registerEHFrames(uint8_t *p, uint64_t, size_t n) override {

@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cell('struct alignas(64) Aligned { int x; }; Aligned *a = new Aligned[4];', '')
         cell('delete[] a;', '')
         cell('throw 42;', 'C++ exception', 1)
+        cell('std::stoi("abc");', 'C++ exception', 1)
         cell('v.at(200);', 'C++ exception', 1)
         cell('x * 3', '63')
         cell(f'std::vector<std::string> args = {cmd};', '')

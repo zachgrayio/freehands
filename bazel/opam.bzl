@@ -6,6 +6,10 @@ def _environment(ctx):
         value = ctx.getenv(key)
         if value:
             env[key] = value
+    if ctx.os.name.startswith("windows"):
+        # Git Bash on Buildkite exports COMSPEC, while Bazel's repository
+        # environment lookup is case-sensitive and opam needs ComSpec.
+        env["ComSpec"] = ctx.getenv("COMSPEC") or ctx.getenv("ComSpec") or ctx.getenv("SYSTEMROOT", "C:\\Windows") + "\\System32\\cmd.exe"
     ctx.file("BUILD.bazel", "")
     ctx.file("env.bzl", "OPAM_ENV = " + repr(env))
 

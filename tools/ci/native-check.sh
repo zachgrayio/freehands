@@ -55,7 +55,9 @@ export MSYS2_ARG_CONV_EXCL='//'
 config=("--config=ci_$platform")
 startup=()
 if [[ $platform == macos ]]; then
-    config+=("--disk_cache=$cache/actions" "--repository_cache=$cache/repos")
+    # Bazel rejects a repository contents cache under the checkout. Keep
+    # the download and action caches on the mounted volume, not expanded repos.
+    config+=("--disk_cache=$cache/actions" "--repository_cache=$cache/repos" --repo_contents_cache=)
 else
     # Use the largest local volume. Keep the output prefix short on Windows.
     drive=$(powershell.exe -NoProfile -Command '(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 } | Sort-Object Free -Descending | Select-Object -First 1).Name' | tr -d '\r')
