@@ -20,6 +20,9 @@
 #else
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 #endif
 
 #include "output.h"
@@ -233,6 +236,13 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
 }
 
 Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
+#ifdef __linux__
+  // The worker links Hermetic LLVM's libc++, but the native Linux headers
+  // used by interactive cells come from GCC. Keep their matching ABI loaded
+  // for the lifetime of the JIT, including static destructors at shutdown.
+  if (!dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL))
+    return createStringError("Loading the system C++ runtime: %s", dlerror());
+#endif
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
@@ -246,6 +256,23 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
       "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_DEPRECATE",
 #endif
   };
+#ifdef __APPLE__
+  // The embedded driver is not launched via xcrun, so it has no implicit
+  // sysroot for libc++ or the Darwin system headers. Respect explicit SDKs.
+  std::string sdk;
+  if (const char *root = std::getenv("SDKROOT")) sdk = root;
+  if (sdk.empty() || sdk == "/") {
+    if (FILE *probe = popen("/usr/bin/xcrun --sdk macosx --show-sdk-path", "r")) {
+      char path[4096];
+      if (fgets(path, sizeof(path), probe)) sdk = StringRef(path).trim().str();
+      if (pclose(probe)) sdk.clear();
+    }
+  }
+  if (sdk.empty() || sdk == "/" || !sys::fs::is_directory(sdk))
+    return createStringError("C++ requires a macOS SDK; install Xcode Command Line Tools or set SDKROOT");
+  args.push_back("-isysroot");
+  args.push_back(sdk.c_str());
+#endif
   static int anchor;
   SmallString<256> resources(sys::fs::getMainExecutable(argv0, &anchor));
   sys::path::remove_filename(resources);
