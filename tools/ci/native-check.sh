@@ -7,11 +7,18 @@ case "$(uname -s):$(uname -m)" in
         prefix=$root
         checksum=(shasum -a 256)
         unpack=tar
+        platform=macos
+        asset=bazelisk-darwin-arm64
+        digest=c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8
+        export BAZELISK_HOME=/cache/bkcache/bazelisk
         ;;
     MINGW*:x86_64|MSYS*:x86_64)
         root=/c/fhci
         prefix=$(cygpath -m "$root")
         checksum=(sha256sum)
+        platform=windows
+        asset=bazelisk-windows-amd64.exe
+        digest=19ec714cfaae7bffbf9379c4f19cf7f7b22fce7f2573950f6815cb0da977e398
         # Git Bash tar emulates symlinks by copying. Rustup shims and Cygwin
         # aliases can precede their targets, so use Windows' native bsdtar.
         unpack="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
@@ -38,8 +45,26 @@ export FREEHANDS_OPAM_ROOT="$prefix/opam" RUSTUP_AUTO_INSTALL=0
 export PATH="$root/cargo/bin:$PATH"
 rustc -Vv
 cargo nextest --version
+# The bootstrap shell owns the restored PATH, MSVC and opam prefix. Never
+# expose credentials to Bazel, its repository rules, or the tests.
+bazel="$root/bazel"
+if [[ $platform == windows ]]; then bazel+=.exe; fi
+curl -fsSL --retry 3 "https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/$asset" -o "$bazel"
+echo "$digest  $bazel" | "${checksum[@]}" -c -
+chmod +x "$bazel"
+# Git Bash must not convert //package:target to a UNC path.
+export MSYS2_ARG_CONV_EXCL='//'
+config="--config=ci_$platform"
+"$bazel" build "$config" //:freehands
+"$bazel" test "$config" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
+"$bazel" run "$config" //xtask:standard -- package --check
+if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
+    "$bazel" test "$config" //code_modes/cpp:smoke
+fi
+unset MSYS2_ARG_CONV_EXCL
+# Keep process-isolated integration coverage during migration.
 bash tools/ci/test.sh run
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    archive=$(CARGO_NET_OFFLINE=true bash tools/ci/v8.sh cargo xtask package)
+    archive=$(MSYS2_ARG_CONV_EXCL='//' "$bazel" run "$config" -c opt //xtask:standard -- package)
     buildkite-agent artifact upload "$archive"
 fi

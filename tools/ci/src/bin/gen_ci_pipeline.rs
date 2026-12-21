@@ -242,6 +242,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 depends_on: ["run-macos"],
+                cache: { name: "freehands-macos", paths: ["bazel-cache"], size: "50g" },
                 timeout_in_minutes: 90,
                 env: {
                     TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64",
@@ -453,6 +454,11 @@ mod tests {
                     .contains(&format!("({os}|all-platforms)"))
             );
             let job = step(&yaml, &format!("check-{os}"))?;
+            if os == "macos" {
+                assert_eq!(job["cache"]["name"], "freehands-macos");
+            } else {
+                assert!(job["cache"].is_null());
+            }
             assert_eq!(job["depends_on"], serde_yaml::to_value([gate])?);
             assert_eq!(job["agents"]["queue"], format!("{os}-medium"));
             assert_eq!(

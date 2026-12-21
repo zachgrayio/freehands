@@ -72,19 +72,19 @@ fn bootstrap() {
 fn main() {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bazel")) {
         let target = env::current_dir()
-            .unwrap()
-            .join(env::args_os().nth(2).unwrap());
+            .expect("Bazel execution root")
+            .join(env::args_os().nth(2).expect("Bazel worker output"));
         let temp = target.with_extension("build");
-        fs::create_dir_all(&temp).unwrap();
-        let status = Command::new(env::current_exe().unwrap())
+        fs::create_dir_all(&temp).expect("Create OCaml build directory");
+        let status = Command::new(env::current_exe().expect("OCaml bootstrap executable"))
             .current_dir("code_modes/ocaml")
             .env("FREEHANDS_OCAML_BINARY", target)
             .env("OUT_DIR", &temp)
             .env("CARGO_PKG_NAME", "freehands_ocaml")
             .status()
-            .unwrap();
-        fs::remove_dir_all(temp).unwrap();
-        assert!(status.success());
+            .expect("Run native OCaml bootstrap");
+        fs::remove_dir_all(temp).expect("Clean OCaml build directory");
+        assert!(status.success(), "OCaml bootstrap failed: {status}");
         return;
     }
     let binary = env::var_os("FREEHANDS_OCAML_BINARY");

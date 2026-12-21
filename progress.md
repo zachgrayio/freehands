@@ -9,8 +9,8 @@
 - [ ] Granular library and test targets; decide Nextest integration
 - [x] Linux Buildkite Bazel primitives and Bazelisk provisioning; preserve Cargo bootstrap
 - [ ] Native Buildkite migration and release packaging
-- [ ] CI rc import and persistent Linux/macOS disk cache where available
-- [ ] Gate uncached platforms and benchmarks; preserve benchmark results
+- [x] CI rc import and persistent Linux/macOS disk cache where available
+- [x] Gate uncached platforms and benchmarks; preserve benchmark results
 - [x] Document setup, builds, tests, install and Cargo fallback
 - [ ] Push branch, open PR, verify CI and resolve failures
 
