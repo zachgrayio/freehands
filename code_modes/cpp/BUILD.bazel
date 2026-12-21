@@ -2,6 +2,17 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 
 load("@rules_python//python:defs.bzl", "py_test")
 
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+
+rust_static_library(
+    name = "prelude",
+    srcs = ["prelude.rs"],
+    crate_root = "prelude.rs",
+    edition = "2024",
+    deps = ["//code_modes/protocol"],
+    tags = ["manual"],
+)
+
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
@@ -14,10 +25,11 @@ exports_files(["plugin.toml"])
 
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp"],
+    srcs = ["main.cpp", "prelude.inc"],
     linkopts = select({
         "@platforms//os:windows": [
             "/STACK:16777216",
+            "/DEFAULTLIB:synchronization.lib",
             # MSVC normally links these CRT definitions into each application.
             # Make them visible to the in-process JIT too.
             "/EXPORT:??2@YAPEAX_K@Z",
@@ -40,6 +52,7 @@ cc_binary(
     tags = ["manual"],
     visibility = ["//visibility:public"],
     deps = [
+        ":prelude",
         "@llvm-project//clang:frontend",
         "@llvm-project//clang:interpreter",
         "@llvm-project//llvm:Support",

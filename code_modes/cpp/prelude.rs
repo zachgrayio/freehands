@@ -1,0 +1,125 @@
+//! The JIT borrows inputs only for this call. Return bytes through a synchronous
+//! sink: allocations never cross the Rust/C++ runtime boundary.
+use freehands_code_mode::worker;
+use std::{ffi::c_void, io::Write, slice, str};
+
+#[repr(C)]
+pub struct Text {
+    bytes: *const u8,
+    len: usize,
+}
+
+// A failed transformation must not feed an empty result into a later write.
+static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_take_error() -> bool {
+    FAILED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+type Sink = extern "C" fn(*mut c_void, i32, *const u8, usize);
+
+/// # Safety
+/// The caller supplies `len` readable descriptors with live, immutable bytes
+/// and a non-throwing callback that consumes the result before returning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_call(
+    op: u32,
+    args: *const Text,
+    len: usize,
+    start: i32,
+    count: i32,
+    ctx: *mut c_void,
+    sink: Sink,
+) -> bool {
+    let emit = |code, s: &str| sink(ctx, code, s.as_ptr(), s.len());
+    let run = || -> Result<(), String> {
+        if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("skipped after a previous helper failure".into());
+        }
+        let items = if len == 0 {
+            &[]
+        } else {
+            // SAFETY: descriptor array is borrowed for this call (see contract).
+            unsafe { slice::from_raw_parts(args, len) }
+        };
+        let text = |v: &Text| -> Result<&str, String> {
+            if v.len == 0 {
+                return Ok("");
+            }
+            // SAFETY: no data outlives the call, including scoped command threads.
+            str::from_utf8(unsafe { slice::from_raw_parts(v.bytes, v.len) })
+                .map_err(|e| e.to_string())
+        };
+        let arg = |i| {
+            items
+                .get(i)
+                .ok_or("missing argument".to_owned())
+                .and_then(text)
+        };
+        let error = |e: std::io::Error| e.to_string();
+        match op {
+            0 => emit(
+                0,
+                &worker::read_text(arg(0)?).map_err(|e| format!("{e:#}"))?,
+            ),
+            1 => std::fs::write(arg(0)?, arg(1)?).map_err(error)?,
+            2 => emit(
+                0,
+                &worker::read_lines(arg(0)?, start, count).map_err(|e| format!("{e:#}"))?,
+            ),
+            3 => emit(
+                0,
+                &worker::count_matches(arg(0)?, arg(1)?)
+                    .map_err(|e| e.to_string())?
+                    .to_string(),
+            ),
+            4 => emit(
+                0,
+                &worker::replace_once(arg(0)?, arg(1)?, arg(2)?).map_err(|e| e.to_string())?,
+            ),
+            5 => {
+                let paths = items
+                    .iter()
+                    .map(|v| text(v).map(str::to_owned))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut out = std::io::stdout().lock();
+                worker::read_many(&paths, &mut out).map_err(|e| e.to_string())?;
+                out.flush().map_err(error)?;
+            }
+            6 | 7 => {
+                let mut commands = Vec::new();
+                for v in items {
+                    if v.bytes.is_null() {
+                        commands.push(Vec::new());
+                    } else {
+                        commands
+                            .last_mut()
+                            .ok_or("missing command")?
+                            .push(text(v)?.to_owned());
+                    }
+                }
+                if op == 6 {
+                    let mut out = std::io::stdout().lock();
+                    worker::parallel(commands, &[], &mut out).map_err(|e| e.to_string())?;
+                    out.flush().map_err(error)?;
+                } else {
+                    for (code, output) in
+                        worker::parallel_capture(commands, &[]).map_err(|e| e.to_string())?
+                    {
+                        emit(code, &output);
+                    }
+                }
+            }
+            _ => return Err("unknown operation".into()),
+        }
+        Ok(())
+    };
+    match std::panic::catch_unwind(run) {
+        Ok(Ok(())) => return true,
+        Ok(Err(e)) => emit(-1, &e),
+        Err(_) => emit(-1, "worker helper panicked"),
+    }
+    FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+    false
+}

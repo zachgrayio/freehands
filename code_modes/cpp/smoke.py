@@ -37,5 +37,15 @@ with tempfile.TemporaryDirectory() as tmp:
         cell('std::accumulate(v.begin(), v.end(), 0)', '42')
         cell('#include <iostream>', '')
         cell('std::cout << "hello from C++" << std::endl;', 'hello from C++')
+        path = json.dumps((pathlib.Path(tmp) / 'text.txt').as_posix())
+        cell(f'fh::write({path}, "one\\ntwo\\n");', '')
+        cell(f'puts(fh::read_lines({path}, 2, 1).c_str());', 'two')
+        cell(f'fh::count_matches(fh::read({path}), "o")', '2')
+        cell(f'fh::write({path}, fh::replace_once("aaa", "aa", "b"));', 'multiple matches', 1)
+        cell(f'fh::read_many({{{path}}});', 'one\ntwo')
+        python = json.dumps(pathlib.Path(sys.executable).as_posix())
+        cmd = '{' + python + ', "--version"}'
+        cell(f'puts(fh::run({cmd}).output.c_str());', 'Python')
+        cell(f'fh::parallel({{{cmd}, {cmd}}});', '[2: exit 0]')
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0

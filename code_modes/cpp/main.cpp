@@ -20,11 +20,18 @@
 #include <unistd.h>
 #endif
 
+extern "C" bool fh_take_error();
+extern "C" bool fh_call(unsigned, const void *, size_t, int, int, void *,
+                        void (*)(void *, int, const char *, size_t));
+
 namespace {
+constexpr char prelude[] =
+#include "prelude.inc"
+;
 using namespace llvm;
 using Object = json::Object;
 using Path = std::filesystem::path;
-constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. Native failures can reset the notebook; effects on files persist. Use rg or the executable named by FREEHANDS_EXE with rg as its first argument.)";
+constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Up to eight commands at once, 4 MiB each, 16 MiB total captured. Use puts(s.c_str()) for strings.)";
 
 // Neither C stdio nor inherited process standard handles should expose the wire.
 FILE *privatePipe(FILE *stream, bool input) {
@@ -106,6 +113,8 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
     logAllUnhandledErrors(std::move(err), errs(), "error: ");
     status = 1;
   }
+  if (fh_take_error())
+    status = 1;
   std::cout.flush();
   std::cerr.flush();
   outs().flush();
@@ -153,7 +162,15 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
   auto compiler = builder.CreateCpp();
   if (!compiler)
     return compiler.takeError();
-  return clang::Interpreter::create(std::move(*compiler));
+  auto interp = clang::Interpreter::create(std::move(*compiler));
+  if (!interp)
+    return interp.takeError();
+  // Use the actual function address; no host symbol lookup or JIT subprocess.
+  auto bridge = std::string("#define fh_call_pointer ") +
+                std::to_string(reinterpret_cast<uintptr_t>(&fh_call)) + "ULL\n";
+  if (auto error = (*interp)->ParseAndExecute(bridge + prelude))
+    return std::move(error);
+  return interp;
 }
 } // namespace
 
