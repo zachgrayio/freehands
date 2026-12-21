@@ -255,7 +255,9 @@ async fn busy_inspector_commands_stay_local_and_retain_blocked_drafts() -> anyho
     term.type_keys("/usage\r");
     term.until("Context:").await;
     term.type_keys("/help\r");
-    term.until("Show commands and keys").await;
+    // The completion popup already shows the command description. Wait for
+    // the submitted help sheet so the next command cannot join the same paste.
+    term.until("Esc Cancel  Ctrl+C Stop").await;
     for (name, marker) in [
         ("peers", "Locks & edits"),
         ("trace", "requests"),

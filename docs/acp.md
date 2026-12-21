@@ -68,6 +68,12 @@ When an IDE starts a replacement process, Freehands retries **only lock contenti
 
 The positive codes are Freehands-specific. [ACP v1](https://agentclientprotocol.com/protocol/v1/error) reserves `-32000` for authentication, not session ownership.
 
+## Interrupted model connections
+
+If `session/prompt` returns `-32603` with **Model connection interrupted**, check the files and tool results before sending a follow-up prompt in the same session. A disconnect does not imply that credentials expired or that completed work was rolled back. The local `events.jsonl` records the request phase, size, socket timing and, when available, the numeric WebSocket close code.
+
+Freehands can reconnect before submission. For ordinary model requests and compaction, it allows up to two connection retries and two retries for explicit transient rejections (429 or 5xx) within a shared 60-second retry window. It respects `Retry-After` rather than retrying early. It does not automatically replay an ambiguous submission or rerun a completed tool to recover a connection.
+
 ## Editor MCP servers
 
 Give each entry in `mcpServers` a unique `name` that is not already in your global configuration. The other fields depend on how Freehands connects:

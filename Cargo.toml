@@ -22,6 +22,8 @@ clap = { version = "4", features = ["derive", "env"] }
 shell-words = "1"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dotenvy = "0.15"
+fastrand = "2"
+httpdate = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2", "unstable-sha256"] }
 indexmap = "2"

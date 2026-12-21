@@ -1,10 +1,10 @@
 //! Socket lifecycle and the duplex response loop.
 use super::{
-    Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transport, WRITE,
-    correlate, decode, delta, failure, incomplete, progress,
+    Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transient, Transport,
+    WRITE, WebSocketClosed, correlate, decode, delta, failure, incomplete, progress,
 };
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::{
     net::TcpStream,
     time::{Duration, Instant, timeout, timeout_at},
@@ -17,7 +17,26 @@ use tokio_tungstenite::{
 // Conservative reuse window, not a claim about provider timeout policy.
 pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
-pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(super) struct Socket {
+    pub(super) stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    opened: Instant,
+}
+
+impl Socket {
+    // No request is outstanding. A queued close, read error or unsolicited
+    // application frame makes this socket unsuitable for the next response.
+    // Poll without waiting, and bound work even under a flood of control frames.
+    fn idle_ready(&mut self) -> bool {
+        for _ in 0..8 {
+            match self.stream.next().now_or_never() {
+                None => return true,
+                Some(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                _ => return false,
+            }
+        }
+        false
+    }
+}
 
 impl Transport {
     // A pooled WebSocket authenticates once, unlike an HTTP connection.
@@ -36,6 +55,11 @@ impl Transport {
             self.route = Some(route);
             self.http_fallback = false;
         }
+        // Check before selecting a connection-local continuation. A pending
+        // steer owns its incoming frames and must never take this path.
+        if !self.pending() && self.socket.as_mut().is_some_and(|(ws, _)| !ws.idle_ready()) {
+            self.socket = None;
+        }
         Ok(())
     }
     pub(super) async fn connect(
@@ -43,15 +67,16 @@ impl Transport {
         url: &str,
         session: &str,
         token: &str,
-    ) -> Result<Socket> {
+    ) -> Result<(Socket, Option<Duration>)> {
+        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
         // A long command can outlive an idle socket. Replace it *before* sending
         // anything, never replay an ambiguous request. A pending steer, however,
         // is bound to its parent on this exact connection.
         let reusable = self.socket.take().filter(|(_, last)| {
             self.pending() || (last.elapsed() < IDLE_LIMIT && self.completed.len() < 1024)
         });
-        if let Some((ws, _)) = reusable {
-            return Ok(ws);
+        if let Some((ws, last)) = reusable {
+            return Ok((ws, Some(last.elapsed())));
         }
         ensure!(!self.pending(), "Lost pending steer connection");
         // The idle deadline can pass after selecting the delta. Nothing was sent.
@@ -71,10 +96,17 @@ impl Transport {
             Duration::from_secs(20),
             connect_async_with_config(req, Some(config), true),
         )
-        .await?
+        .await
+        .inspect_err(|_| self.transient = Some(Transient::Connect))?
         {
-            Ok((ws, _)) => Ok(ws),
-            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            Ok((stream, _)) => Ok((
+                Socket {
+                    stream,
+                    opened: Instant::now(),
+                },
+                None,
+            )),
+            Err(Error::Http(response)) => {
                 // Preserve auth rejection for token refresh; a failed upgrade
                 // says nothing about transcript validity.
                 let status = response.status().as_u16();
@@ -83,17 +115,28 @@ impl Transport {
                 let body = response.body().as_deref().unwrap_or_default();
                 self.refresh_reason =
                     crate::auth::refresh_reason(status, &String::from_utf8_lossy(body));
-                if self.refresh_reason.is_some() || matches!(status, 429 | 500..=599) {
+                self.transient = Transient::http(
+                    status,
+                    response.headers().get(reqwest::header::RETRY_AFTER),
+                    body,
+                );
+                if self.refresh_reason.is_some() || self.transient.is_some() {
                     self.rejected = true;
                 }
                 bail!("WebSocket upgrade failed: HTTP {status}")
+            }
+            // No response.create was sent. Never classify an I/O error in the
+            // established socket's send/read loop as a connect failure.
+            Err(e @ (Error::Io(_) | Error::Protocol(ProtocolError::HandshakeIncomplete))) => {
+                self.transient = Some(Transient::Connect);
+                Err(e.into())
             }
             Err(e) => Err(e.into()),
         }
     }
     pub(super) async fn websocket(
         &mut self,
-        mut ws: Socket,
+        (mut socket, idle): (Socket, Option<Duration>),
         request: Submission<'_>,
         c: &Control,
     ) -> Result<Vec<Segment>> {
@@ -104,9 +147,34 @@ impl Transport {
             ..
         } = request;
         ensure!(!c.cancel.is_cancelled(), "Interrupted");
+        let ws = &mut socket.stream;
+        let bytes = body.len();
+        let incremental = self.incremental;
+        let closed = |phase: &str, code: Option<u16>| {
+            let code = code.map_or_else(String::new, |n| format!(" (code {n})"));
+            WebSocketClosed(format!(
+                "WebSocket closed{code}; phase={phase} request_bytes={bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={}",
+                idle.is_some(),
+                idle.unwrap_or_default().as_millis(),
+                socket.opened.elapsed().as_millis(),
+            ))
+        };
+        let socket_error = |phase: &str, error| {
+            use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+            match error {
+                Error::ConnectionClosed
+                | Error::AlreadyClosed
+                | Error::Io(_)
+                | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+                    anyhow::Error::new(error).context(closed(phase, None))
+                }
+                _ => anyhow::Error::new(error),
+            }
+        };
         timeout(WRITE, ws.send(Message::text(body)))
             .await
-            .context("Model submission timed out; outcome unknown")??;
+            .context("Model submission timed out; outcome unknown")?
+            .map_err(|e| socket_error("submit", e))?;
         let mut deadline = Instant::now() + FIRST;
         let mut left = RESPONSE_BYTES;
         let mut active: Option<String> = None;
@@ -116,15 +184,18 @@ impl Transport {
         let mut first_event = true;
         loop {
             ensure!(Instant::now() < deadline, "No model progress");
+            let phase = if first_event { "waiting" } else { "streaming" };
             let frame = tokio::select! {
                 r = timeout_at(deadline, ws.next()) => {
-                    r.context("No model progress")?.context("WebSocket closed")??
+                    r.context("No model progress")?
+                        .with_context(|| closed(phase, None))?
+                        .map_err(|e| socket_error(phase, e))?
                 }
                 text = c.next(), if active.is_some() && !self.pending() && !rejected => {
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
-                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")??;
+                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")?.map_err(|e| socket_error("steer", e))?;
                     c.emit(Event::Line("Steering…".into())).await;
                     continue;
                 }
@@ -135,11 +206,14 @@ impl Transport {
             let mut e = match frame {
                 Message::Text(t) => decode(t).await?,
                 Message::Binary(b) => decode(b).await?,
-                Message::Close(_) => bail!("WebSocket closed"),
+                Message::Close(frame) => {
+                    return Err(closed(phase, frame.map(|f| f.code.into())).into());
+                }
                 _ => {
                     timeout(WRITE, ws.flush())
                         .await
-                        .context("WebSocket flush timed out")??;
+                        .context("WebSocket flush timed out")?
+                        .map_err(|e| socket_error("flush", e))?;
                     continue;
                 }
             };
@@ -231,7 +305,7 @@ impl Transport {
                 _ => (),
             }
         }
-        self.socket = Some((ws, Instant::now()));
+        self.socket = Some((socket, Instant::now()));
         Ok(segments)
     }
 }

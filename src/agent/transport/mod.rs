@@ -1,6 +1,7 @@
 //! Responses routing, per-connection state and common event semantics.
 mod continuation;
 mod http;
+mod retry;
 mod sse;
 mod steering;
 #[cfg(test)]
@@ -10,12 +11,26 @@ mod websocket;
 use super::{Control, Event, Limit, request::Request};
 use crate::auth::Settings;
 use anyhow::{Context, Result, ensure};
+pub(super) use retry::RetryBudget;
+use retry::Transient;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
 use steering::Steer;
 use tokio::time::Instant;
 use websocket::Socket;
+
+/// Sanitized disconnect diagnostics. Never retain the peer's free-form reason.
+#[derive(Debug)]
+pub(crate) struct WebSocketClosed(String);
+
+impl std::fmt::Display for WebSocketClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WebSocketClosed {}
 
 pub(crate) use http::client_builder as http_builder;
 
@@ -56,6 +71,7 @@ pub(super) struct Transport {
     pub http_fallback: bool,
     steer: Option<Steer>,
     pub status: Option<u16>,
+    transient: Option<Transient>,
     // A successor is not a commit. Keep every in-flight instruction across
     // cancellation, including earlier segments of a multi-steer request.
     unrecorded: Vec<String>,
@@ -145,14 +161,17 @@ impl Transport {
         });
         self.status = e["status"].as_u64().and_then(|s| s.try_into().ok());
         // A contradictory cache miss must not bypass strict replay checks.
-        let transient = matches!(self.status, Some(429 | 500..=599))
-            && e["error"]["code"] != "previous_response_not_found"
-            && e["response"]["error"]["code"] != "previous_response_not_found";
+        let transient = self.status.and_then(|s| Transient::event(s, e));
         self.rejected = first
             && self.ttft.is_none()
             && no_generation(e)
-            && (plain || input_overflow(e) || auth || self.status == Some(401) || transient);
+            && (plain
+                || input_overflow(e)
+                || auth
+                || self.status == Some(401)
+                || transient.is_some());
         if self.rejected {
+            self.transient = transient;
             self.refresh_reason = if auth {
                 Some("credential_rejected")
             } else {
@@ -200,6 +219,7 @@ impl Transport {
         c: &Control,
     ) -> Result<Vec<Segment>> {
         self.status = None;
+        self.transient = None;
         self.rejected = false;
         self.upgrade_failed = false;
         self.results_only = self.pending();
@@ -237,12 +257,17 @@ impl Transport {
                         && !self.pending()
                         && self.refresh_reason.is_none()
                         && !self.incremental
+                        && !matches!(
+                            self.transient,
+                            Some(Transient::Rejected { after: Some(_), .. })
+                        )
                         && matches!(
                             self.status,
                             None | Some(400 | 404 | 405 | 426 | 501 | 502 | 503 | 504)
                         ) =>
                 {
                     self.http_fallback = true;
+                    self.transient = None;
                     self.rejected = false;
                     self.upgrade_failed = false;
                     self.status = None;

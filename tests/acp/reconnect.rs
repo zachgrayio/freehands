@@ -144,3 +144,57 @@ async fn inactive_ids_and_idempotent_cleanup() {
     }
     peer.close().await;
 }
+
+#[tokio::test]
+async fn socket_close_after_tool_reports_interruption_without_replay() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    bash(&mut ws, "printf x >> marker").await;
+    assert_eq!(request(&mut ws).await["type"], "response.create");
+    ws.close(Some(CloseFrame {
+        code: CloseCode::Restart,
+        reason: "private-server-text".into(),
+    }))
+    .await
+    .expect("send close");
+    let reply = tokio::select! {
+        reply = peer.reply(3) => reply,
+        _ = server.accept() => panic!("unexpected automatic replay"),
+    };
+    assert_eq!(reply["error"]["code"], -32603);
+    assert_eq!(
+        reply["error"]["message"],
+        "Model connection interrupted. Check completed work before resuming."
+    );
+    assert!(!reply.to_string().contains("private-server-text"));
+    let events = std::fs::read_to_string(
+        root.path()
+            .join("home/sessions")
+            .join(&sid)
+            .join("events.jsonl"),
+    )
+    .expect("session journal");
+    let failure = events
+        .lines()
+        .find(|line| line.contains("api_error"))
+        .expect("API failure");
+    assert!(failure.contains("WebSocket closed (code 1012); phase=waiting request_bytes="));
+    assert!(failure.contains("reused=true idle_ms="));
+    assert!(failure.contains("socket_age_ms="));
+    assert!(!events.contains("private-server-text"));
+    peer.ask(4, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    finish(&mut ws, "resumed").await;
+    assert_eq!(peer.reply(4).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+    assert_eq!(
+        std::fs::read(root.path().join("marker")).expect("tool output"),
+        b"x"
+    );
+}

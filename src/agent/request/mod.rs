@@ -143,7 +143,7 @@ impl<R: shell::Runner> Agent<R> {
             }
             return result;
         }
-        let mut backoff = 0;
+        let mut budget = super::transport::RetryBudget::default();
         let mut recovered = false;
         let mut replayed = false;
         let mut retry: Option<(String, &'static str)> = None;
@@ -211,18 +211,8 @@ impl<R: shell::Runner> Agent<R> {
                         .await;
                         continue;
                     }
-                    if self.transport.rejected
-                        && matches!(status, Some(429 | 500..=599))
-                        && backoff < 2
-                    {
-                        let delay = std::time::Duration::from_millis(500 << backoff);
-                        backoff += 1;
-                        c.emit(Event::Retry("Temporary API rejection; retrying.".into()))
-                            .await;
-                        tokio::select! {
-                            _ = c.cancel.cancelled() => bail!("Interrupted"),
-                            _ = tokio::time::sleep(delay) => continue,
-                        }
+                    if budget.wait(&self.transport, c).await? {
+                        continue;
                     }
                     if !self.transport.rejected
                         || status.is_some_and(|code| !(400..500).contains(&code))

@@ -519,3 +519,37 @@ async fn pilot_self_compaction_is_opt_in_at_64k() {
         }
     }
 }
+
+#[tokio::test]
+async fn temporary_summary_rejection_waits_and_retries_the_same_summary() -> anyhow::Result<()> {
+    let (_temp, listener, mut agent) = seeded().await;
+    agent.settings.context_window = Some(17000);
+    let (control, mut events) = Control::new();
+    let server = async {
+        let mut ws = connect(&listener).await;
+        let first = recv(&mut ws).await;
+        assert_eq!(first["tools"], json!([]));
+        let start = std::time::Instant::now();
+        send(
+            &mut ws,
+            json!({"type":"error", "status":429, "headers":{"Retry-After":"1"}}),
+        )
+        .await;
+        let mut ws = connect(&listener).await;
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert_eq!(recv(&mut ws).await, first);
+        send(&mut ws, done("summary", say("handoff"))).await;
+        assert!(recv(&mut ws).await.to_string().contains("handoff"));
+        send(&mut ws, done("answer", say("done"))).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(server, agent.turn("current request", &control))
+    })
+    .await??;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, Event::Retry(s) if s.contains("429")))
+    );
+    Ok(())
+}
