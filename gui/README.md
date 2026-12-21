@@ -3,9 +3,9 @@
 From the repository root, install the [usual prerequisites](../README.md), plus a working Python 3 for Stylo's build script. On Windows, if `python.exe` is a Store alias, set `$env:PYTHON3 = (uv python find)` in PowerShell or set `PYTHON3` to a Python executable path.
 
 ```sh
+cargo build --locked --workspace --bins
 cargo run --locked -- --gui
 cargo run --locked -- --gui --resume
-cargo install --locked --path .
 ```
 
 Start `freehands --gui` from any folder. The window shows a global workspace chooser and starts no agent until you select a session or start a new one. Use `--gui -c` for the latest session here or `--gui --resume ID` to open a specific session. Plain `freehands` still opens the terminal. Use `cargo build --locked --no-default-features` for a terminal-only binary without the graphics stack.
@@ -14,7 +14,7 @@ Start `freehands --gui` from any folder. The window shows a global workspace cho
 
 ## Desktop icons
 
-Windows builds embed the FH² icon in `freehands.exe`. On Linux and macOS, run `cargo build --locked --release` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
+Windows builds embed the FH² icon in `freehands.exe`. On Linux and macOS, run `cargo build --locked --release --workspace --bins` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
 
 Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/mark.rs` using the GUI terminal’s font renderer. The checked-in capture uses Windows’ Segoe UI Symbol fallback for Braille. Other systems may select a different fallback.
 
@@ -48,7 +48,7 @@ Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/m
 - **Edits** shows recorded file changes and saved patches by user turn. Use **Show turn in chat** to jump back when the agent is idle.
 - **Trace** combines journal entries with diagnostic events, including provider usage, timings and errors. Events with the same second-resolution timestamp do not have a guaranteed ordering across files. This is not a network packet capture.
 
-The same views open in the terminal with `/peers` (or `/outbox`), `/context`, `/code` (also `/ocaml`), `/edits`, `/trace` and `/processes`. Drag to copy text in either pane. In record views, Ctrl+C copies the unwrapped command or detail. F2 toggles the full JSON record in Context and Trace when available.
+The same views open in the terminal with `/peers` (or `/outbox`), `/context`, `/code`, `/edits`, `/trace` and `/processes`. Drag to copy text in either pane. In record views, Ctrl+C copies the unwrapped command or detail. F2 toggles the full JSON record in Context and Trace when available.
 
 Click a row or use ↑/↓. Use the wheel or PgUp/PgDn for details. F5 reloads a page. Esc returns to chat.
 
@@ -59,9 +59,8 @@ Running entries stay first. Click **Recent**, **CPU** or **RAM** to rank sibling
 ## Development
 
 ```sh
-cargo test --locked --bin freehands
-cargo test --locked --bin freehands
-cargo test --locked --manifest-path gui/Cargo.toml
+cargo build --locked --workspace --bins
+cargo nt --workspace
 ```
 
 The `gui/` crate owns the window and accepts Ratatui buffers, typed events and a read-only subscription. The main binary owns all session operations. See the [UI source map](../src/bin/freehands/ui/README.md) and [design](../designs/gui.md). Test on a real desktop: verify typing, paste, resizing, peer departure, theme changes, and session switching. Complex text input, full terminal style fidelity, accessibility of grid contents, and multi-pane lifecycle are still in development.

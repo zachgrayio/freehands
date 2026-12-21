@@ -4,14 +4,20 @@ Freehands selects **one tool per launch**. Use `--tool NAME`, `FREEHANDS_TOOL`, 
 
 - `ocaml` (default): [OCaml notebook](ocaml_mode.md). Submit one phrase ending in `;;`.
 - `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.
-- `bash`: a fresh shell per command. Bash keeps its native command schema and does not need a worker protocol.
+- `bash`: a fresh shell per command. The provider accepts command input and classifies independent reads before execution.
 - An installed executable plugin, for example `python` below.
 
-OCaml and Starlark ship in the Freehands executable. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
+Bash, OCaml and Starlark ship as separate executables alongside Freehands. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
+
+## Build and distribute
+
+`cargo build --locked` builds the host only. Build one provider with `cargo build --locked -p freehands_starlark`, or build the distribution with `cargo build --locked --workspace --bins`. Each provider stages its manifest under `code_modes/` beside the binaries. Run `cargo run --locked -- code_mode list` to inspect the result.
+
+Extract a release into a **trusted, private directory** and keep its layout intact. Add that directory to PATH rather than copying just `freehands`. The host discovers `code_modes/NAME.toml` beside itself, not relative to the current project. Of the available bundled providers the highest `priority` wins by default. User registrations require explicit selection. The bundled manifests reference `../freehands_NAME` (`.exe` on Windows).
 
 ## Try Starlark
 
-Run `freehands --tool starlark`. Open **Code** in the GUI or `/code` (aliases `/notebook` and `/ocaml`) in the TUI. When idle, run each block with **Ctrl+Enter** or **Run cell**:
+Run `freehands --tool starlark`. Open **Code** in the GUI or `/code` (alias `/notebook`) in the TUI. When idle, run each block with **Ctrl+Enter** or **Run cell**:
 
 ```python
 exit_code, stdout, stderr = run("git", ["ls-files"])
@@ -23,7 +29,7 @@ rust_files = [f for f in files if f.endswith(".rs")]
 len(rust_files)
 ```
 
-The [Starlark prompt](../crates/starlark/prompt.txt) explains the dialect and command helpers to the model. Bash and the OCaml and Starlark helpers prefer an installed `rg`. If missing, they use the host's `freehands rg` with the original arguments. This works with `run`, `spawn`, and Bash scripts passed with `-c` or `-lc`. No executable is added to PATH. Third-party plugins can use `FREEHANDS_EXE` with `rg` as the first argument.
+The [Starlark prompt](../code_modes/starlark/prompt.txt) explains the dialect and command helpers to the model. Bash and the OCaml and Starlark helpers prefer an installed `rg`. If missing, they use the host's `freehands rg` with the original arguments. This works with `run`, `spawn`, and Bash scripts passed with `-c` or `-lc`. No executable is added to PATH. Third-party plugins can use `FREEHANDS_EXE` with `rg` as the first argument.
 
 The agent and user share the same live interpreter. During a turn the inspector is read-only. History survives a restart; bindings do not. The inspector reads a local snapshot, not the interpreter, on each repaint.
 
@@ -35,11 +41,11 @@ The agent and user share the same live interpreter. During a turn the inspector 
 
 A plugin can execute arbitrary code as your user. Review its manifest, model instructions, executable and dependencies first. Keep them outside model-editable workspaces. A manifest is not a permissions policy. Do not use an untrusted Freehands home.
 
-1. Copy [examples/python_mode](../examples/python_mode) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8+ (use a TOML literal string for Windows paths).
+1. Copy [code_modes/examples/python](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8+ (use a TOML literal string for Windows paths).
 2. From the directory containing your copy, run:
 
    ```sh
-   freehands code_mode add python ./python_mode
+   freehands code_mode add python ./python
    freehands code_mode list
    freehands code_mode check python
    freehands --tool python
@@ -66,15 +72,15 @@ bindings = true
 diagnostics = true
 ```
 
-Use 1–64 ASCII letters, digits, `-` or `_` for the name. Built-in IDs are reserved. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Optional static `instructions` (1–16,384 UTF-8 bytes) replace the startup prompt request.
+Use 1–64 ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. `command_input = true` selects the stateless `{command}` schema instead of `{action, code}`; both send `execute` frames.
 
 ## Protocol v1
 
-The [Rust types and framing helpers](../crates/code_mode/src/lib.rs) and [Python example](../examples/python_mode/worker.py) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
+The [Rust types and framing helpers](../code_modes/protocol/src/lib.rs) and [Python example](../code_modes/examples/python/worker.py) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
 
 ### Startup prompt
 
-Unless the manifest supplies static instructions, Freehands asks the selected worker for its language prompt once at startup, before the first model request. This is a separate first-frame exchange in a disposable, supervised worker, not a cell or a request on the live interpreter:
+Freehands asks the selected worker for its language prompt once at startup, before the first model request. This is a separate first-frame exchange in a disposable, supervised worker, not a cell or a request on the live interpreter:
 
 ```json
 {"type":"prompt","protocol":1}
@@ -97,6 +103,7 @@ The host uses the manifest to build a schema before any code runs. Each new work
 | Flag | Contract |
 |---|---|
 | `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call. |
+| `classify` | Stateless only. Reply to `{"type":"classify","commands":[...]}` with `{"type":"classified","reads":[true,false]}` in input order. Never execute commands during classification. Failure leaves the batch serial. |
 | `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
 | `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
 | `bindings` | Return the current binding snapshot with each result. |

@@ -32,7 +32,7 @@ its stdout. No Freehands build or opam installation is needed for this job.
 The host checks the registry before building an image. Linux containers run
 formatting and strict Clippy for the application, terminal-only configuration,
 GUI and generator. Non-main branches run [the test suite](../tools/ci/test.sh)
-after lint. `build-tests` builds the CLI and both Nextest suites without running
+after lint. `build-tests` builds the CLI and the workspace test binaries without running
 them. Its successful exit commits the hosted volume before `test` starts, so a
 test failure does not discard compilation. The runner can also start cold if
 the volume is unavailable. It fetches locked dependencies, checks the CLI build,
@@ -41,8 +41,10 @@ Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge
 build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
 create a draft GitHub release.
 
-Each application step reports its own GitHub commit status. Follow its link
-to the private job log for detailed diagnostics.
+Before running the workspace tests, each platform builds a temporary archive with
+`bash tools/ci/package.sh --check`. It extracts the archive outside Cargo's target
+tree and verifies each provider with `code_mode check` using an empty home.
+Release packaging repeats this check on the optimized distribution before upload.
 
 ## GitHub releases
 
@@ -61,7 +63,7 @@ Before enabling **Build tags** in the pipeline's GitHub provider settings:
    The release pattern is `vMAJOR.MINOR.PATCH` (no leading zeroes, suffixes
    or build metadata). Branch names and commit message markers do not qualify.
 
-Tags bypass native prompts. Each native check packages the optimized binary
+Tags bypass native prompts. Each native check packages the optimized host and providers
 after its tests pass. Version tags also run the full Linux suite without a
 diff filter. The `github-release` job downloads the Linux x86_64 and macOS
 arm64 tarballs and Windows x64 ZIP from their specific steps in this build.
@@ -86,8 +88,8 @@ only on its own block. Once selected, test failures count. Include `[macos]`,
 prompt. Tags run both checks automatically.
 
 Each native job downloads the pinned Files package, verifies SHA-256 and
-restores the original prefix before building the CLI and running both Nextest
-suites. The private OCaml switch must already work offline. Windows runs the
+restores the original prefix before building the CLI and running the workspace
+suite. The private OCaml switch must already work offline. Windows runs the
 normal peer test but skips the three extra capacity repeats. Build and test
 share a single VM; Windows has no hosted cache volume. Linux uses the existing
 versioned Docker image and hosted volume, not a duplicate Files archive.
@@ -135,7 +137,7 @@ only one platform, keep the other platform on its own verified package SHA.
 From the repository root:
 
 ```sh
-cargo test --locked --manifest-path tools/ci/Cargo.toml
+cargo nt --manifest-path tools/ci/Cargo.toml
 cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
 

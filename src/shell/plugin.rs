@@ -81,20 +81,25 @@ static SELECTED: OnceLock<Plugin> = OnceLock::new();
 
 // Only the distribution beside the running executable participates in automatic
 // selection. User-installed programs always require an explicit selection.
-fn binary_dir() -> Result<PathBuf> {
-    let mut dir = std::env::current_exe()?;
-    dir.pop();
-    if cfg!(debug_assertions) && dir.ends_with("deps") {
-        dir.pop();
-    }
-    Ok(dir)
-}
+// Nextest launches test harnesses from Cargo's intermediate build tree. Only
+// those harnesses need the profile's real CLI for worker supervision and rg.
 pub(super) fn host_executable() -> Result<PathBuf> {
-    let path = std::env::current_exe()?;
-    if cfg!(debug_assertions) && path.parent().is_some_and(|p| p.ends_with("deps")) {
-        return Ok(binary_dir()?.join(format!("freehands{}", std::env::consts::EXE_SUFFIX)));
+    let exe = std::env::current_exe()?;
+    if std::env::var_os("NEXTEST").is_some()
+        && exe.parent().is_some_and(|dir| dir.ends_with("out"))
+        && let Some(profile) = exe
+            .ancestors()
+            .find(|dir| dir.ends_with("build"))
+            .and_then(Path::parent)
+    {
+        return Ok(profile.join(format!("freehands{}", std::env::consts::EXE_SUFFIX)));
     }
-    Ok(path)
+    Ok(exe)
+}
+fn binary_dir() -> Result<PathBuf> {
+    let mut dir = host_executable()?;
+    dir.pop();
+    Ok(dir)
 }
 static BUNDLED: std::sync::LazyLock<Vec<(ToolMode, Plugin)>> = std::sync::LazyLock::new(|| {
     let Ok(dir) = binary_dir() else { return vec![] };

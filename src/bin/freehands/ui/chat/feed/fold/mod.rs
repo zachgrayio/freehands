@@ -293,7 +293,9 @@ impl Section {
     }
     fn layout(&mut self, width: u16, preview: usize) {
         self.starts.clear();
-        if let Some(cell) = &self.notebook {
+        if let Some(cell) = &self.notebook
+            && cell.0.is_notebook()
+        {
             let cell = cell
                 .1
                 .get_or_init(|| syntax::Cell::notebook(&self.text, cell.0));

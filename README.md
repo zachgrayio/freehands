@@ -6,18 +6,19 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Native workspace (experimental)
 
-The default build includes the native workspace. Run `cargo run --locked --bin freehands -- --gui`. `cargo build --locked` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build` or `cargo install`. See [the native workspace guide](gui/README.md) for setup and current limits.
+The default build includes the native workspace. Build the providers first (see below), then run `cargo run --locked --bin freehands -- --gui`. `cargo build --locked --workspace --bins` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build`. See [the native workspace guide](gui/README.md) for setup and current limits.
 
 ## Start on macOS or Linux
 
-You need [stable Rust](https://rustup.rs/), Git, Bash, Python 3 and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](ocaml/README.md#build-once) on the first build. With `~/.cargo/bin` on your `PATH`, you can then run `freehands` from any project.
+You need [stable Rust](https://rustup.rs/), Git, Bash, Python 3 and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](code_modes/ocaml/README.md#build-once) on the first build. For prebuilt releases, extract the whole archive to a trusted directory and add that directory to `PATH`.
 
 ```bash
-cargo install --path . --locked     # Run once from this repository
+cargo build --locked --workspace --release --bins
+export PATH="$PWD/target/$(rustc --print host-tuple)/release:$PATH"
 freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
 
 cd /path/to/your/project
-freehands                          # Start with the built-in OCaml notebook
+freehands                          # Start with the bundled OCaml notebook
 freehands --tool bash              # Use Bash instead for this launch
 freehands -c                       # Continue the latest session in this folder
 freehands --resume                 # Browse saved sessions
@@ -63,7 +64,7 @@ For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the def
 
 The settings editor shows the path to `$FREEHANDS_HOME/config.json` (normally `~/.freehands/config.json`). Select a field with **↑/↓** and press **Enter** to edit, or click it. **Delete** removes the selected override. **Tab** switches between the form and the highlighted JSON editor. Wide windows show both panes. **Ctrl+S** saves the shared draft; **Ctrl+D** discards it and closes the editor. **Esc** returns to the previous view. Theme changes apply immediately after saving. Restart Freehands to pick up all other defaults. CLI and environment overrides still take precedence.
 
-Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/code` (also `/ocaml`), `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
+Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/code`, `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
 
 During a turn, the TUI opens these inspectors in read-only mode. Notebook cells, processes and peers update live. Press **F5** to refresh saved records. **Esc** returns to chat without stopping the turn; **Ctrl+C** interrupts it. When the agent is idle, the open inspector regains its usual controls. `/usage`, `/help` and `/copy` also work during a turn.
 
@@ -93,4 +94,4 @@ Use `/worktree` for an isolated checkout, in which case peering is not a factor 
 
 ## Development
 
-Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, then run `cargo nt` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --all-targets` to include examples. Without Nextest, use `cargo test --locked --all-targets`.
+Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, build the debug providers with `cargo build --locked --workspace --bins`, then run `cargo nt --workspace` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --workspace --all-targets`.

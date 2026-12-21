@@ -431,7 +431,7 @@ async fn start_with_path(
         ensure!(
             first["input"]
                 .to_string()
-                .contains("Available via helpers: rg")
+                .contains("Available via freehands: rg")
         );
     }
     Ok((dir, home, child, ws))

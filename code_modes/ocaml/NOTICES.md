@@ -2,7 +2,7 @@
 
 The linked [ripgrep 16.0.0](https://github.com/zachgrayio/ripgrep/commit/1f73c48954304cbf09ccfddc145affa03bc81b40) CLI is distributed under the MIT license below. See also the [PCRE2 license](PCRE2-LICENCE.md).
 
-Versions are listed in [freehands.opam.locked](freehands.opam.locked). The [bootstrap](bootstrap.sh) selects the Shexp snapshot and applies [Windows compatibility changes](windows.patch) to Shexp, Base and Posixat.
+Versions are listed in [freehands.opam.locked](toolchain/freehands.opam.locked). The [bootstrap](toolchain/bootstrap.sh) selects the Shexp snapshot and applies [Windows compatibility changes](toolchain/windows.patch) to Shexp, Base and Posixat.
 
 ## MIT License
 

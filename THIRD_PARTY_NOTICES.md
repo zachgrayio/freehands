@@ -2,7 +2,7 @@
 
 For the optional native GUI see [ZGUI Gallery and Geist notices](gui/README.md#credits-and-licenses).
 
-See [embedded OCaml component notices](ocaml/NOTICES.md) for the notebook runtime and libraries.
+See [embedded OCaml component notices](code_modes/ocaml/NOTICES.md) for the notebook runtime and libraries.
 
 The SELF prompt (`src/agent/request/prompt.txt`) and Bash description guidance
 (`src/shell/description.txt`) are from [Microsoft Freehand v0.1.5](https://github.com/microsoft/freehand/tree/v0.1.5/src/freehand)

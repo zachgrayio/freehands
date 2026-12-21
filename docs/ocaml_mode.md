@@ -15,7 +15,7 @@ executes its tool calls and appends the results. The model decides what to do ne
 
 ## What changes in the prompt
 
-The [notebook prompt](../ocaml/prompt.txt) replaces the Bash tool
+The [notebook prompt](../code_modes/ocaml/prompt.txt) replaces the Bash tool
 instructions. It explains which bindings persist and gives a short example of
 keeping large results outside the conversation. It also makes the preference
 for native OCaml explicit:
@@ -74,7 +74,7 @@ OCaml may cost more tokens than Bash. The agent chooses how much to combine.
 
 ## What's in the notebook
 
-The [prelude](../ocaml/prelude.ml) is already open. Its helpers are ordinary
+The [prelude](../code_modes/ocaml/src/prelude.ml) is already open. Its helpers are ordinary
 OCaml functions, not additional model tools.
 
 - `read`, `read_lines` and `write` handle files. `count_matches text ~pattern` counts
@@ -226,5 +226,5 @@ freehands --tool ocaml   # Override a configured Bash default
 freehands --tool bash    # Use Bash for this launch instead
 ```
 
-Both modes use the [same executable](../ocaml/README.md) and the same
+Both modes use [standalone providers](../code_modes/ocaml/README.md) and the same
 [peer coordination](peering.md). **Code runs as your user, without a sandbox.**
