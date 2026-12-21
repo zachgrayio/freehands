@@ -175,8 +175,13 @@ pub fn send(mut output: impl Write, message: &Worker) -> Result<()> {
 /// EOF between requests is normal shutdown. Partial frames are errors.
 pub fn receive(mut input: impl Read, buf: &mut Vec<u8>) -> Result<bool> {
     let mut size = [0; 4];
-    if input.read(&mut size[..1])? == 0 {
-        return Ok(false);
+    loop {
+        match input.read(&mut size[..1]) {
+            Ok(0) => return Ok(false),
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
     }
     input.read_exact(&mut size[1..])?;
     let size = u32::from_be_bytes(size) as usize;
@@ -184,4 +189,25 @@ pub fn receive(mut input: impl Read, buf: &mut Vec<u8>) -> Result<bool> {
     buf.resize(size, 0);
     input.read_exact(buf)?;
     Ok(true)
+}
+
+#[test]
+fn interrupted_header_is_not_eof() -> Result<()> {
+    struct Interrupted<'a>(Option<&'a [u8]>);
+    impl Read for Interrupted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(bytes) = &mut self.0 {
+                return bytes.read(buf);
+            }
+            self.0 = Some(b"\0\0\0\x02{}");
+            Err(std::io::ErrorKind::Interrupted.into())
+        }
+    }
+    let mut input = Interrupted(None);
+    let mut buf = Vec::new();
+    assert!(receive(&mut input, &mut buf)?);
+    assert_eq!(buf, b"{}");
+    assert!(!receive(&mut input, &mut buf)?);
+    assert!(receive(&b"\0"[..], &mut buf).is_err());
+    Ok(())
 }

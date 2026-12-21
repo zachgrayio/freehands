@@ -162,7 +162,9 @@ fn main() -> Result<std::process::ExitCode> {
     {
         Some("rg") => return Ok(ripgrep::run(std::env::args_os().skip(2))),
         #[cfg(unix)]
-        Some("--internal-worker") => supervisor::worker()?,
+        Some("--internal-worker") => supervisor::worker(false)?,
+        #[cfg(unix)]
+        Some("--internal-probe") => supervisor::worker(true)?,
         #[cfg(unix)]
         Some("--internal-job") => supervisor::run()?,
         _ => freehands::run(start())?,

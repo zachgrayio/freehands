@@ -246,6 +246,18 @@ let drain_helpers () =
     end in
   reap 25
 
+(* The byte lexer can quote just the first byte of an illegal character.
+   Repair the message as well as its range before encoding a UTF-8 frame. *)
+let diagnostic_text text =
+  let out = Buffer.create 128 in
+  let rec copy i =
+    if i < String.length text && Buffer.length out <= 4092 then begin
+      let d = String.get_utf_8_uchar text i in
+      Buffer.add_utf_8_uchar out (Uchar.utf_decode_uchar d);
+      copy (i + Uchar.utf_decode_length d)
+    end in
+  copy 0; Buffer.contents out
+
 (* A separate process parses just one draft. No prelude, rewriters, typing,
    directives, evaluation or access to the live notebook. Offsets are bytes. *)
 let check source =
@@ -259,10 +271,15 @@ let check source =
         err.main.loc, Option.value msg ~default:"Syntax error"
       | _ -> Location.curr lexbuf, (match exn with Failure msg -> msg | _ -> "Syntax error")
     in
-    let start = max 0 loc.loc_start.pos_cnum in
+    let len = String.length source in
+    let rec boundary step i =
+      if i > 0 && i < len && Char.code source.[i] land 0xc0 = 0x80
+      then boundary step (i + step) else i in
+    let start = boundary (-1) (min len (max 0 loc.loc_start.pos_cnum)) in
+    let stop = boundary 1 (min len (max start loc.loc_end.pos_cnum)) in
     let message = if start >= String.length source && not (String.ends_with ~suffix:";;" (String.trim source))
       then "Incomplete phrase · end with ;;" else message in
-    `List [`Assoc ["start", `Int start; "end", `Int (max start loc.loc_end.pos_cnum); "message", `String message]]
+    `List [`Assoc ["start", `Int start; "end", `Int stop; "message", `String (diagnostic_text message)]]
   in result
 
 let serve () =

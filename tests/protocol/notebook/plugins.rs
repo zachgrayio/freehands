@@ -95,6 +95,10 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
 fn worker_rejects_invalid_or_oversized_greetings() -> Result<()> {
     for (script, expected) in [
         (
+            "sys.stderr.write('a'*200000); raise RuntimeError('missing interpreter package')",
+            "missing interpreter package",
+        ),
+        (
             "import sys;sys.stdout.buffer.write(b'\\xff'*4)",
             "Oversized code-mode frame",
         ),

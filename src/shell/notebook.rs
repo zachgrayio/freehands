@@ -122,7 +122,13 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    async fn spawn(cwd: &Path, session: &Path, view: NotebookView, mode: ToolMode) -> Result<Self> {
+    async fn spawn(
+        cwd: &Path,
+        session: &Path,
+        view: NotebookView,
+        mode: ToolMode,
+        probe: bool,
+    ) -> Result<Self> {
         login::prepare_notebook().await;
         let exe = super::plugin::host_executable()?;
         let (program, args) = mode.worker()?;
@@ -132,9 +138,17 @@ impl Worker {
         let mut cmd = super::isolated_command(&exe);
         #[cfg(unix)]
         cmd.command_mut()
-            .arg("--internal-worker")
+            .arg(if probe {
+                "--internal-probe"
+            } else {
+                "--internal-worker"
+            })
             .arg(program)
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        if probe {
+            cmd.command_mut().stderr(Stdio::piped());
+        }
         cmd.command_mut()
             .args(args)
             .env("FREEHANDS_EXE", &exe)
@@ -151,16 +165,20 @@ impl Worker {
         #[cfg(unix)]
         let mut child = child;
         #[cfg(unix)]
-        let leader = tokio::time::timeout(
-            Duration::from_secs(5),
-            process::leader(
-                child
-                    .stderr()
-                    .as_mut()
-                    .context("Missing worker supervisor")?,
-            ),
-        )
-        .await??;
+        let leader = if probe {
+            0
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                process::leader(
+                    child
+                        .stderr()
+                        .as_mut()
+                        .context("Missing worker supervisor")?,
+                ),
+            )
+            .await??
+        };
         Ok(Self {
             #[cfg(unix)]
             leader,
@@ -373,43 +391,97 @@ impl Worker {
     }
 }
 
+// Probes never execute cells. Their stderr is separate from both protocol
+// frames and user output. Keep only the tail, but drain even a full pipe.
+async fn probe<T>(mode: ToolMode, run: impl AsyncFnOnce(&mut Worker) -> Result<T>) -> Result<T> {
+    let dir = tempfile::tempdir()?;
+    let mut worker = Worker::spawn(
+        dir.path(),
+        dir.path(),
+        NotebookView::empty(mode),
+        mode,
+        true,
+    )
+    .await?;
+    let mut stderr = worker
+        .child
+        .stderr()
+        .take()
+        .context("Missing probe stderr")?;
+    let mut tail = Vec::new();
+    let (result, cleanup) = {
+        let drain = async {
+            let mut chunk = [0; 4096];
+            while let Ok(n) = stderr.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&chunk[..n]);
+                tail.drain(..tail.len().saturating_sub(8192));
+            }
+        };
+        let operation = async {
+            let result = run(&mut worker).await;
+            (result, worker.shutdown().await)
+        };
+        tokio::pin!(drain, operation);
+        tokio::select! {
+            _ = &mut drain => operation.await,
+            outcome = &mut operation => {
+                let _ = tokio::time::timeout(Duration::from_millis(200), drain).await;
+                outcome
+            }
+        }
+    };
+    match result {
+        Ok(value) => cleanup.map(|()| value),
+        Err(mut error) => {
+            if !tail.is_empty() {
+                let text = String::from_utf8_lossy(&tail)
+                    .replace(|c: char| c.is_control() && c != '\n', " ");
+                error = error.context(format!("Worker stderr: {}", text.trim()));
+            }
+            if let Err(e) = cleanup {
+                error = error.context(format!("Worker cleanup also failed: {e:#}"));
+            }
+            Err(error)
+        }
+    }
+}
+
 // Registration precedes the first model request. No session or interpreter
 // state is needed, so use a disposable supervised worker with a private cwd.
 pub(super) async fn prompt(mode: ToolMode) -> Result<(String, String)> {
-    let dir = tempfile::tempdir()?;
-    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::empty(mode), mode).await?;
-    let result = async {
+    probe(mode, async |worker| {
         worker
             .send(&Host::Prompt {
                 protocol: protocol::VERSION,
             })
             .await?;
-        worker.receive().await
-    }
-    .await;
-    worker.shutdown().await?;
-    let Response::Prompt {
-        protocol,
-        name,
-        instructions,
-        jobs,
-    } = result?
-    else {
-        anyhow::bail!("Expected code-mode prompt")
-    };
-    ensure!(
-        protocol == protocol::VERSION && name == mode.name(),
-        "Code-mode prompt registration mismatch"
-    );
-    ensure!(
-        !instructions.trim().is_empty() && instructions.len() + jobs.len() <= 16384,
-        "Invalid code-mode prompt"
-    );
-    ensure!(
-        jobs.is_empty() || mode.capabilities().managed_jobs,
-        "Unexpected managed job instructions"
-    );
-    Ok((instructions, jobs))
+        let Response::Prompt {
+            protocol,
+            name,
+            instructions,
+            jobs,
+        } = worker.receive().await?
+        else {
+            anyhow::bail!("Expected code-mode prompt")
+        };
+        ensure!(
+            protocol == protocol::VERSION && name == mode.name(),
+            "Code-mode prompt registration mismatch"
+        );
+        ensure!(
+            !instructions.trim().is_empty() && instructions.len() + jobs.len() <= 16384,
+            "Invalid code-mode prompt"
+        );
+        ensure!(
+            jobs.is_empty() || mode.capabilities().managed_jobs,
+            "Unexpected managed job instructions"
+        );
+        Ok((instructions, jobs))
+    })
+    .await
 }
 
 /// Parse an editor draft in a disposable supervised process, never the live notebook.
@@ -418,9 +490,7 @@ pub async fn check_draft(mode: ToolMode, code: &str) -> Result<Vec<protocol::Dia
         mode.capabilities().diagnostics,
         "Draft diagnostics unsupported"
     );
-    let dir = tempfile::tempdir()?;
-    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::empty(mode), mode).await?;
-    let result = async {
+    probe(mode, async |worker| {
         worker.initialize(true).await?;
         worker.send(&Host::Check { code: code.into() }).await?;
         let Response::Diagnostics { errors } = worker.receive().await? else {
@@ -436,19 +506,18 @@ pub async fn check_draft(mode: ToolMode, code: &str) -> Result<Vec<protocol::Dia
             "Invalid draft diagnostics"
         );
         Ok(errors)
-    }
-    .await;
-    worker.shutdown().await?;
-    result
+    })
+    .await
 }
 
 /// Start a disposable worker and verify its protocol and declared capabilities.
 pub async fn check_worker(mode: ToolMode) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::default(), mode).await?;
-    let ready = tokio::time::timeout(Duration::from_secs(10), worker.initialize(false)).await;
-    worker.shutdown().await?;
-    ready.context("Code mode handshake timed out")??;
+    probe(mode, async |worker| {
+        tokio::time::timeout(Duration::from_secs(10), worker.initialize(false))
+            .await
+            .context("Code mode handshake timed out")?
+    })
+    .await?;
     if mode.capabilities().diagnostics {
         tokio::time::timeout(Duration::from_secs(10), check_draft(mode, ""))
             .await
@@ -560,7 +629,7 @@ impl Notebook {
                 super::writers::reuse(worker.child.id().context("Notebook exited")?)?;
                 worker
             }
-            None => Worker::spawn(cwd, session, view.clone(), args.tool()).await?,
+            None => Worker::spawn(cwd, session, view.clone(), args.tool(), false).await?,
         };
         let started = Instant::now();
         if !disposable && let Ok(mut view) = view.0.write() {

@@ -226,22 +226,26 @@ fn startup_error(mut pipe: impl Write, error: &io::Error) -> io::Result<()> {
 
 // Unlike a job, the worker reads requests from stdin. Poll only for hangup:
 // the supervisor must never consume a request or inject bytes into stdout.
-pub(super) fn worker() -> io::Result<()> {
+pub(super) fn worker(probe: bool) -> io::Result<()> {
     let mut started = false;
-    run_worker(&mut started).inspect_err(|e| {
-        if !started {
+    run_worker(&mut started, probe).inspect_err(|e| {
+        if !probe && !started {
             let _ = startup_error(io::stderr().lock(), e);
         }
     })
 }
-fn run_worker(started: &mut bool) -> io::Result<()> {
+fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
     prepare()?;
     if stop_requested(0, true)? {
         return Ok(());
     }
     let mut args = std::env::args_os().skip(2);
     let mut cmd = Command::new(args.next().ok_or(io::ErrorKind::InvalidInput)?);
-    cmd.args(args).stderr(Stdio::null());
+    cmd.args(args).stderr(if probe {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    });
     // Adopt helper grandchildren in the worker while it is alive, so it
     // can reap them between cells. The supervisor remains the final backstop.
     #[cfg(target_os = "linux")]
@@ -258,7 +262,9 @@ fn run_worker(started: &mut bool) -> io::Result<()> {
     let mut child = cmd.spawn()?;
     let result = (|| -> io::Result<()> {
         *started = true;
-        io::stderr().write_all(&child.id().to_be_bytes())?;
+        if !probe {
+            io::stderr().write_all(&child.id().to_be_bytes())?;
+        }
         wait(child.id() as i32, None)?;
         Ok(())
     })();

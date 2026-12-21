@@ -22,6 +22,7 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ),
         ("ocaml", "let x = ;;", false),
         ("ocaml", "let π =", false),
+        ("ocaml", r"let x = '\π';;", false),
         ("ocaml", "1;; 2;;", false),
         ("ocaml", "let x = 3", false),
         ("starlark", r#"write("not-run", "test")"#, true),
