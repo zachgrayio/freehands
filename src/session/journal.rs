@@ -282,7 +282,7 @@ pub fn legacy_tool(output: &str) -> ToolMode {
         Some("[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]") => "ocaml",
         _ => "bash",
     };
-    id.parse().expect("valid legacy provider ID")
+    id.parse().unwrap_or_default()
 }
 
 /// Replay with each call's original language, independent of the current tool.

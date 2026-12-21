@@ -18,7 +18,7 @@ impl Command {
     pub async fn run(self, home: &Path) -> Result<()> {
         match self {
             Self::List => {
-                for mode in ToolMode::installed(home) {
+                for mode in ToolMode::list(home, |e| eprintln!("Warning: {e:#}"))? {
                     println!("{}", mode.name());
                 }
             }

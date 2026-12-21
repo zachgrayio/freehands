@@ -23,7 +23,7 @@ pub struct Cell {
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "Vec::is_empty")]
     editing: Vec<String>,
-    /// Timeout in seconds. Default: 120. An inspect timeout discards only that worker. Other timeouts reset the notebook.
+    /// Timeout in seconds. Default: 120.
     #[schemars(
         with = "u64",
         default,

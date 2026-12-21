@@ -256,3 +256,27 @@ async fn inspector_counts_successes_without_optional_depth() -> Result<()> {
     send(&mut ws, done("end", say("done"))).await;
     Ok(())
 }
+
+#[test]
+fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("code_modes/broken");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("plugin.toml"), "invalid !")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .env("FREEHANDS_HOME", home.path())
+        .args(["code_mode", "list"])
+        .output()?;
+    ensure!(output.status.success());
+    let warning = String::from_utf8(output.stderr)?;
+    ensure!(
+        warning.contains("broken") && warning.contains("Invalid code-mode manifest"),
+        "{warning}"
+    );
+    ensure!(!String::from_utf8(output.stdout)?.contains("broken"));
+    for id in ["Ocaml", "PYTHON"] {
+        let err = cli(home.path(), &["add", id, "."]).expect_err("mixed-case ID accepted");
+        ensure!(err.to_string().contains("lowercase"), "{err}");
+    }
+    Ok(())
+}

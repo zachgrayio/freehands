@@ -33,8 +33,12 @@ fn worker_tools(mode: shell::ToolMode) -> [Tool; 1] {
         source.push_str(" Omit for other actions.");
     }
     props["code"]["description"] = source.into();
-    if !caps.persistent {
-        props["timeout_s"]["description"] = "Timeout in seconds. Default: 120.".into();
+    if caps.persistent {
+        props["timeout_s"]["description"] = if caps.inspect {
+            "Timeout in seconds. Default: 120. An inspect timeout discards only that worker. Other timeouts reset the notebook."
+        } else {
+            "Timeout in seconds. Default: 120. A timeout resets the notebook."
+        }.into();
     }
     let description = mode.description().map(str::to_owned).unwrap_or_else(|| {
         let mut description = format!(
@@ -253,6 +257,13 @@ mod schema_tests {
     #[test]
     fn missing_provider_does_not_pin_a_placeholder_schema() {
         let mode = "not_installed".parse().expect("valid mode");
+        let params = &schema(mode)[0]["parameters"];
+        assert_eq!(
+            params["properties"]["action"]["enum"],
+            serde_json::json!(["eval"])
+        );
+        assert!(!params.to_string().contains("inspect"));
+        assert!(!params.to_string().contains("reset the notebook"));
         assert!(!std::sync::Arc::ptr_eq(&worker(mode), &worker(mode)));
     }
     #[test]

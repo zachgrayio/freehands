@@ -80,7 +80,7 @@ bindings = true
 diagnostics = true
 ```
 
-Use 1–64 ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. All providers use `{action, code}` for evaluation and send `execute` frames.
+Use 1–64 lowercase ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. All providers use `{action, code}` for evaluation and send `execute` frames.
 
 ## Protocol v1
 

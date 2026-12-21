@@ -30,9 +30,9 @@ impl std::str::FromStr for ToolMode {
         if s.is_empty()
             || !s
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
         {
-            return Err("Expected a code mode ID".into());
+            return Err("Expected a lowercase code mode ID (a-z, 0-9, - or _)".into());
         }
         Ok(Self(ArrayString::from(s).map_err(|e| e.to_string())?))
     }
@@ -106,26 +106,56 @@ static BUNDLED: std::sync::LazyLock<Vec<(ToolMode, Plugin)>> = std::sync::LazyLo
     plugins
 });
 fn discover(root: &Path) -> Vec<(ToolMode, Plugin)> {
+    discover_with(root, |_| {})
+}
+
+fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolMode, Plugin)> {
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(root.join("code_modes"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        let name = if path.is_dir() {
-            path.file_name()
+    let directory = root.join("code_modes");
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn(anyhow::Error::new(e).context(directory.display().to_string()));
+            }
+            return found;
+        }
+    };
+    let mut entries: Vec<_> = entries.collect();
+    // Prefer a manual directory over the managed .toml file, like load().
+    entries.sort_by_key(|e| e.as_ref().ok().map(|e| e.file_name()));
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                warn(e.into());
+                continue;
+            }
+        };
+        let (name, file) = if path.is_dir() {
+            (path.file_name(), path.join("plugin.toml"))
         } else if path.extension().is_some_and(|s| s == "toml") {
-            path.file_stem()
+            (path.file_stem(), path.clone())
         } else {
             continue;
         };
-        if let Some(id) = name
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.parse::<ToolMode>().ok())
-            && let Ok(p) = id.load(root)
-        {
-            found.push((id, p));
+        let load = || -> Result<_> {
+            let id = name
+                .and_then(|s| s.to_str())
+                .context("Non-UTF8 provider name")?
+                .parse::<ToolMode>()
+                .map_err(anyhow::Error::msg)?;
+            Ok((id, Plugin::read(&file, id.name())?))
+        };
+        match load() {
+            Ok((id, _)) if found.iter().any(|(existing, _)| *existing == id) => {
+                warn(anyhow::anyhow!(
+                    "Duplicate registration: {}",
+                    file.display()
+                ));
+            }
+            Ok(provider) => found.push(provider),
+            Err(e) => warn(e.context(file.display().to_string())),
         }
     }
     found
@@ -192,6 +222,17 @@ impl ToolMode {
         modes.sort_by_key(|m| m.0);
         modes.dedup();
         modes
+    }
+    /// Report malformed registrations only on explicit CLI discovery, never
+    /// on a GUI refresh or while the terminal is in raw mode.
+    pub fn list(home: &Path, mut warn: impl FnMut(anyhow::Error)) -> Result<Vec<Self>> {
+        let mut modes = Vec::new();
+        for root in [binary_dir()?.as_path(), home] {
+            modes.extend(discover_with(root, &mut warn).into_iter().map(|(id, _)| id));
+        }
+        modes.sort_by_key(|m| m.0);
+        modes.dedup();
+        Ok(modes)
     }
     /// Highest-priority bundled provider. Never auto-select a user installation.
     pub fn preferred() -> Result<Self> {
