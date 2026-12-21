@@ -403,6 +403,16 @@ async fn unreserved_reads_neither_block_writers_nor_refresh_stale_edits() -> Res
     assert_eq!(log[0]["data"]["outcome"], "admitted");
     assert_eq!(log[1]["data"]["reason"], "overlapping_change");
     assert_eq!(log[1]["data"]["started"], 0);
+    let conflict = a
+        .session
+        .items()
+        .iter()
+        .rev()
+        .find_map(|i| i["output"].as_str())
+        .context("missing rejection")?;
+    assert!(conflict.starts_with("[conflict] Peer changes invalidated"));
+    assert!(conflict.contains("did not run") && conflict.contains("current contents"));
+    assert!(!conflict.contains("Read the affected files again"));
     assert!(a.session.items().iter().any(|i| {
         i["output"]
             .as_str()
