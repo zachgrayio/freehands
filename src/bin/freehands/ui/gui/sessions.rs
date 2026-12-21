@@ -106,6 +106,7 @@ impl Desktop {
             self.view(Tab::Chat);
         }
         match action {
+            Action::Settings => self.preferences.open(&self.settings.home),
             Action::View(tab) => self.view(tab),
             Action::Resume(session) => {
                 if let Some(id) = self.find(&session) {
@@ -197,6 +198,9 @@ impl Desktop {
             return;
         };
         match update {
+            Update::Settings if self.selected == Some(id) => {
+                self.preferences.open(&self.settings.home)
+            }
             Update::View(tab) if self.selected == Some(id) => self.view(tab),
             Update::RenameFailed(e) => self.error = clean(&format!("Cannot rename session: {e:#}")),
             Update::Done(tab, eval, result) => {

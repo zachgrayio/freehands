@@ -5,6 +5,7 @@ mod events;
 mod gui;
 mod host;
 mod inspector;
+mod settings;
 mod shared;
 mod tui;
 

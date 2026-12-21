@@ -65,6 +65,7 @@ use crate::Tab;
 
 pub enum Action {
     View(Tab),
+    Settings,
     Worktree(PathBuf, String),
     Stop(String),
     Delete(String),
@@ -217,6 +218,15 @@ const SWATCH: IconData = IconData::new(
     24.,
     "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2 M12 4A8 8 0 0 1 12 20Z",
 );
+
+pub(super) fn settings(nav: Navigation) -> impl IntoView {
+    view! {
+        Button(variant=ButtonVariant::Ghost,size=ButtonSize::IconSm,a11y:label="Global settings",
+          disabled=Signal::derive_local(move || nav.disabled()),on:click=move |_| nav.request(Action::Settings)) {
+            Icon(icon=sidebar::COG,size=IconSize::Sm)
+        }
+    }
+}
 
 pub(super) fn appearance(nav: Navigation) -> impl IntoView {
     view! {

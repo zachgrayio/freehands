@@ -208,6 +208,10 @@ impl Ui {
                 result,
             } = loop {
                 tokio::select! {
+                    theme=self.preferences.changed()=>{
+                        if let Some(theme)=theme {self.theme=theme;}
+                        next=tokio::time::Instant::now();scheduled=true;
+                    }
                     ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.feed.git_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},

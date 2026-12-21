@@ -5,7 +5,7 @@ use std::{collections::HashMap, num::NonZeroU64};
 
 /// Context compaction thresholds and retention budgets.
 #[non_exhaustive]
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     /// Enable automatic threshold-based compaction in local mode.
@@ -31,7 +31,7 @@ impl Default for Policy {
     }
 }
 /// Per-model overrides for [`Policy`] fields.
-#[derive(Default, Clone, Debug, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Overrides {
     // Absent inherits the global threshold; explicit null uses the window only.
@@ -49,7 +49,8 @@ fn threshold_override<'de, D: serde::Deserializer<'de>>(
     Option::deserialize(d).map(Some)
 }
 impl Policy {
-    pub(crate) fn load(cfg: &Value) -> Result<Self> {
+    /// Parse and validate the compaction section of config.json.
+    pub fn load(cfg: &Value) -> Result<Self> {
         let Some(value) = cfg.get("compaction") else {
             return Ok(Self::default());
         };

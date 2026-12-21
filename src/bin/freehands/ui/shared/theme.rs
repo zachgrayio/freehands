@@ -1,7 +1,10 @@
 use clap::ValueEnum;
 use ratatui::style::Color;
 
-#[derive(Clone, Copy, Default, ValueEnum, Debug, PartialEq)]
+#[derive(
+    Clone, Copy, Default, ValueEnum, Debug, PartialEq, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
     Phosphor,

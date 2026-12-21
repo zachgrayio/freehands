@@ -48,6 +48,10 @@ impl Views {
             (Ok(Slash::Edits), "") => Tab::Edits,
             (Ok(Slash::Ocaml), "") => Tab::Notebook,
             (Ok(Slash::Context), "") => Tab::Context,
+            (Ok(Slash::Settings), "") => {
+                ui.open_settings(&self.home, term).await;
+                return;
+            }
             (Ok(Slash::Help), "") => {
                 ui.feed.help();
                 return;

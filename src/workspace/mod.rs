@@ -24,6 +24,16 @@ pub fn root(cwd: &Path) -> PathBuf {
         .unwrap_or(&cwd)
         .into()
 }
+/// Saved trust decision for an exact workspace root.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Trust {
+    /// Allow workspace instructions.
+    Trusted,
+    /// Ignore workspace instructions.
+    Untrusted,
+}
 /// One initialization snapshot. Do not retain trust or configuration across sessions.
 pub struct Project {
     /// Resolved project root directory.
@@ -43,11 +53,11 @@ impl Project {
     /// Inspect saved trust and MCP server configuration for `cwd`.
     pub fn new(cwd: &Path, settings: &serde_json::Value) -> Self {
         let root = root(cwd);
-        let trusted = match settings["projects"][root.to_string_lossy().as_ref()].as_str() {
-            Some("trusted") => Some(true),
-            Some("untrusted") => Some(false),
-            _ => None,
-        };
+        let trusted = <Trust as serde::Deserialize>::deserialize(
+            &settings["projects"][root.to_string_lossy().as_ref()],
+        )
+        .ok()
+        .map(|t| matches!(t, Trust::Trusted));
         let servers = settings["mcp_servers"]
             .as_object()
             .map(|s| s.keys().cloned().collect())

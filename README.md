@@ -54,9 +54,12 @@ For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the def
 ## In a session
 
 - `/help` — See all commands and keyboard shortcuts.
+- `/settings` — Edit global defaults, even during a turn. The desktop cog opens the same editor without requiring a session.
 - **F6** — Edit the working context budget and automatic compaction threshold. See [model settings](docs/models.md).
 - `/undo` — Review and restore files changed in the last turn.
 - `/worktree` — Move this session to a Git worktree or start an isolated one. Before your first message, `--resume` lists the session under its branch name.
+
+The settings editor shows the path to `$FREEHANDS_HOME/config.json` (normally `~/.freehands/config.json`). Select a field with **↑/↓** and press **Enter** to edit, or click it. **Delete** removes the selected override. **Tab** switches between the form and the highlighted JSON editor. Wide windows show both panes. **Ctrl+S** saves the shared draft; **Ctrl+D** discards it and closes the editor. **Esc** returns to the previous view. Theme changes apply immediately after saving. Restart Freehands to pick up all other defaults. CLI and environment overrides still take precedence.
 
 Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
 

@@ -34,6 +34,7 @@ enum Update {
     Done(Tab, bool, Result<String>),
     RenameFailed(anyhow::Error),
     View(Tab),
+    Settings,
     Working(bool),
     Theme(Theme),
 }
@@ -96,6 +97,7 @@ impl Worker {
 
 struct Desktop {
     inspector: Inspector,
+    preferences: super::settings::Menu,
     display: Display<PeerView>,
     workers: HashMap<Id, Worker>,
     external: HashSet<String>,
@@ -184,6 +186,9 @@ impl Desktop {
                     self.paint();
                     continue;
                 }
+                theme = self.preferences.changed() => {
+                    if let Some(theme)=theme {self.theme.send_replace(theme);}
+                }
                 () = self.inspector.loaded() => { self.paint(); continue; }
                 _ = poll.tick(), if peers.is_empty() => {
                     let home = self.settings.home.clone();
@@ -221,6 +226,7 @@ impl Desktop {
                     if writable && let Some(next)=actions.pop_front() {return next;}
                     self.display.action().await
                 } => {
+                    if self.preferences.active() {continue;}
                     if let Action::View(tab) = action {
                         self.view(tab);
                         self.paint();
@@ -296,6 +302,7 @@ async fn run(
     let (updates, rx) = mpsc::channel(128);
     let mut desk = Desktop {
         inspector: Inspector::default(),
+        preferences: Default::default(),
         display,
         settings,
         launch,

@@ -31,17 +31,20 @@ struct LongContext {
     pricing_per_million: Rates,
 }
 
-#[derive(Clone, Default, Deserialize)]
-#[serde(default)]
-pub(super) struct Models {
+/// Global and exact-model settings read from config.json.
+#[derive(Clone, Default, Deserialize, schemars::JsonSchema)]
+pub struct Models {
     context_window: Option<NonZeroU64>,
     pricing_per_token: Option<Rates>,
     verbosity: Option<VerbosityPreference>,
+    #[schemars(default, schema_with = "reasoning_schema")]
     reasoning_context: Option<ReasoningContext>,
+    #[serde(default)]
+    #[schemars(default = "empty_overrides")]
     model_overrides: HashMap<String, Override>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Override {
     working_context_window: Option<u64>,
@@ -49,10 +52,21 @@ struct Override {
     context_window: Option<NonZeroU64>,
     pricing_per_token: Option<Rates>,
     verbosity: Option<VerbosityPreference>,
+    #[schemars(default, schema_with = "reasoning_schema")]
     reasoning_context: Option<ReasoningContext>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+fn empty_overrides() -> Value {
+    serde_json::json!({})
+}
+
+// The provider enum is external and does not implement JsonSchema.
+fn reasoning_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    use ReasoningContext::{AllTurns, Auto, CurrentTurn};
+    schemars::json_schema!({"type": ["string", "null"], "enum": [Auto, CurrentTurn, AllTurns, null]})
+}
+
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum VerbosityPreference {
     #[serde(alias = "auto")]
@@ -217,7 +231,7 @@ impl Meta {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Rates {
     input: f64,
@@ -239,7 +253,8 @@ impl Rates {
 }
 
 impl Models {
-    pub(super) fn load(cfg: &Value) -> Result<Self> {
+    /// Parse the model preferences and check custom token rates.
+    pub fn load(cfg: &Value) -> Result<Self> {
         let models = Self::deserialize(cfg).context("Invalid model settings")?;
         for r in models.pricing_per_token.iter().chain(
             models

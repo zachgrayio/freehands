@@ -30,6 +30,7 @@ fn expand(s: &str) -> Result<String> {
 pub(crate) type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 // A session specification is literal. Only user configuration supports ${...}.
 pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> {
+    let spec = <super::Server as serde::Deserialize>::deserialize(spec)?;
     let value = |s: &str| {
         if cwd.is_some() {
             Ok(s.to_owned())
@@ -37,14 +38,11 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
             expand(s)
         }
     };
-    Ok(if let Some(url) = spec["url"].as_str() {
+    Ok(if let Some(url) = spec.url.as_deref() {
         let mut headers = std::collections::HashMap::new();
-        if let Some(h) = spec["headers"].as_object() {
+        if let Some(h) = &spec.headers {
             for (k, v) in h {
-                headers.insert(
-                    k.parse()?,
-                    value(v.as_str().context("Header value must be a string")?)?.parse()?,
-                );
+                headers.insert(k.parse()?, value(v)?.parse()?);
             }
         }
         let conf = StreamableHttpClientTransportConfig::with_uri(value(url)?)
@@ -62,21 +60,21 @@ pub(crate) async fn connect(spec: &Value, cwd: Option<&Path>) -> Result<Client> 
         ().serve(StreamableHttpClientTransport::with_client(http, conf))
             .await?
     } else {
-        let program = value(spec["command"].as_str().context("Missing command")?)?;
+        let program = value(spec.command.as_deref().context("Missing command")?)?;
         let path = tokio::task::spawn_blocking(move || which::which(program)).await??;
         let mut process = crate::shell::command(path);
         let cmd = process.command_mut();
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
-        if let Some(args) = spec["args"].as_array() {
+        if let Some(args) = &spec.args {
             for a in args {
-                cmd.arg(value(a.as_str().context("Expected string argument")?)?);
+                cmd.arg(value(a)?);
             }
         }
-        if let Some(vars) = spec["env"].as_object() {
+        if let Some(vars) = &spec.env {
             for (k, v) in vars {
-                cmd.env(k, value(v.as_str().context("Expected string value")?)?);
+                cmd.env(k, value(v)?);
             }
         }
         let (process, _) = tokio::task::spawn_blocking(move || {

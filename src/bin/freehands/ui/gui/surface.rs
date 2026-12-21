@@ -27,7 +27,10 @@ impl Desktop {
         let ready = active.is_none() || meta.is_some();
         let meta = meta.filter(|_| scans.is_empty()).cloned();
         self.display.listen(folder, feed);
-        self.display.status(self.theme.borrow().name(), ready);
+        self.display.status(
+            self.theme.borrow().name(),
+            ready && !self.preferences.active(),
+        );
         self.paint();
         if !scans.is_empty() {
             return;
@@ -155,6 +158,14 @@ impl Desktop {
             self.display.present(Arc::new(buffer));
             return;
         }
+        if self.preferences.active() {
+            let (w, h) = self.display.size();
+            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+            self.preferences
+                .draw(&mut buf, self.theme.borrow().palette());
+            self.display.present(Arc::new(buf));
+            return;
+        }
         if self.inspector.tab != Tab::Chat {
             let buf = self
                 .inspector
@@ -205,6 +216,22 @@ impl Desktop {
             } else if matches!(event, Event::Resize(..)) {
                 self.paint();
             }
+            return true;
+        }
+        if self.preferences.active() {
+            if let Event::Resize(w, h) = event
+                && let Some(worker) = self.active()
+            {
+                worker.input(Event::Resize(w, h));
+            }
+            self.preferences.input(event);
+            if !self.preferences.active() {
+                self.display.status(
+                    self.theme.borrow().name(),
+                    self.active().is_none_or(|w| w.session.is_some()),
+                );
+            }
+            self.paint();
             return true;
         }
         if self.inspector.tab != Tab::Chat {

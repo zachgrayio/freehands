@@ -218,7 +218,7 @@ fn workspace(
                         SidebarTrigger()
                         text(class="heading") {{move || nav.heading()}}
                         spacer()
-                        row { {navigation::appearance(nav)} }
+                        row { {navigation::appearance(nav)} {navigation::settings(nav)} }
                     }
                     {navigation::tabs(nav,roster)}
                     column(class="pane",node_ref=focus,tabindex=Focus::Sequential,a11y:role=Role::Group,a11y:label="Freehands session",

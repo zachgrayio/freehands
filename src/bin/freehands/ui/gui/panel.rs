@@ -40,6 +40,9 @@ impl Panel {
         ))
         .await;
     }
+    pub async fn settings(&self) {
+        self.send(Update::Settings).await;
+    }
     pub async fn show(&self, tab: Tab) {
         self.send(Update::View(tab)).await;
     }
