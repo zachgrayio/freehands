@@ -14,12 +14,14 @@ with tempfile.TemporaryDirectory() as tmp:
             proc.stdin.flush()
             size = int.from_bytes(proc.stdout.read(4), 'big')
             assert 0 < size <= 2_000_000, size
-            return json.loads(proc.stdout.read(size))
+            payload = proc.stdout.read(size)
+            assert len(payload) == size
+            return json.loads(payload)
 
         def cell(code, expected, status=0, env=None):
             reply = send(type='execute', action='eval', code=code, description='',
                          output=str(output), env=env or [])
-            text = output.read_text()
+            text = output.read_text(encoding='utf-8')
             output.unlink()
             assert reply == {'type': 'completed', 'status': status}, (code, reply, text[:500])
             assert expected in text, (code, text[:500])
@@ -47,5 +49,9 @@ with tempfile.TemporaryDirectory() as tmp:
         cmd = '{' + python + ', "--version"}'
         cell(f'puts(fh::run({cmd}).output.c_str());', 'Python')
         cell(f'fh::parallel({{{cmd}, {cmd}}});', '[2: exit 0]')
+        cell('fprintf(stderr, "stderr test");', 'stderr test')
+        reply = send(type='execute', action='inspect', code='x', description='',
+                     output=str(output), env=[])
+        assert reply['type'] == 'error' and not output.exists()
         proc.stdin.close()
-        assert proc.wait(timeout=10) == 0
+        assert proc.wait(timeout=10) != 0

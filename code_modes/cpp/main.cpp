@@ -14,12 +14,16 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
 #endif
 
+#ifndef _WIN32
+extern "C" bool fh_drain();
+#endif
 extern "C" bool fh_take_error();
 extern "C" bool fh_call(unsigned, const void *, size_t, int, int, void *,
                         void (*)(void *, int, const char *, size_t));
@@ -39,20 +43,44 @@ FILE *privatePipe(FILE *stream, bool input) {
   HANDLE copy;
   HANDLE process = GetCurrentProcess();
   auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
-  if (!DuplicateHandle(process, handle, process, &copy, 0, FALSE,
+  if (handle == INVALID_HANDLE_VALUE || !DuplicateHandle(process, handle, process, &copy, 0, FALSE,
                        DUPLICATE_SAME_ACCESS))
     return nullptr;
   int fd = _open_osfhandle(reinterpret_cast<intptr_t>(copy),
                            _O_BINARY | _O_NOINHERIT | (input ? _O_RDONLY : _O_WRONLY));
-  if (fd < 0 || !freopen("NUL", input ? "rb" : "wb", stream))
+  if (fd < 0) {
+    CloseHandle(copy);
     return nullptr;
-  return _fdopen(fd, input ? "rb" : "wb");
+  }
+  if (freopen("NUL", input ? "rb" : "wb", stream) &&
+      SetStdHandle(input ? STD_INPUT_HANDLE : STD_OUTPUT_HANDLE,
+                   reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream))))) {
+    if (auto *pipe = _fdopen(fd, input ? "rb" : "wb"))
+      return pipe;
+  }
+  _close(fd);
 #else
   int fd = fcntl(fileno(stream), F_DUPFD_CLOEXEC, 3);
-  if (fd < 0 || !freopen("/dev/null", input ? "r" : "w", stream))
+  if (fd < 0)
     return nullptr;
-  return fdopen(fd, input ? "r" : "w");
+  if (freopen("/dev/null", input ? "r" : "w", stream)) {
+    if (auto *pipe = fdopen(fd, input ? "r" : "w"))
+      return pipe;
+  }
+  close(fd);
 #endif
+  return nullptr;
+}
+
+size_t readBytes(FILE *in, void *ptr, size_t size) {
+  size_t used = 0;
+  while (used < size) {
+    used += fread(static_cast<char *>(ptr) + used, 1, size - used, in);
+    if (!ferror(in) || errno != EINTR)
+      break;
+    clearerr(in);
+  }
+  return used;
 }
 
 bool sendFrame(FILE *out, Object message) {
@@ -63,17 +91,45 @@ bool sendFrame(FILE *out, Object message) {
   unsigned char header[4];
   for (int i = 0; i < 4; ++i)
     header[i] = body.size() >> (24 - 8 * i);
-  return fwrite(header, 1, 4, out) == 4 &&
-         fwrite(body.data(), 1, body.size(), out) == body.size() && !fflush(out);
+  auto writeBytes = [&](const void *ptr, size_t size) {
+    while (size) {
+      auto n = fwrite(ptr, 1, size, out);
+      ptr = static_cast<const char *>(ptr) + n;
+      size -= n;
+      if (ferror(out)) {
+        if (errno != EINTR)
+          return false;
+        clearerr(out);
+      } else if (!n)
+        return false;
+    }
+    return true;
+  };
+  return writeBytes(header, 4) && writeBytes(body.data(), body.size());
 }
 
 bool redirect(const Path &path) {
 #ifdef _WIN32
-  return _wfreopen(path.c_str(), L"wb", stdout) && !_dup2(1, 2) &&
+  int input = _wopen(L"NUL", _O_RDONLY);
+  if (input < 0 || (input && _dup2(input, 0)))
+    return false;
+  if (input) _close(input);
+  int fd = _wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY,
+                  _S_IREAD | _S_IWRITE);
+  if (fd < 0 || (fd != 1 && _dup2(fd, 1)) || (fd != 2 && _dup2(fd, 2)))
+    return false;
+  if (fd > 2) _close(fd);
+  return SetStdHandle(STD_INPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(0))) &&
          SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(1))) &&
          SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(2)));
 #else
-  return freopen(path.c_str(), "w", stdout) && dup2(1, 2) == 2;
+  int input = open("/dev/null", O_RDONLY);
+  if (input < 0 || dup2(input, 0) < 0) return false;
+  if (input) close(input);
+  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) return false;
+  if (fd > 2) close(fd);
+  return true;
 #endif
 }
 
@@ -93,8 +149,8 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   auto action = request.getString("action");
   std::error_code ec;
   auto cwd = std::filesystem::current_path(ec);
-  if (ec || !code || !path || !env || (action != "eval" && action != "inspect") ||
-      !redirect(std::filesystem::u8path(path->str())))
+  if (ec || !code || !path || path->contains('\0') || !env ||
+      (action != "eval" && action != "inspect"))
     return std::nullopt;
   std::vector<std::pair<std::string, std::optional<std::string>>> saved;
   for (const auto &entry : *env) {
@@ -103,11 +159,17 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
         !(*pair)[1].getAsString())
       return std::nullopt;
     auto key = (*pair)[0].getAsString()->str();
+    if (key.empty() || key.find('=') != std::string::npos ||
+        key.find('\0') != std::string::npos || (*pair)[1].getAsString()->contains('\0'))
+      return std::nullopt;
     const char *old = std::getenv(key.c_str());
     saved.emplace_back(key, old ? std::optional<std::string>(old) : std::nullopt);
     if (!setVariable(key, (*pair)[1].getAsString()->str()))
       return std::nullopt;
   }
+  if (!redirect(std::filesystem::u8path(path->str())))
+    return std::nullopt;
+  fh_take_error();
   int status = 0;
   if (auto err = interp.ParseAndExecute(*code)) {
     logAllUnhandledErrors(std::move(err), errs(), "error: ");
@@ -119,7 +181,7 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   std::cerr.flush();
   outs().flush();
   errs().flush();
-  if (fflush(nullptr))
+  if (fflush(stdout) || fflush(stderr))
     return std::nullopt;
   std::filesystem::current_path(cwd, ec);
   for (auto it = saved.rbegin(); it != saved.rend(); ++it)
@@ -179,10 +241,17 @@ int main(int, char **argv) {
   FILE *out = privatePipe(stdout, false);
   if (!in || !out)
     return 1;
+  setvbuf(out, nullptr, _IONBF, 0);
+  setvbuf(stdout, nullptr, _IONBF, 0);
+#ifdef _WIN32
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+  bool used = false;
   std::unique_ptr<clang::Interpreter> interp;
   for (;;) {
     unsigned char header[4];
-    size_t n = fread(header, 1, 4, in);
+    size_t n = readBytes(in, header, 4);
     if (!n && feof(in))
       return 0;
     if (n != 4)
@@ -193,7 +262,7 @@ int main(int, char **argv) {
     if (size > 16 * 1024 * 1024)
       return 1;
     std::string body(size, '\0');
-    if (fread(body.data(), 1, size, in) != size)
+    if (readBytes(in, body.data(), size) != size)
       return 1;
     auto value = json::parse(body);
     if (!value) {
@@ -219,9 +288,22 @@ int main(int, char **argv) {
                                  {"capabilities", Object{{"persistent", true}, {"inspect", true}}}}))
         return 1;
     } else if (interp && type == "execute") {
-      auto status = execute(*interp, *request);
-      if (!status || !sendFrame(out, Object{{"type", "completed"}, {"status", *status}}))
+      if (used && request->getString("action") == "inspect") {
+        sendFrame(out, Object{{"type", "error"}, {"message", "inspect requires a fresh worker"}});
         return 1;
+      }
+      used = true;
+      auto status = execute(*interp, *request);
+      if (!status) {
+        sendFrame(out, Object{{"type", "error"}, {"message", "Invalid cell or failed output/environment setup or restoration"}});
+        return 1;
+      }
+      if (!sendFrame(out, Object{{"type", "completed"}, {"status", *status}}))
+        return 1;
+#ifndef _WIN32
+    } else if (interp && type == "drain" && fh_drain()) {
+      if (!sendFrame(out, Object{{"type", "drained"}})) return 1;
+#endif
     } else {
       sendFrame(out, Object{{"type", "error"}, {"message", "Unsupported request; resetting C++ worker"}});
       return 1;

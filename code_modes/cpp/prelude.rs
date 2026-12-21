@@ -17,6 +17,12 @@ pub extern "C" fn fh_take_error() -> bool {
     FAILED.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_drain() -> bool {
+    worker::drain_helpers().is_ok()
+}
+
 type Sink = extern "C" fn(*mut c_void, i32, *const u8, usize);
 
 /// # Safety
@@ -37,6 +43,9 @@ pub unsafe extern "C" fn fh_call(
         if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("skipped after a previous helper failure".into());
         }
+        if len > 65536 || (len != 0 && (args.is_null() || !args.is_aligned())) {
+            return Err("invalid argument array".into());
+        }
         let items = if len == 0 {
             &[]
         } else {
@@ -47,9 +56,12 @@ pub unsafe extern "C" fn fh_call(
             if v.len == 0 {
                 return Ok("");
             }
+            if v.bytes.is_null() || v.len > isize::MAX as usize {
+                return Err("invalid string".into());
+            }
             // SAFETY: no data outlives the call, including scoped command threads.
             str::from_utf8(unsafe { slice::from_raw_parts(v.bytes, v.len) })
-                .map_err(|e| e.to_string())
+                .map_err(|e| format!("{e:#}"))
         };
         let arg = |i| {
             items
@@ -63,7 +75,13 @@ pub unsafe extern "C" fn fh_call(
                 0,
                 &worker::read_text(arg(0)?).map_err(|e| format!("{e:#}"))?,
             ),
-            1 => std::fs::write(arg(0)?, arg(1)?).map_err(error)?,
+            1 => {
+                let value = arg(1)?;
+                if value.len() > 16 * 1024 * 1024 {
+                    return Err("write exceeds 16 MiB".into());
+                }
+                std::fs::write(arg(0)?, value).map_err(error)?;
+            }
             2 => emit(
                 0,
                 &worker::read_lines(arg(0)?, start, count).map_err(|e| format!("{e:#}"))?,
@@ -71,12 +89,12 @@ pub unsafe extern "C" fn fh_call(
             3 => emit(
                 0,
                 &worker::count_matches(arg(0)?, arg(1)?)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("{e:#}"))?
                     .to_string(),
             ),
             4 => emit(
                 0,
-                &worker::replace_once(arg(0)?, arg(1)?, arg(2)?).map_err(|e| e.to_string())?,
+                &worker::replace_once(arg(0)?, arg(1)?, arg(2)?).map_err(|e| format!("{e:#}"))?,
             ),
             5 => {
                 let paths = items
@@ -84,7 +102,7 @@ pub unsafe extern "C" fn fh_call(
                     .map(|v| text(v).map(str::to_owned))
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut out = std::io::stdout().lock();
-                worker::read_many(&paths, &mut out).map_err(|e| e.to_string())?;
+                worker::read_many(&paths, &mut out).map_err(|e| format!("{e:#}"))?;
                 out.flush().map_err(error)?;
             }
             6 | 7 => {
@@ -101,11 +119,11 @@ pub unsafe extern "C" fn fh_call(
                 }
                 if op == 6 {
                     let mut out = std::io::stdout().lock();
-                    worker::parallel(commands, &[], &mut out).map_err(|e| e.to_string())?;
+                    worker::parallel(commands, &[], &mut out).map_err(|e| format!("{e:#}"))?;
                     out.flush().map_err(error)?;
                 } else {
                     for (code, output) in
-                        worker::parallel_capture(commands, &[]).map_err(|e| e.to_string())?
+                        worker::parallel_capture(commands, &[]).map_err(|e| format!("{e:#}"))?
                     {
                         emit(code, &output);
                     }

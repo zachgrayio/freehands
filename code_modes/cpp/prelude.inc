@@ -1,4 +1,6 @@
 R"cpp(
+#include <cstddef>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -24,8 +26,10 @@ extern "C" void fh_emit(void *ctx, int code, const char *ptr, size_t size) noexc
 }
 inline results call(unsigned op, const std::vector<view> &args, int first = 0, int count = 0) {
   results out;
+  std::fflush(stdout);
+  std::fflush(stderr);
   if (!fh_call(op, args.data(), args.size(), first, count, &out, fh_emit)) {
-    std::fprintf(stderr, "fh: %s\n", out.back().output.c_str());
+    std::fprintf(stderr, "fh: %s\n", out.empty() ? "helper failure" : out.back().output.c_str());
   }
   return out;
 }
@@ -38,7 +42,7 @@ inline results batch(unsigned op, commands cmds) {
   return call(op, args);
 }
 inline std::string one(results r) {
-  return r.front().code ? std::string() : std::move(r.front().output);
+  return r.empty() || r.front().code ? std::string() : std::move(r.front().output);
 }
 }
 inline std::string read(text path) { return detail::one(detail::call(0, {path})); }
@@ -62,6 +66,7 @@ inline void parallel(commands cmds) { detail::batch(6, cmds); }
 inline results parallel_capture(commands cmds) { return detail::batch(7, cmds); }
 inline result run(std::initializer_list<text> argv) {
   auto r = parallel_capture({argv});
+  if (r.empty()) return {-1, "no result"};
   return std::move(r.front());
 }
 }
