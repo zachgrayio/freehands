@@ -20,6 +20,7 @@ pub enum Slash {
     Effort,
     Mode,
     Theme,
+    Settings,
     Trust,
     Undo,
     Skills,
@@ -55,6 +56,7 @@ impl Slash {
             Self::Model => "Choose a model",
             Self::Effort => "Set reasoning effort",
             Self::Mode => "Memory · self or api",
+            Self::Settings => "Edit global settings",
             Self::Theme => "Choose a color theme",
             Self::Trust => "Folder trust · on / off",
             Self::Skills => "Show skills and prompts",
@@ -74,7 +76,7 @@ impl Slash {
         }
     }
 }
-const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+use crate::preferences::EFFORTS;
 pub enum Input {
     SaveContext(Option<u64>, Option<u64>),
     CloseContext,

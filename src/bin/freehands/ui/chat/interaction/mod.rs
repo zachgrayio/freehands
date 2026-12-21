@@ -73,6 +73,10 @@ impl Ui {
         self.handle(event, true)
     }
     pub(super) fn handle(&mut self, event: Event, idle: bool) -> Input {
+        if self.preferences.active() {
+            self.preferences.input(event);
+            return Input::None;
+        }
         let ui = &mut self.interaction;
         if let Some(dialog) = &mut self.context.dialog {
             let input = dialog.input(event, idle);

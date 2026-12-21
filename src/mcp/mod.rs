@@ -2,6 +2,26 @@
 mod bridge;
 mod client;
 
+/// A configured HTTP or stdio server. Values remain unexpanded on disk.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct Server {
+    url: Option<String>,
+    headers: Option<std::collections::HashMap<String, String>>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    env: Option<std::collections::HashMap<String, String>>,
+}
+impl Server {
+    /// Check transport selection without resolving secrets or starting a process.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!((&self.url, &self.command), (Some(s), None) | (None, Some(s)) if !s.trim().is_empty()),
+            "Expected either url or command"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) use bridge::reserve_names;
 pub(crate) use client::{Client, connect, invoke};
 

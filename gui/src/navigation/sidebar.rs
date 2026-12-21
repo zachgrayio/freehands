@@ -16,7 +16,7 @@ use zgui_ui_icons::{
 };
 // Filled paths in the same 24-unit view box as the ZGUI icon set.
 const CHAT: IconData = IconData::new("chat", 24., "M2 3H22V18H9L2 23ZM4 5V19L8 16H20V5Z");
-const COG: IconData = IconData::new(
+pub(super) const COG: IconData = IconData::new(
     "processes",
     24.,
     "M10 1H14L14.6 4L16 4.6L18.6 3L21 5.4L19.4 8L20 9.4L23 10V14L20 14.6L19.4 16L21 18.6L18.6 21L16 19.4L14.6 20L14 23H10L9.4 20L8 19.4L5.4 21L3 18.6L4.6 16L4 14.6L1 14V10L4 9.4L4.6 8L3 5.4L5.4 3L8 4.6L9.4 4ZM12 8A4 4 0 1 0 12 16A4 4 0 1 0 12 8Z",

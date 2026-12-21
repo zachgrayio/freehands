@@ -92,6 +92,10 @@ impl Ui {
     }
     pub(super) fn render(&mut self, f: &mut Frame, busy: Option<(&Control, Instant)>) {
         let p = self.theme.palette();
+        if self.preferences.active() {
+            self.preferences.draw(f.buffer_mut(), p);
+            return;
+        }
         let screen = f.area();
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
         let mut area = screen.inner(Margin::new(if screen.width >= 60 { 2 } else { 0 }, 0));

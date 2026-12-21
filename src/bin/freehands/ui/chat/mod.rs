@@ -43,6 +43,7 @@ fn spinner(elapsed: Duration) -> &'static str {
 #[derive(Default)]
 pub(super) struct Ui {
     theme: Theme,
+    preferences: super::settings::Menu,
     feed: Feed,
     drawer: drawer::Drawer,
     notebook_draft: ratatui_textarea::TextArea<'static>,
@@ -99,6 +100,14 @@ impl ModelLabel {
 }
 
 impl Ui {
+    async fn open_settings(&mut self, home: &std::path::Path, _term: &Terminal) {
+        #[cfg(feature = "gui")]
+        if let Terminal::Native { panel, .. } = _term {
+            panel.settings().await;
+            return;
+        }
+        self.preferences.open(home);
+    }
     fn attach_peers(&mut self, a: &Agent) {
         use freehands::session::undo::{PeerTurns, Snapshots};
         let view = a.peer_view();
@@ -190,6 +199,10 @@ impl Ui {
                             }
                         }
                     }
+                    continue;
+                }
+                theme = self.preferences.changed() => {
+                    if let Some(theme)=theme {self.theme=theme;}
                     continue;
                 }
                 ()=self.drawer.changed()=>continue,

@@ -4,6 +4,7 @@ mod dotenv;
 mod exec;
 mod legacy;
 mod notebook;
+mod preferences;
 mod sessions;
 #[cfg(unix)]
 #[path = "notebook/supervisor.rs"]
@@ -247,13 +248,26 @@ async fn start() -> Result<()> {
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         action @ (Action::Tui | Action::Acp | Action::Exec(_)) => {
             let supervisor = s.clone();
-            let cfg = config(&s.home)?;
-            s.tool = match o.agent_tool {
-                Some(tool) => tool,
-                None if cfg["tool"].is_null() => freehands::shell::ToolMode::Ocaml,
-                None => serde_json::from_value(cfg["tool"].clone())
-                    .context("Expected tool: bash or ocaml")?,
-            };
+            let mut cfg = config(&s.home)?;
+            // Overrides take precedence even if the overridden file value is invalid.
+            let wait = std::env::var("FREEHANDS_PEER_CLAIM_WAIT_MS").ok();
+            if let Some(fields) = cfg.as_object_mut() {
+                if o.agent_tool.is_some() {
+                    fields.remove("tool");
+                }
+                if o.advertise_editing.is_some() {
+                    fields.remove("advertise_editing");
+                }
+                if wait.is_some() {
+                    fields.remove("peer_claim_wait_ms");
+                }
+            }
+            let cfg: preferences::Launch =
+                serde_json::from_value(cfg).context("Invalid launch settings")?;
+            s.tool = o
+                .agent_tool
+                .or(cfg.tool)
+                .unwrap_or(freehands::shell::ToolMode::Ocaml);
             if s.tool == freehands::shell::ToolMode::Ocaml {
                 freehands::shell::prepare_notebook().await;
             }
@@ -261,17 +275,14 @@ async fn start() -> Result<()> {
                 .model
                 .take()
                 .or_else(|| vars.get("OPENAI_MODEL"))
-                .unwrap_or_else(|| {
-                    cfg["openai_model"]
-                        .as_str()
-                        .unwrap_or("gpt-6.3-astra")
-                        .into()
-                });
+                .or(cfg.openai_model)
+                .unwrap_or_else(|| "gpt-6.3-astra".into());
             let effort = o
                 .effort
                 .take()
                 .or_else(|| vars.get("OPENAI_REASONING_EFFORT"))
-                .unwrap_or_else(|| cfg["reasoning_effort"].as_str().unwrap_or("medium").into());
+                .or(cfg.reasoning_effort)
+                .unwrap_or_else(|| "medium".into());
             s.max_turns = None;
             s.context_window = o
                 .context_window
@@ -288,21 +299,16 @@ async fn start() -> Result<()> {
                 std::num::NonZeroUsize::get,
             );
             s.peer_share = o.peer_share;
-            s.advertise_editing = match o.advertise_editing {
-                Some(value) => value,
-                None if cfg["advertise_editing"].is_null() => true,
-                None => cfg["advertise_editing"]
-                    .as_bool()
-                    .context("Expected boolean advertise_editing")?,
-            };
-            let wait = match std::env::var("FREEHANDS_PEER_CLAIM_WAIT_MS") {
-                Ok(v) => v.parse::<u64>()?,
-                Err(_) if cfg["peer_claim_wait_ms"].is_null() => 5000,
-                Err(_) => cfg["peer_claim_wait_ms"]
-                    .as_u64()
-                    .ok_or_else(|| anyhow::anyhow!("Expected integer peer_claim_wait_ms"))?,
-            };
-            anyhow::ensure!(wait <= 60000, "Peer wait must be 0..=60000 ms");
+            s.advertise_editing = o
+                .advertise_editing
+                .or(cfg.advertise_editing)
+                .unwrap_or(true);
+            let wait = wait
+                .map(|v| v.parse::<u64>())
+                .transpose()?
+                .or(cfg.peer_claim_wait_ms)
+                .unwrap_or(5000);
+            preferences::check_wait(wait)?;
             s.peer_wait = std::time::Duration::from_millis(wait);
             let dest = match &o.worktree {
                 Some(branch) => Some(

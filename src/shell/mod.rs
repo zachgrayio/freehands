@@ -13,7 +13,16 @@ pub use notebook::login::prepare_notebook;
 pub use notebook::{NotebookCell, NotebookState, NotebookView};
 
 /// The model sees exactly one tool, selected at launch.
-#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    clap::ValueEnum,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum ToolMode {

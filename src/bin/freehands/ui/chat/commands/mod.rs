@@ -67,6 +67,7 @@ impl Ui {
             Slash::Processes => return self.browse(Tab::Processes, a, keys, term).await,
             Slash::Peers => self.feed.line(a.peers(arg).await?),
             Slash::Help => self.feed.help(),
+            Slash::Settings => self.open_settings(home, term).await,
             Slash::Theme => {
                 if arg.is_empty() {
                     self.prompt.set("/theme ");

@@ -1,0 +1,176 @@
+use super::*;
+use crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::buffer::Buffer;
+
+fn press(menu: &mut Menu, code: Key) {
+    menu.input(Event::Key(KeyEvent::new(code, Mod::empty())));
+}
+fn ctrl(menu: &mut Menu, c: char) {
+    menu.input(Event::Key(KeyEvent::new(Key::Char(c), Mod::CONTROL)));
+}
+fn render(menu: &mut Menu, w: u16, h: u16) -> String {
+    let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+    menu.draw(&mut buf, Theme::default().palette());
+    buf.content
+        .chunks(w.into())
+        .map(|line| line.iter().map(|c| c.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+fn click(menu: &mut Menu, label: &str) {
+    let screen = render(menu, 108, 34);
+    let (row, col) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, s)| s.find(label).map(|i| (row, s[..i].chars().count())))
+        .expect("button");
+    menu.input(Event::Mouse(MouseEvent {
+        kind: Mouse::Down(MouseButton::Left),
+        column: col as u16,
+        row: row as u16,
+        modifiers: Mod::empty(),
+    }));
+}
+async fn open(home: &Path) -> Menu {
+    let mut menu = Menu::default();
+    menu.open(home);
+    assert_eq!(menu.changed().await, None);
+    menu
+}
+
+#[test]
+fn generated_controls_cover_missing_nested_fields_and_dynamic_keys() {
+    let data = json!({"model_overrides":{"x/y":{}},"projects":{"C:/work":"trusted"},"mcp_servers":{"test":{}},"compaction":{"model_overrides":{"openai/x":{}}}});
+    let fields = schema::fields(&data);
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|f| f.path.join(".") == name)
+            .expect("generated field")
+    };
+    assert!(matches!(&field("tool").kind,Kind::Choice(c) if c.contains(&json!("ocaml"))));
+    assert!(matches!(field("openai_model").kind, Kind::Text));
+    assert!(matches!(field("compaction.enabled").kind, Kind::Choice(_)));
+    assert!(matches!(field("projects.C:/work").kind, Kind::Choice(_)));
+    assert!(matches!(
+        field("model_overrides.x/y.pricing_per_token.input").kind,
+        Kind::Number
+    ));
+    assert!(!field("model_overrides.x/y.reasoning_context").required);
+    assert!(matches!(field("mcp_servers.test.headers").kind, Kind::Map));
+    assert!(field("mcp_servers.test.args").parse("[42]").is_err());
+    assert!(
+        field("compaction.model_overrides.openai/x.threshold_tokens")
+            .parse("0")
+            .is_err()
+    );
+    assert!(field("peer_claim_wait_ms").parse("60001").is_err());
+}
+
+#[tokio::test]
+async fn form_and_json_share_a_draft_and_preserve_unrelated_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let old = json!({"custom":{"x":42},"compaction":{"model_overrides":{"openai/x":{"threshold_tokens":null}}}});
+    freehands::atomic(&home.join("config.json"), &old)?;
+    let mut menu = open(home).await;
+    let screen = render(&mut menu, 108, 24);
+    assert!(screen.contains("config.json") && screen.contains("JSON · preview"));
+    click(&mut menu, "theme");
+    click(&mut menu, "dracula");
+    click(&mut menu, "openai_model");
+    menu.input(Event::Paste("new-id".into()));
+    click(&mut menu, "Apply");
+    assert_eq!(freehands::config(home)?, old);
+    press(&mut menu, Key::Tab);
+    assert!(render(&mut menu, 60, 30).contains("new-id"));
+    click(&mut menu, "Save");
+    assert_eq!(menu.changed().await, Some(Theme::Dracula));
+    let mut expected = old;
+    expected["theme"] = json!("dracula");
+    expected["openai_model"] = json!("new-id");
+    assert_eq!(freehands::config(home)?, expected);
+    click(&mut menu, "theme");
+    press(&mut menu, Key::Esc);
+    press(&mut menu, Key::Delete);
+    click(&mut menu, "Discard");
+    assert!(!menu.active());
+    assert_eq!(freehands::config(home)?, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_text_and_external_changes_never_overwrite_disk() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut menu = open(home).await;
+    press(&mut menu, Key::Tab);
+    for draft in [
+        "{",
+        "[]",
+        r#"{"tool":"other"}"#,
+        r#"{"compaction":{"threshold_tokens":0}}"#,
+        r#"{"pricing_per_token":{"input":-1,"cached_input":0,"output":0}}"#,
+        r#"{"peer_claim_wait_ms":60001}"#,
+    ] {
+        ctrl(&mut menu, 'a');
+        menu.input(Event::Paste(draft.into()));
+        ctrl(&mut menu, 's');
+        assert!(menu.job.is_none(), "{draft}");
+        assert!(!home.join("config.json").exists());
+        if menu.page.as_ref().expect("open").focus != Focus::Json {
+            press(&mut menu, Key::Tab);
+        }
+    }
+    ctrl(&mut menu, 'a');
+    menu.input(Event::Paste(r#"{"context_window":123456}"#.into()));
+    press(&mut menu, Key::Tab);
+    assert!(render(&mut menu, 72, 28).contains("123456"));
+    freehands::configure(home, |v| v["theme"] = json!("paper"))?;
+    ctrl(&mut menu, 's');
+    assert_eq!(menu.changed().await, None);
+    assert!(render(&mut menu, 90, 24).contains("changed on disk"));
+    assert_eq!(freehands::config(home)?, json!({"theme":"paper"}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn resize_and_dynamic_map_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut menu = open(dir.path()).await;
+    click(&mut menu, "model_overrides");
+    menu.input(Event::Paste("foo/bar".into()));
+    press(&mut menu, Key::Enter);
+    press(&mut menu, Key::Down);
+    press(&mut menu, Key::Enter);
+    menu.input(Event::Paste("8000".into()));
+    press(&mut menu, Key::Enter);
+    for (w, h) in [(1, 1), (5, 4), (20, 9), (87, 25), (88, 10), (120, 36)] {
+        render(&mut menu, w, h);
+    }
+    ctrl(&mut menu, 's');
+    assert!(menu.changed().await.is_some());
+    assert_eq!(
+        freehands::config(dir.path())?,
+        json!({"model_overrides":{"foo/bar":{"working_context_window":8000}}})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn navigation_and_failed_edits_do_not_change_the_draft() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut menu = open(dir.path()).await;
+    click(&mut menu, "tool");
+    press(&mut menu, Key::Tab);
+    press(&mut menu, Key::Tab);
+    click(&mut menu, "threshold_tokens");
+    menu.input(Event::Paste("invalid".into()));
+    press(&mut menu, Key::Enter);
+    press(&mut menu, Key::Esc);
+    press(&mut menu, Key::Delete);
+    assert_eq!(menu.page.as_ref().expect("open").data, json!({}));
+    press(&mut menu, Key::Esc);
+    assert!(!menu.active());
+    Ok(())
+}
