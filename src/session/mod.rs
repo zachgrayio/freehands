@@ -15,7 +15,9 @@ mod tests;
 pub mod undo;
 
 pub(crate) use discovery::{AccessError, active_under, inventory, rename_checked};
-pub use discovery::{all, browse, browse_paths, list, remove, rename, resolve, trash};
+pub use discovery::{
+    all, browse, browse_paths, list, remove, rename, resolve, trash, trash_with_folder,
+};
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};

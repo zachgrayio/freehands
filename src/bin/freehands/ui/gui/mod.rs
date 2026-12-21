@@ -27,6 +27,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use freehands::workspace::worktree::Cleanup;
+
+enum Write {
+    Done,
+    Theme(Theme),
+    Offer(String, Box<Cleanup>),
+}
+
 type Frame = Option<Arc<Buffer>>;
 type PeerFeed = Option<watch::Receiver<PeerView>>;
 enum Update {
@@ -104,7 +112,8 @@ struct Desktop {
     workers: HashMap<Id, Worker>,
     external: HashSet<String>,
     jobs: JoinSet<Result<()>>,
-    writes: JoinSet<Result<Option<Theme>>>,
+    writes: JoinSet<Result<Write>>,
+    cleanup: Option<(String, Box<Cleanup>)>,
     selected: Option<Id>,
     theme: watch::Sender<Theme>,
     updates: mpsc::Sender<(Id, Update)>,
@@ -229,8 +238,12 @@ impl Desktop {
                 // service input, worker updates and window close during disk I/O.
                 Some(done) = self.writes.join_next() => {
                     match done.map_err(anyhow::Error::from).and_then(|r| r) {
-                        Ok(Some(theme)) => { self.theme.send_replace(theme); }
-                        Ok(None) => {}
+                        Ok(Write::Theme(theme)) => { self.theme.send_replace(theme); }
+                        Ok(Write::Done) => {}
+                        Ok(Write::Offer(id, preview)) => {
+                            self.display.offer_cleanup(id.clone(), clean(&preview.summary()), preview.can_remove());
+                            self.cleanup = Some((id, preview));
+                        }
                         Err(e) => self.error = clean(&format!("{e:#}")),
                     }
                 }
@@ -328,6 +341,7 @@ async fn run(
         external: HashSet::new(),
         jobs: JoinSet::new(),
         writes: JoinSet::new(),
+        cleanup: None,
         selected: None,
         paused: false,
         error: String::new(),
