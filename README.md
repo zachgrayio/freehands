@@ -47,11 +47,11 @@ Here the agent stores routes that take longer than 100 ms in `slow`. In the next
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
-### Shared context
+### View and Edit Context
 
-In the default memory mode (SELF), the model's working transcript is separate from the chat history. The model can shorten or reorganize the transcript between requests. For example, you can ask it to keep the latency budget and the two slow routes but discard the raw measurements.
+In Freehand's model-managed approach, the model decides what to retain, shorten or reorganize between requests. Freehands extends this approach by letting you inspect the same working transcript and make targeted edits in the default memory mode (SELF).
 
-Open **Context** (`/context`) to review the transcript. When the agent is idle, you can remove a tool call and its output together. This changes the next request without erasing the chat or clearing variables such as `slow` from the live interpreter.
+Open **Context** (`/context`) to see what the model will receive next. When the agent is idle, you can remove individual items. For example, you can delete the tool call that produced the raw latency measurements along with its output, while keeping the agent's summary. Your chat history and live variables such as `slow` remain intact.
 
 ![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
 
