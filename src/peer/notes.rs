@@ -168,17 +168,25 @@ pub(super) fn digest(
              'message'. Finish when your task is verified, without polling peers.\n",
         );
     }
-    let room = 2000usize.saturating_sub(out.chars().count() + plans.len() * 50);
+    let fallback = |id: &str| format!("Peer {id}: freehands peer context {id}\n");
+    let reserved = plans
+        .iter()
+        .map(|(id, _)| fallback(id).chars().count())
+        .sum::<usize>();
+    let room = 2000usize.saturating_sub(out.chars().count() + reserved);
     out.extend(text.chars().take(room));
     let mut room = room.saturating_sub(text.chars().count());
     for (id, plan) in plans {
-        let len = plan.chars().count();
-        if len <= room {
-            let _ = writeln!(out, "Peer {id} outbox.md: {plan}");
-            room -= len;
+        let link = fallback(id);
+        room += link.chars().count();
+        let line = format!("Peer {id} outbox.md: {plan}\n");
+        let selected = if line.chars().count() <= room {
+            line
         } else {
-            let _ = writeln!(out, "Peer {id}: freehands peer context {id}");
-        }
+            link
+        };
+        room -= selected.chars().count();
+        out.push_str(&selected);
     }
     out.extend(
         details
