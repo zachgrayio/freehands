@@ -1,0 +1,14 @@
+name = "cpp"
+label = "C++"
+protocol = 1
+command = "../freehands_cpp"
+description = "Evaluate C++20 with Clang's incremental interpreter."
+
+[editor]
+extension = "cpp"
+keywords = "auto bool char class const constexpr double enum float for if int long namespace return size_t static std struct template typename using void while"
+example = "int answer = 6 * 7;\nanswer"
+
+[capabilities]
+persistent = true
+inspect = true

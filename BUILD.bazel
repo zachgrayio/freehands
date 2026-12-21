@@ -1,4 +1,5 @@
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
@@ -27,36 +28,69 @@ rust_library(
 # Match the Cargo distribution layout next to the host executable.
 _PROVIDERS = ["bash", "starlark"]
 
-[copy_file(
-    name = mode + "_worker" + suffix,
-    src = "//code_modes/%s:freehands_%s" % (mode, mode),
-    out = "dist/freehands_" + mode + suffix,
-    is_executable = True,
-    tags = ["manual"],
-) for mode in _PROVIDERS for suffix in ["", ".exe"]]
+# LLVM is large. Only stage C++ on explicit request.
+_COPIES = [("dist", mode) for mode in _PROVIDERS] + [
+    ("cpp_dist", mode) for mode in _PROVIDERS + ["cpp"]
+]
 
 [copy_file(
-    name = mode + "_manifest",
+    name = folder + mode + "_worker" + suffix,
+    src = "//code_modes/%s:freehands_%s" % (mode, mode),
+    out = folder + "/freehands_" + mode + suffix,
+    is_executable = True,
+    tags = ["manual"],
+) for folder, mode in _COPIES for suffix in ["", ".exe"]]
+
+[copy_file(
+    name = folder + mode + "_manifest",
     src = "//code_modes/%s:plugin.toml" % mode,
-    out = "dist/code_modes/%s.toml" % mode,
-) for mode in _PROVIDERS]
+    out = folder + "/code_modes/%s.toml" % mode,
+    tags = ["manual"],
+) for folder, mode in _COPIES]
 
 alias(
     name = "freehands",
     actual = ":dist/freehands",
 )
 
-rust_binary(
-    name = "dist/freehands",
+alias(
+    name = "freehands_cpp_dist",
+    actual = ":cpp_dist/freehands",
+    tags = ["manual"],
+)
+
+copy_to_directory(
+    name = "clang_headers",
+    srcs = ["@llvm-project//clang:builtin_headers_files"],
+    include_external_repositories = ["**"],
+    root_paths = ["clang/lib/Headers"],
+    out = "cpp_dist/clang_resources/include",
+    visibility = ["//code_modes/cpp:__pkg__"],
+    tags = ["manual"],
+)
+
+alias(
+    name = "staged_cpp",
+    actual = select({
+        "@platforms//os:windows": ":cpp_distcpp_worker.exe",
+        "//conditions:default": ":cpp_distcpp_worker",
+    }),
+    tags = ["manual"],
+    visibility = ["//code_modes/cpp:__pkg__"],
+)
+
+[rust_binary(
+    name = folder + "/freehands",
+    tags = tags,
     crate_name = "freehands",
     srcs = glob(["src/bin/freehands/**/*.rs"]),
     crate_root = "src/bin/freehands/main.rs",
     compile_data = ["icons/mark.rs"],
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
-    data = [":" + mode + "_manifest" for mode in _PROVIDERS] + select({
-        "@platforms//os:windows": [":" + mode + "_worker.exe" for mode in _PROVIDERS],
-        "//conditions:default": [":" + mode + "_worker" for mode in _PROVIDERS],
+    data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
+        "@platforms//os:windows": [":" + folder + mode + "_worker.exe" for mode in modes],
+        "//conditions:default": [":" + folder + mode + "_worker" for mode in modes],
     }),
     deps = [":core"] + all_crate_deps(normal = True),
     rustc_flags = select({
@@ -64,4 +98,7 @@ rust_binary(
         "//conditions:default": [],
     }),
     version = "0.1.0",
-)
+) for folder, modes, tags in [
+    ("dist", _PROVIDERS, []),
+    ("cpp_dist", _PROVIDERS + ["cpp"], ["manual"]),
+]]

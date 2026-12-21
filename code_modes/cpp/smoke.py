@@ -1,0 +1,41 @@
+"""End-to-end test against the real supervised-worker wire format."""
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    output = pathlib.Path(tmp) / 'cell.txt'
+    with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        def send(**msg):
+            frame = json.dumps(msg).encode()
+            proc.stdin.write(len(frame).to_bytes(4, 'big') + frame)
+            proc.stdin.flush()
+            size = int.from_bytes(proc.stdout.read(4), 'big')
+            assert 0 < size <= 2_000_000, size
+            return json.loads(proc.stdout.read(size))
+
+        def cell(code, expected, status=0, env=None):
+            reply = send(type='execute', action='eval', code=code, description='',
+                         output=str(output), env=env or [])
+            text = output.read_text()
+            output.unlink()
+            assert reply == {'type': 'completed', 'status': status}, (code, reply, text[:500])
+            assert expected in text, (code, text[:500])
+
+        assert send(type='initialize', protocol=1)['type'] == 'ready'
+        cell('int x = 21;', '')
+        cell('x * 2', '42')
+        cell('int broken = ;', 'error:', 1)
+        cell('x + 2', '23')
+        cell('#include <stdio.h>\n#include <stdlib.h>', '')
+        cell('puts(getenv("FH_CPP_TEST"));', 'hello', env=[['FH_CPP_TEST','hello']])
+        cell('getenv("FH_CPP_TEST") == nullptr', 'true')
+        cell('#include <vector>\n#include <numeric>', '')
+        cell('std::vector<int> v = {10, 20, 12};', '')
+        cell('std::accumulate(v.begin(), v.end(), 0)', '42')
+        cell('#include <iostream>', '')
+        cell('std::cout << "hello from C++" << std::endl;', 'hello from C++')
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0

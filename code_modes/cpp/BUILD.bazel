@@ -1,0 +1,47 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "smoke",
+    srcs = ["smoke.py"],
+    args = ["$(location //:staged_cpp)"],
+    data = ["//:staged_cpp", "//:clang_headers"],
+    tags = ["manual"],
+)
+
+exports_files(["plugin.toml"])
+
+cc_binary(
+    name = "freehands_cpp",
+    srcs = ["main.cpp"],
+    linkopts = select({
+        "@platforms//os:windows": [
+            "/STACK:16777216",
+            # MSVC normally links these CRT definitions into each application.
+            # Make them visible to the in-process JIT too.
+            "/EXPORT:??2@YAPEAX_K@Z",
+            "/EXPORT:??3@YAXPEAX@Z",
+            "/EXPORT:??3@YAXPEAX_K@Z",
+            "/EXPORT:??_7type_info@@6B@,DATA",
+        ] + [
+            # Resolve shared names in the worker's UCRT, not legacy msvcrt.dll.
+            "/EXPORT:%s=ucrtbase.%s" % (name, name)
+            for name in [
+                "calloc", "free", "malloc", "realloc",
+                "getenv", "_wgetenv", "_putenv", "_wputenv",
+                "fflush", "puts", "putchar", "fwrite", "fputs", "fputc",
+                "fopen", "fclose", "fread", "fseek", "ftell", "fgets",
+            ]
+        ],
+        "@platforms//os:linux": ["-Wl,--export-dynamic"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@llvm-project//clang:frontend",
+        "@llvm-project//clang:interpreter",
+        "@llvm-project//llvm:Support",
+    ],
+)
