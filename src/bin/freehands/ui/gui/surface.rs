@@ -24,30 +24,31 @@ impl Desktop {
             .map(|m| m.cwd.display().to_string())
             .unwrap_or_default();
         let feed = active.and_then(|w| w.feed.clone());
-        let ready = active.is_none() || meta.is_some();
-        let meta = meta.filter(|_| scans.is_empty()).cloned();
+        let ready = active.is_none_or(|w| w.session.is_some() && w.state != AgentState::Starting);
         self.display.listen(folder, feed);
         self.display.status(self.theme.borrow().name(), ready);
         self.paint();
-        if !scans.is_empty() {
-            return;
+        self.apply_catalog();
+        if scans.is_empty() {
+            self.scan(scans);
         }
-        let live = self
-            .external
-            .iter()
-            .map(|id| (id.clone(), AgentState::Elsewhere))
-            .chain(
-                self.workers
-                    .values()
-                    .filter_map(|w| Some((w.session.as_ref()?.id.clone(), w.state))),
-            )
-            .collect();
+    }
+    pub(super) fn scan(&self, scans: &mut tokio::task::JoinSet<Result<catalog::Catalog>>) {
         let home = self.settings.home.clone();
         let launch = self.launch.clone();
-        scans.spawn_blocking(move || catalog::build(&home, launch, meta, &live));
+        scans.spawn_blocking(move || catalog::Catalog::load(&home, launch));
     }
-    pub(super) fn apply_catalog(&mut self, (mut groups, heading): catalog::Catalog) {
+    pub(super) fn apply_catalog(&self) {
         let active = self.active();
+        let (mut groups, heading) = self.catalog.project(
+            active
+                .and_then(|w| w.session.as_ref())
+                .map(|m| m.id.as_str()),
+            self.workers
+                .values()
+                .filter_map(|w| Some((w.session.as_deref()?, w.state))),
+            &self.external,
+        );
         // A saved session is selected even while the worker is replaying its history.
         if let Some(opening) = active.and_then(|w| w.opening.as_ref()) {
             for row in groups.iter_mut().flat_map(|g| &mut g.sessions) {

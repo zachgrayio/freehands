@@ -31,6 +31,9 @@ impl Panel {
     async fn send(&self, update: Update) {
         let _ = self.updates.send((tokio::task::id(), update)).await;
     }
+    pub async fn opening(&self, meta: &freehands::session::Meta) {
+        self.send(Update::Opening(Box::new(meta.clone()))).await;
+    }
     pub async fn listen(&self, agent: &Agent) {
         self.send(Update::Session(
             Box::new(agent.session.meta.clone()),
