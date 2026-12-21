@@ -17,6 +17,12 @@ use tokio_tungstenite::{
 // Conservative reuse window, not a claim about provider timeout policy.
 pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, Default)]
+struct StreamProgress {
+    events: u64,
+    last: Option<(Instant, &'static str)>,
+}
+
 pub(super) struct Socket {
     pub(super) stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
     opened: Instant,
@@ -150,23 +156,31 @@ impl Transport {
         let ws = &mut socket.stream;
         let bytes = body.len();
         let incremental = self.incremental;
-        let closed = |phase: &str, code: Option<u16>| {
+        // Never log peer-provided event names, close reasons, IDs or payloads.
+        let submitted = Instant::now();
+        let mut observed = StreamProgress::default();
+        let closed = |observed: StreamProgress, phase: &str, source: &str, code: Option<u16>| {
+            let (kind, gap) = observed
+                .last
+                .map_or(("none", 0), |(at, kind)| (kind, at.elapsed().as_millis()));
             let code = code.map_or_else(String::new, |n| format!(" (code {n})"));
             WebSocketClosed(format!(
-                "WebSocket closed{code}; phase={phase} request_bytes={bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={}",
+                "WebSocket closed{code}; phase={phase} request_bytes={bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={} source={source} request_ms={} events={} last_progress={kind} progress_gap_ms={gap}",
                 idle.is_some(),
                 idle.unwrap_or_default().as_millis(),
                 socket.opened.elapsed().as_millis(),
+                submitted.elapsed().as_millis(),
+                observed.events,
             ))
         };
-        let socket_error = |phase: &str, error| {
+        let socket_error = |observed, phase: &str, error| {
             use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
             match error {
                 Error::ConnectionClosed
                 | Error::AlreadyClosed
                 | Error::Io(_)
                 | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
-                    anyhow::Error::new(error).context(closed(phase, None))
+                    anyhow::Error::new(error).context(closed(observed, phase, "transport", None))
                 }
                 _ => anyhow::Error::new(error),
             }
@@ -174,7 +188,7 @@ impl Transport {
         timeout(WRITE, ws.send(Message::text(body)))
             .await
             .context("Model submission timed out; outcome unknown")?
-            .map_err(|e| socket_error("submit", e))?;
+            .map_err(|e| socket_error(observed, "submit", e))?;
         let mut deadline = Instant::now() + FIRST;
         let mut left = RESPONSE_BYTES;
         let mut active: Option<String> = None;
@@ -188,14 +202,14 @@ impl Transport {
             let frame = tokio::select! {
                 r = timeout_at(deadline, ws.next()) => {
                     r.context("No model progress")?
-                        .with_context(|| closed(phase, None))?
-                        .map_err(|e| socket_error(phase, e))?
+                        .with_context(|| closed(observed, phase, "eof", None))?
+                        .map_err(|e| socket_error(observed, phase, e))?
                 }
                 text = c.next(), if active.is_some() && !self.pending() && !rejected => {
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
-                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")?.map_err(|e| socket_error("steer", e))?;
+                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")?.map_err(|e| socket_error(observed, "steer", e))?;
                     c.emit(Event::Line("Steering…".into())).await;
                     continue;
                 }
@@ -207,13 +221,19 @@ impl Transport {
                 Message::Text(t) => decode(t).await?,
                 Message::Binary(b) => decode(b).await?,
                 Message::Close(frame) => {
-                    return Err(closed(phase, frame.map(|f| f.code.into())).into());
+                    return Err(closed(
+                        observed,
+                        phase,
+                        "close_frame",
+                        frame.map(|f| f.code.into()),
+                    )
+                    .into());
                 }
                 _ => {
                     timeout(WRITE, ws.flush())
                         .await
                         .context("WebSocket flush timed out")?
-                        .map_err(|e| socket_error("flush", e))?;
+                        .map_err(|e| socket_error(observed, "flush", e))?;
                     continue;
                 }
             };
@@ -253,11 +273,14 @@ impl Transport {
                 id.is_none_or(|id| !self.completed.contains(id)),
                 "Duplicate response ID"
             );
+            observed.events += 1;
             if initial {
                 c.emit(Event::FirstResponse(start.elapsed())).await;
             }
-            if progress(&e) {
-                deadline = Instant::now() + PROGRESS;
+            if let Some(kind) = progress(&e) {
+                let now = Instant::now();
+                observed.last = Some((now, kind));
+                deadline = now + PROGRESS;
             }
             delta(&mut e, c, start, &mut self.ttft, &mut self.streamed_text).await;
             match e["type"].as_str() {

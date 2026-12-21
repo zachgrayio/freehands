@@ -47,21 +47,22 @@ async fn decode(bytes: impl AsRef<[u8]> + Send + 'static) -> Result<Value> {
     }
 }
 
-fn progress(e: &Value) -> bool {
-    matches!(
-        e["type"].as_str(),
-        Some(
-            "response.created"
-                | "response.output_item.added"
-                | "response.output_item.done"
-                | "response.steer.accepted"
-                | "response.completed"
-                | "response.incomplete"
-        )
-    ) || (e["type"]
-        .as_str()
-        .is_some_and(|t| t.starts_with("response.") && t.ends_with(".delta"))
-        && e["delta"].as_str().is_some_and(|d| !d.is_empty()))
+// Return only fixed labels. Event names can contain arbitrary server data.
+fn progress(e: &Value) -> Option<&'static str> {
+    match e["type"].as_str()? {
+        "response.created" => Some("created"),
+        "response.output_item.added" => Some("item_added"),
+        "response.output_item.done" => Some("item_done"),
+        "response.steer.accepted" => Some("steer_accepted"),
+        "response.completed" | "response.incomplete" => Some("terminal"),
+        t if t.starts_with("response.")
+            && t.ends_with(".delta")
+            && e["delta"].as_str().is_some_and(|d| !d.is_empty()) =>
+        {
+            Some("delta")
+        }
+        _ => None,
+    }
 }
 
 #[derive(Default)]

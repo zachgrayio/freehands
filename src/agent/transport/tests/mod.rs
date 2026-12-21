@@ -205,6 +205,12 @@ async fn chatgpt_falls_back_once_per_route_before_submission() -> Result<()> {
 
 #[tokio::test]
 async fn chatgpt_never_falls_back_after_submission() -> Result<()> {
+    check_disconnect(false).await?;
+    check_disconnect(true).await
+}
+
+async fn check_disconnect(streaming: bool) -> Result<()> {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let dir = tempfile::tempdir()?;
     let settings = Settings::new(
@@ -219,7 +225,22 @@ async fn chatgpt_never_falls_back_after_submission() -> Result<()> {
         let body: Value = serde_json::from_str(frame.to_text()?)?;
         assert_eq!(body["type"], "response.create");
         assert!(body.get("stream_id").is_none());
-        ws.close(None).await?;
+        if streaming {
+            for event in [
+                json!({"type":"response.created","response":{"id":"private-id"}}),
+                json!({"type":"response.output_text.delta","delta":"private-text"}),
+                json!({"type":"private-event"}),
+            ] {
+                ws.send(Message::text(event.to_string())).await?;
+            }
+            ws.close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "private-reason".into(),
+            }))
+            .await?;
+        } else {
+            ws.close(None).await?;
+        }
         Ok::<_, anyhow::Error>(listener)
     });
     let mut t = Transport::default();
@@ -231,11 +252,17 @@ async fn chatgpt_never_falls_back_after_submission() -> Result<()> {
     .await?;
     let error = result.err().context("expected disconnect")?;
     assert!(error.is::<WebSocketClosed>());
-    assert!(
-        error
-            .to_string()
-            .starts_with("WebSocket closed; phase=waiting")
-    );
+    let message = error.to_string();
+    if streaming {
+        assert!(message.starts_with("WebSocket closed (code 1000); phase=streaming"));
+        assert!(message.contains("events=3 last_progress=delta progress_gap_ms="));
+    } else {
+        assert!(message.starts_with("WebSocket closed; phase=waiting"));
+        assert!(message.contains("events=0 last_progress=none"));
+    }
+    assert!(message.contains("source=close_frame request_ms="));
+    assert!(!message.contains("private-"));
+    assert!(!t.cache_miss && t.socket.is_none());
     assert!(!t.http_fallback && !t.rejected);
     server.await??;
     Ok(())
