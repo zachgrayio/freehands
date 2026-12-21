@@ -85,15 +85,13 @@ pub(super) fn digest(
     let mut plans = vec![];
     for p in &view.peers {
         let old = previous.peers.iter().find(|q| q.instance == p.instance);
+        // The shared generation and the path report can arrive independently.
+        let same_edit = old.is_some_and(|q| q.generation == p.generation && q.edited == p.edited);
         // Stored provider history cannot shed transient UI state. Only send
         // durable changes, not every phase, task label or reservation update.
         if stored
-            && old.is_some_and(|q| {
-                q.generation == p.generation
-                    && q.edited == p.edited
-                    && q.notes == p.notes
-                    && q.markdown == p.markdown
-            })
+            && same_edit
+            && old.is_some_and(|q| q.notes == p.notes && q.markdown == p.markdown)
         {
             continue;
         }
@@ -128,15 +126,17 @@ pub(super) fn digest(
         }
         let _ = writeln!(details, "Peer {id} ({}): {}", p.phase, p.task);
         if p.generation > 0 {
-            let _ = writeln!(
-                details,
-                "  edited: {}",
-                if p.edited.is_empty() {
-                    "recheck workspace".into()
-                } else {
-                    p.edited.join(", ")
-                }
-            );
+            // Local digests aren't in the transcript. Keep the paths visible
+            // without presenting the same report as a fresh change every turn.
+            let label = if same_edit { "prior edit" } else { "edited" };
+            let paths = if !p.edited.is_empty() {
+                p.edited.join(", ")
+            } else if same_edit {
+                "paths unavailable".into()
+            } else {
+                "recheck workspace".into()
+            };
+            let _ = writeln!(details, "  {label}: {paths}");
         }
     }
     for p in &previous.peers {
@@ -162,7 +162,8 @@ pub(super) fn digest(
             "Shared checkout. Work independently; preserve concurrent changes. If edits may \
              overlap, share one line about your own change in $FREEHANDS_SESSION/outbox.md \
              during initial exploration (1 KiB; no prompts or secrets). Don't negotiate file \
-             ownership. Re-read overlaps, make narrow edits and run slow checks separately. \
+             ownership. Make narrow edits against current contents. When possible, check \
+             expected text in the write call instead of a separate re-read. Run slow checks separately. \
              Only if blocked: freehands peer context <id> or freehands peer say --to <id> \
              'message'. Finish when your task is verified, without polling peers.\n",
         );
@@ -214,6 +215,35 @@ mod tests {
         assert!(note.contains("freehands peer say --to <id>"));
         assert!(!digest(&live, &solo, false, true).contains("Declare writes in editing"));
         assert!(digest(&solo, &solo, false, true).is_empty());
+    }
+
+    #[test]
+    fn distinguish_prior_edits_from_new_reports() {
+        let mut previous = PeerView::default();
+        previous.peers.push(crate::peer::Peer {
+            id: "01234567".into(),
+            instance: "first".into(),
+            generation: 1,
+            edited: vec!["lib.rs".into()],
+            ..Default::default()
+        });
+        let mut view = previous.clone();
+        view.peers[0].phase = "running".into();
+        assert!(digest(&previous, &view, false, true).contains("prior edit: lib.rs"));
+        assert!(digest(&previous, &view, true, true).is_empty());
+
+        // Editing the same file again must be visible, as must a late path update.
+        view.peers[0].generation += 1;
+        for stored in [true, false] {
+            assert!(digest(&previous, &view, stored, true).contains("edited: lib.rs"));
+        }
+        previous = view.clone();
+        view.peers[0].edited = vec!["other.rs".into()];
+        assert!(digest(&previous, &view, false, true).contains("edited: other.rs"));
+
+        view.peers[0].edited.clear();
+        assert!(digest(&previous, &view, false, true).contains("recheck workspace"));
+        assert!(!digest(&view, &view, false, true).contains("recheck workspace"));
     }
 
     #[test]

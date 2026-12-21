@@ -264,8 +264,9 @@ Declare writes in editing (workspace-relative paths only, never the outbox).
 Shared checkout. Work independently; preserve concurrent changes. If edits may
 overlap, share one line about your own change in $FREEHANDS_SESSION/outbox.md
 during initial exploration (1 KiB; no prompts or secrets). Don't negotiate
-file ownership. Re-read overlaps, make narrow edits and run slow checks
-separately. Only if blocked: freehands peer context <id> or freehands peer say
+file ownership. Make narrow edits against current contents. When possible,
+check expected text in the write call instead of a separate re-read. Run slow
+checks separately. Only if blocked: freehands peer context <id> or freehands peer say
 --to <id> 'message'. Finish when your task is verified, without polling peers.
 Peer a1b2c3d4 outbox.md: Replacing legacy_codec with codec_core to remove duplication.
 ```
@@ -280,6 +281,12 @@ freehands peer say --to a1b2c3d4 'Will codec_core support streaming?'
 Unchanged plans aren’t repeated. If a plan won’t fit the 2,000-character digest,
 B gets the `context` command instead. Directed notes still use the public bus;
 transcript excerpts require opt-in and an explicit context request.
+
+In local mode, `prior edit` means the peer's last reported generation and paths
+match the previous request. It does **not** mean the file itself is unchanged.
+For example, an OCaml edit can use `replace_once (read path)` with the expected
+text inside the write call. If the text no longer matches or the reservation is
+rejected, inspect the affected code before retrying.
 
 ## Leaving, crashing and moving
 
