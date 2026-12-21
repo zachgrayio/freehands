@@ -15,7 +15,7 @@
   <a href="docs/README.md">Documentation</a>
 </p>
 
-Freehands builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
+Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
 Freehands extends the single-tool approach to other programming languages through code modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
@@ -43,9 +43,11 @@ From your project directory, run `freehands` for the terminal or `freehands --gu
 
 ### Collaborative Notebooks
 
-[OCaml](docs/images/ocaml.png) is the default. Switch to JavaScript between turns with `/code javascript`. [Starlark](docs/images/starlark.png) also supports a shared REPL. [Bash](docs/images/bash.png) starts a fresh shell per call.
+In each code mode, all code is executed in persistent notebooks. This notebook allows agents to build up helper functions during a session, and includes a set of built in common functions. These notebooks are available to the user to view and edit and invoke as well.
 
-In the [JavaScript notebook](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). Open **Code** (`/code`) and run `slow[1].ms - 100` to see how far `/export` exceeded the 100 ms budget: 310 ms.
+[OCaml](docs/images/ocaml.png) is the default code mode. Switch to JavaScript between turns with `/code javascript`. [Starlark](docs/images/starlark.png) also supports a shared REPL. [Bash](docs/images/bash.png) starts a fresh shell per call.
+
+Example: in the [JavaScript notebook](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). Open **Code** (`/code`) and run `slow[1].ms - 100` to see how far `/export` exceeded the 100 ms budget: 310 ms.
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
