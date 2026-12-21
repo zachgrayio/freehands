@@ -1,1 +1,11 @@
 exports_files(glob(["*.patch"]))
+
+alias(
+    name = "v8_archive",
+    actual = select({
+        "@platforms//os:linux": "@v8_x86_64-unknown-linux-gnu//file",
+        "@platforms//os:macos": "@v8_aarch64-apple-darwin//file",
+        "@platforms//os:windows": "@v8_x86_64-pc-windows-msvc//file",
+    }),
+    visibility = ["//visibility:public"],
+)

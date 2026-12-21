@@ -168,3 +168,27 @@ crate.annotation(
     gen_build_script = "off",
     rustc_env = {"BASHRS_GIT_COMMIT": "unknown"},
 )
+
+# Same prebuilt release archives and checksums as tools/ci/v8.sh.
+v8_assets = {
+    "x86_64-unknown-linux-gnu": ("librusty_v8_release_x86_64-unknown-linux-gnu.a.gz", "c5182b69b5530da17d086a99deb595509af439cc26cc3612713087ebd75b7894"),
+    "aarch64-apple-darwin": ("librusty_v8_release_aarch64-apple-darwin.a.gz", "f122dc10a7007ed2f7473c3f99abef18d728f78b12bbc110ebf3254bd5d21985"),
+    "x86_64-pc-windows-msvc": ("rusty_v8_release_x86_64-pc-windows-msvc.lib.gz", "6eda664328789d105601de0388a136ab603c291a1ae2b77e6be99faae0b71745"),
+}
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+[http_file(
+    name = "v8_" + target,
+    urls = ["https://github.com/denoland/rusty_v8/releases/download/v158.1.0/" + asset],
+    sha256 = checksum,
+    downloaded_file_path = asset,
+) for target, (asset, checksum) in v8_assets.items()]
+crate.annotation(
+    crate = "v8",
+    patches = ["//bazel:v8.patch"],
+    patch_args = ["-p1"],
+    build_script_tools = ["//bazel:v8_archive"],
+    build_script_env = {"RUSTY_V8_ARCHIVE": "$(execpath @@//bazel:v8_archive)"},
+)
+
+opam_environment = use_repo_rule("//bazel:opam.bzl", "opam_environment")
+opam_environment(name = "opam_host")

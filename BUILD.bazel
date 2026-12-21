@@ -27,7 +27,7 @@ rust_library(
 )
 
 # Match the Cargo distribution layout next to the host executable.
-_PROVIDERS = ["bash", "starlark"]
+_PROVIDERS = ["bash", "starlark", "javascript", "ocaml"]
 
 # LLVM is large. Only stage C++ on explicit request.
 _COPIES = [("dist", mode) for mode in _PROVIDERS] + [
