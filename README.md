@@ -15,7 +15,7 @@
   <a href="docs/README.md">Documentation</a>
 </p>
 
-Freehands builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool, Bash, and manages its own working context.
+Freehands builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
 Freehands extends the single-tool approach to other programming languages through code modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
