@@ -1,6 +1,6 @@
 //! Only the console path takes over stdout. Both frontends draw the same frames.
 pub(super) enum Terminal {
-    Console(ratatui::DefaultTerminal),
+    Console(super::tui::ConsoleTerminal),
     #[cfg(feature = "gui")]
     Native {
         panel: super::gui::Panel,

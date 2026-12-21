@@ -5,7 +5,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 impl Ui {
-    pub(super) fn update_title(&mut self, elapsed: Option<Duration>) {
+    pub(super) fn update_title(
+        &mut self,
+        output: &mut impl std::io::Write,
+        elapsed: Option<Duration>,
+    ) {
         // GNU Screen can reduce Unicode OSC payloads to their low bytes,
         // including control bytes. Keep its title strictly printable ASCII.
         static SCREEN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
@@ -15,9 +19,9 @@ impl Ui {
         });
         let title = self.tab_title(elapsed, *SCREEN);
         if title != self.last_title {
-            // Ratatui flushes stdout immediately after this. A terminal that
+            // Ratatui flushes the backend immediately after this. A terminal that
             // cannot set its title should still be able to display the chat.
-            let _ = crossterm::queue!(std::io::stdout(), SetTitle(&title));
+            let _ = crossterm::queue!(output, SetTitle(&title));
             self.last_title = title;
         }
     }

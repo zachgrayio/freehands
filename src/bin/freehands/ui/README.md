@@ -23,7 +23,7 @@ The GUI runs one chat worker per open session. It does not launch a terminal.
 
 ## Ownership
 
-- Only `tui/` takes over stdout and restores the console. Keep native dependencies behind the `gui` feature.
+- Both hosts capture process output. Only `tui/` draws to a separate console handle and restores terminal modes. Keep native dependencies behind the `gui` feature.
 - The native crate sends typed actions. The binary owns session locks and state. Route changes to an open session through its worker, not the currently selected row.
 - Inspectors emit intents. The desktop routes them in `gui/surface.rs`; the terminal routes them in `tui/inspector.rs`. The session owner executes commands in `chat/commands/inspector.rs`.
 - When changing a disclosure, keep its layout and hit testing together. Test the rendered result in `chat/view/tests/`.
