@@ -42,7 +42,7 @@ build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
 create a draft GitHub release.
 
 Before running the workspace tests, each platform builds a temporary archive with
-`bash tools/ci/package.sh --check`. It extracts the archive outside Cargo's target
+`cargo xtask package --check`. It extracts the archive outside Cargo's target
 tree and verifies each provider with `code_mode check` using an empty home.
 Release packaging repeats this check on the optimized distribution before upload.
 

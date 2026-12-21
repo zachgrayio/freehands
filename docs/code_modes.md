@@ -17,6 +17,8 @@ Bash, OCaml and Starlark ship as separate executables alongside Freehands. Each 
 
 Use `cargo xtask run --release` to build and launch together. Pass Freehands options after `--`. To verify and install all workers alongside the application use `cargo xtask install` (or `cargo xtask install --root DIR` to install into `DIR/bin`). This replaces matching files; close running copies before upgrading on Windows. Cargo does not track this installation. Plain `cargo install --path .` installs the host alone.
 
+`cargo xtask package` creates a native release archive and verifies its contents after extraction. `cargo xtask package --check` performs the same checks on a disposable debug archive. Both check the full distribution and each provider in isolation.
+
 Extract a release into a **trusted, private directory** and keep its layout intact. Add that directory to PATH rather than copying just `freehands`. The host discovers `code_modes/NAME.toml` beside itself, not relative to the current project. Of the available bundled providers the highest `priority` wins by default. User registrations require explicit selection. The bundled manifests reference `../freehands_NAME` (`.exe` on Windows).
 
 ## Try Starlark

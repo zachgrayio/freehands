@@ -3,14 +3,15 @@
 set -euo pipefail
 cargo fetch --locked
 if [[ -n ${FREEHANDS_OPAM_ROOT:-} ]]; then export CARGO_NET_OFFLINE=true; fi
-cargo build --locked --workspace --bins
-export CARGO_NET_OFFLINE=true NEXTEST_HIDE_PROGRESS_BAR=1
+export NEXTEST_HIDE_PROGRESS_BAR=1
 if [[ ${1:-run} == build ]]; then
-    cargo nt --offline --workspace --all-targets --no-run
+    cargo xtask build
+    CARGO_NET_OFFLINE=true cargo nt --offline --workspace --all-targets --no-run
     exit 0
 fi
 echo '--- Verify the distribution outside the Cargo tree'
-bash tools/ci/package.sh --check
+cargo xtask package --check
+export CARGO_NET_OFFLINE=true
 echo '--- Workspace tests'
 cargo nt --offline --workspace --all-targets --no-fail-fast
 # Windows exercises concurrent_agents in the suite, not the capacity repeats.

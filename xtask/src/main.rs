@@ -1,4 +1,6 @@
 //! Source builds and distribution assembly. No interpreter-specific dispatch.
+mod archive;
+
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use serde::Deserialize;
@@ -23,6 +25,11 @@ enum Task {
         release: bool,
         #[arg(last = true)]
         args: Vec<OsString>,
+    },
+    /// Create and verify a native release archive, or test the debug layout.
+    Package {
+        #[arg(long)]
+        check: bool,
     },
     /// Install the release distribution into ROOT/bin (default: Cargo home).
     Install {
@@ -52,13 +59,19 @@ struct Provider {
     manifest: PathBuf,
 }
 
+fn workspace() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask workspace")
+}
+
 impl Distribution {
     fn build(release: bool) -> Result<Self> {
         // Use Cargo's actual artifacts, not target directory guesses or stale
         // binaries left by other branches in a shared cache.
         let mut cargo = Command::new(env!("CARGO"));
         cargo
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+            .current_dir(workspace())
             .args([
                 "build",
                 "--locked",
@@ -93,7 +106,8 @@ impl Distribution {
                 continue;
             }
             let manifest = manifest_path.with_file_name("plugin.toml");
-            if manifest.is_file() {
+            if manifest_path.starts_with(workspace().join("code_modes")) {
+                ensure!(manifest.is_file(), "Missing {}", manifest.display());
                 let id = manifest_path
                     .parent()
                     .and_then(Path::file_name)
@@ -140,15 +154,28 @@ impl Distribution {
     }
 
     fn verify(&self, bin: &Path) -> Result<()> {
-        let home = tempfile::tempdir()?;
         for p in &self.providers {
-            let status = Command::new(bin.join(host_name()))
-                .current_dir(bin)
-                .env("FREEHANDS_HOME", home.path())
-                .args(["code_mode", "check", &p.id])
-                .status()?;
-            ensure!(status.success(), "Provider {} failed verification", p.id);
+            p.check(bin)?;
         }
+        Ok(())
+    }
+}
+
+impl Provider {
+    fn check(&self, bin: &Path) -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let output = Command::new(bin.join(host_name()))
+            .current_dir(bin)
+            .env("FREEHANDS_HOME", home.path())
+            .args(["code_mode", "check", &self.id])
+            .stderr(std::process::Stdio::inherit())
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "Provider {} failed verification",
+            self.id
+        );
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
         Ok(())
     }
 }
@@ -185,6 +212,7 @@ fn main() -> Result<()> {
             #[cfg(not(unix))]
             std::process::exit(command.status()?.code().unwrap_or(1));
         }
+        Task::Package { check } => archive::package(check)?,
         Task::Install { root } => {
             let bin = root
                 .or_else(|| env::var_os("CARGO_INSTALL_ROOT").map(PathBuf::from))

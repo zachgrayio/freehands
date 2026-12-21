@@ -169,7 +169,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish", "release-test-linux"],
                 preset: "linux",
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
-                commands: [cmd!("bash tools/ci/package.sh")],
+                commands: [cmd!("cargo xtask package")],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
             },
             // Independent gates, not a global wait. Skipped gates on tags or
