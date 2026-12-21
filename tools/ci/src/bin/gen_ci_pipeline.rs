@@ -15,11 +15,28 @@ const MAC_INPUTS: &str = "f6bcc3d45ad250f1e03bf733f72a4b3b22da9e29275fe82b125194
 const WINDOWS_INPUTS: &str = "e30206f155b12c9eef456001aa6344b41ba44c99e890a9c6c5d39e724df33813";
 
 fn fingerprint(job: &serde_yaml::Value) -> Result<String> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Embed only the exact producer inputs, so Cargo and Bazel runfiles agree.
+    macro_rules! input {
+        ($path:expr, $($name:literal),+) => {
+            match $path {
+                $($name => include_str!(concat!("../../../../", $name)),)+
+                other => anyhow::bail!("undeclared toolchain input {other}"),
+            }
+        };
+    }
     let paths: Vec<String> = serde_yaml::from_value(job["if_changed"].clone())?;
     let mut hash = Sha256::new();
     for path in paths {
-        let input = std::fs::read_to_string(root.join(&path)).with_context(|| path)?;
+        let input = input!(
+            path.as_str(),
+            "rust-toolchain.toml",
+            "code_modes/ocaml/toolchain/bootstrap.sh",
+            "code_modes/ocaml/toolchain/freehands.opam",
+            "code_modes/ocaml/toolchain/freehands.opam.locked",
+            "code_modes/ocaml/toolchain/windows.patch",
+            "tools/ci/native-toolchain.sh",
+            "tools/ci/native-windows.ps1"
+        );
         hash.update(input.replace("\r\n", "\n"));
         hash.update([0]);
     }
@@ -37,7 +54,10 @@ const RELEASE_IF: &str =
 fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
     let pipeline = pipeline! {
         agents: { queue: "linux-medium" },
-        allowed_commands: ["buildkite-agent", "cargo", "docker", "bash", "tar", "powershell.exe"],
+        // The host agent's BEP directory isn't mounted in the build container.
+        set_build_event_binary_file_path: false,
+        set_execution_log_compact_file_path: false,
+        allowed_commands: ["bazel", "buildkite-agent", "cargo", "docker", "bash", "tar", "powershell.exe"],
         env: {
             BUILDKITE_GIT_LFS_ENABLED: "false",
             GIT_LFS_SKIP_SMUDGE: "1",
@@ -55,13 +75,13 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             },
             {
                 "docker#v5.14.0": {
-                    image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1",
+                    image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r2",
                     chown: true,
                     "mount-buildkite-agent": false,
                     // Peer workers isolate their umask with unshare(CLONE_FS).
                     "security-opts": ["seccomp=tools/ci/seccomp.json"],
                     "shm-size": "1g",
-                    environment: ["CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL",
+                    environment: ["CRITERION_HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL",
                                   "CARGO_TERM_COLOR", "RUST_BACKTRACE", "RUSTFLAGS"],
                     volumes: ["/cache/bkcache:/cache/bkcache"]
                 }
@@ -114,7 +134,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 timeout_in_minutes: 60,
                 commands: [
                     cmd!("buildkite-agent secret get PACKAGES_TOKEN | docker login packages.buildkite.com/zachgray/freehands-ci --username buildkite --password-stdin"),
-                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r1 --push tools/ci"),
+                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r2 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r2 --push tools/ci"),
                     cmd!("docker logout packages.buildkite.com/zachgray/freehands-ci")
                 ]
             },
@@ -130,6 +150,30 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     cmd!("bash tools/ci/v8.sh cargo clippy --locked --workspace --all-targets -- -D warnings"),
                     cmd!("cargo clippy --locked --no-default-features --all-targets -- -D warnings"),
                     cmd!("cargo clippy --locked --manifest-path tools/ci/Cargo.toml --all-targets -- -D warnings")
+                ]
+            },
+            command {
+                key: "bazel-linux",
+                label: ":bazel: Linux host and package tests",
+                preset: "linux",
+                depends_on: ["publish"],
+                commands: [
+                    bazel_build { target_patterns: runtime!("//:freehands //tools/ci:gen_ci_pipeline"), config: "ci_linux" },
+                    bazel_test { target_patterns: runtime!("//tools/ci:pipeline_test //gui:gui_test //code_modes/..."), config: "ci_linux" },
+                    bazel_run { target_patterns: runtime!("//:freehands"), config: "ci_linux", args: ["code_mode", "check", "starlark"] }
+                ]
+            },
+            command {
+                key: "bench-modes",
+                label: ":stopwatch: Code mode benchmarks",
+                preset: "linux",
+                depends_on: ["bazel-linux"],
+                r#if: r#"build.message =~ /\[bench-modes\]/i"#,
+                env: { CRITERION_HOME: "/cache/bkcache/criterion" },
+                commands: [
+                    bazel_build { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux", compilation_mode: "opt" },
+                    bazel_run { target_patterns: runtime!("//tools/worker_bench:protocol"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] },
+                    bazel_run { target_patterns: runtime!("//tools/worker_bench:helpers"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] }
                 ]
             },
             // Hosted agents commit a volume only when the job exits successfully.
@@ -171,6 +215,17 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
                 commands: [cmd!("bash tools/ci/v8.sh cargo xtask package")],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
+            },
+            command {
+                key: "cpp-linux",
+                label: ":bazel: Clang interpreter",
+                preset: "linux",
+                depends_on: ["bazel-linux"],
+                r#if: r#"build.message =~ /\[(cpp|all-platforms)\]/i"#,
+                commands: [
+                    bazel_test { target_patterns: runtime!("//code_modes/cpp:smoke"), config: "ci_linux" },
+                    bazel_run { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux", args: ["code_mode", "check", "cpp"] }
+                ]
             },
             // Independent gates, not a global wait. Skipped gates on tags or
             // explicit commit markers satisfy the corresponding dependency.
@@ -266,6 +321,23 @@ mod tests {
             .flatten()
             .find(|s| s["key"] == key)
             .ok_or_else(|| anyhow::anyhow!("missing step: {key}"))
+    }
+
+    #[test]
+    fn bazel_bootstrap_and_opt_in_benchmarks() -> Result<()> {
+        let yaml: Value = serde_yaml::from_str(&generate()?)?;
+        let job = step(&yaml, "bazel-linux")?;
+        let commands = job["commands"].as_sequence().context("bazel commands")?;
+        for (command, verb) in commands.iter().zip(["build", "test", "run"]) {
+            let command = command.as_str().context("command string")?;
+            assert!(command.starts_with(&format!("bazel {verb} --config=ci_linux ")));
+            assert!(!command.contains("BUILDKITE_BUILD_PATH"));
+        }
+        assert_eq!(commands.len(), 3);
+        let bench = step(&yaml, "bench-modes")?;
+        assert_eq!(bench["if"], r#"build.message =~ /\[bench-modes\]/i"#);
+        assert_eq!(bench["env"]["CRITERION_HOME"], "/cache/bkcache/criterion");
+        Ok(())
     }
 
     #[test]

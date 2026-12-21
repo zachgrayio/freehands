@@ -1,18 +1,16 @@
 [package]
 name = "worker_bench"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 publish = false
 
-[workspace]
-
 [dev-dependencies]
-serde_json = "1"
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
-freehands_code_mode = { path = "../../code_modes/protocol", features = ["worker"] }
-memchr = "2"
-simdutf8 = "0.1"
-tempfile = "3"
+criterion.workspace = true
+freehands_code_mode = { workspace = true, features = ["worker"] }
+memchr.workspace = true
+serde_json.workspace = true
+simdutf8.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "helpers"

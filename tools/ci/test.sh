@@ -8,14 +8,14 @@ if [[ -n ${FREEHANDS_OPAM_ROOT:-} ]]; then export CARGO_NET_OFFLINE=true; fi
 export NEXTEST_HIDE_PROGRESS_BAR=1
 if [[ ${1:-run} == build ]]; then
     cargo xtask build
-    CARGO_NET_OFFLINE=true cargo nt --offline --workspace --all-targets --no-run
+    CARGO_NET_OFFLINE=true cargo nt --offline --workspace --exclude worker_bench --all-targets --no-run
     exit 0
 fi
 echo '--- Verify the distribution outside the Cargo tree'
 cargo xtask package --check
 export CARGO_NET_OFFLINE=true
 echo '--- Workspace tests'
-cargo nt --offline --workspace --all-targets --no-fail-fast
+cargo nt --offline --workspace --exclude worker_bench --all-targets --no-fail-fast
 # Windows exercises concurrent_agents in the suite, not the capacity repeats.
 case $(uname -s) in MINGW*|MSYS*) exit 0 ;; esac
 echo '--- Peer stress tests'

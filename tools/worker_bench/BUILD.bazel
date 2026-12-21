@@ -1,0 +1,18 @@
+load("@crates//worker_bench:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+rust_binary(
+    name = "helpers",
+    srcs = ["benches/helpers.rs"],
+    crate_root = "benches/helpers.rs",
+    tags = ["manual"],
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_binary(
+    name = "protocol",
+    srcs = ["benches/protocol.rs"],
+    crate_root = "benches/protocol.rs",
+    tags = ["manual"],
+    deps = all_crate_deps(normal_dev = True),
+)

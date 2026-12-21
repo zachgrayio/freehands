@@ -1,0 +1,5 @@
+filegroup(
+    name = "toolchain_inputs",
+    srcs = glob(["toolchain/*"]),
+    visibility = ["//visibility:public"],
+)

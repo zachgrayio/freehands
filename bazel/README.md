@@ -48,3 +48,34 @@ need a compatible local C++ development environment (on Windows, MSVC and a
 Windows SDK). Native symbol resolution depends on the platform runtime;
 not all libraries or language features work in the JIT. Tested on Windows
 x86-64, not yet validated on Linux or macOS.
+
+## Tests and benchmarks
+
+```sh
+bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
+bazel run //tools/ci:gen_ci_pipeline
+cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
+bazel build -c opt //:freehands_cpp_dist
+bazel run -c opt //tools/worker_bench:protocol -- --bench
+bazel run -c opt //tools/worker_bench:helpers -- --bench
+```
+
+The generator uses the rust-buildkite Bazel DSL with runtime target patterns:
+Buildkite generates the pipeline with Cargo **before** Bazel is installed.
+The Linux image supplies Bazelisk. `--config=ci_linux` selects the disk and
+repository caches on `/cache/bkcache`; local builds never select this path.
+The `[cpp]` commit marker requests Linux Clang checks. `[bench-modes]`
+requests Criterion, with reports under `/cache/bkcache/criterion`.
+
+The protocol benchmark discovers `code_modes/*/benchmarks.json` workloads and
+uses the built workers in `bazel-bin/cpp_dist` by default. Set
+`FREEHANDS_BENCH_DIRS` to absolute provider directories in search order
+(`;` on Windows, `:` on Unix) to include additional builds. The first matching
+worker wins. Missing workers are reported and skipped. Pass `--test` instead
+of `--bench` for one correctness pass. Startup ends at the handshake; persistent
+cells exclude startup and retirement. Inspections, draft checks and stateless
+commands include fresh workers. Workloads use temporary directories.
+
+Bazel caches Rust test binaries per target via `rust_test` (libtest). Cargo
+Nextest is still used for process-isolated integration and peer stress tests;
+`cargo nt --workspace --exclude worker_bench` is the local Cargo path.

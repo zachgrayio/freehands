@@ -1,3 +1,4 @@
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
@@ -10,7 +11,7 @@ platform(
     constraint_values = ["@llvm//constraints/windows/abi:msvc"],
 )
 
-exports_files(["Cargo.toml", "Cargo.lock"])
+exports_files(["Cargo.toml", "Cargo.lock", ".buildkite/pipeline.yml", ".cargo/config.toml", "rust-toolchain.toml"])
 
 exports_files(["icons/freehands.png", "icons/sidebar.png"])
 
@@ -102,3 +103,10 @@ alias(
     ("dist", _PROVIDERS, []),
     ("cpp_dist", _PROVIDERS + ["cpp"], ["manual"]),
 ]]
+
+rust_test(
+    name = "core_test",
+    crate = ":core",
+    env_inherit = ["PATH"],
+    deps = all_crate_deps(normal_dev = True),
+)
