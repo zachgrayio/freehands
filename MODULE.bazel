@@ -71,7 +71,10 @@ crate.from_cargo(
     incompatible_no_root_crate_data = True,
 )
 use_repo(crate, "crates", "ci_crates")
-inject_repo(crate, "python_3_11", "protobuf")
+xkb = use_repo_rule("//bazel:xkb.bzl", "xkb")
+xkb(name = "system_xkb")
+inject_repo(crate, "python_3_11", "protobuf", "llvm", "system_xkb")
+crate.annotation(crate = "xkbcommon", link_deps = ["@system_xkb//:xkb"])
 
 # zgui lists crates/* in its Git workspace; rules_rs needs explicit member paths.
 [crate.annotation(crate = name, strip_prefix = "crates/" + name) for name in [
@@ -186,8 +189,11 @@ crate.annotation(
     crate = "v8",
     patches = ["//bazel:v8.patch"],
     patch_args = ["-p1"],
-    build_script_tools = ["//bazel:v8_archive"],
-    build_script_env = {"RUSTY_V8_ARCHIVE": "$(execpath @@//bazel:v8_archive)"},
+    build_script_tools = ["//bazel:v8_archive", "@llvm//tools:llvm-objcopy"],
+    build_script_env = {
+        "RUSTY_V8_ARCHIVE": "$(execpath @@//bazel:v8_archive)",
+        "LLVM_OBJCOPY": "$(execpath @llvm//tools:llvm-objcopy)",
+    },
 )
 
 opam_environment = use_repo_rule("//bazel:opam.bzl", "opam_environment")

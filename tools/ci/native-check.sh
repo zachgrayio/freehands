@@ -40,13 +40,9 @@ printf 'Authorization: Bearer %s\n' "$token" | curl --fail --silent --show-error
 unset token
 echo "$TOOLCHAIN_SHA256  $archive" | "${checksum[@]}" -c -
 mkdir "$root"
-"$unpack" -xzf "$archive" -C "$root"
-rm "$archive"
-export RUSTUP_HOME="$prefix/rustup" CARGO_HOME="$prefix/cargo"
-export FREEHANDS_OPAM_ROOT="$prefix/opam" RUSTUP_AUTO_INSTALL=0
-export PATH="$root/cargo/bin:$PATH"
-rustc -Vv
-cargo nextest --version
+# Restore the locked opam switch now, defer Cargo until after Bazel cleanup.
+"$unpack" -xzf "$archive" -C "$root" opam
+export FREEHANDS_OPAM_ROOT="$prefix/opam"
 # The bootstrap shell owns the restored PATH, MSVC and opam prefix. Never
 # expose credentials to Bazel, its repository rules, or the tests.
 bazel="$root/bazel"
@@ -57,19 +53,33 @@ chmod +x "$bazel"
 # Git Bash must not convert //package:target to a UNC path.
 export MSYS2_ARG_CONV_EXCL='//'
 config=("--config=ci_$platform")
+startup=()
 if [[ $platform == macos ]]; then
     config+=("--disk_cache=$cache/actions" "--repository_cache=$cache/repos")
+else
+    # Use the largest local volume. Keep the output prefix short on Windows.
+    drive=$(powershell.exe -NoProfile -Command '(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 } | Sort-Object Free -Descending | Select-Object -First 1).Name' | tr -d '\r')
+    [[ $drive =~ ^[A-Za-z]$ ]]
+    startup+=("--output_user_root=$drive:/fhbz")
+    config+=(--repository_cache= --nokeep_going)
+    df -h
 fi
-"$bazel" build "${config[@]}" //:freehands
-"$bazel" test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
-"$bazel" run "${config[@]}" //xtask:standard -- package --check
-if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
-    "$bazel" test "${config[@]}" //code_modes/cpp:smoke
-fi
-unset MSYS2_ARG_CONV_EXCL
-# Keep process-isolated integration coverage during migration.
-bash tools/ci/test.sh run
+bz() { "$bazel" "${startup[@]}" "$@"; }
+bz build "${config[@]}" //:freehands
+bz test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
+bz run "${config[@]}" //xtask:standard -- package --check
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    archive=$(MSYS2_ARG_CONV_EXCL='//' "$bazel" run "${config[@]}" -c opt //xtask:standard -- package)
-    buildkite-agent artifact upload "$archive"
+    release=$(bz run "${config[@]}" -c opt //xtask:standard -- package)
+    buildkite-agent artifact upload "$release"
 fi
+if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
+    if [[ $platform == windows ]]; then bz clean; fi
+    bz test "${config[@]}" //code_modes/cpp:smoke
+fi
+if [[ $platform == windows ]]; then bz clean --expunge; fi
+unset MSYS2_ARG_CONV_EXCL
+"$unpack" -xzf "$archive" -C "$root" rustup cargo/bin
+rm "$archive"
+export RUSTUP_HOME="$prefix/rustup" CARGO_HOME="$prefix/cargo" RUSTUP_AUTO_INSTALL=0
+export PATH="$root/cargo/bin:$PATH"
+bash tools/ci/test.sh run
