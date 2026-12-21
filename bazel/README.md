@@ -79,7 +79,16 @@ repository caches on `/cache/bkcache`. Hosted macOS uses `--config=ci_macos`
 with its persistent volume mounted outside the checkout at `/Users/Shared/freehands-cache`. Windows has no shared cache. Native
 checks are gated by `[windows]`, `[macos]`, `[all-platforms]`, a release tag
 or manual approval. Local builds never select hosted cache paths.
-The `[cpp]` commit marker requests Linux Clang checks. `[bench-modes]`
+The `[cpp]` commit marker requests Linux Clang checks. `[windows-cpp]` runs
+`bazel build --config=ci_windows_cross //code_modes/cpp:freehands_cpp` on Linux
+and tests the resulting executable on Windows. `[all-platforms]` requests both
+plus native macOS. The cross-build uses a dedicated `freehands-windows-cross`
+volume at `/cache/bkcache`; Bazel reuses matching actions on a cache hit.
+Only the current build's `cpp-windows` artifact is downloaded. The smoke test
+stages matching Clang headers from the pinned source. To test another build
+locally on Windows, set `FREEHANDS_WINDOWS_CPP` to the absolute path of its
+executable and run `bazel test --config=prebuilt_cpp //code_modes/cpp:smoke`.
+Without this flag the worker builds from source. `[bench-modes]`
 requests Criterion, with reports under `/cache/bkcache/criterion`.
 
 The protocol benchmark discovers `code_modes/*/benchmarks.json` workloads and

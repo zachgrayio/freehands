@@ -74,8 +74,13 @@ if [[ -n ${BUILDKITE_TAG:-} ]]; then
     release=$(bz run "${config[@]}" -c opt //xtask:standard -- package)
     buildkite-agent artifact upload "$release"
 fi
-if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
-    if [[ $platform == windows ]]; then bz clean; fi
+shopt -s nocasematch
+if [[ $platform == windows && ${BUILDKITE_MESSAGE:-} =~ \[(windows-cpp|all-platforms)\] ]]; then
+    # The agent verifies the hash and defaults to the current build only.
+    buildkite-agent artifact download freehands_cpp.exe "$prefix" --step cpp-windows
+    export FREEHANDS_WINDOWS_CPP="$prefix/freehands_cpp.exe"
+    bz test "${config[@]}" --config=prebuilt_cpp //code_modes/cpp:smoke
+elif [[ $platform == macos && ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
     bz test "${config[@]}" //code_modes/cpp:smoke
 fi
 if [[ $platform == windows ]]; then bz clean --expunge; fi

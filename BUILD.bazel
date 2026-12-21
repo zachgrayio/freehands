@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
@@ -30,6 +31,23 @@ rust_library(
 # Match the Cargo distribution layout next to the host executable.
 _PROVIDERS = ["bash", "starlark", "javascript", "ocaml"]
 
+bool_flag(name = "use_prebuilt_cpp", build_setting_default = False)
+
+config_setting(
+    name = "prebuilt_cpp",
+    constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+    flag_values = {":use_prebuilt_cpp": "true"},
+)
+
+alias(
+    name = "cpp_worker",
+    actual = select({
+        ":prebuilt_cpp": "@windows_cpp//:freehands_cpp.exe",
+        "//conditions:default": "//code_modes/cpp:freehands_cpp",
+    }),
+    tags = ["manual"],
+)
+
 # LLVM is large. Only stage C++ on explicit request.
 _COPIES = [("dist", mode) for mode in _PROVIDERS] + [
     ("cpp_dist", mode) for mode in _PROVIDERS + ["cpp"]
@@ -37,7 +55,7 @@ _COPIES = [("dist", mode) for mode in _PROVIDERS] + [
 
 [copy_file(
     name = folder + mode + "_worker" + suffix,
-    src = "//code_modes/%s:freehands_%s" % (mode, mode),
+    src = ":cpp_worker" if mode == "cpp" else "//code_modes/%s:freehands_%s" % (mode, mode),
     out = folder + "/freehands_" + mode + suffix,
     is_executable = True,
     tags = ["manual"],

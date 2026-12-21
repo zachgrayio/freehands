@@ -1,7 +1,11 @@
 # Opt in explicitly; never put hosted-agent paths into local builds.
 common:ci --color=yes --curses=no --show_progress_rate_limit=30
 build:ci --keep_going
-build:ci_linux --config=ci --platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --extra_execution_platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --disk_cache=/cache/bkcache/bazel/actions --repository_cache=/cache/bkcache/bazel/repos
+build:linux_agent --config=ci --extra_execution_platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --disk_cache=/cache/bkcache/bazel/actions --repository_cache=/cache/bkcache/bazel/repos
+build:ci_linux --config=linux_agent --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
+build:ci_windows_cross --config=linux_agent --platforms=@llvm//platforms:windows_x86_64_msvc
+build:ci_windows_cross --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 --repo_env=BAZEL_WINDOWS_SDK_EULA=1
+build:prebuilt_cpp --//:use_prebuilt_cpp --repo_env=FREEHANDS_WINDOWS_CPP
 build:ci_macos --config=ci --disk_cache=/Users/Shared/freehands-cache/actions --repository_cache=/Users/Shared/freehands-cache/repos
 build:ci_windows --config=ci --repository_cache= --nokeep_going
 build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always

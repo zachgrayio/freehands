@@ -57,7 +57,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         // The host agent's BEP directory isn't mounted in the build container.
         set_build_event_binary_file_path: false,
         set_execution_log_compact_file_path: false,
-        allowed_commands: ["bazel", "buildkite-agent", "docker", "bash", "tar", "powershell.exe"],
+        allowed_commands: ["bazel", "buildkite-agent", "docker", "bash", "cp", "tar", "powershell.exe"],
         env: {
             BUILDKITE_GIT_LFS_ENABLED: "false",
             GIT_LFS_SKIP_SMUDGE: "1",
@@ -175,6 +175,23 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     bazel_run { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux", args: ["code_mode", "check", "cpp"] }
                 ]
             },
+            // The container's bazel-bin symlink doesn't resolve on the agent.
+            // Export only the final executable, not the cache or runfiles tree.
+            command {
+                key: "cpp-windows",
+                label: ":bazel: Windows C++ provider (Linux cross-build)",
+                // Parallel Linux jobs publish independent volume snapshots.
+                // Never overwrite the previous Windows graph with a Linux one.
+                cache: { name: "freehands-windows-cross", paths: ["target"], size: "100g" },
+                timeout_in_minutes: 120,
+                depends_on: ["publish"],
+                r#if: r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#,
+                commands: [
+                    bazel_build { target_patterns: runtime!("//code_modes/cpp:freehands_cpp"), config: "ci_windows_cross" },
+                    cmd!("cp bazel-bin/code_modes/cpp/freehands_cpp.exe freehands_cpp.exe")
+                ],
+                artifact_paths: ["freehands_cpp.exe"]
+            },
             // Independent gates, not a global wait. Skipped gates on tags or
             // explicit commit markers satisfy the corresponding dependency.
             block {
@@ -205,14 +222,14 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 block: ":windows: Run Windows checks",
                 depends_on: [],
                 blocked_state: "passed",
-                r#if: r#"env('BUILDKITE_TAG') == '' && build.message !~ /\[(windows|all-platforms)\]/i"#
+                r#if: r#"env('BUILDKITE_TAG') == '' && build.message !~ /\[(windows|windows-cpp|all-platforms)\]/i"#
             },
             command {
                 key: "check-windows",
                 label: ":windows: Windows x64 MSVC build and tests",
                 agents: { queue: "windows-medium" },
                 no_default_plugins: true,
-                depends_on: ["run-windows"],
+                depends_on: ["run-windows", "cpp-windows"],
                 timeout_in_minutes: 120,
                 env: {
                     TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc",
@@ -333,7 +350,13 @@ mod tests {
         let toolchain = include_str!("../../../../rust-toolchain.toml");
         let rust = toolchain.split('"').nth(1).unwrap_or_default();
         assert!(dockerfile.contains(&format!("FROM rust:{rust}-bookworm")));
-        for key in ["bazel-linux", "bench-modes", "cpp-linux", "package-linux"] {
+        for key in [
+            "bazel-linux",
+            "bench-modes",
+            "cpp-linux",
+            "cpp-windows",
+            "package-linux",
+        ] {
             let job = step(&yaml, key)?;
             assert_eq!(job["secrets"]["DOCKER_LOGIN_PASSWORD"], "PACKAGES_TOKEN");
             let plugins = &job["plugins"];
@@ -348,8 +371,37 @@ mod tests {
             assert!(build.contains(&format!("--tag {image} ")));
             assert_eq!(docker["mount-buildkite-agent"], false);
             assert_eq!(docker["volumes"][0], "/cache/bkcache:/cache/bkcache");
-            assert_eq!(job["cache"]["name"], "freehands-linux");
+            let cache = if key == "cpp-windows" {
+                "freehands-windows-cross"
+            } else {
+                "freehands-linux"
+            };
+            assert_eq!(job["cache"]["name"], cache);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn windows_cpp_uses_same_build_artifact() -> Result<()> {
+        let yaml: Value = serde_yaml::from_str(&generate()?)?;
+        let producer = step(&yaml, "cpp-windows")?;
+        assert_eq!(
+            producer["if"],
+            r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#
+        );
+        assert_eq!(producer["artifact_paths"][0], "freehands_cpp.exe");
+        assert!(
+            producer["commands"][0]
+                .as_str()
+                .context("cross build")?
+                .starts_with("bazel build --config=ci_windows_cross ")
+        );
+        assert!(
+            step(&yaml, "run-windows")?["if"]
+                .as_str()
+                .context("Windows gate")?
+                .contains("windows-cpp")
+        );
         Ok(())
     }
 
@@ -405,12 +457,7 @@ mod tests {
             let block = step(&yaml, &gate)?;
             assert_eq!(block["blocked_state"], "passed");
             assert_eq!(block["depends_on"], Value::Sequence(vec![]));
-            assert!(
-                block["if"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&format!("({os}|all-platforms)"))
-            );
+            assert!(block["if"].as_str().unwrap().contains(&format!("({os}|")));
             let job = step(&yaml, &format!("check-{os}"))?;
             if os == "macos" {
                 assert_eq!(job["cache"]["name"], "freehands-macos");
@@ -422,7 +469,11 @@ mod tests {
             } else {
                 assert!(job["cache"].is_null());
             }
-            assert_eq!(job["depends_on"], serde_yaml::to_value([gate])?);
+            let mut dependencies = vec![gate];
+            if os == "windows" {
+                dependencies.push("cpp-windows".into());
+            }
+            assert_eq!(job["depends_on"], serde_yaml::to_value(dependencies)?);
             assert_eq!(job["agents"]["queue"], format!("{os}-medium"));
             assert_eq!(
                 job["env"]["TOOLCHAIN_PACKAGE"],
