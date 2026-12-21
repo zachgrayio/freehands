@@ -1,5 +1,4 @@
 //! One supervised worker per command. Keep protocol pipes private to the worker.
-mod classify;
 mod launcher;
 use anyhow::{Context, Result, bail, ensure};
 use freehands_code_mode::{self as wire, Action, Capabilities, Host, Worker};
@@ -48,9 +47,6 @@ fn execute(
         None => launcher::Bash::discover()?,
     };
     let mut cmd = exe.command();
-    if classify::is_parallel_read_safe(code) {
-        cmd.env("GIT_OPTIONAL_LOCKS", "0");
-    }
     for (key, value) in env {
         cmd.env(key.as_ref(), value.as_ref());
     }
@@ -86,19 +82,13 @@ fn main() -> Result<()> {
                     protocol: wire::VERSION,
                     name: "bash".into(),
                     capabilities: Capabilities {
-                        classify: true,
+                        inspect: true,
                         ..Default::default()
                     },
                 }
             }
-            Host::Classify { commands } if ready => Worker::Classified {
-                reads: commands
-                    .iter()
-                    .map(|s| classify::is_parallel_read_safe(s))
-                    .collect(),
-            },
             Host::Execute {
-                action: Action::Eval,
+                action: Action::Eval | Action::Inspect,
                 code,
                 output,
                 env,

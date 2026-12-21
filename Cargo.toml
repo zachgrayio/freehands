@@ -24,7 +24,6 @@ arrayvec = "0.7"
 async-openai = { version = "0.43", default-features = false, features = ["response-types"] }
 axum = "0.8"
 base64 = "0.22"
-brush-parser = "0.5"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }

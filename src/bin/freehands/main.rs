@@ -98,7 +98,7 @@ struct Options {
         value_name = "TOOL"
     )]
     agent_tool: Option<freehands::shell::ToolMode>,
-    /// Run up to N independent reads at once (default: inspect-capable notebooks 4, otherwise 1; bare flag: 4).
+    /// Run up to N independent reads at once (default: inspect-capable providers 4, otherwise 1; bare flag: 4).
     #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4")]
     parallel_reads: Option<std::num::NonZeroUsize>,
     /// Allow explicit peer requests for up to 8 KiB of recent conversation.

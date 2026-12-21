@@ -13,7 +13,6 @@ pub use notebook::login::prepare_notebook;
 pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
 
 mod plugin;
-pub(crate) use notebook::classify;
 pub use plugin::ToolMode;
 pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
     format!(
@@ -33,10 +32,9 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-/// Shared execution request. Command inputs decode directly; notebook cells are validated separately.
+/// Runner input decoded from a provider cell or an internal command.
 #[non_exhaustive]
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[schemars(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 pub struct Args {
     /// Command to execute in the workspace.
     pub command: String,
@@ -46,25 +44,13 @@ pub struct Args {
     pub(crate) mode: Option<ToolMode>,
     /// Optional human-readable description.
     #[serde(default)]
-    #[schemars(
-        default,
-        skip_serializing_if = "String::is_empty",
-        description = include_str!("description.txt").trim_end()
-    )]
     pub description: String,
     /// Relative workspace paths this command intends to create, modify, rename, or delete.
     /// Name individual files for deliberate writes even if Git ignores them.
     /// Omit incidental build/test artifacts and leave empty for read-only commands.
     #[serde(default)]
-    #[schemars(default, skip_serializing_if = "Vec::is_empty")]
     pub editing: Vec<String>,
     /// The default timeout is 120 seconds.
-    #[schemars(
-        with = "u64",
-        default,
-        skip_serializing_if = "Option::is_none",
-        range(min = 1, max = 86400)
-    )]
     pub timeout_s: Option<u64>,
 }
 impl Args {

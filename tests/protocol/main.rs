@@ -74,5 +74,5 @@ async fn setup(mode: Mode) -> (tempfile::TempDir, TcpListener, Agent) {
     )
 }
 fn tool() -> Value {
-    json!([{"type":"function_call","id":"fc_1","call_id":"c1","name":"bash","arguments":json!({"command":"echo hello >> marker; echo output","description":"write once"}).to_string()}])
+    json!([{"type":"function_call","id":"fc_1","call_id":"c1","name":"bash","arguments":json!({"action":"eval","code":"echo hello >> marker; echo output","description":"write once"}).to_string()}])
 }

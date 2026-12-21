@@ -6,7 +6,7 @@ Set `tool` in global settings for new sessions. `parallel_reads` controls indepe
 
 - `ocaml` (default): [OCaml notebook](ocaml_mode.md). Submit one phrase ending in `;;`.
 - `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.
-- `bash`: a fresh shell per command. The provider accepts command input and classifies independent reads before execution.
+- `bash`: a fresh shell per command. Use `inspect` for independent reads (up to four at once by default), and `eval` for writes or ordered commands. The provider does not analyze shell syntax.
 - An installed executable plugin, for example `python` below.
 
 Bash, OCaml and Starlark ship as separate executables alongside Freehands. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
@@ -80,7 +80,7 @@ bindings = true
 diagnostics = true
 ```
 
-Use 1–64 ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. `command_input = true` selects the stateless `{command}` schema instead of `{action, code}`; both send `execute` frames.
+Use 1–64 ASCII letters, digits, `-` or `_` for the name. Bundled IDs take precedence. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Use `label` for a display name and `description` for the model-facing tool summary. A `terminator` requires a source suffix. All providers use `{action, code}` for evaluation and send `execute` frames.
 
 ## Protocol v1
 
@@ -111,7 +111,6 @@ The host uses the manifest to build a schema before any code runs. Each new work
 | Flag | Contract |
 |---|---|
 | `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call. |
-| `classify` | Stateless only. Reply to `{"type":"classify","commands":[...]}` with `{"type":"classified","reads":[true,false]}` in input order. Never execute commands during classification. Failure leaves the batch serial. |
 | `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
 | `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
 | `bindings` | Return the current binding snapshot with each result. |

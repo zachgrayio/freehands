@@ -156,6 +156,7 @@ impl Settings {
                         || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
             "Use HTTPS outside loopback"
         );
+        let tool = crate::shell::ToolMode::command_mode();
         Ok(Self {
             home,
             base,
@@ -166,9 +167,9 @@ impl Settings {
             chatgpt_websocket: true,
             self_continuation: true,
             custom_continuation: false,
-            max_parallel_reads: 1,
+            max_parallel_reads: tool.default_parallel_reads(),
             peering: true,
-            tool: crate::shell::ToolMode::command_mode(),
+            tool,
             advertise_editing: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),

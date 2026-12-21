@@ -21,16 +21,21 @@ fn worker_tools(mode: shell::ToolMode) -> [Tool; 1] {
         .filter(|a| caps.supports(*a))
         .collect::<Vec<_>>();
     props["action"]["enum"] = serde_json::to_value(actions).expect("Code mode actions");
-    props["code"]["description"] = format!(
-        "{} source for eval or inspect. Omit for stack or pop.{}",
-        mode.label(),
-        if mode.terminator().is_empty() {
-            String::new()
-        } else {
-            format!(" End with {}.", mode.terminator())
-        }
-    )
-    .into();
+    let mut source = format!("{} source for eval", mode.label());
+    if caps.inspect {
+        source.push_str(" or inspect");
+    }
+    source.push('.');
+    if !mode.terminator().is_empty() {
+        source.push_str(&format!(" End with {}.", mode.terminator()));
+    }
+    if caps.stack || caps.pop {
+        source.push_str(" Omit for other actions.");
+    }
+    props["code"]["description"] = source.into();
+    if !caps.persistent {
+        props["timeout_s"]["description"] = "Timeout in seconds. Default: 120.".into();
+    }
     let description = mode.description().map(str::to_owned).unwrap_or_else(|| {
         let mut description = format!(
             "Evaluate {} code {}.",
@@ -41,11 +46,9 @@ fn worker_tools(mode: shell::ToolMode) -> [Tool; 1] {
                 "in a fresh worker"
             }
         );
-        {
-            description.push_str(
-                " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
-            );
-        }
+        description.push_str(
+            " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
+        );
         if caps.inspect {
             description
                 .push_str(" Use inspect for independent read-only evaluations in fresh workers.");
@@ -85,20 +88,7 @@ fn worker(mode: shell::ToolMode) -> std::sync::Arc<WorkerTools> {
     cache
         .entry(mode)
         .or_insert_with(|| {
-            let advisory = if mode.command_input() {
-                [Tool::Function(FunctionTool {
-                    name: mode.name().into(),
-                    description: mode.description().map(str::to_owned),
-                    parameters: Some(
-                        shell::Args::json_schema(&mut schemars::SchemaGenerator::default())
-                            .to_value(),
-                    ),
-                    strict: Some(false),
-                    ..Default::default()
-                })]
-            } else {
-                worker_tools(mode)
-            };
+            let advisory = worker_tools(mode);
             let base = without_editing(advisory.clone());
             let schema = serde_json::to_value(&base).expect("Worker schema");
             Arc::new(WorkerTools {
@@ -269,11 +259,11 @@ mod schema_tests {
         assert_eq!(editing["items"]["type"], "string");
         let description = &parameters["properties"]["description"];
         assert_eq!(description["type"], "string");
+        assert_eq!(parameters["required"], serde_json::json!(["action"]));
         assert_eq!(
-            description["description"],
-            include_str!("../../shell/description.txt").trim_end()
+            parameters["properties"]["action"]["enum"],
+            serde_json::json!(["eval", "inspect"])
         );
-        assert_eq!(parameters["required"], serde_json::json!(["command"]));
         assert_eq!(
             schema("ocaml".parse::<shell::ToolMode>().expect("provider ID"))[0]["parameters"]["required"],
             serde_json::json!(["action"])
@@ -282,8 +272,8 @@ mod schema_tests {
         let properties = base[0]["parameters"]["properties"]
             .as_object()
             .expect("Bash properties");
-        assert_eq!(properties.len(), 3);
-        assert!(properties.contains_key("command"));
+        assert_eq!(properties.len(), 4);
+        assert!(properties.contains_key("code"));
         assert!(properties.contains_key("timeout_s"));
     }
 }

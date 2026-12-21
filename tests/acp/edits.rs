@@ -100,7 +100,8 @@ async fn command_diffs_survive_later_changes_and_load() -> anyhow::Result<()> {
 }
 
 async fn edit(ws: &mut Ws, command: &str, paths: &[&str]) {
-    let args = json!({"command":command,"description":"write changes", "editing":paths});
+    let args =
+        json!({"action":"eval","code":command,"description":"write changes", "editing":paths});
     send(
         ws,
         json!({"type":"response.completed","response":{

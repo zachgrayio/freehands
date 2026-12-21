@@ -1,13 +1,13 @@
-//! The notebook has one tool and a live stack plus independent inspections.
+//! Shared model-facing request schema for all code modes.
 use super::Args;
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::ToolMode;
 pub(crate) use freehands_code_mode::Action;
-/// Serializable notebook request for runners that execute in another environment.
-#[derive(Deserialize, Serialize, JsonSchema)]
+/// Model request validated against the selected provider's capabilities.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cell {
     action: Action,
@@ -76,24 +76,6 @@ impl Cell {
             timeout_s: cell.timeout_s,
             action: Some(cell.action),
             mode: Some(mode),
-        })
-    }
-}
-
-impl Args {
-    /// Reconstruct the wire request for an external notebook, not a command input.
-    pub fn cell(&self) -> Option<Cell> {
-        let action = self.action?;
-        Some(Cell {
-            action,
-            code: if matches!(action, Action::Eval | Action::Inspect) {
-                self.command.clone()
-            } else {
-                String::new()
-            },
-            description: self.description.clone(),
-            editing: self.editing.clone(),
-            timeout_s: self.timeout_s,
         })
     }
 }

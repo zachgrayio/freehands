@@ -230,7 +230,7 @@ async fn edit_before_successor(ws: &mut Socket) {
 printf '%s' '[{"type":"message","role":"user","content":"unvalidated"}]' > "$FREEHANDS_SESSION/transcript.json"
 echo once >> marker; echo edited"#;
     let mut call = tool();
-    call[0]["arguments"] = json!(json!({"command": command}).to_string());
+    call[0]["arguments"] = json!(json!({"action":"eval","code": command}).to_string());
     send(ws, done("r1", call)).await;
     send(ws, json!({"type":"response.steer.pending","sequence_number":3,"steer":{"id":"s1","previous_response_id":"r1"},"reason":"waiting_for_required_input","required_input":[{"type":"function_call_output","call_id":"c1","name":"bash"}]})).await;
     let pending = recv(ws).await;

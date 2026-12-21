@@ -355,26 +355,6 @@ impl Worker {
     }
 }
 
-// Classify a whole batch once, outside the workspace. Any failure leaves the
-// original serial barriers intact. No code is evaluated during scheduling.
-pub(crate) async fn classify(mode: ToolMode, commands: Vec<String>) -> Result<Vec<bool>> {
-    let count = commands.len();
-    let dir = tempfile::tempdir()?;
-    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::empty(mode), mode).await?;
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
-        worker.initialize(false).await?;
-        worker.send(&Host::Classify { commands }).await?;
-        let Response::Classified { reads } = worker.receive().await? else {
-            anyhow::bail!("Expected read classifications")
-        };
-        ensure!(reads.len() == count, "Incomplete read classification");
-        Ok(reads)
-    })
-    .await;
-    worker.shutdown().await?;
-    result?
-}
-
 // Registration precedes the first model request. No session or interpreter
 // state is needed, so use a disposable supervised worker with a private cwd.
 pub(super) async fn prompt(mode: ToolMode) -> Result<(String, String)> {
@@ -597,14 +577,7 @@ impl Notebook {
                 worker.shutdown().await?;
                 (
                     code,
-                    if inspect {
-                        "inspect"
-                    } else if args.tool().command_input() {
-                        "exit"
-                    } else {
-                        "eval"
-                    }
-                    .to_owned(),
+                    if inspect { "inspect" } else { "eval" }.to_owned(),
                     preview(path, 40_000).await?,
                 )
             }
@@ -663,9 +636,7 @@ impl Notebook {
                 worker.shutdown().await?;
                 (
                     124,
-                    if args.tool().command_input() {
-                        error.to_string().to_lowercase()
-                    } else if inspect {
+                    if inspect {
                         format!("{error}; inspect worker discarded")
                     } else if disposable {
                         format!("{error}; worker discarded")

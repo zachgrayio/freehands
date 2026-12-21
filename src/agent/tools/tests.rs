@@ -27,9 +27,10 @@ fn setup<R: Runner>(runner: R) -> Result<(tempfile::TempDir, Agent<R>)> {
     ))
 }
 
-fn batch(s: &mut Session, commands: &[&str]) -> Vec<Call> {
+fn batch(s: &mut Session, commands: &[&str], inspections: &[usize]) -> Vec<Call> {
     commands.iter().enumerate().map(|(i, command)| {
-        let mut args = json!({"command":command});
+        let action = if inspections.contains(&i) { "inspect" } else { "eval" };
+        let mut args = json!({"action":action,"code":command});
         if *command == "echo declared" { args["editing"] = json!(["a.txt"]); }
         let index = s.items().len();
         s.push(json!({"type":"function_call", "name":"bash", "call_id":i.to_string(), "arguments":args.to_string()}));
@@ -61,6 +62,7 @@ async fn three_reads() -> Result<Duration> {
             "sleep 0.3; echo b",
             "sleep 0.3; echo c",
         ],
+        &[0, 1, 2],
     );
     let (control, mut events) = Control::new();
     let start = Instant::now();
@@ -102,6 +104,7 @@ async fn cancellation_drains_active_groups_and_skips_queued_calls() -> Result<()
             "echo queued",
             "touch later",
         ],
+        &[0, 1, 2],
     );
     let outputs = agent.session.dir.join("outputs");
     let (control, _) = Control::new();
@@ -131,7 +134,7 @@ async fn cancellation_drains_active_groups_and_skips_queued_calls() -> Result<()
             item["output"]
                 .as_str()
                 .expect("text output")
-                .contains("[interrupted 124]")
+                .contains("[Interrupted; inspect worker discarded 124]")
         );
     }
     assert!(!outputs.join("t000_c2.txt").exists());
@@ -176,7 +179,7 @@ async fn bounded_waves_keep_barriers_and_checkpoint_unexpected_changes() -> Resu
         "make",
         "echo b",
     ];
-    let calls = batch(&mut agent.session, &commands);
+    let calls = batch(&mut agent.session, &commands, &[0, 1, 2, 4, 6]);
     let file = agent.session.meta.cwd.join("a.txt");
     std::fs::write(&file, "original")?;
     let turn = Arc::new(
@@ -265,7 +268,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
             .await?,
     );
     let mut live = Live::new(&a.session, turn.clone()).await;
-    let calls = batch(&mut a.session, &["echo current"]);
+    let calls = batch(&mut a.session, &["echo current"], &[]);
     a.execute_tools(calls, &c, Some(&mut live)).await?;
     assert!(
         a.session.items().iter().any(|i| i["output"]
@@ -280,6 +283,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
             "printf 'Removing legacy_codec' > \"$FREEHANDS_SESSION/outbox.md\"",
             "sleep 0.5; touch finished",
         ],
+        &[],
     );
     let (done, published) = tokio::join!(a.execute_tools(calls, &c, Some(&mut live)), async {
         tokio::time::timeout(
@@ -312,7 +316,7 @@ async fn coordinated_agents_and_cli() -> Result<()> {
         "{observed}"
     );
     let index = a.session.items().len();
-    let args = json!({"command":"printf 'own text' > mine; printf 'other text' > unclaimed", "editing":["mine"]});
+    let args = json!({"action":"eval","code":"printf 'own text' > mine; printf 'other text' > unclaimed", "editing":["mine"]});
     a.session.push(json!({"type":"function_call", "name":"bash", "call_id":"mixed", "arguments":args.to_string()}));
     a.execute_tools(vec![Call::Local(index)], &c, Some(&mut live))
         .await?;
@@ -388,7 +392,7 @@ async fn unreserved_reads_neither_block_writers_nor_refresh_stale_edits() -> Res
 
     // Both calls use A's original observation. Reading the new contents
     // doesn't authorize an already-generated edit in the same response.
-    let calls = batch(&mut a.session, &["cat a.txt", "echo declared"]);
+    let calls = batch(&mut a.session, &["cat a.txt", "echo declared"], &[0]);
     a.execute_tools(calls, &control, None).await?;
     let events = std::fs::read_to_string(a.session.dir.join("events.jsonl"))?;
     let log: Vec<_> = events
@@ -452,7 +456,7 @@ async fn rejected_write_shows_only_the_declared_overlap() -> Result<()> {
         .context("reader")?
         .prepare(Mode::Local)
         .await?;
-    let calls = batch(&mut a.session, &["cat a.txt"]);
+    let calls = batch(&mut a.session, &["cat a.txt"], &[0]);
     a.execute_tools(calls, &control, Some(&mut live)).await?;
     a.peer
         .as_mut()
@@ -469,7 +473,7 @@ async fn rejected_write_shows_only_the_declared_overlap() -> Result<()> {
         .complete(guard, Some(undo::Observation::restored(files)))
         .await?;
     assert!(live.overlap(&[".".into()]).await.is_none());
-    let calls = batch(&mut a.session, &["echo declared"]);
+    let calls = batch(&mut a.session, &["echo declared"], &[]);
     a.execute_tools(calls, &control, Some(&mut live)).await?;
     let result = a
         .session
@@ -705,7 +709,7 @@ async fn invalid_edit_path_is_not_a_peer_conflict() -> Result<()> {
         .context("missing peer")?
         .prepare(Mode::Local)
         .await?;
-    let args = json!({"command":"touch marker", "editing":["../sibling/file"]});
+    let args = json!({"action":"eval","code":"touch marker", "editing":["../sibling/file"]});
     let index = agent.session.items().len();
     agent.session.push(json!({"type":"function_call", "name":"bash", "call_id":"bad-path", "arguments":args.to_string()}));
     agent
@@ -750,7 +754,7 @@ async fn solo_command_never_claims_a_concurrent_external_deletion() -> Result<()
         let repo = undo::Snapshots::new(&agent.session)?;
         let turn = Arc::new(repo.clone().checkpoint_for("build", true).await?);
         let mut live = Live::new(&agent.session, turn.clone()).await;
-        let calls = batch(&mut agent.session, &["cargo build --release"]);
+        let calls = batch(&mut agent.session, &["cargo build --release"], &[]);
         let (c, mut events) = Control::new();
         let (started, resume) = (agent.runner.0.clone(), agent.runner.1.clone());
         let external = async {

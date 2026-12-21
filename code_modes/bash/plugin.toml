@@ -3,9 +3,8 @@ label = "Bash"
 protocol = 1
 command = "../freehands_bash"
 priority = 10
-command_input = true
-description = "Run one Bash command in the workspace. Use `rg` for ripgrep (falls back to `freehands rg`). Returns combined stdout and stderr and the exit code."
+description = "Run Bash in a fresh shell. Use inspect for independent read-only commands, eval for edits and sequential work. Use `rg` for ripgrep (falls back to `freehands rg`). Returns combined stdout and stderr and the exit code."
 [editor]
 extension = "sh"
 [capabilities]
-classify = true
+inspect = true

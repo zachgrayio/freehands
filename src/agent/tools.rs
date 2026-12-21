@@ -31,12 +31,6 @@ fn arguments(v: &Value, mode: shell::ToolMode) -> Result<shell::Args, String> {
         return Err(format!("Unknown tool: use {name}"));
     }
     let json = v["arguments"].as_str().unwrap_or_default();
-    if mode.command_input() {
-        let mut args: shell::Args =
-            serde_json::from_str(json).map_err(|e| format!("Invalid {name} arguments: {e}"))?;
-        args.mode = Some(mode);
-        return Ok(args);
-    }
     shell::Cell::decode_for(json, mode).map_err(|e| format!("Invalid {name} arguments: {e}"))
 }
 
@@ -70,25 +64,6 @@ impl<R: shell::Runner> Agent<R> {
                     args,
                 }),
             });
-        }
-        if limit > 1 && pending.len() > 1 && self.settings.tool.capabilities().classify {
-            let mut candidates: Vec<_> = pending
-                .iter_mut()
-                .flatten()
-                .filter(|j| j.args.editing.is_empty())
-                .collect();
-            if candidates.len() > 1 {
-                let commands = candidates.iter().map(|j| j.args.command.clone()).collect();
-                let result = tokio::select! {
-                    _=c.cancel.cancelled()=>anyhow::bail!("Interrupted"),
-                    result=shell::classify(self.settings.tool,commands)=>result,
-                };
-                if let Ok(reads) = result {
-                    for (job, read) in candidates.iter_mut().zip(reads) {
-                        job.read = read;
-                    }
-                }
-            }
         }
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {

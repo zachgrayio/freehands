@@ -183,7 +183,7 @@ async fn finish(ws: &mut Ws, text: &str) {
     send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}})).await;
 }
 async fn bash(ws: &mut Ws, command: &str) {
-    let args = json!({"command":command,"description":"example"});
+    let args = json!({"action":"eval","code":command,"description":"example"});
     send(ws,json!({"type":"response.completed","response":{"id":uuid::Uuid::new_v4().to_string(),"output":[{"type":"function_call","name":"bash","call_id":uuid::Uuid::new_v4().to_string(),"arguments":args.to_string()}]}})).await;
 }
 async fn setup() -> (tempfile::TempDir, TcpListener, Peer) {

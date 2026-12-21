@@ -98,7 +98,7 @@ async fn tree(mode: &str) -> Result<()> {
             .replace('\\', "/")
             .replace('\'', "'\\''");
         let command = format!("'{path}' --ignored --exact notebook::jobs::tree_fixture");
-        let args = json!({"command":command,"description":"shell process tree"});
+        let args = json!({"action":"eval","code":command,"description":"shell process tree"});
         let calls = json!([{"type":"function_call","name":"bash","call_id":"launch","arguments":args.to_string()}]);
         send(&mut ws, done("launch", calls)).await;
     } else if mode == "starlark" {

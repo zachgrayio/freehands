@@ -62,8 +62,6 @@ struct Plugin {
     #[serde(default)]
     priority: u8,
     #[serde(default)]
-    command_input: bool,
-    #[serde(default)]
     terminator: String,
     #[serde(skip)]
     prompt: tokio::sync::OnceCell<Prompt>,
@@ -143,16 +141,6 @@ impl Plugin {
         ensure!(
             plugin.protocol == VERSION && plugin.name == id,
             "Wrong plugin protocol or name for {id}"
-        );
-        ensure!(
-            !plugin.command_input
-                || !(plugin.capabilities.persistent || plugin.capabilities.inspect),
-            "Command input requires a stateless eval-only provider"
-        );
-        ensure!(
-            !plugin.capabilities.classify
-                || !(plugin.capabilities.persistent || plugin.capabilities.inspect),
-            "Only stateless commands support read classification"
         );
         ensure!(
             plugin
@@ -312,6 +300,10 @@ impl ToolMode {
             .and_then(|p| p.label.as_deref())
             .unwrap_or(self.name())
     }
+    /// Default scheduling limit for independent reads.
+    pub fn default_parallel_reads(self) -> usize {
+        if self.capabilities().inspect { 4 } else { 1 }
+    }
     /// Whether this mode has a collaborative notebook.
     pub fn is_notebook(self) -> bool {
         self.capabilities().persistent
@@ -325,9 +317,6 @@ impl ToolMode {
         static PLAIN: std::sync::LazyLock<freehands_code_mode::Editor> =
             std::sync::LazyLock::new(Default::default);
         self.plugin().map_or(&PLAIN, |p| &p.editor)
-    }
-    pub(crate) fn command_input(self) -> bool {
-        self.plugin().is_some_and(|p| p.command_input)
     }
     pub(crate) fn description(self) -> Option<&'static str> {
         self.plugin()?.description.as_deref()

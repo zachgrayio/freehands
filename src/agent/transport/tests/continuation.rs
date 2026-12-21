@@ -158,7 +158,7 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
             .expect("failed to accept websocket handshake");
         let first = recv(&mut ws).await;
         assert!(first.get("previous_response_id").is_none());
-        send(&mut ws,json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"command":"echo once >> marker","description":"count"}).to_string()}]}})).await;
+        send(&mut ws,json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"action":"eval","code":"echo once >> marker","description":"count"}).to_string()}]}})).await;
         let delta = recv(&mut ws).await;
         assert_eq!(delta["previous_response_id"], "one");
         assert_eq!(

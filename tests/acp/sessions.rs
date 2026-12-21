@@ -324,7 +324,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
         next["input"].to_string().contains("extend codec_core"),
         "{next}"
     );
-    let args = json!({"command":"echo hello >foo.md", "editing":["foo.md"], "description":"Create a greeting"});
+    let args = json!({"action":"eval","code":"echo hello >foo.md", "editing":["foo.md"], "description":"Create a greeting"});
     send(
         &mut editor,
         json!({"type":"response.completed","response":{

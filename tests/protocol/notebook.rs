@@ -317,7 +317,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
             .as_str()
             .is_some_and(|s| s.contains("freehands rg"))
     );
-    let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
+    let args = json!({"action":"eval","code": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
     let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
     send(&mut ws, done("search", calls)).await;
     let next = recv(&mut ws).await;
@@ -326,7 +326,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
         input.iter().any(|item| item["call_id"] == "rg"
             && item["output"]
                 .as_str()
-                .is_some_and(|out| out.contains("2:a b$") && out.contains("[exit 0]"))),
+                .is_some_and(|out| out.contains("2:a b$") && out.contains("[eval 0]"))),
         "{input:?}"
     );
     send(&mut ws, done("finish", say("done"))).await;

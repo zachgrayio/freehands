@@ -180,6 +180,11 @@ async fn code_defaults_apply_to_new_sessions_only() -> Result<()> {
     use crate::preferences::CodeOptions;
     let dir = tempfile::tempdir()?;
     let home = dir.path();
+    let bash = "bash".parse().expect("mode");
+    assert_eq!(
+        CodeOptions::default().resolve(home, Some(bash)).await?,
+        (bash, 4)
+    );
     let mut menu = open(home).await;
     click(&mut menu, "tool");
     click(&mut menu, "starlark");

@@ -57,8 +57,8 @@ impl CodeOptions {
         Ok((mode, Self::limit(mode, reads)))
     }
     pub fn limit(mode: ToolMode, reads: Option<std::num::NonZeroUsize>) -> usize {
-        reads.map_or(
-            if mode.capabilities().inspect { 4 } else { 1 },
+        reads.map_or_else(
+            || mode.default_parallel_reads(),
             std::num::NonZeroUsize::get,
         )
     }

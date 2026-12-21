@@ -17,7 +17,6 @@ pub struct Capabilities {
     pub bindings: bool,
     pub managed_jobs: bool,
     pub diagnostics: bool,
-    pub classify: bool,
 }
 impl Capabilities {
     pub fn supports(self, action: Action) -> bool {
@@ -37,7 +36,6 @@ impl Capabilities {
         bindings: true,
         managed_jobs: true,
         diagnostics: true,
-        classify: false,
     };
 }
 
@@ -61,9 +59,6 @@ pub enum Host<'a> {
         protocol: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check_only: bool,
-    },
-    Classify {
-        commands: Vec<String>,
     },
     Check {
         #[serde(borrow)]
@@ -112,9 +107,6 @@ pub enum Worker {
         protocol: u32,
         name: String,
         capabilities: Capabilities,
-    },
-    Classified {
-        reads: Vec<bool>,
     },
     Diagnostics {
         errors: Vec<Diagnostic>,
