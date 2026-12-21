@@ -20,11 +20,15 @@ prepare_v8() {
             ;;
         *) echo "No pinned rusty_v8 archive for $target" >&2; exit 1 ;;
     esac
-    grep -Fxq "v8 = \"=$version\"" Cargo.toml || { echo 'Update the CI V8 pins' >&2; exit 1; }
+    tr -d '\r' < Cargo.toml | grep -Fx "v8 = \"=$version\"" >/dev/null || { echo 'Update the CI V8 pins' >&2; exit 1; }
     dir="${CARGO_HOME:-$HOME/.cargo}/freehands-v8/$version"
     mkdir -p "$dir"
     archive="$dir/$asset"
-    verify() { printf '%s  %s\n' "$sha" "$1" | "${checksum[@]}" -c - >/dev/null; }
+    verify() {
+        local got
+        got=$("${checksum[@]}" < "$1") || return 1
+        [[ ${got%% *} == "$sha" ]]
+    }
     if ! [[ -f $archive ]] || ! verify "$archive"; then
         tmp=$(mktemp "$dir/download.XXXXXXXX")
         trap "rm -f $(printf '%q' "$tmp")" EXIT
