@@ -174,6 +174,10 @@ fn main() -> Result<std::process::ExitCode> {
 
 async fn start() -> Result<()> {
     let cli = Cli::parse();
+    // Include startup diagnostics (such as legacy import warnings) and
+    // shutdown work, without redirecting CLI or protocol commands.
+    #[cfg(feature = "gui")]
+    let _gui_output = cli.options.gui.then(ui::capture::start).transpose()?;
     legacy::on_start(&cli)?;
     let mut o = cli.options;
     if o.gui {

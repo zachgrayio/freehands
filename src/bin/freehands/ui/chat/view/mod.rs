@@ -80,8 +80,8 @@ impl Ui {
             self.theme = theme;
         }
         match terminal {
-            super::Terminal::Console(_) => {
-                self.update_title(busy.map(|(_, start)| start.elapsed()))
+            super::Terminal::Console(term) => {
+                self.update_title(term.backend_mut(), busy.map(|(_, start)| start.elapsed()))
             }
             #[cfg(feature = "gui")]
             super::Terminal::Native { .. } => {}
@@ -98,6 +98,10 @@ impl Ui {
         }
         let screen = f.area();
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
+        if self.warnings.open {
+            self.warnings.draw(f, p);
+            return;
+        }
         let mut area = screen.inner(Margin::new(if screen.width >= 60 { 2 } else { 0 }, 0));
         if screen.height >= 26 {
             area.y += 1;

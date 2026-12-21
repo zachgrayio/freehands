@@ -9,6 +9,7 @@ The workspace chooser does not start an agent until you open or create a session
 - **Code:** Follow the agent's cells or [run your own](../docs/collaborative-notebooks.md#share-a-repl) in the same interpreter between turns.
 - **Context:** [Review and edit the working transcript](../docs/getting-started.md#shared-context) without changing the chat history.
 - **Peers:** See [plans, reservations and edits](../docs/peering.md#try-it) from other sessions in the same checkout.
+- **F5 warnings:** When the app writes to stdout or stderr, this shortcut appears beside the model in chat. Press F5 to view the latest 32 KiB across sessions in this window. Scroll with the wheel or arrow keys and press Esc to close. The same shortcut works in the TUI.
 
 Choose a theme in the appearance menu or use `/theme NAME`. The [illustrated workflow](../README.md#working-with-freehands) shows Midnight, Paper and Dracula in the desktop app with scripted local responses and sample data.
 

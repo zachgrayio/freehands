@@ -77,6 +77,10 @@ impl Ui {
             self.preferences.input(event);
             return Input::None;
         }
+        if self.warnings.open {
+            self.warnings.input(event);
+            return Input::None;
+        }
         let ui = &mut self.interaction;
         if let Some(dialog) = &mut self.context.dialog {
             let input = dialog.input(event, idle);
@@ -143,6 +147,14 @@ impl Ui {
                 ui.selection.cancel();
                 if k.code == KeyCode::Esc && ui.toast.take().is_some() && self.feed.search.is_none()
                 {
+                    return Input::None;
+                }
+                if k.code == KeyCode::F(5)
+                    && k.kind == KeyEventKind::Press
+                    && self.warnings.available()
+                {
+                    ui.toast = None;
+                    self.warnings.open = true;
                     return Input::None;
                 }
                 if k.code == KeyCode::F(6) && k.kind == KeyEventKind::Press {

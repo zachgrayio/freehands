@@ -12,6 +12,7 @@ mod startup;
 mod turn;
 mod undo;
 mod view;
+mod warnings;
 
 use super::{
     clean,
@@ -47,6 +48,7 @@ pub(super) struct Ui {
     code_options: crate::preferences::CodeOptions,
     feed: Feed,
     drawer: drawer::Drawer,
+    warnings: warnings::Warnings,
     notebook_draft: ratatui_textarea::TextArea<'static>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
@@ -206,6 +208,7 @@ impl Ui {
                     if let Some(theme)=theme {self.theme=theme;}
                     continue;
                 }
+                _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.git_loaded()=>continue,
                 (title, patch) = self.peer_turns.next() => {
