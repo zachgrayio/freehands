@@ -1,7 +1,7 @@
 //! Socket lifecycle and the duplex response loop.
 use super::{
     Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transport, WRITE,
-    correlate, decode, delta, failure, incomplete, progress,
+    WebSocketClosed, correlate, decode, delta, failure, incomplete, progress,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -18,6 +18,19 @@ use tokio_tungstenite::{
 pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn socket_error(error: tokio_tungstenite::tungstenite::Error) -> anyhow::Error {
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+    match error {
+        Error::ConnectionClosed
+        | Error::AlreadyClosed
+        | Error::Io(_)
+        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+            anyhow::Error::new(error).context(WebSocketClosed(None))
+        }
+        _ => error.into(),
+    }
+}
 
 impl Transport {
     // A pooled WebSocket authenticates once, unlike an HTTP connection.
@@ -106,7 +119,8 @@ impl Transport {
         ensure!(!c.cancel.is_cancelled(), "Interrupted");
         timeout(WRITE, ws.send(Message::text(body)))
             .await
-            .context("Model submission timed out; outcome unknown")??;
+            .context("Model submission timed out; outcome unknown")?
+            .map_err(socket_error)?;
         let mut deadline = Instant::now() + FIRST;
         let mut left = RESPONSE_BYTES;
         let mut active: Option<String> = None;
@@ -118,13 +132,13 @@ impl Transport {
             ensure!(Instant::now() < deadline, "No model progress");
             let frame = tokio::select! {
                 r = timeout_at(deadline, ws.next()) => {
-                    r.context("No model progress")?.context("WebSocket closed")??
+                    r.context("No model progress")?.context(WebSocketClosed(None))?.map_err(socket_error)?
                 }
                 text = c.next(), if active.is_some() && !self.pending() && !rejected => {
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
-                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")??;
+                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")?.map_err(socket_error)?;
                     c.emit(Event::Line("Steering…".into())).await;
                     continue;
                 }
@@ -135,11 +149,14 @@ impl Transport {
             let mut e = match frame {
                 Message::Text(t) => decode(t).await?,
                 Message::Binary(b) => decode(b).await?,
-                Message::Close(_) => bail!("WebSocket closed"),
+                Message::Close(frame) => {
+                    return Err(WebSocketClosed(frame.map(|f| f.code.into())).into());
+                }
                 _ => {
                     timeout(WRITE, ws.flush())
                         .await
-                        .context("WebSocket flush timed out")??;
+                        .context("WebSocket flush timed out")?
+                        .map_err(socket_error)?;
                     continue;
                 }
             };

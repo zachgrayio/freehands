@@ -165,6 +165,12 @@ pub(super) async fn turn(
                 Some(Limit::OutputTokens) => StopReason::MaxTokens,
                 Some(Limit::Steps(_)) => StopReason::MaxTurnRequests,
                 Some(Limit::Filtered) => StopReason::Refusal,
+                None if e.is::<crate::agent::WebSocketClosed>() => {
+                    return Err(Error::new(
+                        -32603,
+                        "Model connection interrupted. Check completed work before resuming.",
+                    ));
+                }
                 None => {
                     return Err(Error::new(
                         -32603,

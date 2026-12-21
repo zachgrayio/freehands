@@ -17,6 +17,22 @@ use steering::Steer;
 use tokio::time::Instant;
 use websocket::Socket;
 
+/// Only retain the numeric close code. The peer's free-form reason is untrusted.
+#[derive(Debug)]
+pub(crate) struct WebSocketClosed(Option<u16>);
+
+impl std::fmt::Display for WebSocketClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WebSocket closed")?;
+        if let Some(code) = self.0 {
+            write!(f, " (code {code})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for WebSocketClosed {}
+
 pub(crate) use http::client_builder as http_builder;
 
 const WRITE: Duration = Duration::from_secs(30);
