@@ -8,14 +8,49 @@
 </p>
 
 <p align="center">
-  <a href="docs/getting-started.md">Get started</a> &nbsp; / &nbsp;
-  <a href="#pluggable-code-modes">Code modes</a> &nbsp; / &nbsp;
+  <a href="#novel-contributions">Contributions</a> &nbsp; / &nbsp;
   <a href="#shared-context">Context</a> &nbsp; / &nbsp;
-  <a href="#peering">Peering</a> &nbsp; / &nbsp;
+  <a href="#getting-started">Get started</a> &nbsp; / &nbsp;
   <a href="#benchmarks">Benchmarks</a>
 </p>
 
-Freehands is written in Rust and builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442). The model writes programs to interact with the repository and decides what to keep in its working context. You can work alongside the model in a shared interpreter, edit the transcript it uses, and run multiple agents in one checkout.
+Freehands is written in Rust and builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442). The model writes programs to interact with the repository and decides what to keep in its working context.
+
+## Novel Contributions
+
+### Peering
+
+Agents can work on overlapping tasks in one checkout without merging separate branches. Interactive sessions in the same directory discover each other automatically when they use the same `FREEHANDS_HOME`. Each session keeps its own conversation and interpreter.
+
+Before editing, each agent declares which files it intends to change. Freehands reserves those paths, leaving other files available. If a second agent requests the same file, it waits for the reservation to end. If the file changed, Freehands rejects the pending edit so the agent can reread the file and revise its plan. Undeclared writes can still conflict.
+
+The **Peers** tab (`/peers`) shows plans, reservations and recent edits. Here one agent is caching search results while another changes how exports are streamed.
+
+![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
+
+### Pluggable code modes
+
+A code mode is the programming environment the agent uses to search, edit and test a project. Freehands defaults to [OCaml](docs/images/ocaml.png). To use JavaScript instead, run `freehands --tool javascript` or switch between turns with `/code javascript`.
+
+OCaml, JavaScript and [Starlark](docs/images/starlark.png) each provide a persistent interpreter (REPL). In the **Code** tab (`/code` in the terminal), you can inspect the agent's cells and run your own when the agent is idle. [Bash](docs/images/bash.png) shows command history but starts a new shell for each call.
+
+Here the agent stores routes that take longer than 100 ms in `slow`. In the next cell, you use `slow[1].ms - 100` to find how far `/export` exceeded that limit: 310 ms.
+
+![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
+
+### Code mode protocol
+
+Freehands uses the same [versioned protocol](docs/code_modes.md#protocol-v1) for bundled and third-party code modes. Each provider is a separate executable. Its manifest declares capabilities such as persistent bindings and syntax checks, which the worker confirms at startup.
+
+The host and worker exchange length-prefixed JSON over standard input and output. The worker evaluates code and writes the result to a file. Freehands manages timeouts, output previews and peer reservations, so a new provider does not need to implement those mechanisms. See the [Python example](code_modes/examples/python) and [installation guide](docs/code_modes.md#install-a-trusted-executable).
+
+## Shared context
+
+In the default memory mode (SELF), the model's working transcript is separate from the chat history. The model can shorten or reorganize the transcript between requests. For example, you can ask it to keep the latency budget and the two slow routes but discard the raw measurements.
+
+Open **Context** (`/context`) to review the transcript. When the agent is idle, you can remove a tool call and its output together. This changes the next request without erasing the chat or clearing variables such as `slow` from the live interpreter.
+
+![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
 
 ## Getting started
 
@@ -29,34 +64,6 @@ freehands login
 From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
 
 **Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
-
-## Pluggable code modes
-
-A code mode is the programming environment the agent uses to search, edit and test a project. Freehands defaults to [OCaml](docs/images/ocaml.png). To use JavaScript instead, run `freehands --tool javascript` or switch between turns with `/code javascript`.
-
-OCaml, JavaScript and [Starlark](docs/images/starlark.png) each provide a persistent interpreter (REPL). In the **Code** tab (`/code` in the terminal), you can inspect the agent's cells and run your own when the agent is idle. [Bash](docs/images/bash.png) shows command history but starts a new shell for each call. All four modes use the same [plugin protocol](docs/code_modes.md#protocol-v1).
-
-Here the agent stores routes that take longer than 100 ms in `slow`. In the next cell, you use `slow[1].ms - 100` to find how far `/export` exceeded that limit: 310 ms.
-
-![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
-
-## Shared context
-
-In the default memory mode (SELF), the model's working transcript is separate from the chat history. The model can shorten or reorganize the transcript between requests. For example, you can ask it to keep the latency budget and the two slow routes but discard the raw measurements.
-
-Open **Context** (`/context`) to review the transcript. When the agent is idle, you can remove a tool call and its output together. This changes the next request without erasing the chat or clearing variables such as `slow` from the live interpreter.
-
-![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
-
-## Peering
-
-Agents can work on overlapping tasks in one checkout without merging separate branches. Interactive sessions in the same directory discover each other automatically when they use the same `FREEHANDS_HOME`. Each session keeps its own conversation and interpreter.
-
-Before editing, each agent declares which files it intends to change. Freehands reserves those paths, leaving other files available. If a second agent requests the same file, it waits for the reservation to end. If the file changed, Freehands rejects the pending edit so the agent can reread the file and revise its plan. Undeclared writes can still conflict.
-
-The **Peers** tab (`/peers`) shows plans, reservations and recent edits. Here one agent is caching search results while another changes how exports are streamed.
-
-![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 
 ## Benchmarks
 
