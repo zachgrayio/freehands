@@ -16,6 +16,7 @@
 #include <io.h>
 #include <sys/stat.h>
 #include <windows.h>
+#include "windows_jit.h"
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -35,7 +36,7 @@ constexpr char prelude[] =
 using namespace llvm;
 using Object = json::Object;
 using Path = std::filesystem::path;
-constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Up to eight commands at once, 4 MiB each, 16 MiB total captured. Use puts(s.c_str()) for strings.)";
+constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Check fh::take_error() to explicitly handle a helper failure and resume; otherwise later helpers are skipped to protect writes. At most eight commands per call, 4 MiB each, 16 MiB total captured; 4 MiB retained cell output. Use puts(s.c_str()) for strings.)";
 
 // Neither C stdio nor inherited process standard handles should expose the wire.
 FILE *privatePipe(FILE *stream, bool input) {
@@ -87,7 +88,7 @@ bool sendFrame(FILE *out, Object message) {
   std::string body;
   raw_string_ostream(body) << json::Value(std::move(message));
   if (body.size() > 2000000)
-    return false;
+    body = R"({"type":"error","message":"C++ worker response exceeded protocol limit"})";
   unsigned char header[4];
   for (int i = 0; i < 4; ++i)
     header[i] = body.size() >> (24 - 8 * i);
@@ -133,14 +134,72 @@ bool redirect(const Path &path) {
 #endif
 }
 
-bool setVariable(const std::string &key, const std::optional<std::string> &value) {
 #ifdef _WIN32
-  return !_wputenv_s(std::filesystem::u8path(key).c_str(),
-                     value ? std::filesystem::u8path(*value).c_str() : L"");
-#else
-  return !(value ? setenv(key.c_str(), value->c_str(), 1) : unsetenv(key.c_str()));
-#endif
+using Native = std::wstring;
+std::optional<Native> native(StringRef bytes) {
+  if (bytes.empty()) return Native{};
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), bytes.size(), nullptr, 0);
+  if (!n) return std::nullopt;
+  Native result(n, 0);
+  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), bytes.size(), result.data(), n))
+    return std::nullopt;
+  return result;
 }
+bool previous(const Native &key, std::optional<Native> &out) {
+  SetLastError(ERROR_SUCCESS);
+  DWORD n = GetEnvironmentVariableW(key.c_str(), nullptr, 0);
+  if (!n) {
+    if (GetLastError() == ERROR_ENVVAR_NOT_FOUND) return true;
+    if (GetLastError() != ERROR_SUCCESS) return false;
+    out.emplace();
+    return true;
+  }
+  Native value(n, 0);
+  auto len = GetEnvironmentVariableW(key.c_str(), value.data(), n);
+  if (len >= n) return false;
+  value.resize(len);
+  out = std::move(value);
+  return true;
+}
+bool setVariable(const Native &key, const std::optional<Native> &value) {
+  // The CRT conflates absent and empty. Keep the OS environment (inherited
+  // by Rust-launched children) exact even in the empty case.
+  if (_wputenv_s(key.c_str(), value ? value->c_str() : L"")) return false;
+  return !value || !value->empty() || SetEnvironmentVariableW(key.c_str(), L"");
+}
+#else
+using Native = std::string;
+std::optional<Native> native(StringRef bytes) { return bytes.str(); }
+bool previous(const Native &key, std::optional<Native> &out) {
+  if (auto *old = std::getenv(key.c_str())) out = old;
+  return true;
+}
+bool setVariable(const Native &key, const std::optional<Native> &value) {
+  return !(value ? setenv(key.c_str(), value->c_str(), 1) : unsetenv(key.c_str()));
+}
+#endif
+
+int evaluate(clang::Interpreter &interp, StringRef code) {
+  if (auto err = interp.ParseAndExecute(code)) {
+    logAllUnhandledErrors(std::move(err), errs(), "error: ");
+    return 1;
+  }
+  return 0;
+}
+
+#ifdef _WIN32
+// The JIT uses the Microsoft STL, whereas this host uses libc++. Do not
+// reinterpret its exception objects as libc++ objects. Only intercept the
+// MSVC C++ exception code; let the supervisor handle native faults.
+int evaluateWindows(clang::Interpreter &interp, StringRef code) {
+  __try {
+    return evaluate(interp, code);
+  } __except (GetExceptionCode() == 0xe06d7363 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+    std::fputs("C++ exception\n", stderr);
+    return 1;
+  }
+}
+#endif
 
 std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   auto code = request.getString("code");
@@ -152,7 +211,9 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   if (ec || !code || !path || path->contains('\0') || !env ||
       (action != "eval" && action != "inspect"))
     return std::nullopt;
-  std::vector<std::pair<std::string, std::optional<std::string>>> saved;
+  auto destination = native(*path);
+  if (!destination) return std::nullopt;
+  std::vector<std::pair<Native, std::optional<Native>>> saved;
   for (const auto &entry : *env) {
     auto *pair = entry.getAsArray();
     if (!pair || pair->size() != 2 || !(*pair)[0].getAsString() ||
@@ -162,17 +223,27 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
     if (key.empty() || key.find('=') != std::string::npos ||
         key.find('\0') != std::string::npos || (*pair)[1].getAsString()->contains('\0'))
       return std::nullopt;
-    const char *old = std::getenv(key.c_str());
-    saved.emplace_back(key, old ? std::optional<std::string>(old) : std::nullopt);
-    if (!setVariable(key, (*pair)[1].getAsString()->str()))
+    auto name = native(key);
+    auto value = native(*(*pair)[1].getAsString());
+    if (!name || !value) return std::nullopt;
+    auto &prior = saved.emplace_back(*name, std::nullopt);
+    if (!previous(*name, prior.second) || !setVariable(*name, value))
       return std::nullopt;
   }
-  if (!redirect(std::filesystem::u8path(path->str())))
-    return std::nullopt;
+  if (!redirect(*destination)) return std::nullopt;
   fh_take_error();
   int status = 0;
-  if (auto err = interp.ParseAndExecute(*code)) {
-    logAllUnhandledErrors(std::move(err), errs(), "error: ");
+  try {
+#ifdef _WIN32
+    status = evaluateWindows(interp, *code);
+#else
+    status = evaluate(interp, *code);
+#endif
+  } catch (const std::exception &e) {
+    errs() << "C++ exception: " << e.what() << '\n';
+    status = 1;
+  } catch (...) {
+    errs() << "C++ exception\n";
     status = 1;
   }
   if (fh_take_error())
@@ -183,6 +254,21 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   errs().flush();
   if (fflush(stdout) || fflush(stderr))
     return std::nullopt;
+  // Cap the retained file via its open descriptor, not a path the cell may
+  // have replaced. Report overflow rather than silently truncating a result.
+  constexpr long limit = 4 * 1024 * 1024;
+  constexpr char notice[] = "\n[Cell output exceeded 4 MiB]\n";
+#ifdef _WIN32
+  if (_filelengthi64(1) > limit) {
+    if (_chsize_s(1, limit) || _lseeki64(1, limit - sizeof(notice) + 1, SEEK_SET) < 0)
+#else
+  if (lseek(1, 0, SEEK_END) > limit) {
+    if (ftruncate(1, limit) || lseek(1, limit - sizeof(notice) + 1, SEEK_SET) < 0)
+#endif
+      return std::nullopt;
+    if (std::fputs(notice, stdout) < 0 || std::fflush(stdout)) return std::nullopt;
+    status = 1;
+  }
   std::filesystem::current_path(cwd, ec);
   for (auto it = saved.rbegin(); it != saved.rend(); ++it)
     if (!setVariable(it->first, it->second))
@@ -193,8 +279,7 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
 #else
   constexpr auto sink = "/dev/null";
 #endif
-  if (ec || !redirect(sink))
-    return std::nullopt;
+  if (ec || !redirect(sink)) return std::nullopt;
   return status;
 }
 
@@ -224,7 +309,11 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
   auto compiler = builder.CreateCpp();
   if (!compiler)
     return compiler.takeError();
+#ifdef _WIN32
+  auto interp = clang::Interpreter::create(std::move(*compiler), windowsExecutor());
+#else
   auto interp = clang::Interpreter::create(std::move(*compiler));
+#endif
   if (!interp)
     return interp.takeError();
   // Use the actual function address; no host symbol lookup or JIT subprocess.
@@ -270,8 +359,10 @@ int main(int, char **argv) {
       return 1;
     }
     auto *request = value->getAsObject();
-    if (!request || (!interp && request->getInteger("protocol") != 1))
+    if (!request || (!interp && request->getInteger("protocol") != 1)) {
+      sendFrame(out, Object{{"type", "error"}, {"message", "Expected C++ worker protocol 1"}});
       return 1;
+    }
     auto type = request->getString("type");
     if (!interp && type == "prompt") {
       return !sendFrame(out, Object{{"type", "prompt"}, {"protocol", 1},

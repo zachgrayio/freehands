@@ -7,6 +7,7 @@ use std::{ffi::c_void, io::Write, slice, str};
 pub struct Text {
     bytes: *const u8,
     len: usize,
+    command: usize,
 }
 
 // A failed transformation must not feed an empty result into a later write.
@@ -40,6 +41,10 @@ pub unsafe extern "C" fn fh_call(
 ) -> bool {
     let emit = |code, s: &str| sink(ctx, code, s.as_ptr(), s.len());
     let run = || -> Result<(), String> {
+        if op == 8 {
+            emit(0, if fh_take_error() { "1" } else { "0" });
+            return Ok(());
+        }
         if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("skipped after a previous helper failure".into());
         }
@@ -106,16 +111,15 @@ pub unsafe extern "C" fn fh_call(
                 out.flush().map_err(error)?;
             }
             6 | 7 => {
-                let mut commands = Vec::new();
+                if !(0..=8).contains(&count) {
+                    return Err("expected at most eight commands".into());
+                }
+                let mut commands = vec![Vec::new(); count as usize];
                 for v in items {
-                    if v.bytes.is_null() {
-                        commands.push(Vec::new());
-                    } else {
-                        commands
-                            .last_mut()
-                            .ok_or("missing command")?
-                            .push(text(v)?.to_owned());
-                    }
+                    commands
+                        .get_mut(v.command)
+                        .ok_or("invalid command index")?
+                        .push(text(v)?.to_owned());
                 }
                 if op == 6 {
                     let mut out = std::io::stdout().lock();

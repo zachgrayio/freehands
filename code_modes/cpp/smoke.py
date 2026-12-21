@@ -6,8 +6,17 @@ import sys
 import tempfile
 
 with tempfile.TemporaryDirectory() as tmp:
-    output = pathlib.Path(tmp) / 'cell.txt'
-    with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    output = pathlib.Path(tmp) / 'cell-π.txt'
+    def once(**message):
+        payload = json.dumps(message).encode()
+        proc = subprocess.run([sys.argv[1]], input=len(payload).to_bytes(4, 'big') + payload,
+                              stdout=subprocess.PIPE, timeout=30)
+        assert len(proc.stdout) >= 4 and len(proc.stdout)-4 == int.from_bytes(proc.stdout[:4], 'big')
+        return json.loads(proc.stdout[4:])
+
+    assert once(type='prompt', protocol=1)['name'] == 'cpp'
+    assert once(type='initialize', protocol=99)['type'] == 'error'
+    with subprocess.Popen([sys.argv[1]], start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         def send(**msg):
             frame = json.dumps(msg).encode()
             proc.stdin.write(len(frame).to_bytes(4, 'big') + frame)
@@ -50,6 +59,24 @@ with tempfile.TemporaryDirectory() as tmp:
         cell(f'puts(fh::run({cmd}).output.c_str());', 'Python')
         cell(f'fh::parallel({{{cmd}, {cmd}}});', '[2: exit 0]')
         cell('fprintf(stderr, "stderr test");', 'stderr test')
+        cell('struct alignas(64) Aligned { int x; }; Aligned *a = new Aligned[4];', '')
+        cell('delete[] a;', '')
+        cell('throw 42;', 'C++ exception', 1)
+        cell('v.at(200);', 'C++ exception', 1)
+        cell('x * 3', '63')
+        cell(f'std::vector<std::string> args = {cmd};', '')
+        cell('puts(fh::run(args).output.c_str());', 'Python')
+        cell('std::vector<std::vector<std::string>> jobs{args, args};', '')
+        cell('fh::parallel_capture(jobs).size()', '2')
+        cell('fh::read("no-such-file"); puts(fh::take_error() ? "handled" : "oops");', 'handled')
+        cell('fh::read("no-such-file"); printf("%zu",fh::parallel_capture(jobs).size());', '2', 1)
+        cell(f'std::vector<std::string> paths{{{path}}};', '')
+        cell('std::cout << "before"; fh::read_many(paths);', 'before')
+        cell('for(int i=0;i<4097;++i) printf("%1024s","X");', 'Cell output exceeded', 1)
+        if sys.platform != 'win32':
+            assert send(type='drain')['type'] == 'drained'
+            cell('#include <unistd.h>\nclose(0);', '')
+        cell('puts("alive");', 'alive')
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])
         assert reply['type'] == 'error' and not output.exists()

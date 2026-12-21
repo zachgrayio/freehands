@@ -25,7 +25,11 @@ exports_files(["plugin.toml"])
 
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp", "prelude.inc"],
+    srcs = ["main.cpp", "prelude.inc", "windows_jit.h"],
+    copts = select({
+        "@platforms//os:windows": ["/EHsc"],
+        "//conditions:default": ["-fexceptions"],
+    }),
     linkopts = select({
         "@platforms//os:windows": [
             "/STACK:16777216",
@@ -36,11 +40,25 @@ cc_binary(
             "/EXPORT:??3@YAXPEAX@Z",
             "/EXPORT:??3@YAXPEAX_K@Z",
             "/EXPORT:??_7type_info@@6B@,DATA",
+            "/EXPORT:??_U@YAPEAX_K@Z",
+            "/EXPORT:??_V@YAXPEAX@Z",
+            "/EXPORT:??_V@YAXPEAX_K@Z",
+            "/EXPORT:??2@YAPEAX_KW4align_val_t@std@@@Z",
+            "/EXPORT:??_U@YAPEAX_KW4align_val_t@std@@@Z",
+            "/EXPORT:??3@YAXPEAXW4align_val_t@std@@@Z",
+            "/EXPORT:??_V@YAXPEAXW4align_val_t@std@@@Z",
+            "/EXPORT:??3@YAXPEAX_KW4align_val_t@std@@@Z",
+            "/EXPORT:??_V@YAXPEAX_KW4align_val_t@std@@@Z",
         ] + [
             # Resolve shared names in the worker's UCRT, not legacy msvcrt.dll.
             "/EXPORT:%s=ucrtbase.%s" % (name, name)
             for name in [
-                "calloc", "free", "malloc", "realloc",
+                "calloc", "free", "malloc", "realloc", "_aligned_malloc", "_aligned_free",
+                "_strdup", "_wcsdup", "perror", "setvbuf", "rewind", "ferror", "feof", "clearerr",
+                "_fileno", "_fdopen", "freopen", "_wfreopen", "_wfopen", "_open", "_close",
+                "_read", "_write", "_dup", "_dup2", "_get_osfhandle", "_open_osfhandle",
+                "_popen", "_pclose", "_putenv_s", "_wputenv_s", "getenv_s", "_wgetenv_s",
+                "_errno", "system", "exit", "abort",
                 "getenv", "_wgetenv", "_putenv", "_wputenv",
                 "fflush", "puts", "putchar", "fwrite", "fputs", "fputc",
                 "fopen", "fclose", "fread", "fseek", "ftell", "fgets",
