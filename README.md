@@ -65,14 +65,14 @@ Give two agents conflicting tasks in **one checkout**, without separate worktree
 
 **Peered pairs finished sooner and cost less in all five PeerBench scenarios.** Both groups ran the same Freehands build in a shared checkout and passed 9 of 10 checks.
 
-| Savings vs unpeered Freehands | All 5 scenarios | Without Click | Click alone |
+| Metric | Unpeered | Peered | Savings |
 |---|---:|---:|---:|
-| Wall time | **21.8%** | 13.7% | 51.7% |
-| Input tokens | **29.2%** | 20.9% | 66.1% |
-| Reasoning tokens | **24.5%** | 15.6% | 61.6% |
-| Estimated cost | **18.0%** | 12.9% | 39.2% |
+| Wall time | 857.58 s | **671.05 s** | 21.8% |
+| Input tokens | 3,131,284 | **2,217,490** | 29.2% |
+| Reasoning tokens | 27,560 | **20,802** | 24.5% |
+| Estimated cost | $6.86 | **$5.63** | 18.0% |
 
-One run per configuration per scenario. Click was the largest outlier. [Per-scenario results and limitations](docs/peering.md#peering-benchmark) | [Separate PeerBench comparison with Codex](docs/benchmarks.md#peerbench)
+One run per configuration per scenario. [Per-scenario results and limitations](docs/peering.md#peering-benchmark) | [Separate PeerBench comparison with Codex](docs/benchmarks.md#peerbench)
 
 ## Edit context together
 

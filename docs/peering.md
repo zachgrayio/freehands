@@ -318,7 +318,14 @@ The [README reductions](../README.md#peering) use the unrounded
 [per-run measurements](../evals/peerbench/peering-v10.csv): subtract the peered
 total from the unpeered total and divide by the unpeered total.
 
-Across all five, peered pairs used 21.8% less time and cost 18.0% less. Without Click, those reductions were 13.7% and 12.9%. [The Codex comparison](benchmarks.md#peerbench) used different trials.
+| Savings vs unpeered Freehands | All 5 scenarios | Without Click | Click alone |
+|---|---:|---:|---:|
+| Wall time | **21.8%** | 13.7% | 51.7% |
+| Input tokens | **29.2%** | 20.9% | 66.1% |
+| Reasoning tokens | **24.5%** | 15.6% | 61.6% |
+| Estimated cost | **18.0%** | 12.9% | 39.2% |
+
+[The Codex comparison](benchmarks.md#peerbench) used different trials.
 
 **Why report results without Click?** It accounted for 93.69 of the 186.53
 seconds saved. Both patches passed the official checks, but only the unpeered
