@@ -1,0 +1,7 @@
+{
+  "eval": "10000 + @;;",
+  "read": "String.length (read \"fixture.txt\");;",
+  "write": "write \"result.txt\" \"10000-@\";;",
+  "count": "count_matches (read \"fixture.txt\") ~pattern:\"abc\";;",
+  "binding": "let bench_value = @;;"
+}

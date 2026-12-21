@@ -1,5 +1,6 @@
 /target
 /tools/ci/target
+/tools/worker_bench/target
 /freehands-linux-x86_64.tar.gz
 *.log
 

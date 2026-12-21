@@ -606,6 +606,7 @@ dependencies = [
  "criterion",
  "freehands_code_mode",
  "memchr",
+ "serde_json",
  "simdutf8",
  "tempfile",
 ]

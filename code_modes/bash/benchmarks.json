@@ -1,0 +1,5 @@
+{
+  "eval": "echo $((10000 + @))",
+  "read": "wc -c < fixture.txt",
+  "write": "printf %s 10000-@ > result.txt"
+}
