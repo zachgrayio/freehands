@@ -34,7 +34,8 @@ pub fn capture_pipe(mut pipe: impl Read) -> Result<String> {
         io::copy(&mut pipe, &mut io::sink())?;
         bail!("Command output exceeded 4 MiB per stream; filter output or redirect it to a file");
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 pub fn read_lines(path: &str, start: i32, count: i32) -> Result<String> {
@@ -43,10 +44,26 @@ pub fn read_lines(path: &str, start: i32, count: i32) -> Result<String> {
         "read_lines: start >= 1 and count >= 0"
     );
     let mut input = BufReader::new(File::open(path).with_context(|| format!("Opening {path}"))?);
-    for _ in 1..start {
-        if count == 0 || input.skip_until(b'\n')? == 0 {
+    if count == 0 {
+        return Ok(String::new());
+    }
+    // Count entire buffers at once; locate the exact boundary only in the last.
+    let mut skip = (start - 1) as usize;
+    while skip > 0 {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
             return Ok(String::new());
         }
+        let mut breaks = memchr::memchr_iter(b'\n', buf);
+        let n = breaks.clone().count();
+        if n >= skip {
+            let end = breaks.nth(skip - 1).context("Missing counted line break")?;
+            input.consume(end + 1);
+            break;
+        }
+        skip -= n;
+        let len = buf.len();
+        input.consume(len);
     }
     let mut input = input.take((TEXT_LIMIT + 1) as u64);
     let mut text = String::new();
@@ -63,12 +80,31 @@ pub fn read_lines(path: &str, start: i32, count: i32) -> Result<String> {
 }
 
 pub fn read_many(paths: &[String], mut out: impl Write) -> Result<()> {
+    let mut bytes = Vec::new();
     for path in paths {
         writeln!(out, "--- {path} ---")?;
-        match read_text(path) {
-            Ok(text) => {
-                out.write_all(text.as_bytes())?;
-                if !text.ends_with('\n') {
+        // Validate a complete file before writing any of its contents. Reuse
+        // one allocation across files and never copy into an owned String.
+        bytes.clear();
+        let result = (|| -> Result<()> {
+            File::open(path)
+                .with_context(|| format!("Opening {path}"))?
+                .take((TEXT_LIMIT + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() <= TEXT_LIMIT,
+                "File exceeds 16 MiB; use read_lines"
+            );
+            ensure!(
+                simdutf8::basic::from_utf8(&bytes).is_ok(),
+                "stream did not contain valid UTF-8"
+            );
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                out.write_all(&bytes)?;
+                if !bytes.ends_with(b"\n") {
                     writeln!(out)?;
                 }
             }

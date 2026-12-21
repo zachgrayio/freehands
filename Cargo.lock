@@ -2435,9 +2435,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "memchr",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "simdutf8",
  "which",
 ]
 

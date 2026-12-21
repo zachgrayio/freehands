@@ -53,3 +53,23 @@ fn invalid_inputs_and_empty_ranges() -> Result<()> {
     assert!(worker::parallel_capture(vec![], &[])?.is_empty());
     Ok(())
 }
+
+#[test]
+fn file_batches_validate_before_output_and_skip_across_buffers() -> Result<()> {
+    let file = std::env::temp_dir().join(format!("fh_lines_{}.txt", std::process::id()));
+    let path = file.to_str().context("test path")?;
+    let mut data = b"incomplete\xff\n".to_vec();
+    data.extend_from_slice("π\n".repeat(10000).as_bytes());
+    data.extend_from_slice(b"last");
+    File::create_new(&file)?.write_all(&data)?;
+    let mut output = Vec::new();
+    let many = worker::read_many(&[path.into(), "prompt.txt".into()], &mut output);
+    let lines = worker::read_lines(path, 10001, 3);
+    fs::remove_file(file)?;
+    many?;
+    let output = String::from_utf8(output)?;
+    assert!(!output.contains("incomplete"));
+    assert!(output.contains("valid UTF-8") && output.contains("## Starlark notebook"));
+    assert_eq!(lines?, "π\nlast\n");
+    Ok(())
+}

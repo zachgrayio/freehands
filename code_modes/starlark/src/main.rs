@@ -175,7 +175,8 @@ impl Checkpoint {
                     "Values"
                 };
                 let info = if let Some(s) = v.unpack_str() {
-                    format!("str = {:?}", s.chars().take(120).collect::<String>())
+                    let end = s.char_indices().nth(120).map_or(s.len(), |(i, _)| i);
+                    format!("str = {:?}", &s[..end])
                 } else if v.unpack_i32().is_some() || v.unpack_bool().is_some() {
                     format!("{ty} = {v}")
                 } else {

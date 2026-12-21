@@ -9,13 +9,15 @@ anyhow.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+memchr = { workspace = true, optional = true }
+simdutf8 = { workspace = true, optional = true }
 which = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
 
 [features]
-worker = ["dep:which", "dep:libc"]
+worker = ["dep:which", "dep:libc", "dep:memchr", "dep:simdutf8"]
 
 [lints]
 workspace = true

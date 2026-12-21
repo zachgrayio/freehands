@@ -1,6 +1,7 @@
 //! Helpers shared by native executable providers, never the host process.
 use crate::{self as wire, Host, Reply, Request, Worker};
 use anyhow::{Context, Result, bail, ensure};
+use memchr::{memchr_iter, memmem::Finder, memrchr};
 use std::io;
 
 mod batch;
@@ -44,7 +45,11 @@ pub fn job(request: Request) -> Result<Reply> {
 
 pub fn count_matches(text: &str, pattern: &str) -> anyhow::Result<i64> {
     ensure!(!pattern.is_empty(), "count_matches: empty pattern");
-    Ok(text.matches(pattern).count() as i64)
+    let count = match pattern.as_bytes() {
+        [byte] => memchr_iter(*byte, text.as_bytes()).count(),
+        needle => Finder::new(needle).find_iter(text.as_bytes()).count(),
+    };
+    Ok(count as i64)
 }
 pub fn replace_once(text: &str, pattern: &str, replacement: &str) -> anyhow::Result<String> {
     ensure!(!pattern.is_empty(), "replace_once: empty pattern");
@@ -57,16 +62,17 @@ pub fn replace_once(text: &str, pattern: &str, replacement: &str) -> anyhow::Res
         };
         format!("{short:?}{suffix}")
     };
-    let Some(first) = text.find(pattern) else {
+    let finder = Finder::new(pattern);
+    let Some(first) = finder.find(text.as_bytes()) else {
         bail!("replace_once: no match for {}", preview());
     };
     // Restart one character after the first start, not after the match.
     let next = text.ceil_char_boundary(first + 1);
-    if let Some(delta) = text[next..].find(pattern) {
+    if let Some(delta) = finder.find(&text.as_bytes()[next..]) {
         let position = |offset| {
-            let prefix = &text[..offset];
-            let line = prefix.matches('\n').count() + 1;
-            let byte = offset + 1 - prefix.rfind('\n').map_or(0, |i| i + 1);
+            let prefix = &text.as_bytes()[..offset];
+            let line = memchr_iter(b'\n', prefix).count() + 1;
+            let byte = offset + 1 - memrchr(b'\n', prefix).map_or(0, |i| i + 1);
             format!("{line}:{byte}")
         };
         bail!(
@@ -124,5 +130,30 @@ pub fn drain_helpers() -> Result<()> {
         if child == 0 {
             thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_search_preserves_utf8_overlap_and_byte_positions() -> Result<()> {
+        assert_eq!(count_matches("πππ", "ππ")?, 1);
+        assert_eq!(count_matches("a\nb\n", "\n")?, 2);
+        assert_eq!(replace_once("aπb", "π", "🦀")?, "a🦀b");
+        let err = replace_once("line\nβπππ", "ππ", "").expect_err("overlapping pattern");
+        assert!(err.to_string().contains("2:3 and 2:5"));
+        assert!(count_matches("", "").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_capture_drains_overflow_and_replaces_invalid_bytes() -> Result<()> {
+        assert_eq!(capture_pipe(&b"abc\xff"[..])?, "abc�");
+        let mut input = std::io::Cursor::new(vec![0; 5 * 1024 * 1024]);
+        assert!(capture_pipe(&mut input).is_err());
+        assert_eq!(input.position(), input.get_ref().len() as u64);
+        Ok(())
     }
 }
