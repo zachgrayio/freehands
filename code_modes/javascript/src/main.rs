@@ -49,7 +49,7 @@ fn main() -> Result<()> {
                     capabilities: Capabilities::FULL,
                 }
             }
-            Host::Check { code } if checking => Worker::Diagnostics {
+            Host::Check { code } if checking || book.is_some() => Worker::Diagnostics {
                 errors: runtime::draft(&code).err().into_iter().collect(),
             },
             #[cfg(unix)]
@@ -87,7 +87,7 @@ fn main() -> Result<()> {
                 let result = book.execute(action, &code, &description, io);
                 if let Err(e) = &result {
                     writeln!(out, "{e:#}")?;
-                    if book.discard {
+                    if book.discard && action != Action::Inspect {
                         out.flush()?;
                         return wire::send(
                             io::stdout().lock(),
@@ -107,7 +107,12 @@ fn main() -> Result<()> {
                 Worker::Completed {
                     status: i32::from(result.is_err()),
                     depth: book.depth(),
-                    bindings: book.bindings()?,
+                    // Never re-enter a discarded inspection isolate.
+                    bindings: if action == Action::Inspect {
+                        Vec::new()
+                    } else {
+                        book.bindings()?
+                    },
                 }
             }
             _ => bail!("Unexpected host message"),

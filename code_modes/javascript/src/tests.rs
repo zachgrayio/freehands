@@ -200,3 +200,85 @@ fn prelude_batches_more_than_eight_commands_in_order() -> Result<()> {
     assert_eq!(output, "[0,0,0,0,0,0,0,127,0]");
     Ok(())
 }
+
+#[test]
+fn size_errors_precede_decoding_at_split_utf8_boundaries() -> Result<()> {
+    use freehands_code_mode::worker::{read_lines, read_text};
+    use std::io::{SeekFrom, Write};
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.seek(SeekFrom::Start(16 * 1024 * 1024 - 1))?;
+    file.write_all("😀".as_bytes())?;
+    let path = file.path().to_str().expect("UTF-8 path");
+    for result in [read_lines(path, 1, 1), read_text(path)] {
+        ensure!(
+            result
+                .expect_err("expected rejection")
+                .to_string()
+                .contains("16 MiB")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn top_level_arguments_never_exposes_generated_source() -> Result<()> {
+    let mut b = Notebook::new()?;
+    cell(
+        &mut b,
+        "function f(){return arguments[0]} const g=()=>typeof arguments",
+    )?;
+    assert_eq!(
+        cell(&mut b, "print(f(42),g(),typeof arguments)")?,
+        "42 undefined undefined"
+    );
+    ensure!(
+        cell(&mut b, "arguments[0]")
+            .expect_err("expected rejection")
+            .to_string()
+            .contains("ReferenceError")
+    );
+    Ok(())
+}
+
+#[test]
+fn throwing_command_getters_retain_exception_identity() -> Result<()> {
+    let mut b = Notebook::new()?;
+    let result = cell(
+        &mut b,
+        r#"
+        const marker = Error('getter'); const bad = []
+        Object.defineProperty(bad,0,{get(){throw marker}})
+        const caught = f => {try {f()} catch(e) {return marker===e}}
+        print(caught(()=>parallel(bad)),caught(()=>run('git',bad)),caught(()=>parallel_capture([bad])))
+    "#,
+    )?;
+    assert_eq!(result, "true true true");
+    Ok(())
+}
+
+#[test]
+fn formatting_survives_invalid_members_and_modified_intrinsics() -> Result<()> {
+    let mut b = Notebook::new()?;
+    let result = cell(
+        &mut b,
+        r#"
+        const broken=[Map,Set,Date,RegExp].map(c=>Object.create(c.prototype))
+        const d=new Date(NaN); const m=new Map([['key',42]])
+        globalThis.Set=globalThis.Map=globalThis.Date=globalThis.String=null
+        Array.prototype.join=Array.prototype.map=null
+        print(new TypeError('bad'),new Error(),[,,1],{d,broken,ok:1})
+    "#,
+    )?;
+    ensure!(
+        result.contains("TypeError: bad Error [<empty>,<empty>,1]"),
+        "{result}"
+    );
+    ensure!(
+        result.contains("Invalid Date")
+            && result.matches("[Unprintable]").count() == 4
+            && result.contains("\"ok\":1"),
+        "{result}"
+    );
+    assert_eq!(cell(&mut b, "m")?, r#"Map {"key" => 42}"#);
+    Ok(())
+}

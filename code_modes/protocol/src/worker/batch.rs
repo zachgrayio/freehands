@@ -11,16 +11,21 @@ const TEXT_LIMIT: usize = 16 * 1024 * 1024;
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
 pub fn read_text(path: &str) -> Result<String> {
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     File::open(path)
         .with_context(|| format!("Opening {path}"))?
         .take((TEXT_LIMIT + 1) as u64)
-        .read_to_string(&mut text)?;
+        .read_to_end(&mut bytes)?;
     ensure!(
-        text.len() <= TEXT_LIMIT,
+        bytes.len() <= TEXT_LIMIT,
         "File exceeds 16 MiB; use read_lines"
     );
-    Ok(text)
+    decode(bytes)
+}
+
+// The byte limiter may split a valid UTF-8 sequence. Decode only after checking size.
+fn decode(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).context("stream did not contain valid UTF-8")
 }
 
 pub fn capture_pipe(mut pipe: impl Read) -> Result<String> {
@@ -66,13 +71,14 @@ pub fn read_lines(path: &str, start: i32, count: i32) -> Result<String> {
         input.consume(len);
     }
     let mut input = input.take((TEXT_LIMIT + 1) as u64);
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     for _ in 0..count {
-        if input.read_line(&mut text)? == 0 {
+        if input.read_until(b'\n', &mut bytes)? == 0 {
             break;
         }
     }
-    ensure!(text.len() <= TEXT_LIMIT, "read_lines exceeds 16 MiB");
+    ensure!(bytes.len() <= TEXT_LIMIT, "read_lines exceeds 16 MiB");
+    let mut text = decode(bytes)?;
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }

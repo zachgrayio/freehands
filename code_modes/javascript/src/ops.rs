@@ -246,15 +246,24 @@ fn invoke<'s>(
 }
 
 pub fn native(scope: &mut PinScope, args: FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    match invoke(scope, args) {
-        Ok(value) => rv.set(value),
-        Err(err) => {
-            let message = format!("{err:#}");
-            if let Some(msg) = v8::String::new(scope, &message[..message.floor_char_boundary(4096)])
-            {
-                let e = v8::Exception::error(scope, msg);
-                scope.throw_exception(e);
+    // Reading argument arrays may invoke a JS getter. Preserve the thrown
+    // value (including its identity) rather than synthesizing a Rust error.
+    let message = {
+        v8::tc_scope!(let tc, scope);
+        match invoke(tc, args) {
+            Ok(value) => {
+                rv.set(value);
+                return;
             }
+            Err(_) if tc.has_caught() => {
+                tc.rethrow();
+                return;
+            }
+            Err(err) => format!("{err:#}"),
         }
+    };
+    if let Some(msg) = v8::String::new(scope, &message[..message.floor_char_boundary(4096)]) {
+        let e = v8::Exception::error(scope, msg);
+        scope.throw_exception(e);
     }
 }

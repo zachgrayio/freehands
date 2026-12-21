@@ -141,7 +141,6 @@ impl Notebook {
             let hook =
                 Function::new(scope, promises::init).context("Cannot create promise hook")?;
             scope.set_promise_hooks(Some(hook), None, None, None);
-            let root = bootstrap(scope, &format!("\"use strict\"; ({})", cell::EVALUATOR))?;
             let init = bootstrap(scope, include_str!("prelude.js"))?;
             let native =
                 Function::new(scope, ops::native).context("Cannot create native helpers")?;
@@ -149,6 +148,7 @@ impl Notebook {
             let print = init
                 .call(scope, recv.into(), &[native.into()])
                 .context("Cannot install helpers")?;
+            let root = bootstrap(scope, &format!("\"use strict\"; ({})", cell::EVALUATOR))?;
             (
                 Global::new(scope, context),
                 Global::new(scope, root),
@@ -218,6 +218,8 @@ impl Notebook {
                 self.isolate.set_slot(io);
                 self.isolate.set_slot(Promises::default());
                 let result = self.evaluate(cell, title, action == Action::Inspect);
+                // Also remove the tracker if evaluation exited before settlement.
+                self.isolate.remove_slot::<Promises>();
                 self.isolate.remove_slot::<ops::Io>();
                 if self.guard.exceeded.load(Ordering::Relaxed) {
                     self.discard = true;
@@ -245,6 +247,9 @@ impl Notebook {
             bail!("Heap exhausted")
         }
         scope.perform_microtask_checkpoint();
+        if self.guard.exceeded.load(Ordering::Relaxed) {
+            bail!("Heap exhausted");
+        }
         let promises = scope
             .remove_slot::<Promises>()
             .context("Missing promise tracker")?;

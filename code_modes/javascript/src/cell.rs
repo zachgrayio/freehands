@@ -8,9 +8,10 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use std::collections::BTreeMap;
 
-// Neither the root nor the per-cell evaluator introduces a user-visible
-// parameter. `arguments` and `eval` cannot be rebound in strict code.
-pub const EVALUATOR: &str = "function(){ return eval(arguments[0]) }";
+// Both the evaluator and cell must be arrows: a function wrapper would
+// introduce an `arguments` object containing the generated source. The
+// prelude supplies a one-shot source slot, not a shadowable lexical name.
+pub const EVALUATOR: &str = "eval.layer(() => eval(eval.takeSource()))";
 const PREFIX: &str = "\"use strict\"; (async () => {\n";
 const RETURN: &str = ";return [await (";
 
