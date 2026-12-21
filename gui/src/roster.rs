@@ -58,7 +58,7 @@ pub(crate) fn subscribe<T: Clone + 'static>(
 ) -> RwSignal<Snapshot> {
     let current = RwSignal::new(Snapshot::default());
     let window = use_window();
-    let _task = spawn_local(async move {
+    crate::subscribe_on_ui(async move {
         listen(bindings, project, move |snapshot| current.set(snapshot)).await;
         // A normal /quit, trust prompt cancellation or worker error ends this window.
         window.close();
