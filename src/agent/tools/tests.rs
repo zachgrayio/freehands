@@ -424,6 +424,80 @@ async fn unreserved_reads_neither_block_writers_nor_refresh_stale_edits() -> Res
 }
 
 #[tokio::test]
+async fn rejected_write_shows_only_the_declared_overlap() -> Result<()> {
+    let (_dir, mut a) = setup(shell::Local::new(1))?;
+    let cwd = a.session.meta.cwd.clone();
+    let path = cwd.join("a.txt");
+    let unrelated = cwd.join("private.txt");
+    std::fs::write(&path, "original\n")?;
+    std::fs::write(&unrelated, "not public\n")?;
+    a.join_workspace().await?;
+    let session = Session::open(
+        &a.settings.home,
+        &cwd,
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    let mut b = Agent::new(a.settings.clone(), session, String::new());
+    b.join_workspace().await?;
+    let (control, _) = Control::new();
+    let turn = undo::Snapshots::new(&a.session)?
+        .checkpoint_for("test", true)
+        .await?;
+    let mut live = Live::new(&a.session, Arc::new(turn)).await;
+    a.peer
+        .as_mut()
+        .context("reader")?
+        .prepare(Mode::Local)
+        .await?;
+    let calls = batch(&mut a.session, &["cat a.txt"]);
+    a.execute_tools(calls, &control, Some(&mut live)).await?;
+    a.peer
+        .as_mut()
+        .context("reader")?
+        .prepare(Mode::Local)
+        .await?;
+    let writer = b.peer.as_mut().context("writer")?;
+    writer.prepare(Mode::Local).await?;
+    let files = vec!["a.txt".into(), "private.txt".into()];
+    let guard = writer.claim(&files, &control).await?;
+    std::fs::write(&path, "replacement\n")?;
+    std::fs::write(&unrelated, "confidential\n")?;
+    writer
+        .complete(guard, Some(undo::Observation::restored(files)))
+        .await?;
+    assert!(live.overlap(&[".".into()]).await.is_none());
+    let calls = batch(&mut a.session, &["echo declared"]);
+    a.execute_tools(calls, &control, Some(&mut live)).await?;
+    let result = a
+        .session
+        .items()
+        .iter()
+        .rev()
+        .find_map(|i| i["output"].as_str())
+        .context("missing conflict")?;
+    assert!(
+        result.starts_with("[conflict] Peer changes invalidated"),
+        "{result}"
+    );
+    assert!(
+        result.contains("-original") && result.contains("+replacement"),
+        "{result}"
+    );
+    assert!(!result.contains("private.txt") && !result.contains("confidential"));
+    assert!(!result.contains("echo declared"));
+
+    // Do not send new files, or partial hunks for large changes.
+    std::fs::write(cwd.join("new.txt"), "new file\n")?;
+    assert!(live.overlap(&["new.txt".into()]).await.is_none());
+    std::fs::write(&path, "z".repeat(4097))?;
+    assert!(live.overlap(&["a.txt".into()]).await.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn overlapping_turns_restore_only_owned_versions() -> Result<()> {
     let (_dir, mut a) = setup(shell::Local::new(2))?;
     let root = &a.session.meta.cwd.clone();
