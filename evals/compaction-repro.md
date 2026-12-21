@@ -1,16 +1,17 @@
-# Reproducing the native Freehands SELF context findings
+# Reproduce the SELF context audit
 
-**No automatic compaction was due under the recorded policy.** There were no starts, failures, provider overflows or server compactions. The interesting cases are missed opportunities to test a *lower* threshold, not proof of a broken summarizer. This is the 26-task pilot, not the earlier nine-task sample. The companion [results](native-linux-pilot.md), [paired scores](native-linux-pilot.csv), [selection pins](selection.json) and [control outcomes](pilot-extended-controls.json) use the same IDs.
+**No automatic compaction was due under the recorded policy.** There were no starts, failures, provider overflows or server compactions. The examples below test how a lower threshold would change the decision to summarize. This is the 26-task pilot, not the earlier nine-task sample. The companion [results](native-linux-pilot.md), [paired scores](native-linux-pilot.csv), [selection pins](selection.json) and [control outcomes](pilot-extended-controls.json) use the same IDs.
 
 ## Reproduce without credentials, Docker or paid calls
 
-From the repo root, Python 3.12 and the pinned Rust toolchain:
+From the repository root, use Python 3.12 and the [development toolchain](../docs/getting-started.md#development). The CSV replay uses only Python. The Rust checks also need the debug workers:
 
 ```sh
 python3.12 evals/replay_context.py
 python3.12 evals/replay_context.py --threshold 96000
-cargo test --locked --test protocol pilot_self_compaction_is_opt_in_at_64k
-cargo test --locked compaction
+cargo xtask build
+cargo nt --test protocol pilot_self_compaction_is_opt_in_at_64k
+cargo nt compaction
 ```
 
 The Python check reads the [request CSV](native-linux-context.csv) and paired CSV. It checks 459 input counts and cumulative totals against the numbers actually printed by the harness, session boundaries, deltas, final tool-history comparisons and the absence of compaction. Expect 33 sessions (24 single-step tasks and nine checkpoints on two other tasks), 426 tool calls and no context decreases within a session. `meter_input` and `meter_total` are parsed from the retained harness messages, not calculated from the usage column. Session counters repeat on every row; do not sum those columns. `request` is one-based and restarts per checkpoint.
@@ -45,7 +46,7 @@ The script requests a ~24k-character source file listing, then edits just that o
 
 The Python-compatible SELF prompt leaves transcript edits to the model. It does not force edits at any percentage. The original pilot predates the updated meter; keep those results separate from new runs.
 
-## Optional live check of the pinned tasks
+## Optional Docker controls for the pinned tasks
 
 This is **not** required for the offline tests. Use a dedicated Linux Docker host and a fresh private output directory. The example below downloads only t6, t7 and t1. Run each control in a new container. Never mount `.env`, the checkout or previous session directories into a task. Do not commit raw session files.
 
@@ -79,7 +80,11 @@ for agent in oracle nop; do
 done
 ```
 
-Check `jobs/<id>-<agent>/*/result.json`: require no exception, valid reward, oracle 1 and nop 0. A zero exit code alone isn't enough. **The following commands spend API credits** via a separately configured Responses proxy. Export `OPENAI_BASE_URL` and `FREEHANDS_METER_TOKEN` (a scoped proxy token, **not** the provider key). Set a separate budget before running. Direct Harbor does **not** include the private pilot's request meter, spending guard or output cap. It tests the same task and model, not an identical replay of provider behavior. Use distinct job names and never replace a recorded model score with a diagnostic result.
+Check `jobs/<id>-<agent>/*/result.json`: require no exception, valid reward, oracle 1 and nop 0. A zero exit code alone isn't enough.
+
+### Optional live trials
+
+**The following commands spend API credits** via a separately configured Responses proxy. Export `OPENAI_BASE_URL` and `FREEHANDS_METER_TOKEN` (a scoped proxy token, **not** the provider key). Set a separate budget before running. Direct Harbor does **not** include the private pilot's request meter, spending guard or output cap. It tests the same task and model, not an identical replay of provider behavior. Use distinct job names and never replace a recorded model score with a diagnostic result.
 
 ```bash
 # Same shell; choose one of the two modes, or run both for an A/B check.
@@ -102,4 +107,6 @@ for f in "$OUT/jobs/$id-"{baseline,forced-threshold}/*/agent/rust/sessions/*/eve
 done
 ```
 
-In the original retained run, the local trace roots were `~/benchmark-runs/pilot-paid-LprZ/jobs/{t1,t6,t7}-self/*/agent/rust/sessions/*/`. `events.jsonl` is the event stream; `session.json` stores policy; `journal.jsonl` and `transcript.json` are private. With that private run available, regenerate the **baseline** CSV with `python3.12 evals/audit_context.py ~/benchmark-runs/pilot-paid-LprZ/jobs`. That exporter requires complete retained meter history; it is not a parser for compacted sessions. No original logs or secrets are needed for the offline replay.
+## Regenerate the baseline from private logs
+
+Set `RUN` to the original trial directory. Session traces are under `$RUN/jobs/{t1,t6,t7}-self/*/agent/rust/sessions/*/`. `events.jsonl` is the event stream; `session.json` stores policy; `journal.jsonl` and `transcript.json` are private. With that private run available, regenerate the **baseline** CSV with `python3.12 evals/audit_context.py "$RUN/jobs"`. That exporter requires complete retained meter history; it is not a parser for compacted sessions. No original logs or secrets are needed for the offline replay.

@@ -1,10 +1,16 @@
-# Native workspace
+# Freehands desktop
 
 [Install with the default features](../docs/getting-started.md#install), then run `freehands --gui`. On Windows, point `PYTHON3` at a working Python interpreter if the Store alias interferes with Stylo's build script.
 
-The workspace chooser starts no agent. Open a session or start one in a trusted project. `freehands --gui -c` continues the latest session here. Switching sessions leaves open agents running; closing the window stops them. Tools run as your user without sandboxing or confirmation.
+The workspace chooser does not start an agent until you open or create a session. To continue the latest session in the current directory, run `freehands --gui -c`. Switching sessions leaves open agents running. Closing the window stops them. **Tools run as your user without sandboxing or confirmation.**
 
-Use the appearance menu or `/theme NAME`. The [README examples](../README.md) show Midnight, Dracula and Paper in the real desktop with scripted local model responses and sample data. See [shared context](../docs/getting-started.md#shared-context), [the live REPL](../docs/code_modes.md) and [Peers](../docs/peering.md).
+## Working in a session
+
+- **Code:** Follow the agent's cells or [run your own](../docs/collaborative-notebooks.md#share-a-repl) in the same interpreter between turns.
+- **Context:** [Review and edit the working transcript](../docs/getting-started.md#shared-context) without changing the chat history.
+- **Peers:** See [plans, reservations and edits](../docs/peering.md#try-it) from other sessions in the same checkout.
+
+Choose a theme in the appearance menu or use `/theme NAME`. The [illustrated workflow](../README.md#working-with-freehands) shows Midnight, Paper and Dracula in the desktop app with scripted local responses and sample data.
 
 ## Architecture
 
@@ -21,7 +27,7 @@ The main binary owns a worker per open session. Each uses the terminal's chat lo
 
 ## Desktop icons
 
-Windows builds embed the Freehands icon in `freehands.exe`. On Linux and macOS, run `cargo build --locked --release --workspace --bins` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
+Windows builds embed the Freehands icon in `freehands.exe`. On Linux and macOS, run `cargo xtask build --release` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
 
 Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/mark.rs` using the GUI terminal's font renderer. The checked-in capture uses Windows' Segoe UI Symbol fallback for Braille. Other systems may select a different fallback.
 

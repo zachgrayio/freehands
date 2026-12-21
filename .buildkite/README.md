@@ -1,4 +1,8 @@
-# Freehands CI
+# Buildkite CI and releases
+
+For ordinary development, use the [local checks](#check-locally). The sections below cover [hosted setup](#hosted-setup), [release tags](#github-releases) and [native toolchain maintenance](#native-toolchain-producers).
+
+## Pipeline entry point
 
 The Buildkite web UI owns the bootstrap. [pipeline.yml](pipeline.yml) mirrors it;
 committing that file does **not** change the UI. The job builds and tests the
@@ -75,6 +79,8 @@ notes, the three archives and `SHA256SUMS`. Review and publish it in GitHub.
 The binaries are not code-signed or notarized. If an upload fails partway,
 inspect any existing draft before retrying.
 
+## Linux container isolation
+
 The Docker image maps the private OCaml switch to the hosted volume. Only that
 container opts out of nested opam sandboxing. [seccomp.json](../tools/ci/seccomp.json)
 is [Moby's default profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json)
@@ -143,5 +149,5 @@ cargo nt --manifest-path tools/ci/Cargo.toml
 cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
 
-To exercise the Linux suite outside Docker, install the usual native build
-prerequisites and Nextest 0.9.154, then run `bash tools/ci/test.sh`.
+To exercise the Linux suite outside Docker, install the [native build
+prerequisites](../docs/getting-started.md#build-from-source) and Nextest 0.9.154, then run `bash tools/ci/test.sh`.

@@ -1,4 +1,8 @@
-# How Freehands peers coordinate
+# Peering in a shared checkout
+
+Peering lets independent Freehands sessions coordinate work on overlapping files. Sessions share the files on disk, not a conversation or interpreter. Each session has its own [code mode](collaborative-notebooks.md).
+
+A path reservation prevents two agents from making overlapping **declared** edits at the same time. A second check rejects a proposed edit if another peer changed the path while the model was deciding what to do. The agent can then reread the file and revise its edit. Freehands does not merge patches or prevent undeclared writes by other programs.
 
 ## Try it
 
@@ -11,11 +15,23 @@ freehands peer list               # Inspect from another shell
 freehands exec --peer "Review the route changes"
 ```
 
-Each session keeps its own conversation and [code mode worker](code_modes.md). Up to 16 sessions share one resolved working directory via local `iceoryx2` shared memory, without a broker. Use a separate worktree for isolation. A different Freehands home prevents discovery, not writes to the same files.
+Up to 16 sessions can join the same resolved working directory. They coordinate through local `iceoryx2` shared memory without a broker. Separate Freehands homes prevent discovery but do not isolate files. Use a separate worktree when changes must stay independent.
 
 Open **Peers** (`/peers` or `/outbox`) to see plans, reservations and verified edits. Filter by participant and use Tab to switch timelines. The inspector is read-only. History starts when you connect, not when another agent started work.
 
 ![Two peers announce their plans while one holds a reservation on export.js](images/peers.png)
+
+### What to expect
+
+| Situation | Behavior |
+|---|---|
+| Both agents read the same file | Neither waits. A read can see a change in progress. |
+| Agents edit different files | Both edits can proceed unless a broader reservation covers both paths. |
+| Another agent holds the target path | Freehands waits briefly, then checks again against the original observation. |
+| Another agent has changed the path | Freehands rejects the stale edit before running it. The agent must reconsider the change. |
+| You run a notebook cell | Freehands reserves the whole checkout for the cell, including reads. |
+
+Keep edits narrow and run slow tests separately. Use the [outbox](#outbox-optional-plans) to explain a plan, not to claim ownership. For the measurements and their limitations, see the [peering benchmark](#peering-benchmark).
 
 ## Configuration
 
@@ -25,18 +41,20 @@ Defaults in [config.json](getting-started.md#settings):
 {"advertise_editing": true, "peer_claim_wait_ms": 5000}
 ```
 
-`FREEHANDS_PEER_CLAIM_WAIT_MS` overrides the wait (0 to 60000 ms). `--peer-share` lets a peer explicitly request up to 8 KiB of recent conversation. Leave it off to withhold excerpts. Public plans, tool descriptions and path activity are still shared. Never include secrets in them.
+`FREEHANDS_PEER_CLAIM_WAIT_MS` overrides the reservation wait (0 to 60,000 ms).
 
-## Running without edit declarations
+`--peer-share` lets a peer explicitly request up to 8 KiB of recent conversation. Leave it off to withhold excerpts. Public plans, tool descriptions and path activity are still shared. Never include secrets in them.
+
+### Running without edit declarations
 
 Workspace sessions advertise `editing` by default. To benchmark without edit declarations, set `"advertise_editing": false` in `~/.freehands/config.json`, set `FREEHANDS_ADVERTISE_EDITING=false`, or launch `freehands --advertise-editing=false`. CLI overrides environment, then configuration.
 
-With the field disabled, peering still coordinates commands using a workspace-wide reservation. This is not authorship evidence. In either mode, undeclared changes observed during commands are **Unknown**, not local edits; changes outside commands are **External** when no peer evidence overrides them. Neither grants Undo or an ACP tool diff. Snapshots remain enabled. Without write declarations, even real writes may be unattributed.
+With the field disabled, peering still coordinates commands using a workspace-wide reservation. Holding a reservation does not establish who changed a file. In either mode, undeclared changes observed during commands are **Unknown**, not local edits; changes outside commands are **External** when no peer evidence overrides them. Neither grants Undo or an ACP tool diff. Snapshots remain enabled. Without write declarations, even real writes may be unattributed.
 
 ## Write intent starts with the model
 
-Freehands exposes the selected [code mode](code_modes.md) as a tool. Each mode takes `action` and, for evaluation, `code`. All support optional `description` and `timeout_s`.
-Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field:
+Freehands exposes the selected [code mode](collaborative-notebooks.md) as a tool. Each mode takes `action` and, for evaluation, `code`. All support optional `description` and `timeout_s`.
+Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field. For example, a Bash call that writes to `src/parser.rs` would declare that path:
 
 ```json
 {
@@ -47,11 +65,58 @@ Workspace sessions use `editing` for the paths a command intends to change, even
 }
 ```
 
-In this Bash example, [Freehands](../src/agent/tools.rs) reserves `src/parser.rs` **before running the tool**.
+[Freehands](../src/agent/tools.rs) reserves `src/parser.rs` **before running the tool**.
 It doesn't infer intent from shell syntax or ask the model to call a lock tool.
 The model gets output and exit status, or a conflict instead of execution.
 
-## Why a free file can still be stale
+## Outbox: optional plans
+
+An agent can start work without claiming ownership or waiting for a reply.
+Use the outbox for intent that isn't clear from the current tool description
+or the paths being edited.
+
+The **Peers** tab shows published notes, not other sessions' files. A resumed session does not automatically republish an old plan. The `peer context` JSON field is `outbox_md`; `shared_md` remains a compatibility alias.
+
+**Agent A publishes a plan.** Each session has its own
+`$FREEHANDS_SESSION/outbox.md`. A can publish a one-line plan alongside a useful
+read, before touching shared code. No separate planning round or acknowledgement
+is needed. The outbox lives outside the checkout: do **not** include it in
+`editing`. Update the note when the plan changes, not every turn. Freehands
+never fills it from the user's prompt. Never share the prompt or secrets.
+
+```bash
+echo 'Replacing legacy_codec with codec_core to remove duplication.' > "$FREEHANDS_SESSION/outbox.md"
+git grep -nF legacy_codec -- src
+```
+
+**Freehands broadcasts changes.** It checks the file at the start of a turn and
+after each serial tool call, including OCaml `eval`, before the next command runs.
+A changed note goes out in `Status`. Peers replace their cached copy and the **Peers** view
+updates immediately. The agent clears or deletes the file to withdraw its plan.
+Invalid UTF-8 or more than 1 KiB leaves the last valid note in place.
+
+**Agent B sees the plan on its next model request.** Freehands appends a short
+[peer digest](../src/peer/notes.rs) after the conversation, leaving the cached
+prefix and local transcript alone.
+
+For example, if A announces a move from `legacy_codec` to `codec_core`, B can target `codec_core`, update its own plan, or ask A a question:
+
+```bash
+freehands peer context a1b2c3d4
+freehands peer say --to a1b2c3d4 'Will codec_core support streaming?'
+```
+
+Unchanged plans aren't repeated. If a plan won't fit the 2,000-character digest,
+B gets the `context` command instead. Directed notes still use the public bus;
+transcript excerpts require opt-in and an explicit context request.
+
+In SELF mode, `prior edit` means the peer's last reported generation and paths
+match the previous request. It does **not** mean the file itself is unchanged.
+For example, an OCaml edit can use `replace_once (read path)` with the expected
+text inside the write call. If the text no longer matches or the reservation is
+rejected, inspect the affected code before retrying.
+
+## How Freehands detects stale edits
 
 A **reservation** says who is editing now. A **generation** is a counter that
 starts at 0 for each running agent instance. In this example, A has already
@@ -85,7 +150,7 @@ make unrelated work wait and still wouldn't catch a stale proposal.
 
 | Mechanism | Held for | Purpose |
 |---|---|---|
-| Roster gate | One short state update | Make checking and claiming indivisible. Never run Bash or Git under it. |
+| Roster gate | One short state update | Make checking and claiming indivisible. Never run a tool or Git under it. |
 | Path reservation | Declared edit through final checkpoint | Exclude overlapping declared edits, including during sleeps. Run long tests separately. |
 | Private Git lock | Snapshot operations | Protect the shared snapshot index and history, not the working files. |
 
@@ -108,15 +173,15 @@ with roster writer, or return WAIT:
     if needed history expired or newer changes overlap: return STALE
     if an active reservation overlaps:                  return WAIT
     publish my reservation
-run Bash and verify the result outside the gate
+run the tool and verify the result outside the gate
 with roster writer:
     publish observed changes and clear my reservation in one update
 ```
 
 For model tools, check surviving peers from their observed generation and newcomers from zero. The roster sums departing instances' final generations. If the increase exceeds the sum B observed for departing peers, B missed work and its request is stale. This also catches a writer that joined and left during inference. An idle peer joining or leaving does not invalidate a model tool call. Restore and worktree operations still require an unchanged roster.
 
-- **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
-- [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
+- On **WAIT**, Freehands retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
+- Freehands sorts [paths](../src/peer/paths.rs) by NUL-separated components, collapses descendants and scans both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
 - When `editing` is offered, omitted or empty `editing` takes **no reservation**.
   Reads neither wait for nor block edits, even to the same file.
   A read may see a file mid-edit. It does not refresh the original observation
@@ -128,6 +193,8 @@ changes, and their own tools may serialize work (for example, Cargo's target
 lock). If a command intentionally changes source files, declare them. This is
 cooperative, not a sandbox: undeclared writes can race. Snapshot verification
 still records observed changes without claiming authorship for a read.
+
+### Conflict reports
 
 A stale write **does not run**. When a peer change overlaps a declared edit,
 Freehands may include up to 4 KiB of text patches in the model's rejection
@@ -159,7 +226,7 @@ When a new ignore rule covers previously captured files, the next turn drops the
 For an intentional write to an ignored file, name the **file** in `editing`, for example `target/report.txt`. Freehands checks existence, size and modification time before and after the command. A change produces a path-only `Ignored:` notice, not a patch or an Undo action. Directories are not scanned for ignored children. Ordinary builds and IDE autosaves stay quiet. Metadata checks can miss a same-size rewrite that preserves the timestamp.
 
 Here's how A goes from **generation 7 to 8** in the example above. The number
-belongs to A, not to the Git tree. One batch is one Bash command or one group
+belongs to A, not to the Git tree. One batch is one serial tool call or one group
 of parallel reads checked together.
 
 ```mermaid
@@ -190,7 +257,7 @@ B's parser edit stale, but doesn't block an edit to `README.md`.
 Each agent keeps up to **32 change batches**. Its history and active reservation
 share a total budget of **128 paths and 4 KiB of path data**. Large batches can
 push older ones out sooner. If any batch B needs is missing, Freehands can't rule
-out an overlap. It rejects the command before Bash runs so B can reread and replan.
+out an overlap. It rejects the command before the tool runs so B can reread and replan.
 
 ### Why can't B undo A's edit?
 
@@ -234,58 +301,11 @@ not a Git tree. `Hello` replies match a join ID. `seq` counts broadcasts, not
 edits. Wake events tell workers to drain messages. A gap triggers a targeted
 [context refresh](../src/peer/roster/gate/worker/exchange.rs), not a replay of every note.
 
-## Outbox: optional plans
-
-An agent can start work without claiming ownership or waiting for a reply.
-Use the outbox for intent that isn't clear from the current tool description
-or the paths being edited.
-
-The **Peers** tab shows published notes, not other sessions' files. A resumed session does not automatically republish an old plan. The `peer context` JSON field is `outbox_md`; `shared_md` remains a compatibility alias.
-
-**A shares its intent during exploration.** Each session has its own
-`$FREEHANDS_SESSION/outbox.md`. A can publish a one-line plan alongside a useful
-read, before touching shared code. No separate planning round or acknowledgement
-is needed. The outbox lives outside the checkout: do **not** include it in
-`editing`. Update the note when the plan changes, not every turn. Freehands
-never fills it from the user's prompt. Never share the prompt or secrets.
-
-```bash
-echo 'Replacing legacy_codec with codec_core to remove duplication.' > "$FREEHANDS_SESSION/outbox.md"
-git grep -nF legacy_codec -- src
-```
-
-**Freehands broadcasts changes.** It checks the file at the start of a turn and
-after each serial tool call, including OCaml `eval`, before the next command runs.
-A changed note goes out in `Status`. Peers replace their cached copy and **F2**
-updates immediately. The agent clears or deletes the file to withdraw its plan.
-Invalid UTF-8 or more than 1 KiB leaves the last valid note in place.
-
-**B sees the update on its next model request.** Freehands appends a short
-[peer digest](../src/peer/notes.rs) after the conversation, leaving the cached
-prefix and local transcript alone.
-
-For example, if A announces a move from `legacy_codec` to `codec_core`, B can target `codec_core`, update its own plan, or ask A a question:
-
-```bash
-freehands peer context a1b2c3d4
-freehands peer say --to a1b2c3d4 'Will codec_core support streaming?'
-```
-
-Unchanged plans aren't repeated. If a plan won't fit the 2,000-character digest,
-B gets the `context` command instead. Directed notes still use the public bus;
-transcript excerpts require opt-in and an explicit context request.
-
-In local mode, `prior edit` means the peer's last reported generation and paths
-match the previous request. It does **not** mean the file itself is unchanged.
-For example, an OCaml edit can use `replace_once (read path)` with the expected
-text inside the write call. If the text no longer matches or the reservation is
-rejected, inspect the affected code before retrying.
-
 ## Leaving, crashing and moving
 
 - **Membership:** Joining or leaving advances the epoch. New writes wait for acknowledgements. Resuming a session creates a new instance, so old observations cannot authorize edits.
-- **[Crash](../src/peer/roster/gate/recovery.rs):** A timeout never frees a claim. Confirm owner death, check tracked children have stopped, reverify the workspace, then retire the interrupted writer and advance the epoch. Missing proof keeps writes blocked.
-- **[Worktrees](../src/peer/lifecycle.rs):** Reserve affected checkouts in stable order. Release partial reservations before retrying. Moving a session switches its peer group.
+- **[Crash recovery](../src/peer/roster/gate/recovery.rs):** A timeout never frees a claim. Freehands confirms the owner has exited, checks that tracked children have stopped and verifies the workspace before retiring the writer and advancing the epoch. Missing proof keeps writes blocked.
+- **[Worktrees](../src/peer/lifecycle.rs):** Freehands reserves affected checkouts in a stable order and releases partial reservations before retrying. Moving a session switches its peer group.
 
 ## Peering benchmark
 

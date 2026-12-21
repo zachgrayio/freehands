@@ -6,32 +6,42 @@
 
 ## JetBrains AI Chat
 
-1. Run `cargo xtask install` from the repository root. Make sure the editor can find `freehands` and `bash` on its `PATH`.
+1. [Install Freehands](getting-started.md#install) with its bundled providers. A headless install is sufficient. Make sure the editor can find `freehands` on its `PATH` or use an absolute path in `command`.
 2. Run `freehands login` separately for ChatGPT, or configure `OPENAI_API_KEY` in the editor process environment or the Freehands home `.env`. There is no interactive login on the ACP connection. The process reads settings at startup, not from each requested project.
-3. In AI Chat, open `acp.json` and register the Rust CLI. If you already have an `agent_servers` object, add just the `Freehands` entry to it.
+3. In AI Chat, open `acp.json` and register the CLI. If you already have an `agent_servers` object, add just the `Freehands` entry to it.
 
-```json
-{
-  "agent_servers": {
-    "Freehands": { "command": "freehands", "args": ["acp"], "env": {} }
-  }
-}
-```
+   ```json
+   {
+     "agent_servers": {
+       "Freehands": { "command": "freehands", "args": ["acp"], "env": {} }
+     }
+   }
+   ```
 
 4. Choose **Freehands** in AI Chat and ask it to run `pwd`. Check that the result is the project directory you intended.
 
-The usual CLI defaults apply. For example, `"args": ["--model", "your-model", "acp"]` changes the default for new sessions. A loaded session keeps its own model, reasoning effort and memory mode. Do not pass `--resume` or `--continue` to the editor.
+The editor uses the configured [code mode](collaborative-notebooks.md#choose-a-mode), normally OCaml. For JavaScript, set `"args": ["--tool", "javascript", "acp"]`. To change the default model, pass `--model` and its ID before `acp`. A loaded session keeps its own model, reasoning effort and memory mode. Do not pass `--resume` or `--continue` to the editor.
 
-## Session behavior
+## Session lifecycle
+
+An editor can open several sessions over one connection. Sessions in the same working directory and Freehands home participate in [peering](peering.md). Notebook state is private to each session.
+
+### Start and run a turn
 
 - Send `initialize` first. Use `session/new` with an existing absolute `cwd` and `mcpServers` (use `[]` for none). Save the returned `sessionId`.
 - For `session/prompt`, send text directly or embed a UTF-8 document. Freehands forwards resource links without opening them. If the model supports images, you can include up to eight per prompt. Encode each PNG, JPEG, WebP or GIF as base64. The journal and local transcript can contain image data and tool output.
 - `session/update` streams assistant text, reasoning summaries when available, and tool progress. Command previews are bounded. Finish or cancel a prompt before starting another on that session. Separate sessions can run concurrently.
 - After each model response, `session/update` sends `usage_update`. `used` is the latest measured prompt token count, not the session total. `size` matches the harness: the SELF working budget when active, otherwise the full configured window. `used` can exceed this advisory budget. `cost` is the estimated cumulative session cost in USD and is omitted when pricing is unknown.
 - `session/cancel` is a notification. Wait for the original prompt's `cancelled` response before continuing. Closing stdin also stops active turns and releases session locks.
+
+### Manage saved sessions
+
 - `session/list` returns up to 50 records, newest first. Optionally filter by absolute `cwd`. Pass `nextCursor` as `cursor` with the same filter for the next page. Without a filter this lists metadata across the Freehands home, including terminal sessions.
 - `session/load` replays the journal without executing commands. `session/resume` restores the same state without replaying messages. Both require the full session ID, original working directory and fresh MCP bindings.
-- `session/close` cancels a running prompt and releases its lock before replying. `session/set_title` accepts a nonempty single-line title (up to 256 characters) for an idle or closed session. `session/delete` moves a closed session to the Freehands home’s `trash/` directory.
+- `session/close` cancels a running prompt and releases its lock before replying. `session/set_title` accepts a nonempty single-line title (up to 256 characters) for an idle or closed session. `session/delete` moves a closed session to the Freehands home's `trash/` directory.
+
+### Configuration and connection limits
+
 - New, loaded and resumed sessions return `configOptions`. Use `session/set_config_option` with `sessionId`, `configId` (`model` or `effort`) and an advertised `value` between turns. Model choices come from the bundled catalog, configured overrides and current selection, not account discovery. Changing memory storage requires a fresh session; it is not an ACP agent mode.
 - `auth/status` reports local credential configuration, not remote validity. It does not refresh tokens or send credentials to the editor. Login and logout remain CLI operations. The frontend does not advertise agent modes, experimental forking or slash commands.
 
@@ -39,18 +49,18 @@ The connection supports 64 open sessions, up to 64 editor MCP servers per sessio
 
 ## Reviewing file changes
 
-A Bash tool starts as `execute`. After the command finishes, Freehands sends a `tool_call_update` with the same ID, output and exit status. For verified workspace edits, the update also carries absolute `locations`, `kind: edit` (or `delete` for a deletion-only command) and native `diff` content. New files omit `oldText`; deletions have empty `newText`. The editor chooses how to display the changes.
+A code mode call starts as `execute`. After the call finishes, Freehands sends a `tool_call_update` with the same ID, output and exit status. For verified workspace edits, the update also carries absolute `locations`, `kind: edit` (or `delete` for a deletion-only command) and native `diff` content. New files omit `oldText`; deletions have empty `newText`. The editor chooses how to display the changes.
 
 `session/load` reads the original before/after snapshots, not the current working files. Older journal entries without snapshot references remain output-only. Snapshot exclusions and `FREEHANDS_NO_SNAPSHOTS` apply. For each command, Freehands reports up to 128 paths and includes UTF-8 text up to 512 KiB per version and 2 MiB total. Binary and oversized versions get a location and explanation instead of partial text.
 
-Deliberate changes to individually declared, Git-ignored files appear as tool locations with an explanation, including on `session/load`. The tracker checks file metadata only. It does not read ignored contents into a diff or save them for Undo. As with any tool, Bash commands and output can still expose data they contain.
+Deliberate changes to individually declared, Git-ignored files appear as tool locations with an explanation, including on `session/load`. The tracker checks file metadata only. It does not read ignored contents into a diff or save them for Undo. Code that reads an ignored file can still expose its contents in tool output.
 
 Clients advertising `clientCapabilities.session.notices: {}` during `initialize` can also receive live informational `notice` updates:
 
-- Changes to a peer’s public `outbox.md` and a list of verified file names per completed peer prompt, even while the editor session is idle.
-- External changes identified by the local prompt’s final workspace comparison. This is not a continuous filesystem watcher.
+- Changes to a peer's public `outbox.md` and a list of verified file names per completed peer prompt, even while the editor session is idle.
+- External changes identified by the local prompt's final workspace comparison. This is not a continuous filesystem watcher.
 
-These notices are not tool calls, assistant messages or conversation history. They never include a peer’s prompt or patch, and are not replayed on load. A client without notice support still receives its own native tool diffs.
+These notices are not tool calls, assistant messages or conversation history. They never include a peer's prompt or patch, and are not replayed on load. A client without notice support still receives its own native tool diffs.
 
 ## Reconnecting an editor
 
@@ -83,10 +93,10 @@ Give each entry in `mcpServers` a unique `name` that is not already in your glob
 
 For both `headers` and `env`, send an array of objects with string fields `name` and `value`. Use `[]` when there are no entries.
 
-The agent still uses `freehands mcp list`, `tools` and `call` through Bash. It passes names, not client connection settings, to the model. A short-lived authenticated loopback bridge connects these CLI calls to the session's reusable rmcp clients. Overlapping calls to one server fail rather than queue. The broker times out calls after 110 seconds.
+The agent invokes `freehands mcp tools SERVER` and `freehands mcp call SERVER TOOL JSON` through the selected code mode. Freehands gives the model server names, not the client's connection settings. A short-lived authenticated loopback bridge connects these CLI calls to the session's reusable rmcp clients. Overlapping calls to one server fail rather than queue. The broker times out calls after 110 seconds.
 
 Client settings stay in memory and are literal, without `${NAME}` expansion. Previously bound names remain reserved on disk so a missing binding cannot silently select a global server. Supply fresh bindings on every load. **Tool results are not redacted:** a server that prints credentials can expose them to the model and session history.
 
 ## Run the ACP integration tests
 
-`cargo nt --test acp` starts the real CLI with temporary homes, loopback model and MCP fixtures, and Bash. These offline tests do not exercise a live IDE or account.
+After `cargo xtask build`, run `cargo nt --test acp`. The suite starts the real CLI with temporary homes and loopback model and MCP fixtures. These offline tests do not exercise a live IDE or account.

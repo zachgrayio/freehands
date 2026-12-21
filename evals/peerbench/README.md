@@ -1,12 +1,21 @@
 # PeerBench: concurrent edits to one checkout
 
-The [scripted smoke test](#run-the-offline-smoke-test) exercises stale writes.
-For the two-agent [CooperBench pilot](#cooperbench-shared-checkout-pilot), use `evals.peerbench.cooper`.
-See [the three-scenario Codex rerun](../../docs/benchmarks.md#peerbench) for all four code modes and [peered vs. unpeered results](../../docs/peering.md#peering-benchmark) for the five same-build comparisons.
-The original Docker pilot supports four live scenarios: [DLSS-G](#scenario-002-live-solari-dlss-g-repairs)
-and [surface receipts, streaming, and middleware](#scenarios-003005-cross-component-changes).
+Each participant gets one ticket and edits the same working tree as the other participants in its group. The grader checks the combined result. Sessions never share notebook bindings or model conversations.
 
-**Scenario 001: urllib3 Retry.** Three independent tickets change
+| Experiment | Participants | What it tests |
+|---|---:|---|
+| [Scripted smoke test](#run-the-offline-smoke-test) | 3 | Whether a stale proposal can overwrite an earlier change under a controlled schedule |
+| [Solari DLSS-G](#scenario-002-live-solari-dlss-g-repairs) | 3 | Whether changes to the same render loop work together |
+| [Cross-component scenarios](#scenarios-003-to-005-cross-component-changes) | 3 | Whether independently implemented interfaces compose correctly |
+| [CooperBench](#cooperbench-shared-checkout-pilot) | 2 | Whether both features pass their upstream tests on the final shared patch |
+
+The Docker runners support `peered` (shared Freehands home), `isolated` (separate Freehands homes) and `codex` (independent Codex processes). **Isolated still means a shared checkout.** Without `--paid`, these runners use a scripted fixture. Live runs consume API credits or subscription quota.
+
+For measurements, see the [same-build peering comparison](../../docs/peering.md#peering-benchmark) and [four code modes vs Codex](../../docs/benchmarks.md#peerbench). The first pilots below are historical runs, not additional repetitions of those comparisons.
+
+## Scenario 001: urllib3 Retry
+
+Three independent tickets change
 [`Retry` in urllib3 2.5.0](https://github.com/urllib3/urllib3/blob/aaab4eccc10c965897540b21e15f11859d0b62e7/src/urllib3/util/retry.py).
 Each agent gets the common instructions and one ticket from [retry.py](retry.py):
 
@@ -70,7 +79,7 @@ scores, stale rejections (`conflicts`), features passing at handoff but failing
 at the end (`lost`), and whether every final check passed (`joint`). The smoke
 command checks the expected outcomes, including the negative control.
 
-## Live comparison for the urllib3 Retry tickets (not implemented here)
+### Limits of the scripted schedule
 
 The fixture deliberately constructs a lost-update schedule. It does not measure
 how often models produce stale writes, declare edits correctly, or coordinate
@@ -100,11 +109,11 @@ views per frame** after a simulated resize. Counting views instead of frames
 would truncate the cooldown to 15 frames. The base archive gets one Cargo.lock
 repair for an existing path dependency, not any of the later Rust changes.
 
-### Running one arm
+### Prepare a Docker trial
 
-Use the Linux x86-64 Harbor pilot environment described in [evals](../README.md),
+Use the Linux x86-64 Harbor pilot environment described in [the Harbor guide](../README.md#run-the-26-native-pairs-at-high-effort),
 the headless `cargo xtask install` distribution shown above, and the same
-pinned Codex 0.178.0 distribution. For both `solarik_pilot` and `cooper`,
+pinned Codex 0.178.0 distribution. Set `PILOT_CODEX` to that guide's `CODEX_VENDOR` directory, `IMAGE` to the local image name and `REGISTRY` to the Cargo `registry/` directory for Rust scenarios. For both `solarik_pilot` and `cooper`,
 select the installed CLI via `--binary` or `FREEHANDS_BINARY` and pass
 `--tool NAME` to select a bundled code mode (default `ocaml`). The container
 gets the CLI and only the selected provider's manifest and worker, not the
@@ -133,6 +142,8 @@ worker's `unshare(CLONE_FS)`; in that case use `--seccomp` with a reviewed
 profile allowing that specific call (`flags == 512`) in addition to the
 standard profile. Keep other restrictions in place.
 
+### Run a live trial
+
 For live work add **`--paid`**, set `OPENAI_API_KEY` in the host environment,
 and select another unused output directory. The existing [meter](../pilot_meter.py)
 stops before the next request after $2 per agent by default. Set
@@ -157,6 +168,10 @@ The runner releases the three prompts together. It saves prompts, events,
 usage, elapsed seconds, handoff archives and the final tree. Handoffs are
 best-effort snapshots while other agents may still be editing, not atomic
 commits. Don't score interrupted runs or missing usage as model failures.
+
+### Grade a saved tree
+
+Set `RUN` to the completed trial directory. Use the same `box` options as the trial.
 
 ```bash
 # Grade final.tar, any individual handoff, or a control archive offline.
@@ -191,20 +206,20 @@ There was no final correctness advantage for peering in this sample. The first
 peered handoff didn't compile while the resize hook was partially wired; the
 next handoff and final tree passed. This is transient breakage, not lost work.
 
-## Scenarios 003–005: cross-component changes
+## Scenarios 003 to 005: cross-component changes
 
 These use the same three-agent Docker runner, not the scripted urllib3 driver.
 Each group receives a short shared interface contract and three different
 [tickets](scenarios.py). The groups must build one working system; the runner
 doesn't give agents any historical patches, verifier files, or other tickets.
 
-| `--scenario` | Source → reference | Concurrent tickets | Combined behavior |
+| `--scenario` | Source to reference | Concurrent tickets | Combined behavior |
 |---|---|---|---|
 | `surface` | [Solari](https://github.com/zachgrayio/bevy_solarik/compare/1732b74...08a4e1a) | Vulkan surface identity and callbacks; pause leases; Streamline frame and present handling | Issue two resize epochs, drop the last lease and deliver stale events. Only the latest matching successful presentation may resume generation. |
 | `streams` | [urllib3](https://github.com/urllib3/urllib3/compare/2.5.0...d9f9b0ad) | Incremental gzip/deflate; mixed reads and caching; chunked and streaming iteration | Mix `read`, `read1`, `readinto` and `stream` across concatenated gzip members. Return every decoded byte exactly once, without eagerly buffering a full member. |
 | `middleware` | [reqwest](https://github.com/seanmonstar/reqwest/compare/54b6022...b7c3712) | Scoped Tower retries; per-hop cookie service; final-response gzip decoding | A loopback redirect returns a 503 then a gzipped 200. Replay just the second hop, ignore the discarded cookie and preserve the final URL. |
 
-### Reproduce
+### Run a cross-component trial
 
 Use the same image and controls as scenario 002. Pass `--scenario` to **both**
 trial and grade (the default remains `dlss`). For example, with a local urllib3
@@ -250,7 +265,7 @@ prevent the entire verifier from compiling. Report that as a joint build
 failure, not four independent failed assertions. These checks don't replace
 a full upstream suite, real GPU testing or repeated trials across schedules.
 
-### First live comparison of scenarios 003–005
+### First live comparison of scenarios 003 to 005
 
 [Metered results](pilot.csv) from one concurrent group per mode and scenario,
 GPT-6.3-Astra high, Codex 0.178.0 and Freehands ACP/OCaml. For each scenario
@@ -276,11 +291,7 @@ not establish a comparative success rate.
 
 ## CooperBench shared-checkout pilot
 
-Two concurrent sessions get one upstream feature each, on the same working tree.
-`peered` uses Freehands ACP with shared discovery (OCaml by default), `codex`
-uses two independent Codex CLI sessions. No solo agents, Redis, private branches or post-hoc merge.
-Both arms use the existing PeerBench container, start barrier, host meter and
-default $2 per-agent stop threshold. Only feature descriptions enter the agent prompts.
+Two concurrent sessions get one upstream feature each on the same working tree. All three modes use the PeerBench container, start barrier, host meter and default $2 per-agent stop threshold. There are no solo agents, private branches or post-hoc merges. Only feature descriptions enter the agent prompts.
 
 The [pinned dataset](https://github.com/cooperbench/CooperBench/tree/5dc92519f5970f441063af6370fd46c52fc7cb6f/dataset)
 provides the tickets, hidden tests, and resolved controls. The official Python
@@ -293,9 +304,9 @@ new files are included. `cooperbench.json` contains raw upstream test results;
 `score.json` records the agent mode, feature IDs, both-pass result, model calls,
 estimated cost and time until both agents completed. Keep raw artifacts private.
 
-### Reproduce
+### Check the graders and run an offline probe
 
-Use the Linux pilot setup above and a dedicated Python 3.12 environment:
+Use the [Linux pilot setup](#prepare-a-docker-trial) and a dedicated Python 3.12 environment:
 
 ```bash
 pip install 'cooperbench==0.0.29' 'harbor==0.28.0' aiohttp zstandard
@@ -318,9 +329,13 @@ done
 # IMAGE is the local agent image, NOT the grader image. Add --seccomp as above if needed.
 box=(--image "$IMAGE" --codex "$PILOT_CODEX" --sources "$root")
 "${pilot[@]}" peered groupby "${inputs[@]}" "${box[@]}" --output "$root/probe"
-# Live: set OPENAI_API_KEY on the host or add --chatgpt-helper "$helper".
-# For a same-build control, repeat with isolated and a fresh output path.
-# Use codex for the independent Codex control.
+```
+
+### Run and grade a live pair
+
+**This uses API credits or subscription quota.** Set `OPENAI_API_KEY` on the host or add `--chatgpt-helper "$helper"` to the trial command. Use the same shell and inputs as the offline probe.
+
+```bash
 "${pilot[@]}" peered groupby "${inputs[@]}" "${box[@]}" --output "$root/run" --paid
 # Regrade a completed run without model calls:
 "${pilot[@]}" grade groupby "${inputs[@]}" --image "$IMAGE" --output "$root/run"
@@ -340,7 +355,7 @@ run. For the historical comparison and its limitations, see the
 [peering benchmark](../../docs/peering.md#peering-benchmark) and
 [per-run measurements](peering-v10.csv).
 
-### Pilot results
+### First CooperBench pilot results
 
 One execution per arm on five pairs chosen for mutual reference-patch conflicts.
 GPT-6.3-Astra high, six CPUs per two-agent group. Both arms ran concurrently in
@@ -354,8 +369,8 @@ separate containers. All ten Freehands sessions received peer information.
 | translation | Jinja 1559, 1 + 2 | 2/2 | 2/2 |
 | methods | Chi 56, 1 + 5 | 1/2 | interrupted: budget |
 
-On the four completed comparisons both agents passed all four pairs and used
-111 model calls apiece. Summed group time and estimated cost: Freehands 433.82 s
+On the four completed comparisons, both configurations passed all eight checks and used
+111 model calls each. Summed group time and estimated cost: Freehands 433.82 s
 and $3.81; Codex 363.68 s and $4.47. Chi 56 required separate `Allow` header
 values rather than one comma-delimited value. Codex's interrupted run does not
 count as a failure. This shared-checkout pilot is not a leaderboard submission:

@@ -11,7 +11,8 @@
   <a href="#novel-contributions">Contributions</a> &nbsp; / &nbsp;
   <a href="#getting-started">Get started</a> &nbsp; / &nbsp;
   <a href="#working-with-freehands">Workflow</a> &nbsp; / &nbsp;
-  <a href="#benchmarks">Benchmarks</a>
+  <a href="#benchmarks">Benchmarks</a> &nbsp; / &nbsp;
+  <a href="docs/README.md">Documentation</a>
 </p>
 
 Freehands builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool, Bash, and manages its own working context.
@@ -21,8 +22,8 @@ Freehands extends the single-tool approach to other programming languages throug
 ## Novel Contributions
 
 - **[Peering](docs/peering.md)** coordinates edits through path reservations and change tracking. Freehands rejects stale writes so agents can revise their plans against the latest files.
-- **[Collaborative Notebooks](docs/code_modes.md#share-a-repl)** give the agent a persistent interpreter for writing and running code. You can follow its work or run your own cells using the variables and functions it defined.
-- **[Pluggable Code Mode Protocol](docs/code_modes.md#protocol-v1)** lets developers add a new interpreter as a standalone executable without modifying the agent runtime.
+- **[Collaborative Notebooks](docs/collaborative-notebooks.md)** give the agent a persistent interpreter for writing and running code. You can follow its work or run your own cells using the variables and functions it defined.
+- **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets developers add a new interpreter as a standalone executable without modifying the agent runtime.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and remove selected items without changing the chat history.
 
 ## Getting started
@@ -85,7 +86,7 @@ We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and 
 | JavaScript | 10/16 (62.5%) | 2275.6 s | 4/16 (25%) | 239 | 7.29M | $9.72 |
 | Codex | 10/16 (62.5%) | 2504.8 s | 4/16 (25%) | 339 | 14.22M | $13.29 |
 
-Across the 14 completed tasks, Freehands with OCaml used 38% fewer model calls and cost an estimated 33% less than Codex. OCaml passed 11 of these tasks; the others passed 10. The difference was [a grading issue in Requests](docs/benchmarks.md#single-agent-tasks): all five passed the target tests, but four failed an unrelated check against a stale file.
+Across the 14 completed tasks, Freehands with OCaml used 38% fewer model calls and cost an estimated 33% less than Codex. OCaml passed 11 of these tasks; the others passed 10. The difference was [a grading issue in Requests](docs/benchmarks.md#grading-notes): all five passed the target tests, but four failed an unrelated check against a stale file.
 
 <details>
 <summary>Results by task and totals for the 10 tasks every configuration passed</summary>
@@ -149,4 +150,4 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 | JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
 | Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
 
-[Session guide](docs/getting-started.md#shared-context) | [Code modes](docs/code_modes.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
+[Session guide](docs/getting-started.md) | [Notebooks](docs/collaborative-notebooks.md) | [Provider protocol](docs/code-mode-protocol.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)

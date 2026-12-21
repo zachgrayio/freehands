@@ -1,6 +1,8 @@
-# Native Linux pilot: Freehands self vs Codex
+# Native Linux pilot: Freehands SELF vs Codex
 
 December 16, 2026 · [52 retained trials](native-linux-pilot.csv) · [Frozen draw](selection.json) · [Extension](extension.json) · [Infrastructure checks](pilot-extended-controls.json)
+
+This report covers the original medium-effort run. For the later high-effort comparison, see [paired deltas](README.md#reproduce-the-measured-deltas-offline).
 
 **Codex scored higher on one task. The other 25 scores matched exactly.** Freehands cost less on 21 tasks, but saved only $0.15 in aggregate and took 19.8% longer in summed agent execution. These are exploratory results for this task mix, not evidence of equivalent accuracy or a general cost advantage.
 
@@ -15,7 +17,9 @@ December 16, 2026 · [52 retained trials](native-linux-pilot.csv) · [Frozen dra
 
 For the 24 binary tasks Freehands passed 15 and Codex 16. Both failed eight. Only `mvcc-lsm-compaction` differed (Freehands failed four verifier tests, Codex passed). For SlopCodeBench we used the reported per-task `strict_pass_rate` (97.15% and 45.59% for both), not a binary threshold. Equal weighting of the five suite means instead gives 60.62% vs 63.96%. Neither aggregate is the paper's score.
 
-| Retained-trial metric | Freehands self | Codex |
+## Resource use
+
+| Retained-trial metric | Freehands SELF | Codex |
 |---|---:|---:|
 | Mean estimated cost | $0.7673 | $0.7731 |
 | Median estimated cost | $0.3271 | $0.5826 |
@@ -36,14 +40,14 @@ Freehands used 23.5% fewer input tokens, but more noncached input and 16.7% more
 - Initial attempts affected by a missing Codex helper ($0.1536792) and a Freehands adapter NUL crash ($0.4259496) were archived and repeated after fixes. Including those costs, estimated spend was **$40.63**, not an invoice. Retained usage totals reconcile with Harbor. The meter used $8/$0.40/$10/$40 per million ordinary input/cache read/cache write/output tokens. No metered request exceeded 272k input tokens. Legacy normalization uses $10/$1/$50 without a separate write rate.
 - Small, heterogeneous sample; only one discordant binary pair. A descriptive paired bootstrap (20,000 resamples of the 26 task pairs with replacement, Python `Random(42)`, percentile endpoints) puts the Freehands-minus-Codex mean cost difference at −$0.006/task (95% interval −$0.154 to +$0.219) and execution difference at +22.9 s (+4.5 to +45.7). This does not model repeated-run variation or selection effects.
 
-Recreate the CSV with `python3.12 evals/export_pilot.py ~/benchmark-runs/pilot-paid-LprZ > evals/native-linux-pilot.csv`. Do not publish the raw trial folders.
+To regenerate the CSV, set `RUN` to the private run directory and use `python3.12 evals/export_pilot.py "$RUN" > evals/native-linux-pilot.csv`. Do not publish the raw trial folders.
 
 ## Freehands context audit
 
 [Reproduction guide: t6, t7 and t1, including the loopback threshold test](compaction-repro.md)
 
-[Request-level CSV](native-linux-context.csv) · `python3.12 evals/audit_context.py ~/benchmark-runs/pilot-paid-LprZ/jobs > evals/native-linux-context.csv`. Local event counts, policy flags, edit counts and final history checks repeat per session, not per request. `delta` compares successive requests within one checkpoint only.
+[Request-level CSV](native-linux-context.csv) · `python3.12 evals/audit_context.py "$RUN/jobs" > evals/native-linux-context.csv`. Local event counts, policy flags, edit counts and final history checks repeat per session, not per request. `delta` compares successive requests within one checkpoint only.
 
 Across 26 retained Freehands tasks (33 sessions including separate checkpoints), the event logs contain 459 model responses and 426 tool calls. No local compaction starts, completions, failures, API errors or server compactions were recorded. Input usage never decreased within any session. Every command and tool output in the final histories matched the journal in order. Threshold compaction was disabled; the benchmark did not supply a known context window for this model. No overflow triggered recovery. This is not evidence of a failed summarizer.
 
-The only three file edits happened on `t6`. Tool calls 7, 17 and 24 invoked a helper which appended three screenshots each to the original user message, not a summary. The following requests (8, 18, 25) reported zero cached input and 130,596 cache-write tokens in total. Modifying the early prefix is consistent with that loss of cache reuse; these are not measured counterfactual savings. On `t7` input grew from 624 to 113,591 tokens without edits. Its 3,922,112 total input tokens are cumulative across 55 calls, not a single context size.
+The only three transcript edits happened on `t6`. Tool calls 7, 17 and 24 invoked a helper which appended three screenshots each to the original user message, not a summary. The following requests (8, 18, 25) reported zero cached input and 130,596 cache-write tokens in total. Modifying the early prefix is consistent with that loss of cache reuse; these are not measured counterfactual savings. On `t7` input grew from 624 to 113,591 tokens without edits. Its 3,922,112 total input tokens are cumulative across 55 calls, not a single context size.
