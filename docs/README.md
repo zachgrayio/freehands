@@ -1,0 +1,17 @@
+# Freehands documentation
+
+Start with [Getting started](getting-started.md) to install Freehands, sign in and open a project. Tools run with your permissions, without a sandbox or confirmation.
+
+## Work with the agent
+
+- [Collaborative notebooks](collaborative-notebooks.md): choose a code mode, follow the agent's work and run your own cells. The [OCaml guide](ocaml.md) covers the default interpreter in depth.
+- [Working context](getting-started.md#shared-context): review and remove items from the model's next request without changing chat history. See [model settings](models.md) for reasoning effort and context budgets.
+- [Peering](peering.md): coordinate overlapping edits in one checkout and understand how Freehands detects stale writes.
+- [Desktop](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
+
+## Extend and evaluate Freehands
+
+- [Pluggable code mode protocol](code-mode-protocol.md): register the Python example or implement a worker for another language.
+- [Development](getting-started.md#development): build and test locally. See the [UI source map](../src/bin/freehands/ui/README.md) and [Buildkite guide](../.buildkite/README.md) for contributor workflows.
+- [Benchmark results](benchmarks.md): compare the bundled modes with Codex. The [peering on/off study](peering.md#peering-benchmark) uses a separate control.
+- [Harbor](../evals/README.md) and [PeerBench](../evals/peerbench/README.md): reproduce the analyses, run offline checks or plan live trials.

@@ -1,4 +1,4 @@
-//! Code-mode v1. One request at a time per worker. See docs/code_modes.md.
+//! Code-mode v1. One request at a time per worker. See docs/code-mode-protocol.md.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};

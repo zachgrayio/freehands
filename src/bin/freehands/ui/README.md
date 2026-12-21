@@ -1,6 +1,6 @@
 # UI source map
 
-Start at `mod.rs`. Both frontends run `chat::drive` and render Ratatui frames.
+Start at [mod.rs](mod.rs). For desktop setup, see [Freehands desktop](../../../../gui/README.md). Both frontends run `chat::drive` and render Ratatui frames.
 The GUI runs one chat worker per open session. It does not launch a terminal.
 
 | Change | Start here |
@@ -17,6 +17,7 @@ The GUI runs one chat worker per open session. It does not launch a terminal.
 | Composer, keyboard and mouse, footer and frame | `chat/prompt/`, `chat/interaction/`, `chat/view/` |
 | Scrollback, tool output and file changes | `chat/feed/render/`, `chat/feed/fold/`, `chat/feed/fold/diff/` |
 | Inspector data, input, rows and split panes | `inspector/{data,input,row,render}.rs` |
+| Context editing and source input | `inspector/transcript.rs`, `inspector/editor.rs` |
 | Live notebook, subprocess tree, peer timelines | `inspector/notebook/`, `inspector/processes/`, `inspector/activity.rs` |
 | Text cleaning, highlighting, themes, selection and clipboard | `shared/` |
 
@@ -29,9 +30,12 @@ The GUI runs one chat worker per open session. It does not launch a terminal.
 
 ## Checks from the repository root
 
+Build the standalone workers first. Run the relevant [Nextest checks](../../../../docs/getting-started.md#development) for the affected frontend:
+
 ```sh
-cargo test --locked --bin freehands
-cargo test --locked --bin freehands --no-default-features
-cargo test --locked --manifest-path gui/Cargo.toml
-cargo test --locked --test protocol -- inspector
+cargo xtask build
+cargo nt --bin freehands
+cargo nt --no-default-features --bin freehands
+cargo nt -p freehands-gui
+cargo nt --test protocol inspector
 ```

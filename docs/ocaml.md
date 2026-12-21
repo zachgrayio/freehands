@@ -1,48 +1,10 @@
-# OCaml mode: Code Mode, Freehand style
+# OCaml notebook
 
-Freehands gives the agent **one tool: `ocaml`**. The agent writes code in a
-persistent notebook, runs programs with [Shexp](https://github.com/janestreet/shexp),
-and decides what to return to the conversation.
-
-The idea is similar to `code_mode`: let the agent write a program that combines
-several operations instead of making a model round trip for each one. The
-Freehand approach starts with a language and a few I/O primitives. There is no
-catalogue of agent-specific tools to learn. If the agent needs a custom search,
-editor or test reporter, it can write one and reuse it in the next cell.
-
-The agent loop stays the same. Freehands sends the conversation to the model,
-executes its tool calls and appends the results. The model decides what to do next.
-
-## What changes in the prompt
-
-The [notebook prompt](../code_modes/ocaml/prompt.txt) replaces the Bash tool
-instructions. It explains which bindings persist and gives a short example of
-keeping large results outside the conversation. It also makes the preference
-for native OCaml explicit:
-
-> Prefer native OCaml for file operations, text processing and computation.
-> Invoke external programs directly with Shexp. Use a shell when you need shell syntax.
-
-That's guidance, not a restriction. The agent can still invoke Bash. It doesn't
-need Bash to call Git, run a compiler or connect programs in a pipeline.
-
-The startup environment reports whether `.git` exists in the current directory
-or an ancestor and which of a fixed set of commands are on `PATH`. This is a
-snapshot, not a repository validity or tool version check. It runs no listed
-commands and sends no PATH values. Harbor runs the same startup **inside**
-the task container as the notebook user, not on the host.
-
-On Unix, Freehands checks the user's Bash login profile once per process in the
-home directory. Only `PATH`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`,
-`JAVA_HOME` and `GOPATH` are picked up for notebook workers. No profile output
-is added to the prompt. An existing virtualenv or Conda activation is preserved
-instead. Set `FREEHANDS_NOTEBOOK_LOGIN=0` to use only the inherited environment.
-Windows and failed or slow login probes also use the inherited environment.
+The default [code mode](collaborative-notebooks.md) lets you and the agent keep data in memory and send only the result to the model. **Code runs as your user without a sandbox.**
 
 ## Keep the data, return the answer
 
-Suppose the agent wants to compare the number of Rust files in two parts of
-this repository. In one cell it can collect the paths and define a helper:
+Start `freehands --tool ocaml` in the Freehands checkout. In **Code**, run each block as a separate cell while the agent is idle. This module collects tracked Rust files and defines a helper to count them by directory:
 
 ```ocaml
 module Repo = struct
@@ -55,22 +17,10 @@ Git runs once. The notebook reports the module's signature, not the list of
 paths. A second cell can query that list:
 
 ```ocaml
-Repo.count "src/session/", Repo.count "src/agent/";;
+Repo.count "", Repo.count "src/session/", Repo.count "src/agent/";;
 ```
 
-On the checkout used for this example, the entire result was:
-
-```text
-- : int * int = (38, 20)
-```
-
-Bash can also filter output. The difference is that `Repo.files` and `Repo.count`
-remain available for follow-up questions without another Git call or a temporary
-file. The list is a snapshot, so the agent should refresh it if tracked files change.
-
-This can save input tokens by keeping raw data out of subsequent requests.
-Reusing functions can also shorten later calls. For a one-off command, writing
-OCaml may cost more tokens than Bash. The agent chooses how much to combine.
+The three counts cover the whole checkout, `src/session/` and `src/agent/`. Reuse `Repo.count` for other directories without another Git call. Rerun the first cell if the tracked files change.
 
 ## What's in the notebook
 
@@ -86,15 +36,16 @@ OCaml functions, not additional model tools.
   For ambiguous matches, the first two positions are 1-based `line:byte` in the
   supplied text, which may differ from the file on disk after earlier edits.
 - `run` streams program output and returns the exit code. `cmd`, `|-` and
-  `capture` compose Shexp pipelines and collect stdout.
+  `capture` compose [Shexp](https://github.com/janestreet/shexp) pipelines and collect stdout.
 - `Base`, `Re` and `Json` (Yojson.Safe) support collections, regular expressions
-  and JSON. Syntax extensions include `[%string]`, `[%sexp]` and `[%message]`.
+  and JSON. Syntax extensions include `let%bind`, `[%string]`, `[%sexp]`, `[%message]`,
+  `[%compare: ...]`, `[%equal: ...]` and `[@@deriving sexp, compare, equal]`.
 
-The `ocaml` tool has four actions. `eval` runs one phrase ending in `;;`.
-`stack` lists successful cells. A failed `eval` does not save new bindings,
+The agent uses `eval` to run one phrase ending in `;;` and `stack` to list successful cells.
+It uses `inspect` for [independent reads](#concurrent-reads). A failed `eval` does not save new bindings,
 including helpers defined before an exception in the same phrase. `pop` restores
 previous bindings. Neither failure nor `pop` undoes mutations, file writes or
-process effects. These three actions run in order, including when the model
+process effects. `eval`, `stack` and `pop` run in order, even when the model
 submits several in one response.
 
 ### Batch file discovery
@@ -102,8 +53,8 @@ submits several in one response.
 Use the standard `rg` CLI to locate files, then read the relevant ones:
 
 ```ocaml
-run "rg" ["-n"; "-g"; "*.rs"; "RetryPolicy"; "src"; "tests"];;
-read_many ["Cargo.toml"; "src/lib.rs"];;
+let () = ignore (run "rg" ["-nF"; "ToolMode"; "src/shell"])
+let () = read_many ["Cargo.toml"; "src/lib.rs"];;
 ```
 
 `run`, `cmd`, `parallel`, `parallel_capture` and `spawn` prefer an installed
@@ -120,9 +71,7 @@ pipelines and redirection. It does not install a program for arbitrary scripts,
 an executable on PATH. Like other commands, the fallback requires permission
 to start the executable and read the files.
 
-The old in-process `search` helper has been removed. Replace saved calls such
-as `search "struct Worker" ["src"]` with `run "rg" ["-nF"; "struct Worker"; "src"]`.
-`read_many` still prints files in order with path headings and continues after missing files.
+`read_many` prints files in order with path headings and continues after missing files.
 
 ### Concurrent reads
 
@@ -158,16 +107,20 @@ Sh.eval (Sh.fork (stdout (cmd "git" ["--version"]))
                  (stdout (cmd "git" ["branch"; "--show-current"])));;
 ```
 
+### Reuse source after a restart
+
 Resuming a session restores the conversation, not the live notebook. Freehands
 does not replay old cells. The agent can save reusable source at `library_path`
 and call `load_library ();;` to load it as `Session`. You can also start a
 phrase with `load_library ();` and use `Session` in the following expression.
 Environment changes made with `Unix.putenv` last only for the current cell.
 
-### Managed jobs
+## Managed jobs
 
 In unpeered sessions (including `freehands exec` by default), a build or test
-can overlap later notebook cells and model responses:
+can overlap later notebook cells and model responses. The following example shows
+three separate agent calls within one turn. Interactive sessions join peering
+by default, so use `run` rather than `spawn` in the shared REPL.
 
 ```ocaml
 let tests = spawn "cargo" ["nt"; "--lib"];;
@@ -209,7 +162,7 @@ process wrapper; managed jobs have independent wrappers.
   resume. Termination stops the job and waits for its members to exit.
 - **Linux and macOS:** a separate Rust supervisor watches a private pipe.
   Loss of the runner closes the pipe. Cancellation kills the command group;
-  timeout sends TERM, allows 250 ms for exit by default (`FREEHANDS_JOB_GRACE_MS`, 0–3000), then forces cleanup.
+  timeout sends TERM, allows 250 ms for exit by default (`FREEHANDS_JOB_GRACE_MS`, 0-3000), then forces cleanup.
   The supervisor keeps the leader unreaped until it signals the group.
   Linux requires subreaper support and `/proc/thread-self/children` to find
   and reap adopted descendants, including those that changed sessions.
@@ -222,15 +175,21 @@ can finish before a sample. Completed jobs also record CPU seconds and a
 native high-water mark in `notebook_job` events in `events.jsonl`: Windows
 reports peak job commit; Unix reports maximum child RSS, not the sum of
 concurrent resident sets. These metrics are not interchangeable. An abrupt
-runner death can prevent the final event from being written.
+shutdown can prevent the final event from being written.
 
-## Try it
+## Startup environment
 
-```bash
-freehands                # OCaml by default
-freehands --tool ocaml   # Override a configured Bash default
-freehands --tool bash    # Use Bash for this launch instead
-```
+The startup environment reports whether `.git` exists in the current directory
+or an ancestor and which of a fixed set of commands are on `PATH`. This is a
+snapshot, not a repository validity or tool version check. It runs no listed
+commands and sends no PATH values. Harbor runs the same startup **inside**
+the task container as the notebook user, not on the host.
 
-Both modes use [standalone providers](../code_modes/ocaml/README.md) and the same
-[peer coordination](peering.md). **Code runs as your user, without a sandbox.**
+On Unix, Freehands checks the user's Bash login profile once per process in the
+home directory. Only `PATH`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`,
+`JAVA_HOME` and `GOPATH` are picked up for notebook workers. No profile output
+is added to the prompt. An existing virtualenv or Conda activation is preserved
+instead. Set `FREEHANDS_NOTEBOOK_LOGIN=0` to use only the inherited environment.
+Windows and failed or slow login probes also use the inherited environment.
+
+See the [notebook prompt](../code_modes/ocaml/prompt.txt) for the agent's instructions and the [provider build guide](../code_modes/ocaml/README.md) for the pinned toolchain.

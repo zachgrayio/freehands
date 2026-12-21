@@ -1,0 +1,106 @@
+# Collaborative notebooks
+
+In OCaml, JavaScript and Starlark, you and the agent share a live interpreter. Open **Code** (`/code` in the terminal) to follow the agent's work or run your own cells between turns without a model request.
+
+**Code runs as your user, without a sandbox.** Only use trusted projects and providers.
+
+## Share a REPL
+
+In this [JavaScript example](#prepare-the-sample), the agent finds two routes over a 100 ms latency budget: `/search` at 230 ms and `/export` at 410 ms. It keeps both records in `slow` and prints their paths.
+
+```js
+// Agent
+const routes = JSON.parse(read("routes.json"))
+const slow = routes.filter(r => r.ms > 100)
+slow.map(r => r.path)
+// ["/search", "/export"]
+```
+
+How far over budget was `/export`? In **Code**, run this cell with **Ctrl+Enter** or **Run cell**:
+
+```js
+// You
+slow[1].ms - 100
+// 310
+```
+
+The agent can reuse your work too. Define `const revisedBudget = 250` in another cell, then ask in chat: "Which routes exceed `revisedBudget`?" Only `/export` does, by 160 ms.
+
+![JavaScript notebook showing the agent's two cells, your calculation and the shared variables](images/code.png)
+
+### Prepare the sample
+
+To try it, save this as `routes.json` and start `freehands --tool javascript` in the same directory.
+
+```json
+[
+  {"path": "/search", "ms": 230},
+  {"path": "/health", "ms": 8},
+  {"path": "/profile", "ms": 57},
+  {"path": "/export", "ms": 410},
+  {"path": "/settings", "ms": 68}
+]
+```
+
+Ask the agent to save the measurements as `routes` and the records over 100 ms as `slow`, in file order. Check **Environment** for both variables before running your cell.
+
+## Choose a mode
+
+Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching modes saves your choice for this session and resets the interpreter.
+
+| Mode | Switch in chat | Behavior | Screenshot |
+|---|---|---|---|
+| [OCaml](ocaml.md) (default) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
+| JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
+| Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
+| Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
+
+Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
+
+## What stays in the notebook?
+
+- **Between turns:** Variables and functions stay live. Managed jobs stop. The agent gets a notice when you run a cell, not its output. Mention any new variable by name in chat.
+- **After Pop:** The interpreter restores the bindings from before the last successful cell. It does not undo file writes, object mutations or process effects.
+- **After a [context edit](getting-started.md#remove-one-tool-result):** Only the model's working transcript changes. The notebook and chat history stay intact.
+- **After a restart or mode switch:** Recorded cells remain, but Freehands does not replay them. A timeout or interruption can also reset the interpreter.
+
+[Peers](peering.md) share files, not variables. A cell you run in a peered session reserves the whole checkout, even for a read.
+
+## Execution and settings
+
+The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
+
+Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and bundled priority, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
+
+```json
+{"tool": "javascript", "parallel_reads": 2}
+```
+
+Providers with syntax checking receive unsent drafts in a separate local worker, not in a model request.
+
+## JavaScript and Starlark reference
+
+Both modes provide these helpers. See the [JavaScript](../code_modes/javascript/prompt.txt) and [Starlark](../code_modes/starlark/prompt.txt) instructions for examples.
+
+| Task | Helpers |
+|---|---|
+| Read and write UTF-8 | `read(path)`, `read_lines(path, start, count)` (1-based), `read_many(paths)`, `write(path, text)` |
+| Edit text | `count_matches(text, pattern)` counts non-overlapping matches. `replace_once(text, pattern, replacement)` requires exactly one match, including overlaps. |
+| Run a program | `run(program, args)` takes literal arguments. It returns `{code, stdout, stderr}` in JavaScript and a tuple in Starlark. Use a shell for shell syntax. |
+| Run independent commands | `parallel` prints results in order, up to eight commands at a time. `parallel_capture` returns exit codes and combined output. |
+| Manage jobs | In unpeered `eval` cells without declared edits, use `spawn`, `poll`, `wait` and `cancel`. Collect jobs before the turn ends. |
+
+Bundled modes fall back to [freehands rg](ocaml.md#batch-file-discovery) if `rg` is missing.
+
+**JavaScript** runs in V8, not Node.js or a browser. Use `print`, `console.log` or the final expression for output. Helpers are synchronous. Promises must settle through microtasks; a pending promise resets the notebook. Unhandled rejections fail the cell.
+
+**Starlark** supports comprehensions and top-level loops, but not imports, `while` or exception handling. Use `print` or the final expression for output. Rebind a saved list with `xs = xs + [item]`.
+
+<details>
+<summary>JavaScript checkpoints and resource limits</summary>
+
+`eval` saves top-level declarations, including functions and classes. A later declaration can shadow a name. Closures see their original lexical bindings. `stack` lists successful cells. `pop` restores the previous bindings, including reassigned top-level `let` variables, without replay. A normal cell failure also restores these bindings. Neither operation reverses mutations to objects, private closure state, globals, files or processes.
+
+The worker limits cell output and foreground command streams to 4 MiB each, file reads and combined `parallel_capture` output to 16 MiB, and history to 2,048 cells, 4,096 saved declarations and 512 visible names. The V8 heap budget is 256 MiB. Fixed ArrayBuffers share a 128 MiB budget; resizable buffers are limited to 128 MiB each. These are not process-wide memory limits. Heap exhaustion, timeout or cancellation can reset the live worker.
+
+</details>
