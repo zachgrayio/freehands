@@ -75,3 +75,35 @@ fn preview_keeps_background_workers_and_elsewhere_visible_after_switching() {
         ["0", "1", "2", "3", "4", "6", "7", "8"]
     );
 }
+
+#[tokio::test]
+async fn sidebar_receives_new_sessions_after_many_window_updates() {
+    use zgui::reactive::{Mounted, flush, install};
+
+    install().ok();
+    let window = Mounted::new();
+    let (tx, rx) = watch::channel(Chrome::default());
+    let nav = window.with(|| Navigation::new(mpsc::channel(1).0, rx, NodeRef::new()));
+    // Like the native event loop, pump ZGUI without yielding to Tokio. Deliver
+    // each update separately so watch cannot coalesce them into one change.
+    for _ in 0..256 {
+        tx.send_modify(|s| s.ready = !s.ready);
+        flush();
+    }
+    tx.send_modify(|s| {
+        s.workspaces = Arc::new(vec![Workspace {
+            path: "repo".into(),
+            managed: false,
+            sessions: vec![SessionEntry {
+                id: "new".into(),
+                title: "New session".into(),
+                active: true,
+                state: AgentState::Starting,
+            }],
+        }]);
+    });
+    flush();
+    nav.state
+        .with_untracked(|s| assert_eq!(s.workspaces, tx.borrow().workspaces));
+    window.unmount();
+}

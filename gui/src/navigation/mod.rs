@@ -183,7 +183,7 @@ impl Navigation {
 
             focus,
         };
-        let _task = spawn_local(async move {
+        crate::subscribe_on_ui(async move {
             while rx.changed().await.is_ok() {
                 let next = rx.borrow_and_update().clone();
                 if nav.state.with_untracked(|s| s.theme != next.theme) {

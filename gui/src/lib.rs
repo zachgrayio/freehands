@@ -286,6 +286,13 @@ fn workspace(
     }
 }
 
+// ZGUI drives these subscriptions inside a single poll of Tokio's main future.
+// Tokio never replenishes that poll's cooperative budget while the window is
+// open. Without this boundary, watch::changed eventually stays pending forever.
+fn subscribe_on_ui(future: impl Future<Output = ()> + 'static) {
+    let _task = spawn_local(tokio::task::unconstrained(future));
+}
+
 /// Run the window on the caller's main thread and join the session after input EOF.
 pub fn run<T: Clone + Send + Sync + 'static>(
     project: fn(&T) -> Vec<Member>,
