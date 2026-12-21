@@ -12,11 +12,12 @@ use std::{
 pub(super) struct Catalog {
     roots: Vec<PathBuf>,
     saved: Vec<Meta>,
+    managed: HashSet<PathBuf>,
 }
 
 impl Catalog {
     pub(super) fn load(home: &Path, launch: PathBuf) -> anyhow::Result<Self> {
-        let mut roots = vec![launch];
+        let mut roots = vec![launch.clone()];
         if let Some(projects) = freehands::config(home)?["projects"].as_object() {
             // These are trust decisions, not bookmarks. Removed worktrees can
             // leave a decision behind. Saved sessions still get their own rows.
@@ -27,9 +28,28 @@ impl Catalog {
                     .filter(|p| p.is_absolute() && p.is_dir()),
             );
         }
+        let saved = freehands::session::all(home)?;
+        let managed = roots
+            .iter()
+            .filter(|path| {
+                !launch.starts_with(path)
+                    && path
+                        .parent()
+                        .and_then(Path::parent)
+                        .and_then(Path::file_name)
+                        .is_some_and(|p| p == "worktrees")
+            })
+            .filter(|path| {
+                freehands::workspace::worktree::Layout::discover(path).is_ok_and(|layout| {
+                    layout.current == **path && layout.is_managed(home).unwrap_or(false)
+                })
+            })
+            .cloned()
+            .collect();
         Ok(Self {
             roots,
-            saved: freehands::session::all(home)?,
+            managed,
+            saved,
         })
     }
 
@@ -92,7 +112,11 @@ impl Catalog {
             .map(|(path, mut sessions)| {
                 // Selection and activity must not move a row.
                 sessions.sort_by_cached_key(|entry| (entry.title.to_lowercase(), entry.id.clone()));
-                Workspace { path, sessions }
+                Workspace {
+                    managed: self.managed.contains(&path),
+                    path,
+                    sessions,
+                }
             })
             .collect();
         // BTreeMap supplies the full-path tie break for equal folder names.
@@ -186,6 +210,31 @@ mod tests {
         assert_eq!(external_row()?.expect("renamed").title, "new name");
         freehands::session::trash(home, &id)?;
         assert!(external_row()?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_managed_worktree_is_available_from_the_workspace_row() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let root = home.join("repo");
+        let repo = git2::Repository::init(&root)?;
+        let sig = git2::Signature::now("Tester", "test@example.org")?;
+        let tree = repo.find_tree(repo.index()?.write_tree()?)?;
+        repo.commit(Some("HEAD"), &sig, &sig, "fixture", &tree, &[])?;
+        freehands::workspace::set_trust(home, &root, true)?;
+        let wt = freehands::workspace::worktree::add(home, &root, Some("settingsui"), None).await?;
+        let scan = |launch| {
+            Catalog::load(home, launch)
+                .map(|c| c.project(None, std::iter::empty(), &HashSet::new()).0)
+        };
+        let rows = scan(root)?;
+        assert!(
+            rows.iter()
+                .any(|w| w.path == wt && w.sessions.is_empty() && w.managed)
+        );
+        assert_eq!(rows.iter().filter(|w| w.managed).count(), 1);
+        assert!(scan(wt)?.iter().all(|w| !w.managed));
         Ok(())
     }
 

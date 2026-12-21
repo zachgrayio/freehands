@@ -1,5 +1,5 @@
 //! Start and retire workers, route sidebar actions and apply worker updates.
-use super::{Desktop, Panel, Request, Update, Worker};
+use super::{Cleanup, Desktop, Panel, Request, Update, Worker, Write};
 use crate::ui::{chat, clean, events::EventStream, host::Terminal, shared::theme::Theme};
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
@@ -142,7 +142,7 @@ impl Desktop {
                     self.writes.spawn_blocking(move || {
                         freehands::session::rename(&home, &session, &title)
                             .context("Cannot rename session")?;
-                        Ok(None)
+                        Ok(Write::Done)
                     });
                 }
             }
@@ -159,12 +159,47 @@ impl Desktop {
                     self.trash(session);
                 }
             }
+            Action::InspectWorktree(path) => {
+                let home = self.settings.home.clone();
+                let launch = self.launch.clone();
+                self.writes.spawn_blocking(move || {
+                    let preview = Cleanup::inspect(&home, &path)?
+                        .context("Worktree unavailable or still has saved sessions")?;
+                    ensure!(
+                        preview.root() == path && !launch.starts_with(preview.root()),
+                        "Cannot remove this workspace"
+                    );
+                    Ok(Write::Offer(
+                        uuid::Uuid::new_v4().to_string(),
+                        Box::new(preview),
+                    ))
+                });
+            }
+            Action::RemoveWorktree(id) => {
+                ensure!(
+                    self.cleanup.as_ref().is_some_and(|(key, _)| key == &id),
+                    "Worktree confirmation expired"
+                );
+                let (_, preview) = self.cleanup.take().context("Missing confirmation")?;
+                ensure!(
+                    !self.workers.values().any(|w| w
+                        .session
+                        .as_ref()
+                        .is_some_and(|m| m.cwd.starts_with(preview.root()))),
+                    "Worktree in use"
+                );
+                let home = self.settings.home.clone();
+                self.writes.spawn_local(async move {
+                    preview.remove(&home).await?;
+                    Ok(Write::Done)
+                });
+            }
             Action::Theme(name) => {
                 let theme = Theme::from_str(name, true).map_err(anyhow::Error::msg)?;
                 let home = self.settings.home.clone();
                 self.writes.spawn_blocking(move || {
                     freehands::configure(&home, |v| v["theme"] = serde_json::json!(name))?;
-                    Ok(Some(theme))
+                    Ok(Write::Theme(theme))
                 });
             }
         }
@@ -172,9 +207,17 @@ impl Desktop {
     }
     fn trash(&mut self, session: String) {
         let home = self.settings.home.clone();
+        let launch = self.launch.clone();
         self.writes.spawn_blocking(move || {
-            freehands::session::trash(&home, &session).context("Cannot delete session")?;
-            Ok(None)
+            let folder = freehands::session::trash_with_folder(&home, &session)
+                .context("Cannot delete session")?;
+            if let Some(preview) = Cleanup::inspect(&home, &folder)
+                .context("Session deleted; could not check worktree")?
+                && !launch.starts_with(preview.root())
+            {
+                return Ok(Write::Offer(session, Box::new(preview)));
+            }
+            Ok(Write::Done)
         });
     }
     // The worker owns the session lock until its task has joined. Never trash
