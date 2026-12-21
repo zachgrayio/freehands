@@ -2,12 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONPATH="$PWD"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/freehands-target}"
-export FREEHANDS_BINARY="$CARGO_TARGET_DIR/$(rustc --print host-tuple)/release/freehands"
 : "${FREEHANDS_METER_TOKEN:?supply a scoped proxy token, not an OpenAI key}"
 : "${OPENAI_BASE_URL:?supply the proxy URL reachable from task containers}"
-HARBOR="${HARBOR:-$HOME/.venvs/harbor/bin/harbor}"
-DATASET="${DATASET:-$HOME/harbor-datasets/tb-sample/terminal-bench-sample}"
+HARBOR="${HARBOR:-harbor}"
+: "${DATASET:?supply the terminal-bench-sample directory}"
 OUT="${1:?supply a fresh output directory}"
 PREVIOUS="${2:-}"
 if [[ -n "$PREVIOUS" ]]; then test -d "$PREVIOUS/rust-api"; fi
@@ -18,7 +16,11 @@ for task in "${TASKS[@]}"; do
     test -f "$DATASET/$task/task.toml"
     ln -s "$DATASET/$task" "$OUT/tasks/$task"
 done
-cargo build --locked --release --no-default-features --bin freehands
+install_root=$(mktemp -d)
+trap 'rm -rf "$install_root"' EXIT
+cargo xtask install --no-default-features --root "$install_root"
+export FREEHANDS_BINARY="$install_root/bin/freehands"
+tool="${FREEHANDS_TOOL:-bash}"
 for mode in self api; do
     slice="$OUT/tasks"
     if [[ -n "$PREVIOUS" ]]; then
@@ -33,6 +35,6 @@ for mode in self api; do
         if ! compgen -G "$slice/*" >/dev/null; then continue; fi
     fi
     "$HARBOR" run -p "$slice" -n 3 -a evals.harbor_agent:RustAgent \
-        -m openai/gpt-6.3-astra --ak tool=bash --ak "memory_mode=$mode" --ak reasoning_effort=medium \
+        -m openai/gpt-6.3-astra --ak "tool=$tool" --ak "memory_mode=$mode" --ak reasoning_effort=medium \
         -o "$OUT/rust-$mode"
 done

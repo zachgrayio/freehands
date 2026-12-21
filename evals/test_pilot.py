@@ -45,6 +45,17 @@ class PilotTests(IsolatedAsyncioTestCase):
         trial['agent_info']['version'] = '0.176.0'
         self.assertEqual(codex_version(self.root, trial), '0.176.0')
 
+    def test_require_selected_provider_before_forwarding(self):
+        meter = Meter(self.root, 'v0-self', 'fake-key', 1, expected_tool='javascript')
+        for tools in (
+            [], [{'type': 'function', 'name': 'bash'}], [{'type': 'custom', 'name': 'javascript'}],
+        ):
+            with self.subTest(tools=tools), self.assertRaises(web.HTTPBadRequest):
+                meter.prepare(REQUEST | {'tools': tools})
+        self.assertFalse(meter.pending.exists())
+        meter.prepare(REQUEST | {'tools': [{'type': 'function', 'name': 'javascript'}]})
+        self.assertTrue(meter.pending.exists())
+
     def test_high_only_and_unresolved_usage(self):
         for changes in (
             {'reasoning': {'effort': 'medium'}},

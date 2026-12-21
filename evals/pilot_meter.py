@@ -9,7 +9,6 @@ import subprocess
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import aiohttp
 import zstandard
@@ -20,15 +19,6 @@ EFFORT = 'high'
 URL = 'https://api.openai.com/v1/responses'
 LIMIT = 32 << 20
 OUTPUT_CAP = 32_768
-
-
-def cargo_binary():
-    if binary := os.getenv('FREEHANDS_BINARY'):
-        return Path(binary)
-    root = Path(__file__).resolve().parents[1]
-    target = Path(os.getenv('CARGO_TARGET_DIR', root / 'target'))
-    host = subprocess.check_output(['rustc', '--print', 'host-tuple'], cwd=root, text=True).strip()
-    return target / host / 'release/freehands'
 
 
 def gateway():
@@ -170,11 +160,12 @@ async def plan_socket(helper):
 
 
 class Meter:
-    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False):
+    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False, expected_tool=None):
         if plan_helper is not None and key is not None:
             raise ValueError('Choose one authentication route')
         self.plan_helper = plan_helper
         self.codex = codex
+        self.expected_tool = expected_tool
         self.job = job
         self.key = key
         self.token = secrets.token_hex(32)
@@ -205,6 +196,11 @@ class Meter:
             )
         ):
             raise web.HTTPBadRequest(text='Unexpected model, effort, tier, retention or tools')
+        if self.expected_tool is not None and not any(
+            t.get('type') == 'function' and t.get('name') == self.expected_tool
+            for t in obj.get('tools', [])
+        ):
+            raise web.HTTPBadRequest(text='Missing selected Freehands tool')
         if self.plan_helper is not None:
             prepare_plan(obj, self.codex)
         else:

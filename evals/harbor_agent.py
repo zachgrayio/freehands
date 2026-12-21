@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from harbor.agents.base import AgentCapabilities, BaseAgent
 
-BINARY = '/usr/local/bin/freehands'
+from .distribution import distribution_files, installed_binary
 
 
 class RustAgent(BaseAgent):
@@ -21,8 +21,10 @@ class RustAgent(BaseAgent):
         max_turns=1000, max_parallel_reads=None, compaction_threshold=None, **kwargs,
     ):
         super().__init__(*args, **kwargs)
-        if tool not in ('bash', 'ocaml') or memory_mode not in ('self', 'api'):
-            raise ValueError('Unexpected tool or memory mode')
+        if memory_mode not in ('self', 'api'):
+            raise ValueError('Unexpected memory mode')
+        self.bin_dir = f'/opt/freehands-{uuid4().hex}'
+        self.binary = f'{self.bin_dir}/freehands'
         self.tool = tool
         self.mode = memory_mode
         self.effort = reasoning_effort
@@ -42,16 +44,26 @@ class RustAgent(BaseAgent):
         return '0.1.0'
 
     async def setup(self, environment):
-        tmp = f'/tmp/freehands-{uuid4().hex}'
-        await environment.upload_file(Path(os.environ['FREEHANDS_BINARY']), tmp)
-        result = await environment.exec(
-            f'install -m755 {tmp} {BINARY} && rm {tmp}', user='root'
-        )
+        files = distribution_files(installed_binary(), self.tool)
+        commands = [f'install -d -m755 {self.bin_dir}/code_modes']
+        for name, path in files.items():
+            tmp = f'/tmp/freehands-{uuid4().hex}'
+            await environment.upload_file(path, tmp)
+            mode = '644' if name.endswith('.toml') else '755'
+            commands.append(f'install -m{mode} {tmp} {self.bin_dir}/{name} && rm {tmp}')
+        result = await environment.exec(' && '.join(commands), user='root')
         if result.return_code:
-            raise RuntimeError('Cannot install freehands')
-        version = await environment.exec(f'{BINARY} --version')
+            raise RuntimeError('Cannot install Freehands distribution')
+        version = await environment.exec(f'{self.binary} --version')
         if version.return_code or (version.stdout or '').split()[-1:] != [self.version()]:
             raise RuntimeError('Freehands version mismatch or incompatible task image')
+        # Check as the task user, with the same isolated home as exec, before metered work.
+        check = await environment.exec(shlex.join([
+            self.binary, '--home', str(self.environment_logs_dir / 'rust'),
+            'code_mode', 'check', self.tool,
+        ]))
+        if check.return_code:
+            raise RuntimeError(f'Cannot start Freehands provider: {self.tool}')
 
     async def run(self, instruction, environment, context):
         # Fail closed: never fall back to a host credential or a task image's .env.
@@ -63,7 +75,7 @@ class RustAgent(BaseAgent):
         if 'FREEHANDS_SELF_CONTINUATION' in os.environ:
             env['FREEHANDS_SELF_CONTINUATION'] = os.environ['FREEHANDS_SELF_CONTINUATION']
         args = [
-            BINARY, 'exec', '--json', '--auth', 'api', '--home', str(self.environment_logs_dir / 'rust'),
+            self.binary, 'exec', '--json', '--auth', 'api', '--home', str(self.environment_logs_dir / 'rust'),
             '--memory', self.mode, '--tool', self.tool, '--model', self.model_name.removeprefix('openai/'),
             '--effort', self.effort, '--max-turns', str(self.max_turns),
         ]

@@ -59,8 +59,8 @@ source "$OUT/venv/bin/activate"
 python -m pip install 'harbor==0.28.0' aiohttp zstandard
 export PYTHONPATH="$PWD"
 export CARGO_TARGET_DIR="$OUT/target"
-export FREEHANDS_BINARY="$CARGO_TARGET_DIR/$(rustc --print host-tuple)/release/freehands"
-cargo build --locked --release --no-default-features --bin freehands
+cargo xtask install --no-default-features --root "$OUT/install"
+export FREEHANDS_BINARY="$OUT/install/bin/freehands"
 python -m unittest evals.test_harbor
 python - "$OUT" <<'PY'
 import json, pathlib, subprocess, sys
