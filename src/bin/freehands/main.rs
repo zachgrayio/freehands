@@ -1,3 +1,4 @@
+#![warn(missing_docs, clippy::exhaustive_enums, clippy::exhaustive_structs)]
 //! Freehands CLI and terminal user interface.
 
 mod code_mode;

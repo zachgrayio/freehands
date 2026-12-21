@@ -85,14 +85,17 @@ mod tests {
             bindings,
             |peer| vec![peer.clone()],
             move |view| {
-                out.send(view).unwrap();
+                out.send(view).expect("publish roster");
             },
         ));
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            assert_eq!(updates.recv().await.unwrap().members[0].id, "old");
+            assert_eq!(
+                updates.recv().await.expect("initial roster").members[0].id,
+                "old"
+            );
             first.send_modify(|peer| peer.paths.push("src/lib.rs".into()));
             assert_eq!(
-                updates.recv().await.unwrap().members[0].paths,
+                updates.recv().await.expect("updated paths").members[0].paths,
                 ["src/lib.rs"]
             );
             let (next, rx) = watch::channel(Member {
@@ -103,17 +106,17 @@ mod tests {
                 folder: "two".into(),
                 feed: Some(rx),
             });
-            let view = updates.recv().await.unwrap();
+            let view = updates.recv().await.expect("switched roster");
             assert_eq!(view.folder, "two");
             assert_eq!(view.members[0].id, "new");
             assert_eq!(first.receiver_count(), 0);
             drop(next);
-            let view = updates.recv().await.unwrap();
+            let view = updates.recv().await.expect("disconnected roster");
             assert!(!view.connected && view.members.is_empty());
             drop(binding);
-            task.await.unwrap();
+            task.await.expect("roster listener");
         })
         .await
-        .unwrap();
+        .expect("roster update timed out");
     }
 }

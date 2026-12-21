@@ -28,13 +28,17 @@ fn capture_banner() {
     }
     for (bounds, cell) in symbols(&grid, scale) {
         let text = shape(&mut fonts, Face::JetBrains, cell.symbol(), 0);
-        let run = text.layout_runs().next().unwrap();
+        let run = text.layout_runs().next().expect("layout run");
         let glyph = &run.glyphs[0];
         assert_ne!(glyph.glyph_id, 0, "missing {}", cell.symbol());
         if cell.symbol() == "⣼" && bounds.top == 0 {
             println!(
                 "Braille font: {}",
-                fonts.db().face(glyph.font_id).unwrap().post_script_name
+                fonts
+                    .db()
+                    .face(glyph.font_id)
+                    .expect("glyph face")
+                    .post_script_name
             );
         }
         // Same physical placement, baseline and mask as Glyphon's TextArea.
@@ -64,7 +68,9 @@ fn capture_banner() {
     }
     let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
     ppm.extend(pixels);
-    let path = std::path::PathBuf::from(std::env::var_os("FREEHANDS_CAPTURE").unwrap());
-    std::fs::write(&path, ppm).unwrap();
-    std::fs::write(path.with_extension("alpha"), coverage).unwrap();
+    let path = std::path::PathBuf::from(
+        std::env::var_os("FREEHANDS_CAPTURE").expect("capture destination"),
+    );
+    std::fs::write(&path, ppm).expect("write captured icon");
+    std::fs::write(path.with_extension("alpha"), coverage).expect("write alpha mask");
 }

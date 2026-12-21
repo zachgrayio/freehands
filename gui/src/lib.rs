@@ -293,7 +293,7 @@ pub fn run<T: Clone + Send + Sync + 'static>(
 ) -> anyhow::Result<()> {
     let (tx, rx) = mpsc::channel(1026);
     // Even a saturated queue must accept window close without blocking.
-    let close = tx.try_reserve().expect("new input queue");
+    let close = tx.try_reserve()?;
     let keys = Input(tx.clone());
     let (size, size_rx) = watch::channel((100, 30));
     let (frame, frame_rx) = watch::channel(None);

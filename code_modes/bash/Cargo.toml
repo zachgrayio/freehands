@@ -7,10 +7,10 @@ build = "../bundle.rs"
 
 [dependencies]
 anyhow.workspace = true
-which.workspace = true
-serde_json.workspace = true
-brush-parser = "0.5"
+brush-parser.workspace = true
 freehands_code_mode.workspace = true
+serde_json.workspace = true
+which.workspace = true
 
 [lints]
 workspace = true

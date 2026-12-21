@@ -14,8 +14,8 @@ fn bundled_fonts_resolve_regular_and_bold() {
     for face in [Face::JetBrains, Face::Plex] {
         for bold in [false, true] {
             let text = shape(&mut fonts, face, "A", usize::from(bold));
-            let id = text.layout_runs().next().unwrap().glyphs[0].font_id;
-            let actual = fonts.db().face(id).unwrap();
+            let id = text.layout_runs().next().expect("text layout").glyphs[0].font_id;
+            let actual = fonts.db().face(id).expect("bundled font");
             assert_eq!(actual.families[0].0, face.label());
             assert_eq!(
                 actual.weight,
@@ -30,7 +30,7 @@ fn terminal_zoom_shortcuts_are_bounded_and_reversible() {
     let base = Zoom::default();
     assert_eq!(base.factor(), 1.);
     assert_eq!(base.shortcut("+"), base.shortcut("="));
-    let larger = base.shortcut("+").unwrap();
+    let larger = base.shortcut("+").expect("zoom in");
     assert!(larger.factor() > 1.);
     assert_eq!(larger.shortcut("/"), Some(base));
     assert_eq!(larger.shortcut("-"), Some(base));
@@ -39,7 +39,7 @@ fn terminal_zoom_shortcuts_are_bounded_and_reversible() {
     for (key, limit) in [("+", 36), ("-", 8)] {
         let mut size = base;
         for _ in 0..80 {
-            size = size.shortcut(key).unwrap();
+            size = size.shortcut(key).expect("zoom shortcut");
         }
         assert_eq!(size, Zoom(limit));
     }

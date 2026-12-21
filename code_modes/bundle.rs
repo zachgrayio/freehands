@@ -2,7 +2,7 @@
 //! ignores the manifest until the corresponding binary has linked.
 use std::{env, fs, path::PathBuf};
 
-pub fn stage() {
+pub(crate) fn stage() {
     println!("cargo:rerun-if-changed=plugin.toml");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let profile = out
