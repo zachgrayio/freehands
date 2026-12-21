@@ -1,4 +1,4 @@
-"""Preflight the published five-way Harbor matrix. Only --run enables inference."""
+"""Preflight the Harbor code-mode matrix with optional Python Freehand. Only --run enables inference."""
 
 import argparse
 import asyncio
@@ -13,7 +13,7 @@ from pathlib import Path
 from aiohttp import web
 
 from ..distribution import CODE_MODES, installed_binary
-from ..meter import EFFORT, MODEL, Meter, check_plan, spent
+from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 from . import runner
 
 MANIFEST = Path(__file__).with_suffix('.json')
@@ -51,12 +51,23 @@ def plans(args):
         t['id']: {arm: {'status': 'ok', 'checksum': t['checksum']} for arm in ('oracle', 'nop')}
         for t in tasks
     }
+    base = dict(matrix=True, selection_sha256=runner.digest(MANIFEST),
+                selected=list(controls), controls=controls, model=MODEL, effort=EFFORT)
     configs = {}
-    for tool in CODE_MODES:
-        checks = dict(matrix=True, selection_sha256=runner.digest(MANIFEST),
-                      selected=list(controls), controls=controls, model=MODEL, effort=EFFORT)
-        args.tool = tool
-        configs[tool], bridge = runner.preflight(args, checks)
+    if args.python_only or args.include_python:
+        from .pinned_freehand import VERSION
+
+        checks = dict(base, python_freehand_version=VERSION, override_cpus=args.override_cpus)
+        runner.check_tasks(args, checks)
+        runner.check_helper(args, checks)
+        bridge = gateway()
+        print(f'{MODEL} {EFFORT}, Python Freehand {VERSION}, Docker bridge {bridge}')
+        configs['python'] = checks
+    if not args.python_only:
+        for tool in CODE_MODES:
+            args.tool = tool
+            configs[tool], bridge = runner.preflight(args, base.copy())
+        configs['codex'] = configs['ocaml']
     return tasks, configs, bridge
 
 
@@ -81,17 +92,16 @@ async def run(args, tasks, configs, bridge):
 
     async def attempt(task, mode, index):
         tid = task['id']
-        arm = 'codex' if mode == 'codex' else 'self'
-        tool = mode if arm == 'self' else 'ocaml'
+        arm = 'self' if mode in CODE_MODES else mode
         path = root / f'{tid}-{mode}'
         path.mkdir()
         active.append(path)
         for subdir in ('jobs', 'docker'):
             (path / subdir).mkdir()
         (path / 'usage.jsonl').touch()
-        plan = dict(configs[tool], selected=[tid])
+        plan = dict(configs[mode], selected=[tid])
         (path / 'extended-checks.json').write_text(json.dumps(plan))
-        trial = argparse.Namespace(**(vars(args) | dict(tool=tool, run=path)))
+        trial = argparse.Namespace(**(vars(args) | dict(tool=mode, run=path)))
         await asyncio.sleep(index * 0.35)
         try:
             await runner.launch(trial, key, bridge, tid, arm, meter_type=MatrixMeter)
@@ -112,7 +122,7 @@ async def run(args, tasks, configs, bridge):
             if total >= args.budget:
                 raise SystemExit('Matrix budget reached')
             active.clear()
-            modes = [*CODE_MODES, 'codex']
+            modes = list(configs)
             random.Random('42:' + task['id']).shuffle(modes)
             rows = await asyncio.gather(*(attempt(task, m, i) for i, m in enumerate(modes)))
             writer.writerows(rows)
@@ -129,17 +139,22 @@ def main():
     p.add_argument('--tasks', required=True, type=Path)
     p.add_argument('--fetch', action='store_true', help='Download pinned tasks into a new --tasks path')
     p.add_argument('--only', nargs='+', metavar='ID')
-    p.add_argument('--codex', required=True, type=Path)
+    p.add_argument('--codex', type=Path)
+    python = p.add_mutually_exclusive_group()
+    python.add_argument('--include-python', action='store_true', help='Add Python Freehand to the matrix')
+    python.add_argument('--python-only', action='store_true', help='Run only Python Freehand on the same tasks')
     p.add_argument('--binary', type=Path, default=installed_binary())
     p.add_argument('--chatgpt-helper', type=Path)
     p.add_argument('--run', type=Path, help='Enable live execution in a new private directory')
     p.add_argument('--budget', type=float, help='Shared estimated USD threshold across all trials')
-    p.set_defaults(include_python=False, self_continuation=True, override_cpus=4)
+    p.set_defaults(self_continuation=True, override_cpus=4)
     args = p.parse_args()
+    if not args.python_only and not args.codex:
+        p.error('--codex is required unless using --python-only')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         p.error('--run requires a finite positive --budget')
     inputs = plans(args)
-    print(len(inputs[0]) * (len(CODE_MODES) + 1), 'trials')
+    print(len(inputs[0]) * len(inputs[1]), 'trials')
     if args.run:
         asyncio.run(run(args, *inputs))
 

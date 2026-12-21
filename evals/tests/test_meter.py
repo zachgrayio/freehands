@@ -301,6 +301,42 @@ for n, line in enumerate(sys.stdin):
             self.assertGreaterEqual(row['dispatch_s'], 0)
         self.assertNotIn('question', meter.ledger.read_text())
 
+    async def test_python_plan_stream(self):
+        helper = self.root / 'helper'
+        helper.write_text('''#!/usr/bin/env python3
+import json, os, sys
+assert 'OPENAI_API_KEY' not in os.environ
+print('ready', flush=True)
+for n, line in enumerate(sys.stdin):
+    obj = json.loads(line)
+    assert obj['type'] == 'response.create' and obj['instructions'] == 'fixture'
+    assert 'stream' not in obj and 'max_output_tokens' not in obj
+    print(json.dumps({'type':'response.completed', 'response':{'id':str(n),
+        'usage':{'input_tokens':100, 'output_tokens':10}}}), flush=True)
+''')
+        helper.chmod(0o700)
+        meter = Meter(self.root, 'v0-python', None, 1, plan_helper=helper, python=True)
+        port = await meter.start('127.0.0.1')
+        self.addAsyncCleanup(meter.runner.cleanup)
+        url = f'http://127.0.0.1:{port}/v1/responses'
+        headers = {'Authorization': 'Bearer ' + meter.token}
+        body = dict(model=MODEL, reasoning={'effort': 'high'}, input=[], instructions='fixture',
+                    stream=True, store=False, max_output_tokens=10)
+        async with aiohttp.ClientSession() as client:
+            for change in ({'store': True}, {'previous_response_id': 'x'}, {'stream': False},
+                           {'tools': [{'type': 'web_search'}]}, {'instructions': {}}):
+                async with client.post(url, headers=headers, json=body | change) as res:
+                    self.assertEqual(res.status, 400)
+            self.assertFalse(meter.pending.exists())
+            for i in range(2):
+                async with client.post(url, headers=headers, json=body) as res:
+                    self.assertEqual(res.content_type, 'text/event-stream')
+                    event = json.loads((await res.text()).removeprefix('data: '))
+                    self.assertEqual(event['response']['id'], str(i))
+        rows = [json.loads(line) for line in meter.ledger.read_text().splitlines()]
+        self.assertEqual([r['auth'] for r in rows], ['chatgpt', 'chatgpt'])
+        self.assertNotIn('fixture', meter.ledger.read_text())
+
     async def test_plan_socket(self):
         helper = self.root / 'helper'
         helper.write_text('''#!/usr/bin/env python3

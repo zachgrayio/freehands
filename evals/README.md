@@ -43,6 +43,16 @@ The published run used [host login](#optional-host-chatgpt-login). After buildin
 
 Each task runs all four providers and Codex in parallel with four CPUs each. Use `--only v22` for just Flask. Results go to `results.csv` in the new run directory. A timeout, refusal or audit error is marked `incomplete`, not a grading failure. The launcher finishes that batch and stops. Review the private logs, then select remaining IDs with `--only` in a new directory and adjust the remaining budget. Concurrent requests can overshoot the threshold.
 
+### Python Freehand control
+
+Install `freehand-ai==0.1.6` in the Harbor environment. Add `--include-python` to run all six configurations, or `--python-only` to run just the upstream Python agent. Python alone needs neither a Freehands install nor Codex. Use the same task directory and [host login helper](#optional-host-chatgpt-login) as above:
+
+```bash
+python -m evals.harbor.matrix --tasks "$RUNS/swe16" --python-only --chatgpt-helper "$helper"
+```
+
+This checks the setup without inference. Add `--run NEW_DIRECTORY --budget USD` for live trials. With host login, the Python adapter streams responses and uses a session cache key. The host meter relays those local HTTP requests over the same ChatGPT WebSocket transport used by Freehands and Codex. Python still sends its own prompt and history. Without the helper, the adapter uses its upstream nonstreaming API-key configuration.
+
 ## Harbor preflight
 
 Set `TASKS` to a directory of ID symlinks (such as `v0`) pointing to extracted Harbor tasks. Match the IDs and revisions in [selection.json](harbor/selection.json) to the `selected` list in [controls.json](harbor/controls.json). Only tasks where the reference passed and the no-op failed are eligible. Preflight checks both recorded checksums, the executables and the Docker bridge. It does not download tasks or pull images.
@@ -72,7 +82,7 @@ OUT=$(mktemp -d "$RUNS/harbor-XXXXXX")
     python -m evals.harbor.export "$OUT" > "$OUT/results.csv"
 ```
 
-The 26-task runner runs serially. `--budget` applies to the whole run. Omit `--only` for all tasks and choose a suitable budget. `--override-cpus N` applies to both agents. `--include-python` adds the upstream `freehand-ai==0.1.6` adapter if installed (API key only).
+The 26-task runner runs serially. `--budget` applies to the whole run. Omit `--only` for all tasks and choose a suitable budget. `--override-cpus N` applies to both agents. `--include-python` adds the upstream `freehand-ai==0.1.6` adapter if installed.
 
 Resume between trials with the same command, directory and binaries. A partial job, unresolved usage or token mismatch stops the run. Inspect the logs rather than deleting markers or counting an interruption as a grading failure. The exporter requires complete pairs and writes summaries to stderr.
 
@@ -80,7 +90,7 @@ The [meter](meter.py) stops before the next request, not during one in progress.
 
 ### Optional host ChatGPT login
 
-For text-only Freehands and Codex trials, use an existing `freehands login` where permitted by your plan. Build the helper on the host:
+For text-only Freehands, Python Freehand and Codex trials, use an existing `freehands login` where permitted by your plan. Build the helper on the host:
 
 ```bash
 cargo build --locked --no-default-features --example pilot_plan --target-dir target

@@ -8,7 +8,7 @@ import secrets
 import subprocess
 import time
 from collections import Counter
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import aiohttp
 import zstandard
@@ -90,7 +90,7 @@ def local_input(value, codex):
     return True
 
 
-def prepare_plan(obj, codex):
+def prepare_plan(obj, codex, python=False):
     # Do not allow stored conversations, hosted tools or remote files on the host login.
     allowed = {
         'type', 'model', 'stream_id', 'reasoning', 'tools', 'text', 'input', 'store',
@@ -99,6 +99,10 @@ def prepare_plan(obj, codex):
     }
     if codex:
         allowed.update(('client_metadata', 'stream', 'generate', 'tool_choice'))
+    if python:
+        if not isinstance(obj.get('instructions'), str) or 'previous_response_id' in obj:
+            raise web.HTTPBadRequest(text='Expected a self-contained Python request')
+        allowed.add('instructions')
     items = obj.get('input')
     if (
         obj.get('store') is not False or obj.keys() - allowed
@@ -162,11 +166,15 @@ async def plan_socket(helper):
 class Meter:
     output_cap = OUTPUT_CAP
 
-    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False, expected_tool=None):
+    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False, python=False, expected_tool=None):
         if plan_helper is not None and key is not None:
             raise ValueError('Choose one authentication route')
         self.plan_helper = plan_helper
         self.codex = codex
+        self.python = python
+        self.relay = None
+        self.last_use = 0.0
+        self.relay_stack = AsyncExitStack()
         self.expected_tool = expected_tool
         self.job = job
         self.key = key
@@ -204,7 +212,7 @@ class Meter:
         ):
             raise web.HTTPBadRequest(text='Missing selected Freehands tool')
         if self.plan_helper is not None:
-            prepare_plan(obj, self.codex)
+            prepare_plan(obj, self.codex, self.python)
         else:
             obj['max_output_tokens'] = min(obj.get('max_output_tokens') or self.output_cap, self.output_cap)
         if obj.get('service_tier') == 'auto':
@@ -291,6 +299,66 @@ class Meter:
         self.pending.unlink()
         return True
 
+    async def forward(self, upstream, payload, send, received, *, warmup=False):
+        parent = None
+        start = last = time.monotonic()
+        self.diagnostics.update(dispatch_s=start - received, events=0, gap_s=0)
+        await upstream.send_str(payload)
+        async for m in upstream:
+            if isinstance(m, str):
+                data = m
+            elif m.type in (WSMsgType.TEXT, WSMsgType.BINARY):
+                data = m.data if isinstance(m.data, str) else m.data.decode()
+            else:
+                break
+            now = time.monotonic()
+            self.diagnostics.setdefault('first_s', now - start)
+            self.diagnostics['events'] += 1
+            self.diagnostics.update(
+                total_s=now - start, ended=time.time(),
+                gap_s=max(self.diagnostics['gap_s'], now - last),
+            )
+            last = now
+            event = json.loads(data)
+            end = self.account(event, warmup=warmup)
+            if end:
+                parent = (event.get('response') or {}).get('id')
+            await send(data)
+            if end or event.get('type') == 'error':
+                break
+        return parent
+
+    async def python_stream(self, req):
+        # Upstream Harbor uses HTTP. Only this metered Python arm may translate
+        # local SSE requests to the same fixed-origin WebSocket as the other arms.
+        if req.method != 'POST':
+            raise web.HTTPBadRequest(text='Expected a streaming POST')
+        obj = await req.json()
+        if not isinstance(obj, dict) or obj.pop('stream', None) is not True or 'type' in obj:
+            raise web.HTTPBadRequest(text='Expected a streaming Responses request')
+        obj['type'] = 'response.create'
+        received = time.monotonic()
+        async with self.lock:
+            payload = self.prepare(obj)
+            if self.relay is None or time.monotonic() - self.last_use >= 60:
+                await self.relay_stack.aclose()
+                self.relay = await self.relay_stack.enter_async_context(plan_socket(self.plan_helper))
+            response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+            await response.prepare(req)
+
+            async def send(data):
+                await response.write(f'data: {data}\n\n'.encode())
+
+            try:
+                await self.forward(self.relay, payload, send, received)
+            except ConnectionResetError:
+                # Harbor may stop the container mid-response. Never reuse that
+                # stream or clear the pending marker without terminal usage.
+                await self.close_relay()
+                response.force_close()
+            self.last_use = time.monotonic()
+            return response
+
     async def websocket(self, req, upstream):
         ws = web.WebSocketResponse(max_msg_size=LIMIT, compress=False)
         await ws.prepare(req)
@@ -327,31 +395,8 @@ class Meter:
                 received = time.monotonic()
                 async with self.lock:
                     payload = self.prepare(obj)
-                    start = last = time.monotonic()
-                    self.diagnostics.update(dispatch_s=start - received, events=0, gap_s=0)
-                    await upstream.send_str(payload)
-                    async for m in upstream:
-                        if isinstance(m, str):
-                            data = m
-                        elif m.type in (WSMsgType.TEXT, WSMsgType.BINARY):
-                            data = m.data if isinstance(m.data, str) else m.data.decode()
-                        else:
-                            break
-                        now = time.monotonic()
-                        self.diagnostics.setdefault('first_s', now - start)
-                        self.diagnostics['events'] += 1
-                        self.diagnostics.update(
-                            total_s=now - start, ended=time.time(),
-                            gap_s=max(self.diagnostics['gap_s'], now - last),
-                        )
-                        last = now
-                        event = json.loads(data)
-                        end = self.account(event, warmup=obj.get('generate') is False)
-                        if end:
-                            parent = (event.get('response') or {}).get('id')
-                        await ws.send_str(data)
-                        if end or event.get('type') == 'error':
-                            break
+                    parent = await self.forward(upstream, payload, ws.send_str, received,
+                                                warmup=obj.get('generate') is False)
                     if self.pending.exists():
                         break
         except web.HTTPException as e:
@@ -366,6 +411,8 @@ class Meter:
         if not hmac.compare_digest(req.headers.get('Authorization', ''), 'Bearer ' + self.token):
             raise web.HTTPUnauthorized()
         if self.plan_helper is not None:
+            if self.python:
+                return await self.python_stream(req)
             if req.method != 'GET' or not web.WebSocketResponse().can_prepare(req).ok:
                 raise web.HTTPBadRequest(text='ChatGPT benchmarks require WebSockets')
             self.check_budget()
@@ -432,8 +479,13 @@ class Meter:
                         await response.write(line)
                     return response
 
+    async def close_relay(self, app=None):
+        self.relay = None
+        await self.relay_stack.aclose()
+
     async def start(self, host):
         app = web.Application(client_max_size=LIMIT)
+        app.on_cleanup.append(self.close_relay)
         app.router.add_get('/v1/responses', self.handle, allow_head=False)
         app.router.add_post('/v1/responses', self.handle)
         self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)

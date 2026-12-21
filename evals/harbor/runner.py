@@ -30,13 +30,9 @@ def digest(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def preflight(args, checks=None):
+def check_tasks(args, checks):
     if harbor.__version__ != '0.28.0' or not HARBOR.is_file():
         raise SystemExit('Use the Harbor 0.28.0 virtualenv')
-    if checks is None:
-        checks = json.loads((HERE / 'controls.json').read_text())
-        if digest(HERE / 'selection.json') != checks['selection_sha256']:
-            raise SystemExit('Frozen selection changed')
     if args.only:
         if not set(args.only) <= set(checks['selected']):
             raise SystemExit('Unknown or ineligible task ID')
@@ -51,6 +47,23 @@ def preflight(args, checks=None):
             recorded = checks['controls'][k][control]
             if recorded['status'] != 'ok' or recorded['checksum'] != checksum:
                 raise SystemExit(f'Control or task mismatch: {k}')
+
+
+def check_helper(args, checks):
+    if args.chatgpt_helper is not None:
+        if not args.chatgpt_helper.is_file() or not os.access(args.chatgpt_helper, os.X_OK):
+            raise SystemExit('Build the host pilot_plan helper first')
+        args.chatgpt_helper = args.chatgpt_helper.resolve()
+        checks.update(auth='chatgpt', helper_sha256=digest(args.chatgpt_helper))
+        print('Host ChatGPT login: shared quota, API-equivalent USD, no output token cap')
+
+
+def preflight(args, checks=None):
+    if checks is None:
+        checks = json.loads((HERE / 'controls.json').read_text())
+        if digest(HERE / 'selection.json') != checks['selection_sha256']:
+            raise SystemExit('Frozen selection changed')
+    check_tasks(args, checks)
     for name, expected in CODEX_FILES.items():
         if digest(args.codex / name) != expected:
             raise SystemExit(f'Wrong Codex distribution: {name}')
@@ -62,12 +75,7 @@ def preflight(args, checks=None):
                   freehands_sha256=digest(files.pop('freehands')), transport='exec',
                   provider_sha256={name: digest(path) for name, path in files.items()})
     checks['override_cpus'] = args.override_cpus
-    if args.chatgpt_helper is not None:
-        if not args.chatgpt_helper.is_file() or not os.access(args.chatgpt_helper, os.X_OK):
-            raise SystemExit('Build the host pilot_plan helper first')
-        args.chatgpt_helper = args.chatgpt_helper.resolve()
-        checks.update(auth='chatgpt', helper_sha256=digest(args.chatgpt_helper))
-        print('Host ChatGPT login: shared quota, API-equivalent USD, no output token cap')
+    check_helper(args, checks)
     bridge = gateway()
     print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) vs Codex 0.178.0, Docker bridge {bridge}')
     if args.include_python:
@@ -84,7 +92,7 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
     job = f'{task}-{arm}'
     meter = meter_type(
         root, job, key, args.budget, plan_helper=args.chatgpt_helper, codex=arm == 'codex',
-        expected_tool=args.tool if arm == 'self' else None,
+        python=arm == 'python', expected_tool=args.tool if arm == 'self' else None,
     )
     port = await meter.start(bridge)
     try:
@@ -94,13 +102,12 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
             'HOME': os.environ['HOME'],
             'PYTHONPATH': str(REPO),
             'DOCKER_CONFIG': str(root / 'docker'),
-            'PILOT_CODEX': str(args.codex.resolve()),
-            'FREEHANDS_BINARY': str(args.binary.resolve()),
             'FREEHANDS_METER_TOKEN': meter.token,
             'OPENAI_API_KEY': meter.token,
             'OPENAI_BASE_URL': f'http://{bridge}:{port}/v1',
         }
         if arm == 'self':
+            env['FREEHANDS_BINARY'] = str(args.binary.resolve())
             env['FREEHANDS_SELF_CONTINUATION'] = '1' if args.self_continuation else '0'
             agent = ['evals.harbor.agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
         elif arm == 'python':
@@ -108,7 +115,10 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
 
             env['PYTHONPATH'] += os.pathsep + str(Path(freehand.__file__).resolve().parents[1])
             agent = ['evals.harbor.pinned_freehand:PinnedFreehand']
+            if args.chatgpt_helper:
+                agent += ['--ak', 'stream=true', '--ak', 'prompt_cache_key=true']
         else:
+            env['PILOT_CODEX'] = str(args.codex.resolve())
             agent = ['evals.harbor.pinned_codex:PinnedCodex']
         cmd = [
             HARBOR,
@@ -229,8 +239,6 @@ def main():
         '--budget', type=float, help='Estimated USD stop threshold for the whole run'
     )
     args = parser.parse_args()
-    if args.chatgpt_helper is not None and args.include_python:
-        parser.error('--chatgpt-helper requires WebSockets; cannot combine with --include-python')
     if args.override_cpus is not None and args.override_cpus < 1:
         parser.error('--override-cpus must be positive')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):

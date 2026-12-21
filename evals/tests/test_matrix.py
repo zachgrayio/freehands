@@ -2,6 +2,7 @@
 
 import csv
 import json
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,17 @@ class MatrixTests(IsolatedAsyncioTestCase):
         self.assertCountEqual(groups('peering'), [
             (r['case'], 'isolated' if r['mode'] == 'unpeered' else r['mode']) for r in rows('peering')
         ])
+
+    def test_python_only_needs_no_native_binaries_and_pins_login(self):
+        args = SimpleNamespace(only=['v22'], fetch=False, python_only=True, include_python=False,
+                               override_cpus=4, chatgpt_helper=Path(sys.executable))
+        with patch.dict(sys.modules, {'evals.harbor.pinned_freehand': SimpleNamespace(VERSION='0.1.6')}), \
+                patch.object(matrix.runner, 'check_tasks'), patch.object(matrix, 'gateway'):
+            tasks, configs, _ = matrix.plans(args)
+        self.assertEqual([task['id'] for task in tasks], ['v22'])
+        self.assertEqual(list(configs), ['python'])
+        self.assertEqual(configs['python']['auth'], 'chatgpt')
+        self.assertEqual(configs['python']['helper_sha256'], matrix.runner.digest(args.chatgpt_helper))
 
     def test_rust_probe_is_offline_and_grade_uses_same_scenario(self):
         args = SimpleNamespace(preset='code-modes', binary='cli', codex='vendor', sources=Path('repos'),
@@ -70,6 +82,6 @@ class MatrixTests(IsolatedAsyncioTestCase):
             args = SimpleNamespace(run=Path(tmp) / 'out', budget=1, chatgpt_helper='fixture')
             with patch.object(matrix.runner, 'launch', launch), patch.object(matrix, 'check_plan'), \
                     patch('asyncio.sleep'), self.assertRaisesRegex(SystemExit, 'incomplete'):
-                await matrix.run(args, tasks, dict.fromkeys(CODE_MODES, {}), 'fixture')
+                await matrix.run(args, tasks, dict.fromkeys((*CODE_MODES, 'codex'), {}), 'fixture')
             self.assertEqual(len(blocked), 4)
             self.assertEqual(started, [tasks[0]['id']] * 5)
