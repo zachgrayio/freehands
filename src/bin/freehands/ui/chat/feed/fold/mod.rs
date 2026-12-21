@@ -48,7 +48,12 @@ struct Output {
 struct Section {
     text: String,
     // Keep collapsed cells cheap, including on long journal replays.
-    ocaml: Option<Box<std::sync::OnceLock<syntax::Cell>>>,
+    notebook: Option<
+        Box<(
+            freehands::shell::ToolMode,
+            std::sync::OnceLock<syntax::Cell>,
+        )>,
+    >,
     starts: Vec<usize>,
     full: bool,
     omitted: usize,
@@ -239,10 +244,10 @@ impl Fold {
             } else if i < header {
                 let label = if titled {
                     title
-                } else if command.ocaml.is_some() {
-                    "OCaml"
+                } else if let Some(cell) = &command.notebook {
+                    cell.0.label()
                 } else {
-                    "Bash"
+                    "Code"
                 };
                 preview_line(&mut line, label, row.width, p.muted);
             } else if i == header && (!self.open || !command.full) {
@@ -288,8 +293,10 @@ impl Section {
     }
     fn layout(&mut self, width: u16, preview: usize) {
         self.starts.clear();
-        if let Some(cell) = &self.ocaml {
-            let cell = cell.get_or_init(|| syntax::Cell::new(&self.text));
+        if let Some(cell) = &self.notebook {
+            let cell = cell
+                .1
+                .get_or_init(|| syntax::Cell::notebook(&self.text, cell.0));
             wrap(&cell.text, width, &mut self.starts, usize::MAX);
             self.full = true;
             return;
@@ -318,7 +325,7 @@ impl Section {
                 format!("▸ +{} {noun} · Show all", self.omitted)
             };
             line.push_span(action.fg(p.accent).underlined());
-        } else if let Some(cell) = self.ocaml.as_ref().and_then(|c| c.get()) {
+        } else if let Some(cell) = self.notebook.as_ref().and_then(|c| c.1.get()) {
             let text = segment(&cell.text, &self.starts, i);
             cell.draw(line, self.starts[i], text.len(), p);
         } else {

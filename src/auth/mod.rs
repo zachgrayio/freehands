@@ -52,8 +52,7 @@ pub struct Settings {
     pub self_continuation: bool,
     /// Explicitly permit continuation on other compatible providers.
     pub custom_continuation: bool,
-    /// Single tool exposed to the model. Library hosts default to Bash because
-    /// only the Freehands executable embeds the notebook and can self-spawn it.
+    /// Single tool exposed to the model. Library clients prefer stateless providers.
     pub tool: crate::shell::ToolMode,
     /// Maximum simultaneous read commands per batch (one disables parallelism).
     pub max_parallel_reads: usize,
@@ -169,7 +168,7 @@ impl Settings {
             custom_continuation: false,
             max_parallel_reads: 1,
             peering: true,
-            tool: crate::shell::ToolMode::Bash,
+            tool: crate::shell::ToolMode::command_mode(),
             advertise_editing: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),

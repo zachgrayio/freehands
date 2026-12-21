@@ -245,7 +245,26 @@ fn sessions_quiet(sessions: &[i32], exclude: Option<i32>) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
-    sessions_quiet(&[leader], Some(leader))
+    if !sessions_quiet(&[leader], Some(leader))? {
+        return Ok(false);
+    }
+    // A native plugin can start a new session. A setsid child is absent from
+    // the session census but is still owned by this worker (a subreaper).
+    // Check every thread, including the one which adopted an orphan.
+    for thread in std::fs::read_dir(format!("/proc/{leader}/task"))? {
+        let path = thread?.path().join("children");
+        match std::fs::read(path) {
+            Ok(ids) if !ids.is_empty() => return Ok(false),
+            Ok(_) => (),
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                ()
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "macos")]

@@ -78,7 +78,7 @@ impl Desktop {
             Worker {
                 draft: Default::default(),
                 evaluating: false,
-                notebook: Default::default(),
+                notebook: freehands::shell::NotebookView::empty(self.settings.tool),
                 trash_on_exit: None,
                 requests,
                 cancel,

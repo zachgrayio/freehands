@@ -69,6 +69,40 @@ fn panes_copy_only_their_own_text_and_f2_switches_to_json() {
     assert!(view.interaction.clipboard.contains("command"));
 }
 #[test]
+fn code_view_labels_active_language_and_completes_only_its_keywords() {
+    use freehands::shell::{NotebookView, ToolMode};
+    let mut view = Inspector::default();
+    for (mode, prefix, expected) in [
+        (
+            "starlark".parse::<ToolMode>().expect("provider ID"),
+            "json.de",
+            "json.decode",
+        ),
+        (
+            "ocaml".parse::<ToolMode>().expect("provider ID"),
+            "Json.fr",
+            "Json.from_string",
+        ),
+        ("bash".parse::<ToolMode>().expect("provider ID"), "", ""),
+    ] {
+        view.open(Tab::Notebook, mode.is_notebook());
+        view.attach(NotebookView::empty(mode));
+        if mode.is_notebook() {
+            view.enter_notebook(Default::default(), false);
+            view.input(Event::Paste(prefix.into()));
+            view.input(Event::Key(Key::Tab.into()));
+            assert_eq!(view.field.lines(), &[expected]);
+        }
+        let buf = view.draw(
+            (100, 32),
+            crate::ui::shared::theme::Theme::default().palette(),
+        );
+        let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains(mode.label()), "{text}");
+    }
+}
+
+#[test]
 fn live_notebook_cannot_edit_or_run_the_idle_draft() {
     let mut view = Inspector::default();
     view.open(Tab::Notebook, true);
@@ -238,7 +272,7 @@ fn outbox_is_a_live_read_only_projection_even_with_ocaml_enabled() {
         (100, 24),
         crate::ui::shared::theme::Theme::default().palette(),
     );
-    assert!(!browser.ocaml && browser.action.is_empty());
+    assert!(!browser.live_notebook && browser.action.is_empty());
     for event in [
         Event::Paste("replace".into()),
         Event::Key(Key::Char('x').into()),

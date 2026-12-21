@@ -79,8 +79,12 @@ fn job_events(home: &Path) -> Result<Vec<Value>> {
 }
 
 async fn tree(mode: &str) -> Result<()> {
-    let (dir, home, mut child, mut ws) =
-        job_session(if mode == "bash" { "bash" } else { "ocaml" }).await?;
+    let (dir, home, mut child, mut ws) = job_session(match mode {
+        "bash" => "bash",
+        "starlark" => "starlark",
+        _ => "ocaml",
+    })
+    .await?;
     fs::write(dir.path().join("fixture-mode"), mode)?;
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
     let seconds = if mode == "timeout" { 2 } else { 30 };
@@ -97,6 +101,18 @@ async fn tree(mode: &str) -> Result<()> {
         let args = json!({"command":command,"description":"shell process tree"});
         let calls = json!([{"type":"function_call","name":"bash","call_id":"launch","arguments":args.to_string()}]);
         send(&mut ws, done("launch", calls)).await;
+    } else if mode == "starlark" {
+        let code = format!(
+            r#"build = spawn({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
+        );
+        let text = call_mode(
+            &mut ws,
+            "starlark",
+            "launch",
+            json!({"action":"eval","code":code}),
+        )
+        .await?;
+        ensure!(text.contains("[new notebook 0]"), "{text}");
     } else if mode == "foreground" {
         let code = code.replace(&format!("spawn ~timeout_s:{seconds}"), "run");
         let args = json!({"action":"eval", "description":"foreground", "code":code});
@@ -143,7 +159,29 @@ async fn tree(mode: &str) -> Result<()> {
             ensure!(unsafe { libc::kill(pid as i32, libc::SIGINT) } == 0);
         }
         _ => {
-            if mode == "reset" {
+            if mode == "starlark" {
+                let text = call_mode(
+                    &mut ws,
+                    "starlark",
+                    "star_timeout",
+                    json!({"action":"eval","timeout_s":1,"code":"wait(build)"}),
+                )
+                .await?;
+                ensure!(text.contains("Timeout; notebook reset"), "{text}");
+                ensure!(
+                    lock.try_lock().is_ok(),
+                    "Starlark reset left the tree running"
+                );
+                lock.unlock()?;
+                let text = call_mode(
+                    &mut ws,
+                    "starlark",
+                    "fresh",
+                    json!({"action":"eval","code":"41 + 1"}),
+                )
+                .await?;
+                ensure!(text.contains("42"), "{text}");
+            } else if mode == "reset" {
                 let text=submit(&mut ws,"timeout",json!({"action":"eval","timeout_s":1,"description":"await with a shorter cell timeout","code":"await build;;"})).await?;
                 ensure!(text.contains("Timeout; notebook reset"), "{text}");
                 ensure!(
@@ -206,6 +244,10 @@ async fn tree(mode: &str) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn starlark_timeout_drains_job_tree_before_reuse() -> Result<()> {
+    tree("starlark").await
+}
 #[tokio::test]
 async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
     tree("finish").await

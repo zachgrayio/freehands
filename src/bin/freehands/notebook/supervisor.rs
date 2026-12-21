@@ -239,8 +239,9 @@ fn run_worker(started: &mut bool) -> io::Result<()> {
     if stop_requested(0, true)? {
         return Ok(());
     }
-    let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("--internal-ocaml").stderr(Stdio::null());
+    let mut args = std::env::args_os().skip(2);
+    let mut cmd = Command::new(args.next().ok_or(io::ErrorKind::InvalidInput)?);
+    cmd.args(args).stderr(Stdio::null());
     // Adopt helper grandchildren in the worker while it is alive, so it
     // can reap them between cells. The supervisor remains the final backstop.
     #[cfg(target_os = "linux")]

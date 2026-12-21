@@ -1,0 +1,17 @@
+name = "starlark"
+label = "Starlark"
+protocol = 1
+command = "../freehands_starlark"
+priority = 20
+[editor]
+extension = "py"
+keywords = "def if else for in return True False None len print list dict range read write run spawn wait poll cancel json.encode json.decode"
+example = "x = 21"
+[capabilities]
+persistent = true
+inspect = true
+stack = true
+pop = true
+bindings = true
+managed_jobs = true
+diagnostics = true

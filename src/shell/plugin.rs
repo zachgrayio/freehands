@@ -1,0 +1,339 @@
+//! Registration never executes code or consults a workspace. Only the selected
+//! manifest is pinned, before the first model request. Replaying a journal only
+//! parses the ID; it does not load or authorize a plugin.
+use anyhow::{Context, Result, ensure};
+use arrayvec::ArrayString;
+use freehands_code_mode::{Capabilities, VERSION};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+/// One code mode selected for the launch. IDs also appear in saved journals.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Hash,
+    PartialEq,
+    Eq,
+    schemars::JsonSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
+pub struct ToolMode(ArrayString<64>);
+impl std::str::FromStr for ToolMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s.is_empty()
+            || !s
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("Expected a code mode ID".into());
+        }
+        Ok(Self(ArrayString::from(s).map_err(|e| e.to_string())?))
+    }
+}
+impl TryFrom<String> for ToolMode {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+impl From<ToolMode> for String {
+    fn from(m: ToolMode) -> Self {
+        m.name().into()
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Plugin {
+    protocol: u32,
+    name: String,
+    command: PathBuf,
+    #[serde(default)]
+    args: Vec<String>,
+    label: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    priority: u8,
+    #[serde(default)]
+    command_input: bool,
+    #[serde(default)]
+    terminator: String,
+    #[serde(skip)]
+    prompt: tokio::sync::OnceCell<Prompt>,
+    #[serde(default)]
+    capabilities: Capabilities,
+    #[serde(default)]
+    editor: freehands_code_mode::Editor,
+}
+struct Prompt {
+    instructions: String,
+    with_jobs: Option<String>,
+}
+static SELECTED: OnceLock<Plugin> = OnceLock::new();
+
+// Only the distribution beside the running executable participates in automatic
+// selection. User-installed programs always require an explicit selection.
+fn binary_dir() -> Result<PathBuf> {
+    let mut dir = std::env::current_exe()?;
+    dir.pop();
+    if cfg!(debug_assertions) && dir.ends_with("deps") {
+        dir.pop();
+    }
+    Ok(dir)
+}
+pub(super) fn host_executable() -> Result<PathBuf> {
+    let path = std::env::current_exe()?;
+    if cfg!(debug_assertions) && path.parent().is_some_and(|p| p.ends_with("deps")) {
+        return Ok(binary_dir()?.join(format!("freehands{}", std::env::consts::EXE_SUFFIX)));
+    }
+    Ok(path)
+}
+static BUNDLED: std::sync::LazyLock<Vec<(ToolMode, Plugin)>> = std::sync::LazyLock::new(|| {
+    let Ok(dir) = binary_dir() else { return vec![] };
+    let mut plugins = discover(&dir);
+    plugins.sort_by_key(|(id, p)| (std::cmp::Reverse(p.priority), id.0));
+    plugins
+});
+fn discover(root: &Path) -> Vec<(ToolMode, Plugin)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root.join("code_modes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        let name = if path.is_dir() {
+            path.file_name()
+        } else if path.extension().is_some_and(|s| s == "toml") {
+            path.file_stem()
+        } else {
+            continue;
+        };
+        if let Some(id) = name
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<ToolMode>().ok())
+            && let Ok(p) = id.load(root)
+        {
+            found.push((id, p));
+        }
+    }
+    found
+}
+impl Plugin {
+    fn read(file: &Path, id: &str) -> Result<Self> {
+        let dir = file.parent().context("Missing plugin directory")?;
+        let mut plugin: Plugin = toml::from_str(
+            &std::fs::read_to_string(file)
+                .with_context(|| format!("Unknown tool {id}: cannot read {}", file.display()))?,
+        )
+        .context("Invalid code-mode manifest")?;
+        ensure!(
+            plugin.protocol == VERSION && plugin.name == id,
+            "Wrong plugin protocol or name for {id}"
+        );
+        ensure!(
+            !plugin.command_input
+                || !(plugin.capabilities.persistent || plugin.capabilities.inspect),
+            "Command input requires a stateless eval-only provider"
+        );
+        ensure!(
+            !plugin.capabilities.classify
+                || !(plugin.capabilities.persistent || plugin.capabilities.inspect),
+            "Only stateless commands support read classification"
+        );
+        ensure!(
+            plugin
+                .label
+                .as_ref()
+                .is_none_or(|s| s.len() <= 64 && !s.contains(char::is_control)),
+            "Invalid provider label"
+        );
+        ensure!(
+            plugin.editor.extension.len() <= 32
+                && plugin.editor.keywords.len() <= 16384
+                && plugin.editor.example.len() <= 1024,
+            "Oversized editor metadata"
+        );
+        let c = plugin.capabilities;
+        ensure!(
+            c.persistent || !(c.bindings || c.pop || c.stack || c.managed_jobs),
+            "Bindings, stack, pop and managed jobs require a persistent worker"
+        );
+        // Never search the workspace for the worker executable. Preserve symlinks
+        // (notably Python virtual environments) when making paths absolute.
+        plugin.command = std::path::absolute(dir.join(&plugin.command))?;
+        #[cfg(windows)]
+        if plugin.command.extension().is_none() {
+            plugin.command.set_extension("exe");
+        }
+        ensure!(
+            plugin.command.is_file(),
+            "Missing plugin executable {}",
+            plugin.command.display()
+        );
+        for arg in &mut plugin.args {
+            *arg = arg.replace(
+                "{plugin}",
+                dir.to_str().context("Non-UTF8 plugin directory")?,
+            );
+        }
+        Ok(plugin)
+    }
+}
+impl ToolMode {
+    /// All available modes. Reading metadata never launches an executable.
+    pub fn installed(home: &Path) -> Vec<Self> {
+        let mut modes: Vec<_> = BUNDLED
+            .iter()
+            .map(|(m, _)| *m)
+            .chain(discover(home).into_iter().map(|(m, _)| m))
+            .collect();
+        modes.sort_by_key(|m| m.0);
+        modes.dedup();
+        modes
+    }
+    /// Highest-priority bundled provider. Never auto-select a user installation.
+    pub fn preferred() -> Result<Self> {
+        BUNDLED.first().map(|(id,_)|*id).context("No bundled code modes. Install a provider and select it with --tool, or build with cargo build --workspace.")
+    }
+    /// Default command provider for stateless library clients.
+    pub(crate) fn command_mode() -> Self {
+        BUNDLED
+            .iter()
+            .find(|(_, p)| !p.capabilities.persistent)
+            .map(|(id, _)| *id)
+            .or_else(|| Self::preferred().ok())
+            .unwrap_or_default()
+    }
+    fn registration(&self, home: &Path) -> Result<PathBuf> {
+        ensure!(!self.name().is_empty(), "Expected a plugin name");
+        Ok(home
+            .join("code_modes")
+            .join(format!("{}.toml", self.name())))
+    }
+    fn load(self, home: &Path) -> Result<Plugin> {
+        let file = self.registration(home)?;
+        let manual = file.with_extension("").join("plugin.toml");
+        Plugin::read(if manual.exists() { &manual } else { &file }, self.name())
+    }
+    /// Install a trusted manifest. Keep executables and scripts at their original locations.
+    pub fn install(self, home: &Path, dir: &Path) -> Result<()> {
+        use std::io::Write;
+        ensure!(
+            self.plugin().is_none(),
+            "A bundled provider already uses that name"
+        );
+        let file = self.registration(home)?;
+        let dir = std::path::absolute(dir)?;
+        let plugin = Plugin::read(&dir.join("plugin.toml"), self.name())?;
+        ensure!(
+            !file.with_extension("").exists(),
+            "A manual installation already exists"
+        );
+        let root = home.join("code_modes");
+        std::fs::create_dir_all(&root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        tmp.write_all(toml::to_string(&plugin)?.as_bytes())?;
+        tmp.persist_noclobber(file)
+            .context("Cannot install registration; remove any existing registration first")?;
+        Ok(())
+    }
+    /// Remove only the managed manifest, never user programs or directories.
+    pub fn uninstall(self, home: &Path) -> Result<()> {
+        std::fs::remove_file(self.registration(home)?).context("No managed registration to remove")
+    }
+    /// Pin the selected executable and negotiate its prompt once per launch.
+    pub async fn register(self, home: &Path) -> Result<()> {
+        if self.plugin().is_none() {
+            SELECTED
+                .set(self.load(home)?)
+                .map_err(|_| anyhow::anyhow!("A plugin is already registered"))?;
+        }
+        self.prepare().await
+    }
+    pub(crate) async fn prepare(self) -> Result<()> {
+        let plugin = self.plugin().context("Unregistered code mode")?;
+        plugin
+            .prompt
+            .get_or_try_init(|| async {
+                let (instructions, jobs) = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    super::notebook::prompt(self),
+                )
+                .await
+                .context("Code mode prompt timed out")??;
+                Ok::<_, anyhow::Error>(Prompt {
+                    with_jobs: (!jobs.is_empty()).then(|| format!("{instructions}\n{jobs}")),
+                    instructions,
+                })
+            })
+            .await?;
+        Ok(())
+    }
+    fn plugin(self) -> Option<&'static Plugin> {
+        BUNDLED
+            .iter()
+            .find(|(id, _)| *id == self)
+            .map(|(_, p)| p)
+            .or_else(|| SELECTED.get().filter(|p| p.name == self.name()))
+    }
+    /// Stable tool ID.
+    pub fn name(&self) -> &str {
+        self.0.as_str()
+    }
+    /// Provider-supplied display name, or the recorded ID for missing providers.
+    pub fn label(&self) -> &str {
+        self.plugin()
+            .and_then(|p| p.label.as_deref())
+            .unwrap_or(self.name())
+    }
+    /// Whether this mode has a collaborative notebook.
+    pub fn is_notebook(self) -> bool {
+        self.capabilities().persistent
+    }
+    /// Operations declared by the manifest and checked on worker startup.
+    pub fn capabilities(self) -> Capabilities {
+        self.plugin().map(|p| p.capabilities).unwrap_or_default()
+    }
+    /// Editor metadata, without starting a worker.
+    pub fn editor(self) -> &'static freehands_code_mode::Editor {
+        static PLAIN: std::sync::LazyLock<freehands_code_mode::Editor> =
+            std::sync::LazyLock::new(Default::default);
+        self.plugin().map_or(&PLAIN, |p| &p.editor)
+    }
+    pub(crate) fn command_input(self) -> bool {
+        self.plugin().is_some_and(|p| p.command_input)
+    }
+    pub(crate) fn description(self) -> Option<&'static str> {
+        self.plugin()?.description.as_deref()
+    }
+    pub(crate) fn terminator(self) -> &'static str {
+        self.plugin().map_or("", |p| &p.terminator)
+    }
+    pub(crate) fn instructions(self, allow_jobs: bool) -> &'static str {
+        let Some(prompt) = self.plugin().and_then(|p| p.prompt.get()) else {
+            return "";
+        };
+        if allow_jobs && let Some(full) = &prompt.with_jobs {
+            return full;
+        }
+        &prompt.instructions
+    }
+    pub(super) fn worker(self) -> Result<(PathBuf, Vec<OsString>)> {
+        let p = self.plugin().context("Unregistered code mode")?;
+        Ok((p.command.clone(), p.args.iter().map(Into::into).collect()))
+    }
+}
+impl Default for ToolMode {
+    fn default() -> Self {
+        Self(ArrayString::from("code").expect("short ID"))
+    }
+}

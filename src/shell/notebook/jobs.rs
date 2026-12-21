@@ -3,41 +3,12 @@
 use super::super::monitor::history;
 use super::{login, preview, process};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use freehands_code_mode::{Reply, Request};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
-enum Request {
-    Spawn {
-        program: String,
-        args: Vec<String>,
-        timeout_s: u64,
-    },
-    Poll {
-        id: u64,
-    },
-    Await {
-        id: u64,
-    },
-    Cancel {
-        id: u64,
-    },
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(super) enum Reply {
-    Spawned(u64),
-    Finished(bool),
-    Collected { code: i32, output: String },
-    Cancelled,
-    Error { error: String },
-}
 
 pub(super) struct Jobs {
     cwd: PathBuf,
@@ -81,11 +52,11 @@ impl Jobs {
 
     pub(super) async fn handle(
         &mut self,
-        data: &[u8],
+        request: Request,
         parent: &Path,
         allowed: Option<&CancellationToken>,
     ) -> Result<Reply> {
-        match serde_json::from_slice(data)? {
+        match request {
             Request::Spawn {
                 program,
                 args,
@@ -198,7 +169,7 @@ async fn interrupted_await_stays_owned_until_shutdown_joins_all_jobs() -> Result
         );
     }
     {
-        let wait = jobs.handle(br#"{"op":"await","id":1}"#, Path::new("."), None);
+        let wait = jobs.handle(Request::Await { id: 1 }, Path::new("."), None);
         tokio::pin!(wait);
         assert!(futures_util::poll!(&mut wait).is_pending());
     }

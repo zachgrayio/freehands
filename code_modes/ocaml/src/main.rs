@@ -1,5 +1,4 @@
 //! Enter the embedded bytecode runtime only in a dedicated child, before Tokio.
-mod search;
 
 #[cfg(windows)]
 type Char = u16;
@@ -15,7 +14,7 @@ unsafe extern "C" {
     fn caml_startup(argv: *mut *mut Char);
 }
 
-pub(super) fn start() {
+fn main() {
     #[cfg(windows)]
     let mut name = "freehands\0".encode_utf16().collect::<Vec<_>>();
     #[cfg(not(windows))]

@@ -26,18 +26,18 @@ struct Completed {
 }
 
 fn arguments(v: &Value, mode: shell::ToolMode) -> Result<shell::Args, String> {
-    if mode == shell::ToolMode::Ocaml {
-        if v["name"] != "ocaml" {
-            return Err("Unknown tool: use ocaml".into());
-        }
-        return shell::cell::Cell::decode(v["arguments"].as_str().unwrap_or_default())
-            .map_err(|e| format!("Invalid ocaml arguments: {e}"));
+    let name = mode.name();
+    if v["name"] != name {
+        return Err(format!("Unknown tool: use {name}"));
     }
-    if v["name"] != "bash" {
-        return Err("Unknown tool".into());
+    let json = v["arguments"].as_str().unwrap_or_default();
+    if mode.command_input() {
+        let mut args: shell::Args =
+            serde_json::from_str(json).map_err(|e| format!("Invalid {name} arguments: {e}"))?;
+        args.mode = Some(mode);
+        return Ok(args);
     }
-    serde_json::from_str(v["arguments"].as_str().unwrap_or_default())
-        .map_err(|e| format!("Invalid bash arguments: {e}"))
+    shell::Cell::decode_for(json, mode).map_err(|e| format!("Invalid {name} arguments: {e}"))
 }
 
 impl<R: shell::Runner> Agent<R> {
@@ -61,10 +61,7 @@ impl<R: shell::Runner> Agent<R> {
                 Ok(args) => Ok(Job {
                     read: limit > 1
                         && args.editing.is_empty()
-                        && match args.action {
-                            None => shell::is_parallel_read_safe(&args.command),
-                            Some(action) => matches!(action, shell::cell::Action::Inspect),
-                        },
+                        && matches!(args.action, Some(shell::cell::Action::Inspect)),
                     path: self
                         .session
                         .dir
@@ -73,6 +70,25 @@ impl<R: shell::Runner> Agent<R> {
                     args,
                 }),
             });
+        }
+        if limit > 1 && pending.len() > 1 && self.settings.tool.capabilities().classify {
+            let mut candidates: Vec<_> = pending
+                .iter_mut()
+                .flatten()
+                .filter(|j| j.args.editing.is_empty())
+                .collect();
+            if candidates.len() > 1 {
+                let commands = candidates.iter().map(|j| j.args.command.clone()).collect();
+                let result = tokio::select! {
+                    _=c.cancel.cancelled()=>anyhow::bail!("Interrupted"),
+                    result=shell::classify(self.settings.tool,commands)=>result,
+                };
+                if let Ok(reads) = result {
+                    for (job, read) in candidates.iter_mut().zip(reads) {
+                        job.read = read;
+                    }
+                }
+            }
         }
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {

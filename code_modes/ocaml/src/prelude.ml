@@ -73,13 +73,6 @@ let read_many paths =
       print_string text;
       if not (String.ends_with ~suffix:"\n" text) then print_newline ()
     with Sys_error msg -> print_endline msg) paths
-(* Compiled into the worker, independent of the task's PATH. *)
-external ripgrep : string -> bool = "freehands_search"
-let search ?(limit=80) pattern paths =
-  if limit < 1 then invalid_arg "search: limit >= 1";
-  let args = `List [`Int limit; `String pattern; `List (List.map (fun p -> `String p) paths)] in
-  flush stdout;
-  if not (ripgrep (Json.to_string args)) then failwith "search failed"
 (* No PATH changes or executable extraction. Use the same binary and pass
    argv through literally, including in pipelines and managed jobs. *)
 let installed program =

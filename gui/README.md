@@ -39,14 +39,14 @@ Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/m
 
 - **Context** shows the local prompt prefix and saved `transcript.json` items. Select an item and choose **Delete item**, then confirm. This also removes the other half of a tool call/result pair. The agent must be idle. The chat journal and diagnostic records do not change. Server-managed history has no editable transcript. In the standalone terminal, `/context` opens this same browser and `/context path` prints the file location. F6 still controls context limits.
 - **Outbox** is read-only. It displays each agent’s last published `outbox.md` from the peer bus. It has no draft, save or send action. Switching sessions never republishes an old plan.
-- **OCaml** opens the agent’s live notebook with `--tool ocaml`. Click a cell heading to fold it. **Environment** (F7) toggles the current bindings; click the filter to search. **History** (F6) shows saved operations across runtimes, including failed evaluations, stack checks and pops. Restarting a session never replays code or restores bindings.
-  - Tab accepts the first local completion. After a short pause, the embedded OCaml parser checks drafts up to 32 KiB and underlines syntax errors. It does not evaluate or send drafts. Type checking happens when you run the cell.
+- **Code** opens the agent’s live notebook in persistent code modes, including OCaml and Starlark. Click a cell heading to fold it. **Environment** (F7) toggles the current bindings; click the filter to search. **History** (F6) shows saved operations across runtimes, including failed evaluations, stack checks and pops. Restarting a session never replays code or restores bindings.
+  - Tab accepts the first local completion. OCaml and Starlark check drafts up to 32 KiB locally after a short pause and underline syntax errors without running the draft. A plugin that declares `diagnostics` also receives drafts for checking. Type checking happens when you run the cell.
   - Enter a phrase ending in `;;`. Enter adds a line. Ctrl+Enter or **Run cell** submits it when the agent is idle. Code runs as your user, not in a sandbox.
   - **Pop** restores the bindings from before the last successful evaluation. It does not undo file writes, processes or mutations of existing objects. Failed evaluations do not advance the cell number.
 - **Edits** shows recorded file changes and saved patches by user turn. Use **Show turn in chat** to jump back when the agent is idle.
 - **Trace** combines journal entries with diagnostic events, including provider usage, timings and errors. Events with the same second-resolution timestamp do not have a guaranteed ordering across files. This is not a network packet capture.
 
-The same views open in the terminal with `/peers` (or `/outbox`), `/context`, `/ocaml`, `/edits`, `/trace` and `/processes`. Drag to copy text in either pane. In record views, Ctrl+C copies the unwrapped command or detail. F2 toggles the full JSON record in Context and Trace when available.
+The same views open in the terminal with `/peers` (or `/outbox`), `/context`, `/code` (also `/ocaml`), `/edits`, `/trace` and `/processes`. Drag to copy text in either pane. In record views, Ctrl+C copies the unwrapped command or detail. F2 toggles the full JSON record in Context and Trace when available.
 
 Click a row or use ↑/↓. Use the wheel or PgUp/PgDn for details. F5 reloads a page. Esc returns to chat.
 

@@ -13,7 +13,7 @@ pub fn check_wait(wait: u64) -> Result<()> {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct Launch {
-    /// Single agent tool. Defaults to ocaml.
+    /// Installed code mode. Defaults to the highest-priority bundled provider.
     pub tool: Option<ToolMode>,
     /// Default model ID for new sessions.
     pub openai_model: Option<String>,

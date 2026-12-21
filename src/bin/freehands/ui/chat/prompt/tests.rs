@@ -1,4 +1,13 @@
 use super::*;
+#[test]
+fn code_is_the_canonical_notebook_command() {
+    for name in ["code", "notebook"] {
+        assert_eq!(
+            Slash::from_str(name, false).expect("code command").name(),
+            "code"
+        );
+    }
+}
 fn key(code: Key) -> Event {
     Event::Key(crossterm::event::KeyEvent::new(code, Mod::NONE))
 }

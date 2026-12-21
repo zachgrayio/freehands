@@ -13,7 +13,7 @@ use std::collections::HashSet;
 pub(super) struct Book {
     pub(super) history: bool,
     pub(super) history_button: Rect,
-    runtime: NotebookView,
+    pub(super) runtime: NotebookView,
     pub(super) draft: editor::Draft,
     hide_env: bool,
     filter: String,
@@ -145,7 +145,11 @@ impl Inspector {
                 Key::Tab
                     if !self.pending
                         && !self.view_only
-                        && editor::accept(&mut self.field, &b.runtime.shared_snapshot()) =>
+                        && editor::accept(
+                            &mut self.field,
+                            &b.runtime.shared_snapshot(),
+                            b.runtime.mode(),
+                        ) =>
                 {
                     self.notice.clear();
                 }

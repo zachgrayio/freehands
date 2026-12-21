@@ -1,0 +1,11 @@
+[package]
+name = "freehands_ocaml"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "freehands_ocaml"
+path = "src/main.rs"
+test = false
+bench = false

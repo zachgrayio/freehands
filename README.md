@@ -32,7 +32,7 @@ freehands exec "Run the unit tests and summarize failures"
 freehands exec --json - < task.txt # One task on stdin, one JSON result on stdout
 ```
 
-Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --help` goes directly to ripgrep, without login or agent initialization. Both Bash mode and the OCaml command helpers [use it automatically](docs/ocaml_mode.md#batch-file-discovery) when `rg` is missing.
+Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --help` goes directly to ripgrep, without login or agent initialization. Bash mode and the OCaml and Starlark command helpers [use it automatically](docs/ocaml_mode.md#batch-file-discovery) when `rg` is missing.
 
 `exec` runs **unsandboxed** in the current directory. It uses the normal local tools and saves a fresh session. It runs solo unless you pass `--peer`. By default it prints the final answer; `--json` includes session ID, usage and tool counts. Errors exit nonzero. Use `freehands exec --help` for limits and options.
 
@@ -45,9 +45,11 @@ ChatGPT login defaults to WebSockets for live steering. If the provider rejects 
 - `freehands --chatgpt-websocket=false` or `FREEHANDS_CHATGPT_WEBSOCKET=false` selects HTTP/2 and queues messages for the next step.
 - SELF sends only new input by default when it can reuse the previous response on the same WebSocket (ChatGPT or API key). The editable transcript stays local with `store: false`. Editing earlier history or reconnecting sends full history again. Use `freehands --self-continuation=false` or `FREEHANDS_SELF_CONTINUATION=false` to always send full history without disabling steering. Custom providers outside loopback require an explicit `--self-continuation=true` to opt in.
 
-## OCaml mode
+## Code modes
 
 By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.
+
+Run `freehands --tool starlark` for a Starlark notebook with frozen checkpoints. Use `freehands code_mode list` to see installed modes. See [code modes and the executable plugin protocol](docs/code_modes.md) for examples and installation.
 
 For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 
@@ -61,7 +63,7 @@ For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the def
 
 The settings editor shows the path to `$FREEHANDS_HOME/config.json` (normally `~/.freehands/config.json`). Select a field with **↑/↓** and press **Enter** to edit, or click it. **Delete** removes the selected override. **Tab** switches between the form and the highlighted JSON editor. Wide windows show both panes. **Ctrl+S** saves the shared draft; **Ctrl+D** discards it and closes the editor. **Esc** returns to the previous view. Theme changes apply immediately after saving. Restart Freehands to pick up all other defaults. CLI and environment overrides still take precedence.
 
-Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/ocaml`, `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
+Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/code` (also `/ocaml`), `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
 
 During a turn, the TUI opens these inspectors in read-only mode. Notebook cells, processes and peers update live. Press **F5** to refresh saved records. **Esc** returns to chat without stopping the turn; **Ctrl+C** interrupts it. When the agent is idle, the open inspector regains its usual controls. `/usage`, `/help` and `/copy` also work during a turn.
 
@@ -69,7 +71,7 @@ In `/subprocesses`, expand a session or command with **→** and collapse it wit
 
 Drag across text in either pane to copy it on release. In idle record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
 
-In `/ocaml`, **Tab** accepts the first matching live binding, keyword or common function. The local parser underlines syntax errors after a short pause. It does not run or upload drafts. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
+In `/code`, **Tab** accepts the first matching live binding, keyword or common function. OCaml and Starlark check syntax locally after a short pause without evaluating or uploading drafts. A plugin can also opt into receiving drafts for syntax checks. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
 
 With the desktop terminal focused, hold **Ctrl** (**Cmd** on macOS) and press `+` or `=` to zoom in, `-` or `/` to zoom out, or `0` to reset. The sidebar and tabs stay the same size.
 

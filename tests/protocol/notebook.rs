@@ -1,44 +1,72 @@
-//! Exercise the real CLI, peer guard, model request and same-executable worker.
+//! Exercise the real CLI, peer guard, model request and standalone providers.
 use super::*;
 use anyhow::{Context, Result, ensure};
 
+fn provider(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_BIN_EXE_freehands"))
+        .with_file_name(format!("freehands_{name}{}", std::env::consts::EXE_SUFFIX))
+}
 #[test]
 fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
+    use freehands_code_mode::{self as wire, Host, Worker};
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
     let dir = tempfile::tempdir()?;
-    for (source, valid) in [
-        (r#"let () = close_out (open_out "not-run");;"#, true),
-        ("let x = ;;", false),
-        ("let π =", false),
-        ("1;; 2;;", false),
-        ("let x = 3", false),
+    for (mode, source, valid) in [
+        (
+            "ocaml",
+            r#"let () = close_out (open_out "not-run");;"#,
+            true,
+        ),
+        ("ocaml", "let x = ;;", false),
+        ("ocaml", "let π =", false),
+        ("ocaml", "1;; 2;;", false),
+        ("ocaml", "let x = 3", false),
+        ("starlark", r#"write("not-run", "test")"#, true),
+        ("starlark", "for i in range(4):\n    print(i)", true),
+        ("starlark", "x = 'π' + )", false),
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
-            .arg("--internal-ocaml")
-            .env("FREEHANDS_PARSE_DRAFT", "1")
+        let mut child = Command::new(provider(mode))
             .current_dir(dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        writeln!(
-            child.stdin.take().context("parser input")?,
-            "{}",
-            json!(source)
-        )?;
+        let mut input = child.stdin.take().context("parser input")?;
+        for request in [
+            Host::Initialize {
+                protocol: wire::VERSION,
+                check_only: true,
+            },
+            Host::Check {
+                code: source.into(),
+            },
+        ] {
+            input.write_all(&wire::encode(&request, wire::HOST_LIMIT)?)?;
+        }
+        drop(input);
         let output = child.wait_with_output()?;
         assert!(output.status.success());
-        let result: Option<(usize, usize, String)> = serde_json::from_slice(&output.stdout)?;
-        assert_eq!(result.is_none(), valid, "{source}: {result:?}");
-        if let Some((start, end, message)) = result {
+        let mut frames = output.stdout.as_slice();
+        let mut frame = Vec::new();
+        ensure!(wire::receive(&mut frames, &mut frame)?);
+        let Worker::Ready { capabilities, .. } = serde_json::from_slice(&frame)? else {
+            anyhow::bail!("missing ready")
+        };
+        assert!(capabilities.diagnostics);
+        ensure!(wire::receive(&mut frames, &mut frame)?);
+        let Worker::Diagnostics { errors } = serde_json::from_slice(&frame)? else {
+            anyhow::bail!("missing diagnostics")
+        };
+        assert_eq!(errors.is_empty(), valid, "{source}: {errors:?}");
+        for e in errors {
             assert!(
-                start <= end && end <= source.len() && !message.is_empty(),
-                "{source}: {start} {end} {message}"
+                source.get(e.start..e.end).is_some() && !e.message.is_empty(),
+                "{source}: {e:?}"
             );
             if source == "let x = ;;" {
-                assert_eq!(start, 8);
+                assert_eq!(e.start, 8);
             }
         }
         assert!(!dir.path().join("not-run").exists());
@@ -53,8 +81,7 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         process::{Command, Stdio},
     };
     let dir = tempfile::tempdir()?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
-        .arg("--internal-ocaml")
+    let mut child = Command::new(provider("ocaml"))
         .env("FREEHANDS_SESSION", dir.path())
         .current_dir(dir.path())
         .stdin(Stdio::piped())
@@ -62,9 +89,21 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         .spawn()?;
     let mut input = child.stdin.take().context("worker input")?;
     let output = child.stdout.as_mut().context("worker output")?;
-    let mut greeting = [0];
-    output.read_exact(&mut greeting)?;
-    assert_eq!(greeting, [2]);
+    let mut exchange = |request: Value| -> Result<Value> {
+        let bytes = serde_json::to_vec(&request)?;
+        input.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
+        input.write_all(&bytes)?;
+        let mut header = [0; 4];
+        output.read_exact(&mut header)?;
+        let size = u32::from_be_bytes(header) as usize;
+        ensure!(size < 65536);
+        let mut data = vec![0; size];
+        output.read_exact(&mut data)?;
+        Ok(serde_json::from_slice(&data)?)
+    };
+    let greeting = exchange(json!({"type":"initialize","protocol":1}))?;
+    assert_eq!(greeting["name"], "ocaml");
+    assert_eq!(greeting["capabilities"]["pop"], true);
     for (action, code, status, depth, expected) in [
         ("eval", "let x = 21;;", 0, 1, "int = 21"),
         ("eval", "let x n = n * 2;;", 0, 2, "int -> int"),
@@ -72,22 +111,17 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         ("eval", "x true;;", 1, 2, "int -> int"),
         ("pop", "", 0, 1, "int = 21"),
     ] {
-        let request = json!({"action":action,"code":code,"description":"test","env":[],"output":dir.path().join("output")});
-        writeln!(input, "{request}")?;
-        let mut header = [0; 9];
-        output.read_exact(&mut header)?;
+        let request = json!({"type":"execute","action":action,"code":code,"description":"test","env":[],"output":dir.path().join("output")});
+        let response = exchange(request)?;
         assert_eq!(
-            header[0],
+            response["status"],
             status,
             "{code}: {}",
             std::fs::read_to_string(dir.path().join("output"))?
         );
-        assert_eq!(u32::from_be_bytes(header[1..5].try_into()?), depth);
-        let size = u32::from_be_bytes(header[5..9].try_into()?) as usize;
-        ensure!(size < 4096);
-        let mut data = vec![0; size];
-        output.read_exact(&mut data)?;
-        let bindings: Vec<(String, String, String)> = serde_json::from_slice(&data)?;
+        assert_eq!(response["depth"], depth);
+        let bindings: Vec<(String, String, String)> =
+            serde_json::from_value(response["bindings"].clone())?;
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].1, "x");
         assert_eq!(bindings[0].2, expected);
@@ -132,15 +166,13 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         ("eval", "M.n;;", "int = 7"),
     ] {
         let path = dir.path().join("output");
-        let request =
-            json!({"action":action,"code":code,"description":"test","env":[],"output":path});
-        writeln!(input, "{request}")?;
-        let mut header = [0; 9];
-        output.read_exact(&mut header)?;
-        let mut data = vec![0; u32::from_be_bytes(header[5..9].try_into()?) as usize];
-        output.read_exact(&mut data)?;
+        let request = json!({"type":"execute","action":action,"code":code,"description":"test","env":[],"output":path});
+        let reply = exchange(request)?;
         let text = std::fs::read_to_string(path)?;
-        ensure!(header[0] == 0 && text.contains(expected), "{code}: {text}");
+        ensure!(
+            reply["status"] == 0 && text.contains(expected),
+            "{code}: {text}"
+        );
     }
     drop(input);
     ensure!(child.wait()?.success());
@@ -148,7 +180,11 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
 }
 
 async fn submit(ws: &mut Socket, id: &str, args: Value) -> Result<String> {
-    let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":id, "arguments":args.to_string()}]);
+    call_mode(ws, "ocaml", id, args).await
+}
+async fn call_mode(ws: &mut Socket, tool: &str, id: &str, args: Value) -> Result<String> {
+    let calls =
+        json!([{"type":"function_call", "name":tool, "call_id":id, "arguments":args.to_string()}]);
     send(ws, done(id, calls)).await;
     let next = recv(ws).await;
     assert_eq!(next["previous_response_id"], id);
@@ -159,7 +195,9 @@ async fn submit(ws: &mut Socket, id: &str, args: Value) -> Result<String> {
         .iter()
         .find(|v| v["type"] == "function_call_output" && v["call_id"] == id)
         .context("No notebook result")?;
-    assert_eq!(resets(&next), usize::from(id == "timeout"), "{id}: {reply}");
+    if tool == "ocaml" {
+        assert_eq!(resets(&next), usize::from(id == "timeout"), "{id}: {reply}");
+    }
     Ok(reply["output"]
         .as_str()
         .context("Missing cell output")?
@@ -273,7 +311,12 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
         .spawn()?;
     let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
     let mut ws = accept_async(stream).await?;
-    let _ = recv(&mut ws).await;
+    let first = recv(&mut ws).await;
+    ensure!(
+        first["tools"][0]["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("freehands rg"))
+    );
     let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
     let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
     send(&mut ws, done("search", calls)).await;
@@ -297,8 +340,32 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
 
 mod jobs;
 
+mod plugins;
 async fn job_session(
     tool: &str,
+) -> Result<(
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tokio::process::Child,
+    Socket,
+)> {
+    start_session(tool, tempfile::tempdir()?).await
+}
+async fn start_session(
+    tool: &str,
+    home: tempfile::TempDir,
+) -> Result<(
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tokio::process::Child,
+    Socket,
+)> {
+    start_with_path(tool, home, false).await
+}
+async fn start_with_path(
+    tool: &str,
+    home: tempfile::TempDir,
+    empty_path: bool,
 ) -> Result<(
     tempfile::TempDir,
     tempfile::TempDir,
@@ -309,9 +376,15 @@ async fn job_session(
     // Git runs shell aliases at the repository root. A temp directory may
     // itself live under a checkout (for example, a tracked home directory).
     git2::Repository::init(dir.path())?;
-    let home = tempfile::tempdir()?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
+    if empty_path {
+        command
+            .env("PATH", dir.path())
+            .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
+            .env_remove("RIPGREP_CONFIG_PATH");
+    }
+    let child = command
         .args([
             "--auth",
             "api",
@@ -337,6 +410,22 @@ async fn job_session(
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     ensure!(first["tools"][0]["name"] == tool);
+    if tool == "starlark" {
+        let prompt = first["input"][0].to_string();
+        ensure!(
+            prompt.contains("Starlark notebook")
+                && prompt.contains("freehands rg")
+                && prompt.contains("wait(job)")
+                && !prompt.contains("OCaml"),
+            "{prompt}"
+        );
+    }
+    if tool == "python" {
+        let props = &first["tools"][0]["parameters"]["properties"];
+        assert_eq!(props["action"]["enum"], json!(["eval"]));
+        assert!(!props.to_string().contains("OCaml"));
+        assert!(first["input"][0].to_string().contains("Evaluate Python"));
+    }
     if tool == "ocaml" {
         ensure!(first["input"][0].to_string().contains("await job"));
         ensure!(
@@ -568,7 +657,7 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     let text = eval(
         &mut ws,
         "discovery",
-        r#"search "(?i)^retry|^Backoff" ["sample"]; read_many ["missing"; "sample/c"];;"#,
+        r#"ignore (run "rg" ["--no-require-git"; "-n"; "(?i)^retry|^Backoff"; "sample"]); read_many ["missing"; "sample/c"];;"#,
     )
     .await?;
     ensure!(
@@ -581,18 +670,7 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
             && text.contains("--- sample/c ---\nRetry ignored\n"),
         "{text}"
     );
-    let text = eval(
-        &mut ws,
-        "limit",
-        r#"search ~limit:1 "Retry|Backoff" ["sample/b"; "sample/c"];;"#,
-    )
-    .await?;
-    ensure!(
-        text.lines().filter(|s| s.starts_with("sample")).count() == 1
-            && text.matches("[search limited to 1 matches]").count() == 1,
-        "{text}"
-    );
-    let text = eval(&mut ws, "regex", r#"search "(" ["sample"];;"#).await?;
+    let text = eval(&mut ws, "regex", r#"run "rg" ["("; "sample"];;"#).await?;
     ensure!(text.contains("regex parse error"), "{text}");
     let text = submit(
         &mut ws,
@@ -736,7 +814,9 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
 #[tokio::test]
 async fn notebook_api_schema_omits_transcript_and_rejects_bash_calls() -> Result<()> {
     let (root, listener, mut agent) = setup(Mode::Api).await;
-    agent.settings.tool = freehands::shell::ToolMode::Ocaml;
+    agent.settings.tool = "ocaml"
+        .parse::<freehands::shell::ToolMode>()
+        .expect("provider ID");
     let server = tokio::spawn(async move {
         let mut ws = accept_async(listener.accept().await?.0).await?;
         let body = recv(&mut ws).await;
@@ -784,7 +864,9 @@ fn resets(body: &Value) -> usize {
 #[tokio::test]
 async fn api_reset_survives_interruption_after_the_first_tool_request() -> Result<()> {
     let (root, listener, mut agent) = setup(Mode::Api).await;
-    agent.settings.tool = freehands::shell::ToolMode::Ocaml;
+    agent.settings.tool = "ocaml"
+        .parse::<freehands::shell::ToolMode>()
+        .expect("provider ID");
     let server = tokio::spawn(async move {
         let mut ws = accept_async(listener.accept().await?.0).await?;
         recv(&mut ws).await;
@@ -827,9 +909,15 @@ async fn api_reset_survives_interruption_after_the_first_tool_request() -> Resul
 async fn notebook_resume_notifies_once_in_self_and_api_but_not_bash() -> Result<()> {
     use freehands::shell::ToolMode;
     for (mode, tool) in [
-        (Mode::Local, ToolMode::Ocaml),
-        (Mode::Api, ToolMode::Ocaml),
-        (Mode::Local, ToolMode::Bash),
+        (
+            Mode::Local,
+            "ocaml".parse::<ToolMode>().expect("provider ID"),
+        ),
+        (Mode::Api, "ocaml".parse::<ToolMode>().expect("provider ID")),
+        (
+            Mode::Local,
+            "bash".parse::<ToolMode>().expect("provider ID"),
+        ),
     ] {
         let (root, listener, mut agent) = setup(mode).await;
         agent.settings.tool = tool;
@@ -839,7 +927,10 @@ async fn notebook_resume_notifies_once_in_self_and_api_but_not_bash() -> Result<
             send(&mut ws, done("initial", say("first"))).await;
             let mut ws = accept_async(listener.accept().await?.0).await?;
             let body = recv(&mut ws).await;
-            assert_eq!(resets(&body), usize::from(tool == ToolMode::Ocaml));
+            assert_eq!(
+                resets(&body),
+                usize::from(tool == "ocaml".parse::<ToolMode>().expect("provider ID"))
+            );
             send(&mut ws, done("resume", say("second"))).await;
             let body = recv(&mut ws).await;
             assert_eq!(body["previous_response_id"], "resume");
@@ -869,12 +960,11 @@ async fn notebook_resume_notifies_once_in_self_and_api_but_not_bash() -> Result<
 
 #[tokio::test]
 async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history() -> Result<()> {
-    use freehands::{
-        shell::ToolMode::{Bash, Ocaml},
-        workspace::Project,
-    };
+    use freehands::{shell::ToolMode, workspace::Project};
     for mode in [Mode::Local, Mode::Api] {
-        for (before, after) in [(Bash, Ocaml), (Ocaml, Bash)] {
+        let bash = "bash".parse::<ToolMode>().expect("mode");
+        let ocaml = "ocaml".parse::<ToolMode>().expect("mode");
+        for (before, after) in [(bash, ocaml), (ocaml, bash)] {
             let (root, listener, mut agent) = setup(mode).await;
             let settings = &mut agent.settings;
             settings.tool = before;
@@ -920,11 +1010,11 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
             let input = body["input"].to_string();
             assert_eq!(input.matches("<environment>").count(), 1);
             assert_eq!(input.matches("<mcp_servers>").count(), 1);
-            assert_eq!(input.contains("tool: OCaml notebook"), after == Ocaml);
-            assert_eq!(input.contains("On PATH:"), after == Ocaml);
-            assert_eq!(input.contains("shell: "), after == Bash);
-            assert_eq!(input.contains("via bash"), after == Bash);
-            assert_eq!(input.contains("Use `run "), after == Ocaml);
+            assert_eq!(input.contains("tool: OCaml notebook"), after == ocaml);
+            assert!(input.contains("On PATH:"));
+            assert_eq!(input.contains("tool: Bash (stateless)"), after == bash);
+            assert_eq!(input.contains("Use Bash to invoke"), after == bash);
+            assert_eq!(input.contains("Use OCaml to invoke"), after == ocaml);
             assert!(!input.contains("new guidance"));
             if mode == Mode::Local {
                 assert!(input.contains("saved guidance") && input.contains("original answer"));
@@ -937,5 +1027,111 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
             assert!(!next["input"].to_string().contains("<environment>"));
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn starlark_ripgrep_fallback_in_foreground_and_managed_job() -> Result<()> {
+    let (_dir, _home, mut child, mut ws) =
+        start_with_path("starlark", tempfile::tempdir()?, true).await?;
+    let code = r#"write("sample file", "x\na b$\n")
+args = ["-nF", "a b$", "sample file"]
+status, out, err = run("rg", args)
+print(status, out.strip())
+job = spawn("rg", args)
+status, out = wait(job)
+print(status, out.strip())"#;
+    let text = call_mode(
+        &mut ws,
+        "starlark",
+        "search",
+        json!({"action":"eval","code":code}),
+    )
+    .await?;
+    ensure!(text.matches("0 2:a b$").count() == 2, "{text}");
+    #[cfg(unix)]
+    {
+        let code = r#"print(run("/bin/bash", ["-c", "printf 'abc' | rg -n a"]))"#;
+        let text = call_mode(
+            &mut ws,
+            "starlark",
+            "shell",
+            json!({"action":"eval","code":code}),
+        )
+        .await?;
+        ensure!(text.contains("1:abc"), "{text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn starlark_checkpoints_inspect_and_managed_jobs() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("starlark").await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "x = 21\ndef twice(v):\n    return 2 * v\nwrite('example', 'hello')\nprint(x)",
+            "21",
+        ),
+        (
+            "eval",
+            "x = twice(x)\nprint(x, read('example'))",
+            "42 hello",
+        ),
+        ("inspect", "print(x)", "not found"),
+        ("eval", "x = 0\nfail('reject')", "reject"),
+        ("eval", "print(x)", "42"),
+        ("stack", "", "3 cells"),
+        ("pop", "", "Removed"),
+        ("pop", "", "Removed"),
+        ("eval", "print(x)", "21"),
+        ("eval", "print(run('git', ['--version']))", "git version"),
+        (
+            "eval",
+            "j = spawn('git', ['--version'])\nprint('launched')",
+            "launched",
+        ),
+        ("eval", "print(wait(j))", "git version"),
+        (
+            "eval",
+            "if False:\n    unbound = 1\n_private = [x]\nprint('checkpoint')",
+            "checkpoint",
+        ),
+        ("eval", "_private.append(0)", "Immutable"),
+        ("eval", "print(_private)", "[21]"),
+        (
+            "eval",
+            "cancel(spawn('git', ['--version']))\nprint('cancelled')",
+            "cancelled",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "starlark",
+            &format!("star{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{i} {code}: {text}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("example"))?,
+        "hello"
+    );
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
     Ok(())
 }

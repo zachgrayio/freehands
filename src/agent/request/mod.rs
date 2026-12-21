@@ -9,24 +9,15 @@ use crate::{
 use anyhow::{Result, bail};
 pub(super) use body::Request;
 
-const NOTEBOOK: &str = include_str!("ocaml.txt");
-
 impl<R: shell::Runner> Agent<R> {
     fn notebook_instructions(&self) -> &'static str {
-        if self.peer.is_some() {
-            NOTEBOOK
-        } else {
-            concat!(include_str!("ocaml.txt"), "\n", include_str!("jobs.txt"))
-        }
+        self.settings.tool.instructions(self.peer.is_none())
     }
     // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
     pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
-            tool = match self.settings.tool {
-                shell::ToolMode::Bash => "Tool: bash.".into(),
-                shell::ToolMode::Ocaml => format!("{}\n## Context", self.notebook_instructions()),
-            },
+            tool = self.notebook_instructions(),
             transcript_path = self.runner.transcript(&self.session.dir).display(),
             image_part = "an input_image part",
         )
@@ -36,10 +27,7 @@ impl<R: shell::Runner> Agent<R> {
             &self.session.meta.model,
             &self.local_instructions(),
             self.runner.instructions(),
-            match self.settings.tool {
-                shell::ToolMode::Bash => &body::TOOL_SCHEMA,
-                shell::ToolMode::Ocaml => &body::OCAML_SCHEMA,
-            },
+            &body::schema(self.settings.tool),
         )
     }
     fn workspace_body(&self, c: &Control, tail: &str) -> Request {
@@ -55,18 +43,10 @@ impl<R: shell::Runner> Agent<R> {
         let (instructions, context) = match s.meta.mode {
             Mode::Local => (self.local_instructions(), runner),
             // Stored sessions have no editable file.
-            Mode::Api if self.settings.tool == shell::ToolMode::Ocaml => (
+            Mode::Api => (
                 format!(
                     "You are a coding assistant. When done, answer without a tool call.\n\n{}{runner}",
                     self.notebook_instructions()
-                ),
-                "",
-            ),
-            Mode::Api => (
-                format!(
-                    "You are a coding assistant. Use bash to inspect and change the workspace. \
-                     The harness adds a usage report after each group of tool results. \
-                     When you finish the task, answer the user without a tool call.{runner}"
                 ),
                 "",
             ),
@@ -106,15 +86,12 @@ impl<R: shell::Runner> Agent<R> {
         let eligible = !self.transport.pending();
         // A cancelled API turn discards its unsent inputs. Consume the reset
         // only when the next full request can carry a developer message.
-        if eligible
-            && self.settings.tool == shell::ToolMode::Ocaml
-            && self.runner.take_notebook_reset()
-        {
+        if eligible && self.settings.tool.is_notebook() && self.runner.take_notebook_reset() {
             if mode == Mode::Api {
-                self.notes.push(super::NOTEBOOK_RESET.to_owned());
+                self.notes.push(super::reset_note(self.settings.tool));
             }
             self.session
-                .push(message("developer", super::NOTEBOOK_RESET));
+                .push(message("developer", super::reset_note(self.settings.tool)));
         }
         let tail = if eligible && let Some(peer) = &mut self.peer {
             peer.prepare(mode).await?

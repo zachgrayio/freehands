@@ -26,12 +26,12 @@ pub(super) struct Menu {
     job: Option<JoinHandle<Result<Completion>>>,
 }
 enum Completion {
-    Loaded(Value),
+    Loaded(Value, Vec<freehands::shell::ToolMode>),
     Saved(Theme),
 }
 
 fn save(home: &Path, original: &Value, draft: &Value) -> Result<Theme> {
-    let theme = schema::validate(draft)?;
+    let theme = schema::validate(draft, &freehands::shell::ToolMode::installed(home))?;
     let _guard = freehands::lock(&home.join("config.lock"))?;
     ensure!(
         freehands::config(home)? == *original,
@@ -52,7 +52,10 @@ impl Menu {
         let home = home.to_owned();
         self.page = Some(Box::new(Editor::new(home.clone())));
         self.job = Some(tokio::task::spawn_blocking(move || {
-            Ok(Completion::Loaded(freehands::config(&home)?))
+            Ok(Completion::Loaded(
+                freehands::config(&home)?,
+                freehands::shell::ToolMode::installed(&home),
+            ))
         }));
     }
     pub async fn changed(&mut self) -> Option<Theme> {
@@ -63,7 +66,8 @@ impl Menu {
         self.job = None;
         let page = self.page.as_mut()?;
         match result {
-            Ok(Completion::Loaded(value)) => {
+            Ok(Completion::Loaded(value, plugins)) => {
+                page.plugins = plugins;
                 page.original = Some(value.clone());
                 page.data = value;
                 page.sync_text();
@@ -133,6 +137,7 @@ struct Editor {
     original: Option<Value>,
     data: Value,
     fields: Vec<Field>,
+    plugins: Vec<freehands::shell::ToolMode>,
     selected: usize,
     top: usize,
     focus: Focus,
@@ -160,6 +165,7 @@ impl Editor {
             original: None,
             data: json!({}),
             fields: Vec::new(),
+            plugins: Vec::new(),
             selected: 0,
             top: 0,
             focus: Focus::Form,
@@ -181,8 +187,11 @@ impl Editor {
     }
     fn rebuild(&mut self) {
         self.fields = schema::fields(&self.data);
+        if let Some(field) = self.fields.iter_mut().find(|f| f.path == ["tool"]) {
+            field.kind = Kind::Choice(self.plugins.iter().map(|m| Value::from(m.name())).collect());
+        }
         self.selected = self.selected.min(self.fields.len() - 1);
-        self.invalid = schema::validate(&self.data)
+        self.invalid = schema::validate(&self.data, &self.plugins)
             .err()
             .map(|e| clean(&format!("{e:#}")));
     }

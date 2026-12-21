@@ -25,19 +25,6 @@ CAMLprim value freehands_redirect(value src, value dst) {
   return Val_unit;
 }
 
-/* Write through the redirected CRT descriptor, including on Windows. Rust
-   joins all search threads before returning and never calls into OCaml. */
-extern int freehands_rg(const char *, size_t, void (*)(const char *, size_t));
-
-static void search_output(const char *text, size_t length) {
-  fwrite(text, 1, length, stdout);
-}
-
-CAMLprim value freehands_search(value args) {
-  int ok = freehands_rg(String_val(args), caml_string_length(args), search_output);
-  return Val_bool(fflush(stdout) == 0 && ok);
-}
-
 /* OCaml 5.3 has Unix.putenv but no Unix.unsetenv. */
 CAMLprim value freehands_unsetenv(value key) {
 #ifdef _WIN32

@@ -75,13 +75,13 @@ impl Desktop {
         }
         let worker = self.selected.and_then(|id| self.workers.get_mut(&id));
         let draft = (self.inspector.tab == Tab::Notebook).then(|| self.inspector.leave_notebook());
-        self.inspector
-            .open(tab, self.settings.tool == freehands::shell::ToolMode::Ocaml);
+        self.inspector.open(tab, self.settings.tool.is_notebook());
         if let Some(w) = worker {
             if let Some(draft) = draft {
                 w.draft = draft;
             }
             if tab == Tab::Notebook {
+                self.inspector.attach(w.notebook.clone());
                 self.inspector
                     .enter_notebook(std::mem::take(&mut w.draft), w.evaluating);
             }

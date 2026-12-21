@@ -75,7 +75,9 @@ pub(super) async fn setup(
 async fn chatgpt_delta_can_steer_and_requeues_a_failed_successor_once() -> Result<()> {
     let (dir, listener, mut agent) = setup(true).await?;
     agent.settings.auth = Auth::Chatgpt;
-    agent.settings.tool = crate::shell::ToolMode::Ocaml;
+    agent.settings.tool = "ocaml"
+        .parse::<crate::shell::ToolMode>()
+        .expect("provider ID");
     crate::atomic(
         &dir.path().join("auth.json"),
         &json!({

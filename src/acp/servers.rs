@@ -140,15 +140,7 @@ impl Bindings {
             let exe = std::env::current_exe()?
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            let usage = match mode {
-                shell::ToolMode::Ocaml => shell::notebook_mcp(&exe),
-                shell::ToolMode::Bash => {
-                    let exe = exe.replace(char::from(39), r#"'"'"'"#);
-                    format!(
-                        "Run '{exe}' mcp tools SERVER or '{exe}' mcp call SERVER TOOL JSON via bash."
-                    )
-                }
-            };
+            let usage = shell::notebook_mcp(mode, &exe);
             instructions = format!(
                 " Current editor MCP servers (replaces earlier editor lists): [{names}]. {usage}"
             );

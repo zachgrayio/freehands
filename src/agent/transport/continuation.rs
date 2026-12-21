@@ -57,10 +57,7 @@ impl Transport {
         output: &[serde_json::Value],
         tool: crate::shell::ToolMode,
     ) -> bool {
-        let name = match tool {
-            crate::shell::ToolMode::Bash => "bash",
-            crate::shell::ToolMode::Ocaml => "ocaml",
-        };
+        let name = tool.name();
         matches!(self.continuation, Cache::Submitted(_))
             && output.iter().all(|v| match v["type"].as_str() {
                 Some("message") => v["role"] == "assistant" && v["content"].is_array(),

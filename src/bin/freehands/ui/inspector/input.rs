@@ -20,7 +20,7 @@ impl Inspector {
                 None
             }
             Link::Turn(n) => Some(Intent::Send(Command::Jump(n))),
-            _ if self.ocaml => {
+            _ if self.live_notebook => {
                 let code = self.field.lines().join("\n");
                 if code.trim().is_empty() {
                     return None;
@@ -40,7 +40,7 @@ impl Inspector {
         if matches!(&event, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Release) {
             return None;
         }
-        let live = self.ocaml && !self.book.history;
+        let live = self.live_notebook && !self.book.history;
         let panes = if live {
             [self.body, self.book.env, self.book.editor]
         } else {
@@ -81,7 +81,7 @@ impl Inspector {
         if self.tab == Tab::Outbox && self.feeds.input(&event, self.list.union(self.info)) {
             return None;
         }
-        if self.tab == Tab::Notebook && self.ocaml {
+        if self.tab == Tab::Notebook && self.live_notebook {
             if !self.book.history {
                 return self.repl_input(event);
             }
@@ -156,7 +156,7 @@ impl Inspector {
                 Key::Down => self.select(self.selected + 1),
                 Key::Home => self.select(0),
                 Key::End => self.select(usize::MAX),
-                Key::Enter if !self.ocaml => {
+                Key::Enter if !self.live_notebook => {
                     return self.activate();
                 }
                 Key::Delete if matches!(self.link(), Link::Remove { .. }) => {

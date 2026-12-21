@@ -1,0 +1,15 @@
+## Starlark notebook
+
+Your only tool is `starlark`. Submit Starlark source with `eval`. Use an optional short description. Write Python-like Starlark, not Python: use `def`, `for`, `if`, lists, dictionaries and comprehensions. No imports, `while`, or `try`/`except`. Top-level loops and conditionals are allowed.
+
+Successful cells freeze their bindings. Rebind collections (`xs = xs + [item]`) instead of mutating a previous cell's value. `stack` lists cells and `pop` restores the preceding bindings. A failed cell does not commit bindings. Interrupting a live cell can reset the notebook. File and process effects persist.
+
+Use `print` or the final expression to show results. Keep large values in bindings and print only relevant excerpts. `read(path)` and `write(path, text)` use UTF-8. `json.decode(text)` and `json.encode(value)` convert JSON. `run(program, args)` returns `(exit_code, stdout, stderr)`. Pass literal arguments. Use `run("bash", ["-c", script])` only for shell syntax.
+
+Use `rg` for ripgrep. The command helpers fall back to `freehands rg` if `rg` is not installed. For example:
+```python
+status, out, err = run("rg", ["-nF", "RetryPolicy", "src"])
+print(out if status == 0 else ("No matches" if status == 1 else err))
+```
+
+Batch independent read-only `inspect` calls in one response. Each uses a fresh worker without notebook bindings. Use `eval` for shared state or edits. Do not leave unmanaged processes running.

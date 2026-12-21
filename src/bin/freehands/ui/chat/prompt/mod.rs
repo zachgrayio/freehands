@@ -27,7 +27,8 @@ pub enum Slash {
     Mcp,
     Peers,
     Outbox,
-    Ocaml,
+    #[value(alias = "notebook")]
+    Code,
     Edits,
     Trace,
     #[value(alias = "subprocesses")]
@@ -62,7 +63,7 @@ impl Slash {
             Self::Skills => "Show skills and prompts",
             Self::Worktree => "Manage Git worktrees",
             Self::Outbox => "Outbox and activity",
-            Self::Ocaml => "OCaml cells and REPL",
+            Self::Code => "Code history and live REPL",
             Self::Edits => "Inspect patches by turn",
             Self::Trace => "Inspect session events",
             Self::Processes => "Inspect subprocesses",

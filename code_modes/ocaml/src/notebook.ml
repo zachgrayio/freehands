@@ -121,7 +121,7 @@ let environment initial =
     | Env_value_unbound (prev, _, _) | Env_module_unbound (prev, _, _) -> walk prev
   in
   Printtyp.wrap_printing_env ~error:true env (fun () -> walk (Env.summary env));
-  Yojson.Safe.to_string (`List !rows)
+  `List !rows
 
 let handle initial request =
   let open Yojson.Safe.Util in
@@ -148,13 +148,24 @@ let report exn =
 
 (* Reserve the original pipes for control messages. Evaluated code and Shexp
    children see null stdin and the same per-call output file as a Bash call. *)
-(* Register the prelude's C primitive in the linked bytecode table. *)
-external ripgrep : string -> bool = "freehands_search"
 external dup2 : Unix.file_descr -> Unix.file_descr -> unit = "freehands_redirect"
 
 let redirect file dest =
   let fd = Unix.openfile file [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
   dup2 fd dest; Unix.close fd
+
+(* Protocol v1: a big-endian byte count followed by one UTF-8 JSON object. *)
+let receive input =
+  let n = input_binary_int input in
+  if n < 0 || n > 16 * 1024 * 1024 then failwith "Invalid host frame";
+  Yojson.Safe.from_string (really_input_string input n)
+
+let send reply fields =
+  let s = Yojson.Safe.to_string (`Assoc fields) in
+  if String.length s > 2_000_000 then failwith "Oversized notebook frame";
+  output_binary_int reply (String.length s);
+  output_string reply s;
+  flush reply
 
 (* A synchronous subrequest on the existing private pipes. Ordinary stdout
    and stdin remain redirected, including in jobs and Shexp subprocesses. *)
@@ -166,11 +177,11 @@ let notebook_rpc input reply =
     if Thread.id (Thread.self ()) <> owner || Unix.getpid () <> pid then
       invalid_arg "Use job helpers on the notebook evaluation thread";
     if String.length request > 1_000_000 then invalid_arg "Job request too large";
-    output_byte reply 3;
-    output_binary_int reply (String.length request);
-    output_string reply request;
-    flush reply;
-    input_line input
+    send reply ["type", `String "job"; "request", Yojson.Safe.from_string request];
+    let result = receive input in
+    if Yojson.Safe.Util.member "type" result <> `String "job_result" then
+      failwith "Invalid job result";
+    Yojson.Safe.to_string (Yojson.Safe.Util.member "result" result)
 
 (* Unix.putenv cannot remove a variable. Restore absence as well as values,
    including changes made by a failed cell, not just harness overrides. *)
@@ -219,6 +230,25 @@ let drain_helpers () =
     end in
   reap 25
 
+(* A separate process parses just one draft. No prelude, rewriters, typing,
+   directives, evaluation or access to the live notebook. Offsets are bytes. *)
+let check source =
+  let lexbuf = Lexing.from_string source in
+  let result = try ignore (phrase lexbuf); `List [] with exn ->
+    let loc, message = match Location.error_of_exn exn with
+      | Some (`Ok err) ->
+        let report = Format.asprintf "%a" Location.print_report err in
+        let lines = String.split_on_char '\n' report in
+        let msg = List.find_opt (String.starts_with ~prefix:"Error:") lines in
+        err.main.loc, Option.value msg ~default:"Syntax error"
+      | _ -> Location.curr lexbuf, (match exn with Failure msg -> msg | _ -> "Syntax error")
+    in
+    let start = max 0 loc.loc_start.pos_cnum in
+    let message = if start >= String.length source && not (String.ends_with ~suffix:";;" (String.trim source))
+      then "Incomplete phrase · end with ;;" else message in
+    `List [`Assoc ["start", `Int start; "end", `Int (max start loc.loc_end.pos_cnum); "message", `String message]]
+  in result
+
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
   let reply = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
@@ -243,23 +273,38 @@ let serve () =
   Toploop.setvalue "notebook_rpc" (Obj.repr (notebook_rpc input reply));
   if not (preload (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
   Env.summary !Toploop.toplevel_env in
-  let initial = try startup () with exn ->
+  let hello = receive input in
+  if Yojson.Safe.Util.member "protocol" hello <> `Int 1 then failwith "Invalid protocol";
+  (match Yojson.Safe.Util.member "type" hello with
+   | `String "prompt" ->
+     send reply ["type", `String "prompt"; "name", `String "ocaml"; "protocol", `Int 1;
+       "instructions", `String Interfaces.prompt; "jobs", `String Interfaces.jobs]; exit 0
+   | `String "initialize" -> ()
+   | _ -> failwith "Invalid initialization");
+  let checking = Yojson.Safe.Util.member "check_only" hello = `Bool true in
+  let initial = try if checking then Env.Env_empty else startup () with exn ->
     let message = try Format.asprintf "%a" Location.report_exception exn
       with _ -> Printexc.to_string exn in
     let message = Buffer.contents diagnostics ^ message in
     let length = min (String.length message) 8192 in
-    output_byte reply 4; output_binary_int reply length;
-    output_substring reply message 0 length; flush reply; exit 1
+    send reply ["type", `String "error"; "message", `String (String.sub message 0 length)]; exit 1
   in
-  output_byte reply 2; flush reply;
-  try while true do
+  send reply ["type", `String "ready"; "name", `String "ocaml"; "protocol", `Int 1;
+    "capabilities", `Assoc ["persistent", `Bool true; "inspect", `Bool true; "bindings", `Bool true;
+      "stack", `Bool true; "pop", `Bool true; "managed_jobs", `Bool true; "diagnostics", `Bool true]];
+  if checking then begin
+    let request = receive input in
+    if Yojson.Safe.Util.member "type" request <> `String "check" then failwith "Expected check";
+    let code = Yojson.Safe.Util.(member "code" request |> to_string) in
+    send reply ["type", `String "diagnostics"; "errors", check code]
+  end else try while true do
     let rec next () =
-      match input_line input with
-      | "drain" when not Sys.win32 ->
-        (* Darwin reparents orphans outside the worker. The supervisor's
-           group census can still find them after waitpid reports ECHILD. *)
-        drain_helpers (); output_byte reply 5; flush reply; next ()
-      | line -> Yojson.Safe.from_string line in
+      let msg = receive input in
+      match Yojson.Safe.Util.member "type" msg with
+      | `String "drain" when not Sys.win32 ->
+        drain_helpers (); send reply ["type", `String "drained"]; next ()
+      | `String "execute" -> msg
+      | _ -> failwith "Unexpected host request" in
     let request = next () in
     let path = Yojson.Safe.Util.(member "output" request |> to_string) in
     redirect path Unix.stdout;
@@ -278,36 +323,12 @@ let serve () =
     redirect Filename.null Unix.stdout;
     dup2 Unix.stdout Unix.stderr;
     let snapshot =
-      if Yojson.Safe.Util.member "action" request = `String "inspect" then "[]"
-      else try environment initial with _ -> "[]" in
+      if Yojson.Safe.Util.member "action" request = `String "inspect" then `List []
+      else try environment initial with _ -> `List [] in
     if not Sys.win32 && children_alive () then drain_helpers ();
-    output_byte reply (if ok then 0 else 1);
-    output_binary_int reply (List.length !stack);
-    output_binary_int reply (String.length snapshot);
-    output_string reply snapshot;
-    flush reply
+    send reply ["type", `String "completed"; "status", `Int (if ok then 0 else 1);
+      "depth", `Int (List.length !stack); "bindings", snapshot]
   done with End_of_file -> ()
 
-(* A separate process parses just one draft. No prelude, rewriters, typing,
-   directives, evaluation or access to the live notebook. Offsets are bytes. *)
-let check () =
-  let source = Yojson.Safe.from_string (read_line ()) |> Yojson.Safe.Util.to_string in
-  let lexbuf = Lexing.from_string source in
-  let result = try ignore (phrase lexbuf); `Null with exn ->
-    let loc, message = match Location.error_of_exn exn with
-      | Some (`Ok err) ->
-        let report = Format.asprintf "%a" Location.print_report err in
-        let lines = String.split_on_char '\n' report in
-        let msg = List.find_opt (String.starts_with ~prefix:"Error:") lines in
-        err.main.loc, Option.value msg ~default:"Syntax error"
-      | _ -> Location.curr lexbuf, (match exn with Failure msg -> msg | _ -> "Syntax error")
-    in
-    let start = max 0 loc.loc_start.pos_cnum in
-    let message = if start >= String.length source && not (String.ends_with ~suffix:";;" (String.trim source))
-      then "Incomplete phrase · end with ;;" else message in
-    `List [`Int start; `Int (max start loc.loc_end.pos_cnum); `String message]
-  in print_endline (Yojson.Safe.to_string result)
-
-let () = try
-  if Sys.getenv_opt "FREEHANDS_PARSE_DRAFT" = Some "1" then check () else serve ()
+let () = try serve ()
 with exn -> report exn; exit 1

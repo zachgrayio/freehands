@@ -1,0 +1,14 @@
+name = "python"
+protocol = 1
+# Set this to the absolute path of a trusted Python 3 interpreter.
+command = "/usr/bin/python3"
+args = ["-I", "-u", "{plugin}/worker.py"]
+[editor]
+extension = "py"
+example = "x = 21"
+keywords = "def if else for in return True False None len print list dict range import"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true

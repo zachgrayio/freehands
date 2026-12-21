@@ -30,7 +30,7 @@ impl Context {
         .into_iter()
         .partition(|name| which::which_in(name, path.as_ref(), cwd).is_ok());
         format!(
-            "tool: OCaml notebook\nAvailable via helpers: rg\n.git in cwd or ancestors: {git}\nOn PATH: {}\nNot on PATH: {}",
+            "Available via freehands: rg\n.git in cwd or ancestors: {git}\nOn PATH: {}\nNot on PATH: {}",
             found.join(", "),
             missing.join(", ")
         )
@@ -38,7 +38,7 @@ impl Context {
 
     /// Discover workspace instructions, skills, and custom commands for `cwd`.
     pub fn discover(home: &Path, cwd: &Path, trusted: bool) -> Result<Self> {
-        Self::discover_for(home, cwd, trusted, ToolMode::Bash)
+        Self::discover_for(home, cwd, trusted, ToolMode::command_mode())
     }
     /// Discover workspace guidance for the selected execution environment.
     pub fn discover_for(home: &Path, cwd: &Path, trusted: bool, mode: ToolMode) -> Result<Self> {
@@ -50,7 +50,7 @@ impl Context {
 impl Project {
     /// Build the workspace context block and command index for `cwd`.
     pub fn context(&self, home: &Path, cwd: &Path) -> Result<Context> {
-        self.context_for(home, cwd, ToolMode::Bash)
+        self.context_for(home, cwd, ToolMode::command_mode())
     }
     /// Render environment and MCP guidance without changing user instructions.
     pub fn context_for(&self, home: &Path, cwd: &Path, mode: ToolMode) -> Result<Context> {
@@ -60,11 +60,16 @@ impl Project {
         let trusted = self.trusted == Some(true);
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
         let mut ctx = Context::default();
-        let shell = match mode {
-            ToolMode::Bash if cfg!(windows) => "shell: Git Bash (bash -c)".into(),
-            ToolMode::Bash => "shell: bash -lc".into(),
-            ToolMode::Ocaml => Context::notebook_environment(cwd),
-        };
+        let shell = format!(
+            "tool: {} {}\n{}",
+            mode.label(),
+            if mode.is_notebook() {
+                "notebook"
+            } else {
+                "(stateless)"
+            },
+            Context::notebook_environment(cwd)
+        );
         ctx.block = format!(
             "<context>\n<environment>cwd: {}\nos: {}\n{shell}</environment>\n",
             cwd.display(),
@@ -199,12 +204,7 @@ impl Project {
             let exe = std::env::current_exe()?
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            let usage = match mode {
-                ToolMode::Bash => {
-                    format!("Use '{exe}' mcp tools SERVER or mcp call SERVER TOOL JSON via bash.")
-                }
-                ToolMode::Ocaml => crate::shell::notebook_mcp(&exe),
-            };
+            let usage = crate::shell::notebook_mcp(mode, &exe);
             ctx.block.push_str(&format!(
                 "<mcp_servers>{}. {usage}</mcp_servers>\n",
                 servers.join(", ")

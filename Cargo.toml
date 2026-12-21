@@ -1,3 +1,9 @@
+[workspace]
+resolver = "3"
+members = [".", "gui", "code_modes/protocol", "code_modes/bash", "code_modes/ocaml", "code_modes/starlark"]
+default-members = ["."]
+exclude = ["tools/ci", "code_modes/examples"]
+
 [package]
 name = "freehands"
 version = "0.1.0"
@@ -8,6 +14,9 @@ default = ["gui"]
 gui = ["dep:freehands-gui"]
 
 [dependencies]
+arrayvec = "0.7"
+toml = "1"
+freehands_code_mode = { path = "code_modes/protocol" }
 freehands-gui = { path = "gui", optional = true }
 agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"
@@ -15,7 +24,6 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 async-openai = { version = "0.43", default-features = false, features = ["response-types"] }
 axum = "0.8"
 base64 = "0.22"
-brush-parser = "0.5"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -61,8 +69,6 @@ which = "8"
 # Use one revision for the linked CLI and its search crates to avoid duplicate engines.
 ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
 ignore = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
-grep-regex = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
-grep-searcher = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
 
 [profile.dev]
 debug = 0

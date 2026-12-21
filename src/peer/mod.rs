@@ -47,8 +47,6 @@ pub(crate) struct Peering {
     outbox: notes::Outbox,
     pub(crate) advisory: bool,
     advertise_editing: bool,
-    #[cfg(windows)]
-    notebook: bool,
 }
 
 fn excerpts(s: &Session) -> Vec<String> {
@@ -95,8 +93,6 @@ impl Peering {
             seen: None,
             advisory: false,
             advertise_editing: settings.advertise_editing,
-            #[cfg(windows)]
-            notebook: settings.tool == crate::shell::ToolMode::Ocaml,
             outbox: notes::Outbox::new(s.dir.join("outbox.md")),
             status: bus::Snapshot {
                 phase: "idle".into(),
@@ -106,7 +102,7 @@ impl Peering {
             },
         };
         #[cfg(windows)]
-        if p.notebook {
+        {
             p.handle.notebook_job = Some(crate::shell::writers::Writers::new(Uuid::parse_str(
                 &s.meta.id,
             )?)?);

@@ -11,34 +11,116 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-// Snapshots use write intent for ignored targets; peers also use it for reservations.
-static TOOLS_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
-    let parameters = shell::Args::json_schema(&mut schemars::SchemaGenerator::default());
+fn worker_tools(mode: shell::ToolMode) -> [Tool; 1] {
+    use shell::cell::Action;
+    let caps = mode.capabilities();
+    let mut params = shell::Cell::json_schema(&mut schemars::SchemaGenerator::default()).to_value();
+    let props = &mut params["properties"];
+    let actions = [Action::Eval, Action::Inspect, Action::Stack, Action::Pop]
+        .into_iter()
+        .filter(|a| caps.supports(*a))
+        .collect::<Vec<_>>();
+    props["action"]["enum"] = serde_json::to_value(actions).expect("Code mode actions");
+    props["code"]["description"] = format!(
+        "{} source for eval or inspect. Omit for stack or pop.{}",
+        mode.label(),
+        if mode.terminator().is_empty() {
+            String::new()
+        } else {
+            format!(" End with {}.", mode.terminator())
+        }
+    )
+    .into();
+    let description = mode.description().map(str::to_owned).unwrap_or_else(|| {
+        let mut description = format!(
+            "Evaluate {} code {}.",
+            mode.label(),
+            if caps.persistent {
+                "in the persistent notebook"
+            } else {
+                "in a fresh worker"
+            }
+        );
+        {
+            description.push_str(
+                " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
+            );
+        }
+        if caps.inspect {
+            description
+                .push_str(" Use inspect for independent read-only evaluations in fresh workers.");
+        }
+        if caps.stack {
+            description.push_str(" Use stack to list cells.");
+        }
+        if caps.pop {
+            description.push_str(" Use pop to restore previous bindings.");
+        }
+        description
+    });
     [Tool::Function(FunctionTool {
-        name: "bash".into(),
-        description: Some("Run one bash command in the workspace. The tool returns combined stdout and stderr with the exit code. The tool stops the process group after timeout_s seconds.".into()),
-        parameters: Some(parameters.to_value()),
+        name: mode.name().into(),
+        description: Some(description),
+        parameters: Some(params),
         strict: Some(false),
         ..Default::default()
     })]
-});
+}
 
-static OCAML_ADVISORY: LazyLock<[Tool; 1]> = LazyLock::new(|| {
-    let schema = shell::cell::Cell::json_schema(&mut schemars::SchemaGenerator::default());
-    [Tool::Function(FunctionTool {
-        name: "ocaml".into(),
-        description: Some("Use eval in the live notebook, inspect for independent read-only phrases in fresh workers, stack to list cells, or pop to restore bindings. Batch independent inspections in one response.".into()),
-        parameters: Some(schema.to_value()),
-        strict: Some(false),
-        ..Default::default()
-    })]
-});
-static OCAML_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| without_editing(OCAML_ADVISORY.clone()));
-pub(super) static OCAML_SCHEMA: LazyLock<serde_json::Value> =
-    LazyLock::new(|| serde_json::to_value(&*OCAML_BASE).expect("OCaml schema"));
+// Reuse the schema and compaction input on each request. A plugin is pinned
+// for a launch; historical IDs never enter the active model route.
+struct WorkerTools {
+    advisory: [Tool; 1],
+    base: [Tool; 1],
+    schema: serde_json::Value,
+}
+fn worker(mode: shell::ToolMode) -> std::sync::Arc<WorkerTools> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+    static CACHE: LazyLock<Mutex<HashMap<shell::ToolMode, Arc<WorkerTools>>>> =
+        LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().expect("Code mode schema cache");
+    cache
+        .entry(mode)
+        .or_insert_with(|| {
+            let advisory = if mode.command_input() {
+                [Tool::Function(FunctionTool {
+                    name: mode.name().into(),
+                    description: mode.description().map(str::to_owned),
+                    parameters: Some(
+                        shell::Args::json_schema(&mut schemars::SchemaGenerator::default())
+                            .to_value(),
+                    ),
+                    strict: Some(false),
+                    ..Default::default()
+                })]
+            } else {
+                worker_tools(mode)
+            };
+            let base = without_editing(advisory.clone());
+            let schema = serde_json::to_value(&base).expect("Worker schema");
+            Arc::new(WorkerTools {
+                advisory,
+                base,
+                schema,
+            })
+        })
+        .clone()
+}
+pub(super) fn schema(mode: shell::ToolMode) -> serde_json::Value {
+    worker(mode).schema.clone()
+}
+fn tools(mode: shell::ToolMode, editing: bool) -> Vec<Tool> {
+    let w = worker(mode);
+    if editing {
+        w.advisory.to_vec()
+    } else {
+        w.base.to_vec()
+    }
+}
 
-// Derive the non-workspace schema from the same type, preserving legacy call decoding.
-static TOOLS_BASE: LazyLock<[Tool; 1]> = LazyLock::new(|| without_editing(TOOLS_ADVISORY.clone()));
 fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
     let Tool::Function(tool) = &mut tools[0] else {
         unreachable!()
@@ -50,9 +132,6 @@ fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
     properties.remove("editing");
     tools
 }
-
-pub(super) static TOOL_SCHEMA: LazyLock<serde_json::Value> =
-    LazyLock::new(|| serde_json::to_value(&*TOOLS_BASE).expect("Bash schema"));
 
 #[derive(Serialize)]
 struct Reasoning {
@@ -85,7 +164,7 @@ pub(in crate::agent) struct Request {
     text: Option<Text>,
     #[serde(skip)]
     mode: shell::ToolMode,
-    tools: &'static [Tool],
+    tools: Vec<Tool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
     parallel_tool_calls: bool,
@@ -103,16 +182,13 @@ impl Request {
             h.update(part.as_bytes());
         }
         serde_json::to_writer(&mut h, &self.history.developer_prefix()).expect("SELF prefix");
-        // Both tool modes have distinct base and workspace schemas.
+        // Code modes have distinct base and workspace schemas.
         serde_json::to_writer(&mut h, &self.tools).expect("SELF tools");
         h.finalize().into()
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
         if advertise_editing {
-            self.tools = match self.mode {
-                shell::ToolMode::Bash => &*TOOLS_ADVISORY,
-                shell::ToolMode::Ocaml => &*OCAML_ADVISORY,
-            };
+            self.tools = tools(self.mode, true);
         }
         self.history.peer_tail(tail);
     }
@@ -140,10 +216,7 @@ impl Request {
             },
             text: m.verbosity().map(|verbosity| Text { verbosity }),
             mode,
-            tools: match mode {
-                shell::ToolMode::Bash => &*TOOLS_BASE,
-                shell::ToolMode::Ocaml => &*OCAML_BASE,
-            },
+            tools: tools(mode, false),
             max_output_tokens: None,
             parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
@@ -170,8 +243,8 @@ impl Request {
                 context: None,
             },
             text: None,
-            mode: shell::ToolMode::Bash,
-            tools: &[],
+            mode: shell::ToolMode::default(),
+            tools: vec![],
             max_output_tokens: None,
             parallel_tool_calls: true,
             context_management: None,
@@ -184,7 +257,9 @@ mod schema_tests {
     use super::*;
     #[test]
     fn workspace_schema_adds_editing_and_descriptions_are_optional() {
-        let mut advisory = serde_json::to_value(&*TOOLS_ADVISORY).expect("advisory schema");
+        let mode = shell::ToolMode::command_mode();
+        let base = schema(mode);
+        let mut advisory = serde_json::to_value(tools(mode, true)).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
             .as_object_mut()
@@ -200,11 +275,11 @@ mod schema_tests {
         );
         assert_eq!(parameters["required"], serde_json::json!(["command"]));
         assert_eq!(
-            OCAML_SCHEMA[0]["parameters"]["required"],
+            schema("ocaml".parse::<shell::ToolMode>().expect("provider ID"))[0]["parameters"]["required"],
             serde_json::json!(["action"])
         );
-        assert_eq!(advisory, *TOOL_SCHEMA);
-        let properties = TOOL_SCHEMA[0]["parameters"]["properties"]
+        assert_eq!(advisory, base);
+        let properties = base[0]["parameters"]["properties"]
             .as_object()
             .expect("Bash properties");
         assert_eq!(properties.len(), 3);
@@ -256,7 +331,7 @@ mod tests {
                     String::new(),
                     "",
                     s.meta.window(),
-                    shell::ToolMode::Bash,
+                    "bash".parse::<shell::ToolMode>().expect("provider ID"),
                 ))?;
                 assert_eq!(body["reasoning"]["effort"], "high");
                 assert!(body["reasoning"].get("summary").is_none());
@@ -297,7 +372,7 @@ mod tests {
                 prompt.into(),
                 runner,
                 100000,
-                shell::ToolMode::Bash,
+                "bash".parse::<shell::ToolMode>().expect("provider ID"),
             )
         };
         let first = request("rules", "");
@@ -331,8 +406,15 @@ mod tests {
                 None,
             )?;
             s.push(crate::session::message("user", "stable input"));
-            let request =
-                || Request::turn(&s, "unchanged".into(), "", 100000, shell::ToolMode::Bash);
+            let request = || {
+                Request::turn(
+                    &s,
+                    "unchanged".into(),
+                    "",
+                    100000,
+                    "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                )
+            };
             let base = to_value(request())?;
             let mut solo = request();
             solo.history.peer_tail("");

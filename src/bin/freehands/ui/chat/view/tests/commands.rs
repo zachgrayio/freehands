@@ -6,7 +6,9 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     ui.feed.user("inspect");
     ui.event(Update::Tool {
         resources: tokio::sync::watch::channel((None, None)).1,
-        tool: freehands::shell::ToolMode::Bash,
+        tool: "bash"
+            .parse::<freehands::shell::ToolMode>()
+            .expect("provider ID"),
         id: "first".into(),
         title: "Inspect repo".into(),
         command: "echo hello".into(),
@@ -36,7 +38,9 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     });
     ui.event(Update::Tool {
         resources: tokio::sync::watch::channel((None, None)).1,
-        tool: freehands::shell::ToolMode::Bash,
+        tool: "bash"
+            .parse::<freehands::shell::ToolMode>()
+            .expect("provider ID"),
         id: "first".into(),
         title: "Second".into(),
         command: "pwd".into(),
@@ -228,7 +232,9 @@ fn concurrent_calls_complete_in_their_original_rows() {
     for (id, resources) in [("first", first), ("second", second)] {
         ui.event(Update::Tool {
             resources,
-            tool: freehands::shell::ToolMode::Bash,
+            tool: "bash"
+                .parse::<freehands::shell::ToolMode>()
+                .expect("provider ID"),
             id: id.into(),
             title: id.into(),
             command: "pwd".into(),
@@ -313,7 +319,9 @@ fn task_groups_are_per_turn_and_keep_results_after_reverse_completion() {
             i.to_string(),
             &format!("task {i}"),
             "pwd",
-            freehands::shell::ToolMode::Bash,
+            "bash"
+                .parse::<freehands::shell::ToolMode>()
+                .expect("provider ID"),
             None,
         );
     }
@@ -415,7 +423,9 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
     ui.feed.replay_tool(
         "Inspect repo · exit 1 · 0.4s",
         "git status --short",
-        freehands::shell::ToolMode::Bash,
+        "bash"
+            .parse::<freehands::shell::ToolMode>()
+            .expect("provider ID"),
         "failed",
         (Some(12.0), Some(8.0)),
     );
@@ -445,7 +455,9 @@ fn untitled_notebook_command_is_compact_until_expanded_or_sampled() {
     let (tx, resources) = tokio::sync::watch::channel((None, None));
     ui.event(Update::Tool {
         resources,
-        tool: freehands::shell::ToolMode::Ocaml,
+        tool: "ocaml"
+            .parse::<freehands::shell::ToolMode>()
+            .expect("provider ID"),
         id: "cell".into(),
         title: "let x = 1;;".into(),
         command: "let x = 1;;".into(),

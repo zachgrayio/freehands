@@ -1,6 +1,6 @@
 //! Git for Windows' bin/bash.exe normally starts a second usr/bin/bash.exe.
 //! Only bypass the known x64 layout. Keep explicit FREEHANDS_BASH paths literal.
-use super::{CommandWrap, PathBuf, Result, bash, command};
+use super::{Command, PathBuf, Result, bash, command};
 #[cfg(windows)]
 use std::path::Path;
 
@@ -42,7 +42,7 @@ impl Bash {
         Self::literal(path)
     }
 
-    pub fn command(&self) -> CommandWrap {
+    pub fn command(&self) -> Command {
         #[cfg(windows)]
         if let Some(root) = &self.git_root {
             // Recompute from the current parent. Never cache a session's env,
@@ -51,7 +51,7 @@ impl Bash {
                 return command(root.join("bin/bash.exe"));
             };
             let mut cmd = command(&self.path);
-            let c = cmd.command_mut();
+            let c = &mut cmd;
             c.env("PATH", path)
                 .env("MSYSTEM", "MINGW64")
                 .env("EXEPATH", root.join("bin"));

@@ -48,7 +48,7 @@ fn generated_controls_cover_missing_nested_fields_and_dynamic_keys() {
             .find(|f| f.path.join(".") == name)
             .expect("generated field")
     };
-    assert!(matches!(&field("tool").kind,Kind::Choice(c) if c.contains(&json!("ocaml"))));
+    assert!(matches!(&field("tool").kind, Kind::Text));
     assert!(matches!(field("openai_model").kind, Kind::Text));
     assert!(matches!(field("compaction.enabled").kind, Kind::Choice(_)));
     assert!(matches!(field("projects.C:/work").kind, Kind::Choice(_)));

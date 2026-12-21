@@ -19,7 +19,7 @@ Cargo prepares a private OCaml 5.3.0 switch on the first build. It ignores any O
 
 To update dependencies, regenerate the lock with `opam lock ./freehands.opam` in each updated switch, merge the Windows-only entries with `os = "win32"` filters and review the diff. Changes to the manifest, lock, bootstrap or patch invalidate the cached setup. These pins reproduce package versions, not byte-identical native binaries.
 
-Cargo links the bytecode runtime and embeds the module interfaces. The executable needs no separate worker or OCaml installation. The [ripgrep CLI](https://github.com/zachgrayio/ripgrep/tree/1f73c48954304cbf09ccfddc145affa03bc81b40/crates/core) is linked into the same binary as a [fallback for both tools](../docs/ocaml_mode.md#batch-file-discovery). Other external programs the agent uses, such as Git, must still be installed. Include the [third-party notices](NOTICES.md) when redistributing the executable.
+Cargo links the bytecode runtime and embeds the module interfaces. The executable needs no separate worker or OCaml installation. The [ripgrep CLI](https://github.com/zachgrayio/ripgrep/tree/1f73c48954304cbf09ccfddc145affa03bc81b40/crates/core) is linked into the same binary as a [fallback for Bash, OCaml and Starlark](../docs/ocaml_mode.md#batch-file-discovery). Other external programs the agent uses, such as Git, must still be installed. Include the [third-party notices](NOTICES.md) when redistributing the executable.
 
 ## Select a tool
 

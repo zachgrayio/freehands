@@ -1,0 +1,152 @@
+# Code modes
+
+Freehands selects **one tool per launch**. Use `--tool NAME`, `FREEHANDS_TOOL`, or the `tool` setting, in that order of precedence. The setting applies on restart. Launching with a different mode does not replay old cells or restore live bindings.
+
+- `ocaml` (default): [OCaml notebook](ocaml_mode.md). Submit one phrase ending in `;;`.
+- `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.
+- `bash`: a fresh shell per command. Bash keeps its native command schema and does not need a worker protocol.
+- An installed executable plugin, for example `python` below.
+
+OCaml and Starlark ship in the Freehands executable. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
+
+## Try Starlark
+
+Run `freehands --tool starlark`. Open **Code** in the GUI or `/code` (aliases `/notebook` and `/ocaml`) in the TUI. When idle, run each block with **Ctrl+Enter** or **Run cell**:
+
+```python
+exit_code, stdout, stderr = run("git", ["ls-files"])
+files = stdout.splitlines()
+```
+
+```python
+rust_files = [f for f in files if f.endswith(".rs")]
+len(rust_files)
+```
+
+The [Starlark prompt](../crates/starlark/prompt.txt) explains the dialect and command helpers to the model. Bash and the OCaml and Starlark helpers prefer an installed `rg`. If missing, they use the host's `freehands rg` with the original arguments. This works with `run`, `spawn`, and Bash scripts passed with `-c` or `-lc`. No executable is added to PATH. Third-party plugins can use `FREEHANDS_EXE` with `rg` as the first argument.
+
+The agent and user share the same live interpreter. During a turn the inspector is read-only. History survives a restart; bindings do not. The inspector reads a local snapshot, not the interpreter, on each repaint.
+
+`print` and the last non-None expression produce output. Successful evaluations freeze a checkpoint. Rebind a value (`xs = xs + [1]`) rather than mutating a previous cell's list. A failed evaluation does not replace the checkpoint. `pop` restores bindings, **not** filesystem or process effects. `inspect` uses a fresh worker with no live bindings.
+
+`read(path)` and `write(path, text)` use UTF-8. `run(program, args)` takes literal arguments and returns `(exit_code, stdout, stderr)`. Use an explicit shell for shell syntax. `json.encode` and `json.decode` are available. In an unpeered eval without declared edits, `job = spawn("cargo", ["build"], timeout_s=600)` starts a managed job. `poll(job)` reports completion. `wait(job)` returns the exit code and bounded combined output; `cancel(job)` stops it. Collect each job only once. Outstanding jobs stop at turn end.
+
+## Install a trusted executable
+
+A plugin can execute arbitrary code as your user. Review its manifest, model instructions, executable and dependencies first. Keep them outside model-editable workspaces. A manifest is not a permissions policy. Do not use an untrusted Freehands home.
+
+1. Copy [examples/python_mode](../examples/python_mode) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8+ (use a TOML literal string for Windows paths).
+2. From the directory containing your copy, run:
+
+   ```sh
+   freehands code_mode add python ./python_mode
+   freehands code_mode list
+   freehands code_mode check python
+   freehands --tool python
+   ```
+
+3. Run `freehands code_mode remove python` to delete the managed registration. This does not delete the executable or directory. If selected as your default, change the setting before removing it.
+
+`add` writes a resolved manifest to `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy or run code. Reinstall after changing the original manifest. Alternatively place the files directly in `code_modes/NAME/` with a `plugin.toml`; remove that manual installation yourself. Freehands does not search project directories. `list` and Settings read valid manifests without starting workers. `check` **runs** the worker in a temporary directory, verifies the handshake and, if supported, tests draft checking in another worker. It does not evaluate a cell.
+
+```toml
+name = "python"
+protocol = 1
+command = "/usr/bin/python3"
+args = ["-I", "-u", "{plugin}/worker.py"]
+
+[editor]
+extension = "py"
+example = "x = 21"
+keywords = "def if else for in return True False None len print list dict range import"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true
+```
+
+Use 1–64 ASCII letters, digits, `-` or `_` for the name. Built-in IDs are reserved. Commands are absolute or relative to the manifest, **not** searched on PATH. `{plugin}` expands to the directory containing the manifest. The working directory at evaluation is the workspace. Use `args` for separate arguments, not a shell command. Optional static `instructions` (1–16,384 UTF-8 bytes) replace the startup prompt request.
+
+## Protocol v1
+
+The [Rust types and framing helpers](../crates/code_mode/src/lib.rs) and [Python example](../examples/python_mode/worker.py) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
+
+### Startup prompt
+
+Unless the manifest supplies static instructions, Freehands asks the selected worker for its language prompt once at startup, before the first model request. This is a separate first-frame exchange in a disposable, supervised worker, not a cell or a request on the live interpreter:
+
+```json
+{"type":"prompt","protocol":1}
+{"type":"prompt","protocol":1,"name":"python","instructions":"Evaluate Python in a persistent interpreter. Use print for output."}
+```
+
+Return nonblank `instructions`. Workers with `managed_jobs` may also return a `jobs` string. The host appends that section only for unpeered sessions. Limit both strings together to 16 KiB. The host verifies the name and version and caches the result in memory for this launch. No prompt cache file is needed. `code_mode check` exercises the same request; listing modes and viewing saved cells do not run plugins.
+
+### Handshake
+
+Host first, then worker:
+
+```json
+{"type":"initialize","protocol":1}
+{"type":"ready","protocol":1,"name":"python","capabilities":{"persistent":true,"bindings":true,"diagnostics":true}}
+```
+
+The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds. Missing flags default to false. All workers support `eval`.
+
+| Flag | Contract |
+|---|---|
+| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call. |
+| `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
+| `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
+| `bindings` | Return the current binding snapshot with each result. |
+| `stack` | List successful cells in order. |
+| `pop` | Restore the previous checkpoint without replaying code. |
+| `managed_jobs` | Permit in-cell job requests. Host policy can still reject a spawn. |
+
+`bindings`, `stack`, `pop` and `managed_jobs` require `persistent`. The host serializes live calls. Workers never have two outstanding evaluations on a single pipe.
+
+### Editor and draft checks
+
+**Code** and `/code` use the optional `[editor]` registration without running a worker. `extension` selects a built-in syntax grammar (e.g. `py`, `ml`, `sh`); unknown extensions use plain text. `keywords` is whitespace-separated and merged with live binding names for Tab completion. `example` is shown in an empty notebook.
+
+Only workers advertising `diagnostics` receive unsent drafts. After a 350 ms pause, the host starts a separate supervised worker in a temporary directory for a nonblank draft up to 32 KiB. It sends:
+
+```json
+{"type":"initialize","protocol":1,"check_only":true}
+```
+
+Reply with the usual `ready` frame. The host then sends one `check` and expects one `diagnostics` response within the three-second overall deadline:
+
+```json
+{"type":"check","code":"x = )"}
+{"type":"diagnostics","errors":[{"start":4,"end":5,"message":"Unexpected ')'"}]}
+```
+
+Parse only. Do not evaluate, request jobs, or access the live notebook. Send `errors: []` for valid syntax. Return at most 64 errors, with half-open UTF-8 byte offsets into the draft and a nonempty message of at most 4096 bytes. Checks are advisory; edits cancel stale requests. Plugins are trusted native processes, not sandboxed.
+
+### Evaluation
+
+```json
+{"type":"execute","action":"eval","code":"x = 42","description":"Define x","output":"/absolute/session/outputs/cell.txt","env":[]}
+{"type":"completed","status":0,"depth":1,"bindings":[["Values","x","int"]]}
+```
+
+Actions: `eval`, `inspect`, `stack`, `pop`. The last two have empty code. `env` contains `[key,value]` pairs for this call only. Restore the environment and working directory afterwards. Write combined output to the supplied file, truncate it even for empty output and flush before replying. Do not put evaluation output in a control frame. The host manages edit declarations and deadlines.
+
+Return `status` zero on success, nonzero on evaluation failure. `depth` is the number of successful evaluations still on the stack (zero by default). Return at most 512 `[group,name,detail]` rows; groups are `Values`, `Functions`, `Modules`, `Types`. Limit names to 1,024 UTF-8 bytes and details to 4,096 bytes, within the overall frame limit. Omit `bindings` if unsupported. Do not serialize whole objects or invoke user printers when generating previews.
+
+A fatal worker error is `{"type":"error","message":"..."}`. An invalid frame, lost worker or timeout discards the affected worker. Freehands never replays the cell. Stop all foreground helpers before completion. On Unix, if a census finds survivors the host can send `{"type":"drain"}`. Reap them and reply `{"type":"drained"}`; otherwise report a fatal error. The host verifies cleanup again and can discard the worker.
+
+### Managed jobs
+
+During an evaluation the worker can send a job request **instead of** a completion, wait for a `job_result`, then continue the cell. Example exchange:
+
+```json
+{"type":"job","request":{"op":"spawn","program":"git","args":["status"],"timeout_s":30}}
+{"type":"job_result","result":1}
+{"type":"job","request":{"op":"await","id":1}}
+{"type":"job_result","result":{"code":0,"output":"..."}}
+```
+
+`spawn` returns an integer ID. `poll` with `id` returns a boolean, `await` collects the result, `cancel` stops and collects it and returns null. Errors have `result` equal to `{"error":"..."}`. Use 1–86,400 seconds and at most eight outstanding jobs. These jobs belong to the host, not the worker's foreground process group. A notebook reset, interruption or turn end stops uncollected jobs.

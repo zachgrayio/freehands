@@ -4,8 +4,9 @@ pub(super) mod login;
 pub(super) mod process;
 #[cfg(windows)]
 use super::command;
-use super::{Args, monitor, preview};
+use super::{Args, ToolMode, monitor, preview};
 use anyhow::{Context, Result, ensure};
+use freehands_code_mode::{self as protocol, Host, Worker as Response};
 use process_wrap::tokio::ChildWrapper;
 use std::{
     ffi::OsStr,
@@ -28,7 +29,7 @@ pub(crate) struct Notebook {
 
 /// Read-only view of this runner, never reconstructed from recorded sessions.
 #[derive(Clone, Default)]
-pub struct NotebookView(Arc<RwLock<Arc<NotebookState>>>);
+pub struct NotebookView(Arc<RwLock<Arc<NotebookState>>>, pub(crate) Option<ToolMode>);
 
 /// Current runtime only. Failed evaluations are visible but consume no slot.
 #[derive(Clone, Default)]
@@ -63,6 +64,16 @@ pub struct NotebookCell {
     pub elapsed: Duration,
 }
 impl NotebookView {
+    /// Empty view while the GUI waits for the session's actual worker.
+    pub fn empty(mode: ToolMode) -> Self {
+        Self(Arc::default(), Some(mode))
+    }
+    /// Language used by this session's notebook.
+    pub fn mode(&self) -> ToolMode {
+        self.1
+            .or_else(|| ToolMode::preferred().ok())
+            .unwrap_or_default()
+    }
     /// Inspect without acquiring the execution lock or evaluating a phrase.
     pub fn snapshot(&self) -> NotebookState {
         self.shared_snapshot().as_ref().clone()
@@ -88,6 +99,7 @@ struct Worker {
     view: NotebookView,
     child: Box<dyn ChildWrapper>,
     jobs: jobs::Jobs,
+    mode: ToolMode,
     ready: bool,
     #[cfg(unix)]
     leader: u32,
@@ -108,24 +120,27 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    async fn spawn(cwd: &Path, session: &Path, view: NotebookView) -> Result<Self> {
+    async fn spawn(cwd: &Path, session: &Path, view: NotebookView, mode: ToolMode) -> Result<Self> {
         login::prepare_notebook().await;
-        let exe = std::env::current_exe()?;
+        let exe = super::plugin::host_executable()?;
+        let (program, args) = mode.worker()?;
         #[cfg(windows)]
-        let mut cmd = command(&exe);
-        #[cfg(windows)]
-        cmd.command_mut().arg("--internal-ocaml");
+        let mut cmd = command(&program);
         #[cfg(unix)]
         let mut cmd = super::isolated_command(&exe);
         #[cfg(unix)]
         cmd.command_mut()
             .arg("--internal-worker")
+            .arg(program)
             .stderr(Stdio::piped());
         cmd.command_mut()
+            .args(args)
             .env("FREEHANDS_EXE", &exe)
             .envs(login::vars().iter().map(|(k, v)| (k, v)))
             .current_dir(cwd)
             .env("FREEHANDS_SESSION", session)
+            .env("FREEHAND_SESSION", session)
+            .env("ASSISTANT_SESSION", session)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         // Assemble the command under the reservation's task-local writer scope,
@@ -149,6 +164,7 @@ impl Worker {
             leader,
             view,
             child,
+            mode,
             ready: false,
             #[cfg(windows)]
             stopped: false,
@@ -177,87 +193,110 @@ impl Worker {
         jobs.context("Stopping notebook jobs")
     }
 
-    async fn submit(
-        &mut self,
-        request: &[u8],
-        path: &Path,
-        allow_spawn: Option<&CancellationToken>,
-    ) -> Result<(i32, usize, Vec<(String, String, String)>)> {
-        if !self.ready {
-            let ready = self
-                .child
-                .stdout()
-                .as_mut()
-                .context("Missing notebook output")?
-                .read_u8()
-                .await?;
-            if ready == 4 {
-                let reply = self
-                    .child
-                    .stdout()
-                    .as_mut()
-                    .context("Missing startup diagnostic")?;
-                let len = reply.read_u32().await? as usize;
-                ensure!(len <= 8192, "Oversized startup diagnostic");
-                let mut message = vec![0; len];
-                reply.read_exact(&mut message).await?;
-                anyhow::bail!(
-                    "Notebook initialization failed: {}",
-                    String::from_utf8_lossy(&message)
-                );
-            }
-            ensure!(ready == 2, "Invalid notebook greeting");
-            self.ready = true;
-        }
-        let input = self
-            .child
+    async fn send(&mut self, message: &Host<'_>) -> Result<()> {
+        let frame = protocol::encode(message, protocol::HOST_LIMIT)?;
+        self.child
             .stdin()
             .as_mut()
-            .context("Missing notebook input")?;
-        input.write_all(request).await?;
-        // Status 3 is an in-cell job request, not a completed cell. Keep the
-        // same cancellation, timeout and output monitoring around the full exchange.
-        let (reply, status) = loop {
-            let reply = self
-                .child
-                .stdout()
-                .as_mut()
-                .context("Missing notebook output")?;
-            let status = reply.read_u8().await?;
-            if status != 3 {
-                break (reply, status);
-            }
-            let size = reply.read_u32().await? as usize;
-            ensure!(size <= 1_000_000, "Oversized notebook job request");
-            let mut data = vec![0; size];
-            reply.read_exact(&mut data).await?;
-            let result = self
-                .jobs
-                .handle(&data, path, allow_spawn)
-                .await
-                .unwrap_or_else(|e| jobs::Reply::Error {
-                    error: e.to_string(),
-                });
-            let mut response = serde_json::to_vec(&result)?;
-            response.push(b'\n');
-            self.child
-                .stdin()
-                .as_mut()
-                .context("Missing notebook input")?
-                .write_all(&response)
-                .await?;
-        };
-        ensure!(status <= 1, "Invalid notebook reply");
-        let depth = reply.read_u32().await? as usize;
-        let size = reply.read_u32().await? as usize;
-        ensure!(size <= 2_000_000, "Oversized notebook snapshot");
+            .context("Missing worker input")?
+            .write_all(&frame)
+            .await?;
+        Ok(())
+    }
+    async fn receive(&mut self) -> Result<Response> {
+        let pipe = self
+            .child
+            .stdout()
+            .as_mut()
+            .context("Missing worker output")?;
+        let size = pipe.read_u32().await.context("Reading code-mode frame")? as usize;
+        ensure!(size <= protocol::WORKER_LIMIT, "Oversized code-mode frame");
         let mut data = vec![0; size];
-        reply.read_exact(&mut data).await?;
-        let bindings = serde_json::from_slice(&data).context("Invalid notebook bindings")?;
+        pipe.read_exact(&mut data).await?;
+        match serde_json::from_slice(&data).context("Invalid code-mode frame")? {
+            Response::Error { message } => anyhow::bail!("Worker error: {message}"),
+            other => Ok(other),
+        }
+    }
+    async fn initialize(&mut self, check_only: bool) -> Result<()> {
+        self.send(&Host::Initialize {
+            protocol: protocol::VERSION,
+            check_only,
+        })
+        .await?;
+        let Response::Ready {
+            protocol,
+            name,
+            capabilities,
+        } = self.receive().await?
+        else {
+            anyhow::bail!("Expected worker greeting")
+        };
+        ensure!(
+            protocol == protocol::VERSION
+                && name == self.mode.name()
+                && capabilities == self.mode.capabilities(),
+            "Code mode registration mismatch for {}",
+            self.mode.name()
+        );
+        self.ready = true;
+        Ok(())
+    }
+    async fn submit(
+        &mut self,
+        request: &Host<'_>,
+        path: &Path,
+        allow_spawn: Option<&CancellationToken>,
+    ) -> Result<(i32, usize, Vec<protocol::Binding>)> {
+        if !self.ready {
+            tokio::time::timeout(Duration::from_secs(10), self.initialize(false))
+                .await
+                .context("Code mode handshake timed out")??;
+        }
+        self.send(request).await?;
+        // The same timeout, cancellation and monitoring cover all job calls.
+        let (status, depth, bindings) = loop {
+            match self.receive().await? {
+                Response::Job { request } if self.mode.capabilities().managed_jobs => {
+                    let result = self
+                        .jobs
+                        .handle(request, path, allow_spawn)
+                        .await
+                        .unwrap_or_else(|e| protocol::Reply::Error {
+                            error: e.to_string(),
+                        });
+                    self.send(&Host::JobResult { result }).await?;
+                }
+                Response::Completed {
+                    status,
+                    depth,
+                    bindings,
+                } => {
+                    ensure!(
+                        bindings.len() <= 512
+                            && (bindings.is_empty() || self.mode.capabilities().bindings),
+                        "Invalid notebook binding snapshot"
+                    );
+                    ensure!(
+                        bindings.iter().all(|(group, name, detail)| matches!(
+                            group.as_str(),
+                            "Values" | "Functions" | "Types" | "Modules"
+                        ) && name.len() <= 1024
+                            && detail.len() <= 4096),
+                        "Invalid notebook binding"
+                    );
+                    break (status, depth, bindings);
+                }
+                _ => anyhow::bail!("Unexpected worker response"),
+            }
+        };
         // Drain foreground helpers before releasing this reservation. Reset
         // the worker only if we cannot verify cleanup.
-        ensure!(self.alone().await?, "Notebook left a subprocess running");
-        Ok((status.into(), depth, bindings))
+        ensure!(
+            !self.mode.is_notebook() || self.alone().await?,
+            "Notebook left a subprocess running"
+        );
+        Ok((status, depth, bindings))
     }
 
     #[cfg(windows)]
@@ -296,20 +335,16 @@ impl Worker {
         }
         // Only the worker can safely signal its own group without risking
         // PID reuse. Require a fresh census even after acknowledgement.
-        self.child
-            .stdin()
-            .as_mut()
-            .context("Missing notebook input")?
-            .write_all(b"drain\n")
-            .await?;
-        let ack = self
-            .child
-            .stdout()
-            .as_mut()
-            .context("Missing notebook output")?
-            .read_u8()
-            .await?;
-        ensure!(ack == 5, "Invalid notebook cleanup reply");
+        let ack = tokio::time::timeout(Duration::from_secs(1), async {
+            self.send(&Host::Drain).await?;
+            self.receive().await
+        })
+        .await
+        .context("Worker did not drain helpers")??;
+        ensure!(
+            matches!(ack, Response::Drained),
+            "Invalid notebook cleanup reply"
+        );
         for delay in [10, 30, 60, 150] {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             if census().await?? {
@@ -318,6 +353,110 @@ impl Worker {
         }
         Ok(false)
     }
+}
+
+// Classify a whole batch once, outside the workspace. Any failure leaves the
+// original serial barriers intact. No code is evaluated during scheduling.
+pub(crate) async fn classify(mode: ToolMode, commands: Vec<String>) -> Result<Vec<bool>> {
+    let count = commands.len();
+    let dir = tempfile::tempdir()?;
+    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::empty(mode), mode).await?;
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        worker.initialize(false).await?;
+        worker.send(&Host::Classify { commands }).await?;
+        let Response::Classified { reads } = worker.receive().await? else {
+            anyhow::bail!("Expected read classifications")
+        };
+        ensure!(reads.len() == count, "Incomplete read classification");
+        Ok(reads)
+    })
+    .await;
+    worker.shutdown().await?;
+    result?
+}
+
+// Registration precedes the first model request. No session or interpreter
+// state is needed, so use a disposable supervised worker with a private cwd.
+pub(super) async fn prompt(mode: ToolMode) -> Result<(String, String)> {
+    let dir = tempfile::tempdir()?;
+    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::empty(mode), mode).await?;
+    let result = async {
+        worker
+            .send(&Host::Prompt {
+                protocol: protocol::VERSION,
+            })
+            .await?;
+        worker.receive().await
+    }
+    .await;
+    worker.shutdown().await?;
+    let Response::Prompt {
+        protocol,
+        name,
+        instructions,
+        jobs,
+    } = result?
+    else {
+        anyhow::bail!("Expected code-mode prompt")
+    };
+    ensure!(
+        protocol == protocol::VERSION && name == mode.name(),
+        "Code-mode prompt registration mismatch"
+    );
+    ensure!(
+        !instructions.trim().is_empty() && instructions.len() + jobs.len() <= 16384,
+        "Invalid code-mode prompt"
+    );
+    ensure!(
+        jobs.is_empty() || mode.capabilities().managed_jobs,
+        "Unexpected managed job instructions"
+    );
+    Ok((instructions, jobs))
+}
+
+/// Parse an editor draft in a disposable supervised process, never the live notebook.
+pub async fn check_draft(mode: ToolMode, code: &str) -> Result<Vec<protocol::Diagnostic>> {
+    ensure!(
+        mode.capabilities().diagnostics,
+        "Draft diagnostics unsupported"
+    );
+    let dir = tempfile::tempdir()?;
+    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::empty(mode), mode).await?;
+    let result = async {
+        worker.initialize(true).await?;
+        worker.send(&Host::Check { code: code.into() }).await?;
+        let Response::Diagnostics { errors } = worker.receive().await? else {
+            anyhow::bail!("Expected diagnostics")
+        };
+        ensure!(
+            errors.len() <= 64
+                && errors.iter().all(|e| {
+                    code.get(e.start..e.end).is_some()
+                        && !e.message.is_empty()
+                        && e.message.len() <= 4096
+                }),
+            "Invalid draft diagnostics"
+        );
+        Ok(errors)
+    }
+    .await;
+    worker.shutdown().await?;
+    result
+}
+
+/// Start a disposable worker and verify its protocol and declared capabilities.
+pub async fn check_worker(mode: ToolMode) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut worker = Worker::spawn(dir.path(), dir.path(), NotebookView::default(), mode).await?;
+    let ready = tokio::time::timeout(Duration::from_secs(10), worker.initialize(false)).await;
+    worker.shutdown().await?;
+    ready.context("Code mode handshake timed out")??;
+    if mode.capabilities().diagnostics {
+        tokio::time::timeout(Duration::from_secs(10), check_draft(mode, ""))
+            .await
+            .context("Code mode diagnostic check timed out")??;
+    }
+    Ok(())
 }
 
 impl Notebook {
@@ -374,36 +513,34 @@ impl Notebook {
         } else {
             args.description.clone()
         };
-        // Serialize borrowed source directly, without a full JSON value tree
-        // for each worker in a read wave.
-        #[derive(serde::Serialize)]
-        struct Request<'a> {
-            action: Option<super::cell::Action>,
-            description: &'a str,
-            code: &'a str,
-            output: &'a str,
-            env: Vec<(&'a str, std::borrow::Cow<'a, str>)>,
-        }
         let mut overrides: Vec<_> = env
             .iter()
-            .map(|(key, value)| (*key, value.to_string_lossy()))
+            .map(|(key, value)| ((*key).into(), value.to_string_lossy()))
             .collect();
         if inspect {
-            overrides.push(("GIT_OPTIONAL_LOCKS", "0".into()));
+            overrides.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
         }
-        let mut request = serde_json::to_vec(&Request {
-            action: args.action,
-            description: &title,
-            code: &args.command,
-            output: path.to_str().context("Non-UTF8 notebook output path")?,
+        let action = args.action.unwrap_or(protocol::Action::Eval);
+        let request = Host::Execute {
+            action,
+            description: title.as_str().into(),
+            code: if matches!(action, protocol::Action::Eval | protocol::Action::Inspect) {
+                args.command.as_str()
+            } else {
+                ""
+            }
+            .into(),
+            output: path
+                .to_str()
+                .context("Non-UTF8 notebook output path")?
+                .into(),
             env: overrides,
-        })?;
-        request.push(b'\n');
-        // OCaml's toplevel, working directory and stdout are process-global.
-        // Never share them (or the live inspector/reset state) with another call.
+        };
+        // Never share the live interpreter or its view with inspections.
         let mut live;
         let mut isolated = State::default();
-        let (slot, view) = if inspect {
+        let disposable = inspect || !args.tool().is_notebook();
+        let (slot, view) = if disposable {
             (&mut isolated, NotebookView::default())
         } else {
             live = self.state.lock().await;
@@ -417,14 +554,18 @@ impl Notebook {
         slot.reset = true;
         let mut worker = match slot.worker.take() {
             Some(worker) => {
+                ensure!(
+                    worker.mode == args.tool(),
+                    "Cannot change a live notebook's language"
+                );
                 #[cfg(unix)]
                 super::writers::reuse(worker.child.id().context("Notebook exited")?)?;
                 worker
             }
-            None => Worker::spawn(cwd, session, view.clone()).await?,
+            None => Worker::spawn(cwd, session, view.clone(), args.tool()).await?,
         };
         let started = Instant::now();
-        if !inspect && let Ok(mut view) = view.0.write() {
+        if !disposable && let Ok(mut view) = view.0.write() {
             Arc::make_mut(&mut view).running = Some((title.chars().take(256).collect(), started));
         }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
@@ -451,10 +592,21 @@ impl Notebook {
             }
         };
         let (code, label, mut text) = match status {
-            Ok((code, _, _)) if inspect => {
+            Ok((code, _, _)) if disposable => {
                 // Do not release a parallel slot while its worker is still exiting.
                 worker.shutdown().await?;
-                (code, "inspect".to_owned(), preview(path, 40_000).await?)
+                (
+                    code,
+                    if inspect {
+                        "inspect"
+                    } else if args.tool().command_input() {
+                        "exit"
+                    } else {
+                        "eval"
+                    }
+                    .to_owned(),
+                    preview(path, 40_000).await?,
+                )
             }
             Ok((code, depth, bindings)) => {
                 let text = preview(path, 40_000).await;
@@ -511,8 +663,12 @@ impl Notebook {
                 worker.shutdown().await?;
                 (
                     124,
-                    if inspect {
+                    if args.tool().command_input() {
+                        error.to_string().to_lowercase()
+                    } else if inspect {
                         format!("{error}; inspect worker discarded")
+                    } else if disposable {
+                        format!("{error}; worker discarded")
                     } else {
                         format!("{error}; notebook reset, effects may persist")
                     },

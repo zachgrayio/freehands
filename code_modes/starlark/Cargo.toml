@@ -1,0 +1,16 @@
+[package]
+name = "freehands_starlark"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = "../bundle.rs"
+
+[dependencies]
+anyhow = "1"
+which = "8"
+serde_json = "1"
+starlark = "0.14.3"
+freehands_code_mode = { path = "../protocol" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

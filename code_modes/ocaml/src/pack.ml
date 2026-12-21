@@ -2,6 +2,9 @@
    The runtime never reads .cmi files from the workspace or the build machine. *)
 let () =
   Out_channel.with_open_bin "interfaces.ml" (fun out ->
+    Printf.fprintf out "let prompt = %S\nlet jobs = %S\n"
+      (In_channel.with_open_bin "prompt.txt" In_channel.input_all)
+      (In_channel.with_open_bin "jobs.txt" In_channel.input_all);
     Printf.fprintf out "let prelude = %S\nlet all = [|\n"
       (Printf.sprintf "let rg_bash_init = %S\n%s"
          (In_channel.with_open_bin "rg.bash" In_channel.input_all)

@@ -19,6 +19,3 @@ zgui-ui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43ea
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "time"] }
-
-[profile.dev]
-debug = 0

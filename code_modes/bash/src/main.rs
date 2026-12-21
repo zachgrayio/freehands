@@ -1,0 +1,165 @@
+//! One supervised worker per command. Keep protocol pipes private to the worker.
+mod classify;
+mod launcher;
+use anyhow::{Context, Result, bail, ensure};
+use freehands_code_mode::{self as wire, Action, Capabilities, Host, Worker};
+use std::{
+    fs::File,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
+    Command::new(path)
+}
+fn is_wsl_stub(path: &Path) -> bool {
+    let path = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace(char::from(92), "/");
+    path.ends_with("/system32/bash.exe") || path.ends_with("/windowsapps/bash.exe")
+}
+fn bash() -> Result<PathBuf> {
+    #[cfg(windows)]
+    if let Ok(git) = which::which("git")
+        && let Some(root) = git.parent().and_then(Path::parent)
+    {
+        let p = root.join("bin/bash.exe");
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let path = which::which("bash").context("Install bash or Git Bash")?;
+    ensure!(
+        !cfg!(windows) || !is_wsl_stub(&path),
+        "Set FREEHANDS_BASH to the Git Bash executable"
+    );
+    Ok(path)
+}
+
+fn execute(
+    code: &str,
+    file: &File,
+    env: Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)>,
+) -> Result<i32> {
+    let exe = match std::env::var_os("FREEHANDS_BASH").filter(|p| !p.is_empty()) {
+        Some(path) => launcher::Bash::literal(path.into()),
+        None => launcher::Bash::discover()?,
+    };
+    let mut cmd = exe.command();
+    if classify::is_parallel_read_safe(code) {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    for (key, value) in env {
+        cmd.env(key.as_ref(), value.as_ref());
+    }
+    let init = include_str!("../../protocol/rg.bash");
+    let status = cmd
+        .arg(if cfg!(windows) { "-c" } else { "-lc" })
+        .arg(format!("{init}{code}"))
+        .stdin(Stdio::null())
+        .stdout(file.try_clone()?)
+        .stderr(file.try_clone()?)
+        .status()?;
+    Ok(status.code().unwrap_or(-1))
+}
+fn main() -> Result<()> {
+    let mut buf = Vec::new();
+    let mut ready = false;
+    while wire::receive(io::stdin().lock(), &mut buf)? {
+        let reply = match serde_json::from_slice(&buf)? {
+            Host::Prompt {
+                protocol: wire::VERSION,
+            } if !ready => Worker::Prompt {
+                protocol: wire::VERSION,
+                name: "bash".into(),
+                instructions: include_str!("../prompt.txt").trim().into(),
+                jobs: String::new(),
+            },
+            Host::Initialize {
+                protocol: wire::VERSION,
+                ..
+            } if !ready => {
+                ready = true;
+                Worker::Ready {
+                    protocol: wire::VERSION,
+                    name: "bash".into(),
+                    capabilities: Capabilities {
+                        classify: true,
+                        ..Default::default()
+                    },
+                }
+            }
+            Host::Classify { commands } if ready => Worker::Classified {
+                reads: commands
+                    .iter()
+                    .map(|s| classify::is_parallel_read_safe(s))
+                    .collect(),
+            },
+            Host::Execute {
+                action: Action::Eval,
+                code,
+                output,
+                env,
+                ..
+            } if ready => {
+                let mut file = File::create(output.as_ref())?;
+                let status = match execute(&code, &file, env) {
+                    Ok(code) => code,
+                    Err(e) => {
+                        writeln!(file, "{e:#}")?;
+                        127
+                    }
+                };
+                Worker::Completed {
+                    status,
+                    depth: 0,
+                    bindings: vec![],
+                }
+            }
+            _ => bail!("Unexpected host message"),
+        };
+        wire::send(io::stdout().lock(), &reply)?;
+    }
+    Ok(())
+}
+#[test]
+fn rejects_windows_bash_stubs() {
+    for p in [
+        "C:/Windows/System32/bash.exe",
+        "C:/Users/name/WindowsApps/bash.exe",
+    ] {
+        assert!(is_wsl_stub(Path::new(p)))
+    }
+    assert!(!is_wsl_stub(Path::new("C:/Git/bin/bash.exe")));
+}
+#[cfg(all(windows, test))]
+#[test]
+fn git_bash_launcher_parity() -> Result<()> {
+    // In a Git Bash terminal PATH can already resolve usr/bin/bash.exe.
+    let bash = bash()?;
+    let Some(root) = bash
+        .ancestors()
+        .find(|dir| dir.join("cmd/git.exe").is_file() && dir.join("mingw64/bin/git.exe").is_file())
+    else {
+        return Ok(());
+    };
+    let wrapper = root.join("bin/bash.exe");
+    let direct = launcher::Bash::resolve(wrapper.clone());
+    assert_eq!(direct.path, root.join("usr/bin/bash.exe"));
+    let probe = |mut cmd: Command| -> Result<Vec<u8>> {
+        let out = cmd
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$0" "$BASH" "$MSYSTEM" "$EXEPATH" "$PLINK_PROTOCOL" "$HOME" "$PATH" "$TERM"; type -P git sed find grep"#)
+            .env_remove("BASH_ENV")
+.output()?;
+        ensure!(out.status.success());
+        Ok(out.stdout)
+    };
+    ensure!(
+        probe(command(wrapper))? == probe(direct.command())?,
+        "Bash environment differs from launcher"
+    );
+    Ok(())
+}

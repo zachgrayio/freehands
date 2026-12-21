@@ -17,7 +17,9 @@ async fn journal_replays_legacy_and_new_rows_without_exposing_tool_bodies_as_tex
     );
     s.record_tool(
         "build".into(),
-        crate::shell::ToolMode::Bash,
+        "bash"
+            .parse::<crate::shell::ToolMode>()
+            .expect("provider ID"),
         "cargo build".into(),
         1,
         "long output".into(),

@@ -1,0 +1,181 @@
+//! A standalone interpreter exercises the public wire contract without a Rust SDK.
+use super::*;
+use std::{fs, path::Path, process::Command};
+
+fn cli(home: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .env("FREEHANDS_HOME", home)
+        .arg("code_mode")
+        .args(args)
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?)
+}
+fn install(home: &Path, script: &str) -> Result<()> {
+    let dir = home.join("example plugin");
+    fs::create_dir_all(&dir)?;
+    let python = std::env::var_os("PYTHON3")
+        .map(std::path::PathBuf::from)
+        .or_else(|| which::which("python3").ok())
+        .or_else(|| which::which("python").ok())
+        .context("Python 3 required")?;
+    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("\"/usr/bin/python3\"", &serde_json::to_string(&python)?);
+    fs::write(dir.join("plugin.toml"), spec)?;
+    fs::write(dir.join("worker.py"), script)?;
+    cli(
+        home,
+        &["add", "python", dir.to_str().context("plugin path")?],
+    )?;
+    Ok(())
+}
+#[tokio::test]
+async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    install(
+        home.path(),
+        include_str!("../../../code_modes/examples/python/worker.py"),
+    )?;
+    assert!(cli(home.path(), &["list"])?.lines().any(|s| s == "python"));
+    cli(home.path(), &["check", "python"])?;
+    let (_dir, home, mut child, mut ws) = start_session("python", home).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "import os\nassert 'OPENAI_API_KEY' not in os.environ\nx=21\nprint('defined')",
+            "defined",
+        ),
+        ("pop", "", "Unsupported notebook action"),
+        ("eval", "print(x*2)", "42"),
+        ("eval", "os._exit(7)", "notebook reset"),
+        ("eval", "print('x' in globals())", "False"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "python",
+            &format!("python{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{code}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    cli(home.path(), &["remove", "python"])?;
+    assert!(home.path().join("example plugin/worker.py").is_file());
+    assert!(!cli(home.path(), &["list"])?.contains("python"));
+    Ok(())
+}
+#[test]
+fn worker_rejects_invalid_or_oversized_greetings() -> Result<()> {
+    for (script, expected) in [
+        (
+            "import sys;sys.stdout.buffer.write(b'\\xff'*4)",
+            "Oversized code-mode frame",
+        ),
+        (
+            "import sys;sys.stdout.buffer.write(b'\\x00\\x00\\x00\\x02{}')",
+            "Invalid code-mode frame",
+        ),
+        (
+            "import sys;sys.stdout.buffer.write(b'\\x00\\x00\\x00\\x04{}')",
+            "early eof",
+        ),
+    ] {
+        let home = tempfile::tempdir()?;
+        let script = format!(
+            "import sys\ns=sys.stdin.buffer\ns.read(int.from_bytes(s.read(4),'big'))\n{script}"
+        );
+        install(home.path(), &script)?;
+        let err = cli(home.path(), &["check", "python"]).expect_err("bad handshake accepted");
+        ensure!(err.to_string().contains(expected), "{err}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stateless_worker_and_descriptor_mismatch() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+        .replace(
+            "\"persistent\": True, \"bindings\": True, \"diagnostics\": True",
+            "",
+        )
+        .replace("bindings=bindings[:512]", "bindings=[]");
+    install(home.path(), &worker)?;
+    let err = cli(home.path(), &["check", "python"]).expect_err("mismatched capabilities");
+    ensure!(err.to_string().contains("registration mismatch"), "{err}");
+    let file = home.path().join("code_modes/python.toml");
+    let spec = fs::read_to_string(&file)?;
+    fs::write(
+        file,
+        spec.split("[capabilities]").next().context("manifest")?,
+    )?;
+    let (_dir, _home, mut child, mut ws) = start_session("python", home).await?;
+    for id in ["first", "second"] {
+        let text = call_mode(
+            &mut ws,
+            "python",
+            id,
+            json!({"action":"eval","code":"print('x' in globals()); x = 1"}),
+        )
+        .await?;
+        ensure!(
+            text.contains("False") && text.contains("[eval 0]"),
+            "{text}"
+        );
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn external_worker_cannot_keep_a_detached_child_between_cells() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    install(
+        home.path(),
+        include_str!("../../../code_modes/examples/python/worker.py"),
+    )?;
+    let (dir, _home, mut child, mut ws) = start_session("python", home).await?;
+    let code = r#"import subprocess
+p = subprocess.Popen(['sleep', '30'], start_new_session=True)
+with open('pid', 'w') as f:
+    f.write(str(p.pid))"#;
+    let text = call_mode(
+        &mut ws,
+        "python",
+        "detached",
+        json!({"action":"eval","code":code}),
+    )
+    .await?;
+    ensure!(text.contains("notebook reset"), "{text}");
+    let pid: u32 = fs::read_to_string(dir.path().join("pid"))?.parse()?;
+    ensure!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "detached subprocess survived"
+    );
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}

@@ -45,7 +45,12 @@ pub(crate) enum Outcome {
     Refusal,
 }
 
-const NOTEBOOK_RESET: &str = "[harness] The OCaml notebook was reset to an empty notebook. Previous bindings, functions and values are gone. The reset did not undo file or process effects. Recreate definitions as needed, or load saved helpers with `load_library ();;`.";
+fn reset_note(mode: shell::ToolMode) -> String {
+    format!(
+        "[harness] The {} notebook was reset. Previous bindings are gone. File and process effects are unchanged.",
+        mode.label()
+    )
+}
 
 /// Single-owner coding agent combining model transport, session state, and a command runner.
 pub struct Agent<R = shell::Local> {
@@ -71,9 +76,11 @@ impl Agent {
         self.runner.watch_process()
     }
 
-    /// Observe only this session's live local OCaml worker.
+    /// Observe only this session's live local notebook worker.
     pub fn notebook_view(&self) -> shell::NotebookView {
-        self.runner.notebook.view.clone()
+        let mut view = self.runner.notebook.view.clone();
+        view.1 = Some(self.settings.tool);
+        view
     }
 
     /// Read-only prompt prefix for the local transcript inspector.
@@ -103,8 +110,8 @@ impl Agent {
     ) -> Result<i32> {
         use shell::Runner;
         ensure!(
-            !self.needs_join && self.settings.tool == shell::ToolMode::Ocaml,
-            "Open an OCaml session to run a cell"
+            !self.needs_join && self.settings.tool.is_notebook(),
+            "Open a notebook session to run a cell"
         );
         let code = phrase.unwrap_or("pop");
         let request = serde_json::json!({
@@ -113,7 +120,7 @@ impl Agent {
             "description": "User REPL",
             "timeout_s": 120
         });
-        let args = shell::Cell::decode(&request.to_string())?;
+        let args = shell::Cell::decode_for(&request.to_string(), self.settings.tool)?;
         let path = self
             .session
             .dir
@@ -148,7 +155,7 @@ impl Agent {
         } else {
             Ok(())
         };
-        self.notes.push("[harness] The user ran an OCaml cell. Notebook bindings or workspace files may have changed. Check stack if necessary.".into());
+        self.notes.push(format!("[harness] The user ran a {} cell. Notebook bindings or workspace files may have changed.", self.settings.tool.name()));
         tracking.finish(&self.session).await;
         let (output, exit_code) = result?;
         self.session
@@ -162,7 +169,7 @@ impl Agent {
         self.session
             .record_tool(
                 format!("User REPL · exit {exit_code} · {duration_s:.1}s"),
-                shell::ToolMode::Ocaml,
+                self.settings.tool,
                 code.into(),
                 exit_code,
                 output,
@@ -183,8 +190,8 @@ impl<R: shell::Runner> Agent<R> {
     /// Create an agent with a custom command runner.
     pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
         let mut notes = Vec::new();
-        if settings.tool == shell::ToolMode::Ocaml && session.meta.calls > 0 {
-            notes.push(NOTEBOOK_RESET.into());
+        if settings.tool.is_notebook() && session.meta.calls > 0 {
+            notes.push(reset_note(settings.tool));
         }
         Self {
             peer: None,
@@ -365,6 +372,7 @@ impl<R: shell::Runner> Agent<R> {
     }
     async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
         self.edits(c).await?;
+        self.settings.tool.prepare().await?;
         self.session.begin_turn(&self.context, self.settings.tool);
         let (text, images) = self.session.record_user(text, images).await?;
         for note in &self.notes {
