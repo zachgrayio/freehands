@@ -156,7 +156,7 @@ impl Agent {
             let removal = async {
                 leases.exclusive(old, None).await?;
                 ensure!(worktree::active(&home, old)?.is_empty(), "Worktree in use");
-                worktree::remove(main, old, delete).await
+                worktree::remove(&home, main, old, delete).await
             }.await;
             if let Err(e) = removal {
                 if old.exists() {

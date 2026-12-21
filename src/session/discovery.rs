@@ -229,15 +229,15 @@ fn move_gate_checked(home: &Path, moving: bool, cancel: Cancellation<'_>) -> Res
     Ok(gate)
 }
 
-fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File)> {
+fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File, PathBuf)> {
     ensure!(
         Uuid::parse_str(id)?.to_string() == id,
         "Expected a full session ID"
     );
     let dir = home.join("sessions").join(id);
     let guard = lock_session(&dir)?;
-    metadata(&dir, None).context("Session changed")?;
-    Ok((dir, guard))
+    let meta = metadata(&dir, None).context("Session changed")?;
+    Ok((dir, guard, meta.cwd))
 }
 
 type Cancellation<'a> = Option<&'a tokio_util::sync::CancellationToken>;
@@ -263,7 +263,7 @@ pub(crate) fn rename_checked(
 ) -> Result<()> {
     #[cfg(windows)]
     let _gate = move_gate_checked(home, false, cancel)?;
-    let (dir, _lock) = locked(home, id)?;
+    let (dir, _lock, _) = locked(home, id)?;
     write_title(&dir, title, cancel)
 }
 
@@ -315,10 +315,10 @@ impl Session {
     }
 }
 
-fn relocate(home: &Path, id: &str) -> Result<PathBuf> {
+fn relocate(home: &Path, id: &str) -> Result<(PathBuf, PathBuf)> {
     #[cfg(windows)]
     let _gate = move_gate(home, true)?;
-    let (dir, _lock) = locked(home, id)?;
+    let (dir, _lock, cwd) = locked(home, id)?;
     #[cfg(windows)]
     drop(_lock);
     let trash = home.join("trash");
@@ -328,7 +328,12 @@ fn relocate(home: &Path, id: &str) -> Result<PathBuf> {
         dest = trash.join(format!("{id}-{}", Uuid::new_v4()));
     }
     fs::rename(dir, &dest)?;
-    Ok(dest)
+    Ok((dest, cwd))
+}
+
+/// Trash a session and return its last saved folder, read under the session lock.
+pub fn trash_with_folder(home: &Path, id: &str) -> Result<PathBuf> {
+    relocate(home, id).map(|(_, cwd)| cwd)
 }
 
 /// Move a closed session directory into `$FREEHANDS_HOME/trash/`.
@@ -339,7 +344,7 @@ pub fn trash(home: &Path, id: &str) -> Result<()> {
 /// Permanently delete a closed session directory without removing shared snapshots.
 pub fn remove(home: &Path, id: &str) -> Result<()> {
     // Detach under lock before recursively deleting. Never remove shared snapshots.
-    let dir = relocate(home, id)?;
+    let (dir, _) = relocate(home, id)?;
     fs::remove_dir_all(&dir).with_context(|| format!("Could not remove {}", dir.display()))
 }
 

@@ -588,3 +588,81 @@ async fn verified_crash_does_not_pin_later_worktree_edits() -> Result<()> {
     assert_eq!(fs::read(r.root.join("prior"))?, b"before crash");
     Ok(())
 }
+
+#[tokio::test]
+async fn worktree_cleanup_after_last_trash_keeps_unmerged_branch() -> Result<()> {
+    let r = Repo::new().await?;
+    let home = r.home.path();
+    workspace::set_trust(home, &r.root, true)?;
+    project_git(&r.root, &["branch", "main"]).await?;
+    let wt = worktree::add(home, &r.root, Some("feat/settings"), None).await?;
+    fs::write(wt.join("a"), "local commit")?;
+    commit(&wt).await?;
+    let tip = worktree::head(&wt)?;
+    // The primary checkout may be on another branch that already has this commit.
+    project_git(&r.root, &["merge", "--ff-only", &tip]).await?;
+    let sub = wt.join("sub");
+    fs::create_dir(&sub)?;
+    let mut ids = vec![];
+    for dir in [&wt, &sub] {
+        let mut s = Session::open(home, dir, Mode::Local, "model".into(), "low".into(), None)?;
+        s.save().await?;
+        ids.push(s.meta.id.clone());
+    }
+    let folder = session::trash_with_folder(home, &ids[0])?;
+    assert!(worktree::Cleanup::inspect(home, &folder)?.is_none());
+    let folder = session::trash_with_folder(home, &ids[1])?;
+    let preview = worktree::Cleanup::inspect(home, &folder)?.context("last session")?;
+    assert!(preview.summary().contains("1 commit not in “main”"));
+    assert!(wt.is_dir());
+    preview.remove(home).await?;
+    assert!(!wt.exists());
+    assert_eq!(
+        git2::Repository::open(&r.root)?
+            .refname_to_id("refs/heads/feat/settings")?
+            .to_string(),
+        tip
+    );
+    assert_eq!(workspace::trust(home, &wt)?, None);
+    assert_eq!(workspace::trust(home, &r.root)?, Some(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_cleanup_revalidates_before_removal() -> Result<()> {
+    let r = Repo::new().await?;
+    let home = r.home.path();
+    assert!(worktree::Cleanup::inspect(home, &r.root)?.is_none());
+    let external = home.join("external");
+    project_git(
+        &r.root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "external",
+            external.to_str().context("path")?,
+        ],
+    )
+    .await?;
+    assert!(worktree::Cleanup::inspect(home, &external)?.is_none());
+    let wt = worktree::add(home, &r.root, Some("cleanup"), None).await?;
+    let inspect = || worktree::Cleanup::inspect(home, &wt)?.context("preview");
+    let preview = inspect()?;
+    assert!(preview.summary().contains("in “trunk”"));
+    fs::write(wt.join("new"), "save me")?;
+    assert!(!inspect()?.can_remove());
+    assert!(preview.remove(home).await.is_err());
+    fs::remove_file(wt.join("new"))?;
+    let preview = inspect()?;
+    fs::write(wt.join("b"), "later")?;
+    commit(&wt).await?;
+    assert!(preview.remove(home).await.is_err());
+    let preview = inspect()?;
+    let mut other = Session::open(home, &wt, Mode::Local, "model".into(), "low".into(), None)?;
+    other.save().await?;
+    drop(other);
+    assert!(preview.remove(home).await.is_err());
+    assert_eq!(fs::read_to_string(wt.join("b"))?, "later");
+    Ok(())
+}
