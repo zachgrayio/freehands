@@ -61,7 +61,32 @@ impl Ui {
             Slash::Peers if arg.is_empty() => return self.browse(Tab::Outbox, a, keys, term).await,
             Slash::Peers if arg == "list" => self.feed.line(a.peers("").await?),
             Slash::Outbox => return self.browse(Tab::Outbox, a, keys, term).await,
-            Slash::Code => return self.browse(Tab::Notebook, a, keys, term).await,
+            Slash::Code if arg.is_empty() => {
+                return self.browse(Tab::Notebook, a, keys, term).await;
+            }
+            Slash::Code => {
+                let mode = arg
+                    .parse::<freehands::shell::ToolMode>()
+                    .map_err(anyhow::Error::msg)?;
+                if mode == a.settings.tool {
+                    self.feed.line(format!("Already using {}", mode.label()));
+                    return Ok(false);
+                }
+                let options = crate::preferences::CodeOptions {
+                    tool: Some(mode),
+                    ..self.code_options
+                };
+                let (_, reads) = self.wait(keys, term, options.resolve(home, None)).await?;
+                let context = workspace::Context::discover_for(home, &m.cwd, self.trusted, mode)?;
+                a.switch_code_mode(mode, reads, context.block).await?;
+                self.notebook_draft = Default::default();
+                #[cfg(feature = "gui")]
+                term.listen(a).await;
+                self.feed.line(format!(
+                    "Code mode · {} · live bindings reset",
+                    mode.label()
+                ));
+            }
             Slash::Edits => return self.browse(Tab::Edits, a, keys, term).await,
             Slash::Trace => return self.browse(Tab::Trace, a, keys, term).await,
             Slash::Processes => return self.browse(Tab::Processes, a, keys, term).await,

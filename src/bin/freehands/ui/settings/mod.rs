@@ -74,7 +74,9 @@ impl Menu {
             }
             Ok(Completion::Saved(theme)) => {
                 page.original = Some(page.data.clone());
-                page.message = "Saved · Restart Freehands to apply all defaults".into();
+                page.message =
+                    "Saved · Code defaults apply on session open; restart for other defaults"
+                        .into();
                 return Some(theme);
             }
             Err(e) => page.message = clean(&format!("{e:#}")),
@@ -187,7 +189,9 @@ impl Editor {
     }
     fn rebuild(&mut self) {
         self.fields = schema::fields(&self.data);
-        if let Some(field) = self.fields.iter_mut().find(|f| f.path == ["tool"]) {
+        if let Some(field) = self.fields.iter_mut().find(|f| f.path == ["tool"])
+            && !self.plugins.is_empty()
+        {
             field.kind = Kind::Choice(self.plugins.iter().map(|m| Value::from(m.name())).collect());
         }
         self.selected = self.selected.min(self.fields.len() - 1);

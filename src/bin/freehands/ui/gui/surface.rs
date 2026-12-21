@@ -75,7 +75,12 @@ impl Desktop {
         }
         let worker = self.selected.and_then(|id| self.workers.get_mut(&id));
         let draft = (self.inspector.tab == Tab::Notebook).then(|| self.inspector.leave_notebook());
-        self.inspector.open(tab, self.settings.tool.is_notebook());
+        self.inspector.open(
+            tab,
+            worker
+                .as_ref()
+                .is_some_and(|w| w.notebook.mode().is_notebook()),
+        );
         if let Some(w) = worker {
             if let Some(draft) = draft {
                 w.draft = draft;
@@ -132,6 +137,7 @@ impl Desktop {
                     .requests
                     .try_send(Request::Inspector {
                         session,
+                        mode: worker.notebook.mode(),
                         tab: self.inspector.tab,
                         command,
                     })

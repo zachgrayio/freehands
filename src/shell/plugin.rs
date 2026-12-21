@@ -1,6 +1,5 @@
-//! Registration never executes code or consults a workspace. Only the selected
-//! manifest is pinned, before the first model request. Replaying a journal only
-//! parses the ID; it does not load or authorize a plugin.
+//! Discovery reads manifests without executing code. Sessions select providers
+//! independently; only immutable metadata and negotiated prompts are shared.
 use anyhow::{Context, Result, ensure};
 use arrayvec::ArrayString;
 use freehands_code_mode::{Capabilities, VERSION};
@@ -10,7 +9,7 @@ use std::{
     sync::OnceLock,
 };
 
-/// One code mode selected for the launch. IDs also appear in saved journals.
+/// One code mode selected for a session. IDs also appear in saved journals.
 #[derive(
     Clone,
     Copy,
@@ -77,7 +76,8 @@ struct Prompt {
     instructions: String,
     with_jobs: Option<String>,
 }
-static SELECTED: OnceLock<Plugin> = OnceLock::new();
+// One trusted user registry per process. Never load a worker from session paths.
+static USER: OnceLock<(PathBuf, Vec<(ToolMode, Plugin)>)> = OnceLock::new();
 
 // Only the distribution beside the running executable participates in automatic
 // selection. User-installed programs always require an explicit selection.
@@ -255,12 +255,18 @@ impl ToolMode {
     pub fn uninstall(self, home: &Path) -> Result<()> {
         std::fs::remove_file(self.registration(home)?).context("No managed registration to remove")
     }
-    /// Pin the selected executable and negotiate its prompt once per launch.
+    /// Negotiate a prompt once per provider, even when multiple sessions open together.
     pub async fn register(self, home: &Path) -> Result<()> {
-        if self.plugin().is_none() {
-            SELECTED
-                .set(self.load(home)?)
-                .map_err(|_| anyhow::anyhow!("A plugin is already registered"))?;
+        if !BUNDLED.iter().any(|(id, _)| *id == self) {
+            let (root, plugins) = USER.get_or_init(|| (home.to_owned(), discover(home)));
+            ensure!(
+                root == home,
+                "Code mode registry belongs to another Freehands home"
+            );
+            if !plugins.iter().any(|(id, _)| *id == self) {
+                self.load(home)?;
+                anyhow::bail!("Restart Freehands to load the newly installed provider");
+            }
         }
         self.prepare().await
     }
@@ -288,7 +294,13 @@ impl ToolMode {
             .iter()
             .find(|(id, _)| *id == self)
             .map(|(_, p)| p)
-            .or_else(|| SELECTED.get().filter(|p| p.name == self.name()))
+            .or_else(|| {
+                USER.get()?
+                    .1
+                    .iter()
+                    .find(|(id, _)| *id == self)
+                    .map(|(_, p)| p)
+            })
     }
     /// Stable tool ID.
     pub fn name(&self) -> &str {

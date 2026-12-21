@@ -129,11 +129,15 @@ impl Ui {
                         m.effort.clone(),
                         None,
                     )?;
+                    let selection = self.code_options.resolve(&home, None).await?;
+                    if self.code_options.tool.is_none() {
+                        next.meta.code_mode = Some(selection.0);
+                    }
                     next.save().await?;
                     let trusted = workspace::trust(&home, &dest)?.unwrap_or(false);
                     let context =
-                        workspace::Context::discover_for(&home, &dest, trusted, a.settings.tool)?;
-                    self.activate_session(a, next, false, (trusted, context), keys, term)
+                        workspace::Context::discover_for(&home, &dest, trusted, selection.0)?;
+                    self.activate_session(a, next, false, (trusted, context, selection), keys, term)
                         .await
                 };
                 return open.await.with_context(|| {

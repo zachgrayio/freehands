@@ -50,7 +50,7 @@ ChatGPT login defaults to WebSockets for live steering. If the provider rejects 
 
 By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.
 
-Run `freehands --tool starlark` for a Starlark notebook with frozen checkpoints. Use `freehands code_mode list` to see installed modes. See [code modes and the executable plugin protocol](docs/code_modes.md) for examples and installation.
+Use `/code NAME` between turns to switch this session, or change `tool` in Settings for new sessions. Run `freehands --tool starlark` for a Starlark notebook with frozen checkpoints. Use `freehands code_mode list` to see installed modes. See [code modes and the executable plugin protocol](docs/code_modes.md) for examples and installation.
 
 For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 

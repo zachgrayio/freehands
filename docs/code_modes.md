@@ -1,6 +1,8 @@
 # Code modes
 
-Freehands selects **one tool per launch**. Use `--tool NAME`, `FREEHANDS_TOOL`, or the `tool` setting, in that order of precedence. The setting applies on restart. Launching with a different mode does not replay old cells or restore live bindings.
+Each interactive session has its own code mode. Use `/code` to inspect it or `/code NAME` between turns to switch and save the selection. Switching discards live bindings and stops the old worker and its managed jobs. Files and chat history remain. The next model request includes the new tool, instructions and a reset notice.
+
+Set `tool` in global settings for new sessions. `parallel_reads` controls independent reads (default: four with inspection support, otherwise one). The app reads these settings on session open or switch, without changing other open sessions. `--tool NAME` and `FREEHANDS_TOOL` override saved modes at launch, in that order, without rewriting them.
 
 - `ocaml` (default): [OCaml notebook](ocaml_mode.md). Submit one phrase ending in `;;`.
 - `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.

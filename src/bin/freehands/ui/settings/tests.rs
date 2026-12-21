@@ -174,3 +174,24 @@ async fn navigation_and_failed_edits_do_not_change_the_draft() -> Result<()> {
     assert!(!menu.active());
     Ok(())
 }
+
+#[tokio::test]
+async fn code_defaults_apply_to_new_sessions_only() -> Result<()> {
+    use crate::preferences::CodeOptions;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut menu = open(home).await;
+    click(&mut menu, "tool");
+    click(&mut menu, "starlark");
+    click(&mut menu, "parallel_reads");
+    menu.input(Event::Paste("7".into()));
+    press(&mut menu, Key::Enter);
+    ctrl(&mut menu, 's');
+    assert!(menu.changed().await.is_some());
+    let options = CodeOptions::default();
+    let (default, reads) = options.resolve(home, None).await?;
+    assert_eq!((default.name(), reads), ("starlark", 7));
+    let saved = "bash".parse().expect("mode");
+    assert_eq!(options.resolve(home, Some(saved)).await?, (saved, 7));
+    Ok(())
+}

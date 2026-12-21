@@ -194,6 +194,35 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn switch_session_code_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/code starlark\r");
+    term.until("live bindings reset").await;
+    term.type_keys("switch test\r");
+    let mut ws = connect(&server).await?;
+    let request = recv(&mut ws).await;
+    assert_eq!(request["tools"][0]["name"], "starlark");
+    assert!(self_history(&request).iter().any(|item| {
+        item["role"] == "developer"
+            && item
+                .to_string()
+                .contains("Code mode changed from bash to starlark")
+    }));
+    term.type_keys("/code bash\r");
+    term.until("Command unavailable during a turn").await;
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Worked for").await;
+    let sessions = freehands::session::browse(home.path(), None)?;
+    assert_eq!(
+        sessions[0].code_mode.expect("saved mode").name(),
+        "starlark"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;

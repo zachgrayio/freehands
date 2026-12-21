@@ -51,6 +51,7 @@ enum Update {
 pub(super) enum Request {
     Inspector {
         session: String,
+        mode: freehands::shell::ToolMode,
         tab: Tab,
         command: Command,
     },

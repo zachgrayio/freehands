@@ -83,6 +83,43 @@ impl Agent {
         view
     }
 
+    /// Change an idle interactive session's provider. Validate before stopping
+    /// any live interpreter. Never replay cells into a different language.
+    pub async fn switch_code_mode(
+        &mut self,
+        mode: shell::ToolMode,
+        reads: usize,
+        context: String,
+    ) -> Result<()> {
+        let old = self.settings.tool;
+        if mode == old {
+            return Ok(());
+        }
+        mode.register(&self.settings.home).await?;
+        shell::check_worker(mode).await?;
+        if let Err(error) = self.runner.notebook.reset().await {
+            self.notes.push(reset_note(old));
+            return Err(error);
+        }
+        if let Err(error) = self.session.set_code_mode(mode).await {
+            if old.is_notebook() {
+                self.notes.push(reset_note(old));
+            }
+            return Err(error);
+        }
+        self.settings.tool = mode;
+        self.settings.max_parallel_reads = reads;
+        self.runner = shell::Local::new(reads);
+        self.context = context;
+        self.transport = Transport::default();
+        self.notes.push(format!(
+            "[harness] Code mode changed from {} to {}. Use the new tool and its current instructions. \
+             Previous bindings are gone. File changes remain. Do not replay previous cells.",
+            old.name(), mode.name()
+        ));
+        Ok(())
+    }
+
     /// Read-only prompt prefix for the local transcript inspector.
     pub fn context_prefix(&self) -> String {
         self.local_instructions()

@@ -260,6 +260,9 @@ async fn start() -> Result<()> {
                 if o.agent_tool.is_some() {
                     fields.remove("tool");
                 }
+                if o.parallel_reads.is_some() {
+                    fields.remove("parallel_reads");
+                }
                 if o.advertise_editing.is_some() {
                     fields.remove("advertise_editing");
                 }
@@ -269,11 +272,19 @@ async fn start() -> Result<()> {
             }
             let cfg: preferences::Launch =
                 serde_json::from_value(cfg).context("Invalid launch settings")?;
-            s.tool = o
-                .agent_tool
-                .or(cfg.tool)
-                .map_or_else(freehands::shell::ToolMode::preferred, Ok)?;
-            s.tool.register(&s.home).await?;
+            // Interactive sessions select after loading their own metadata. The
+            // GUI workspace chooser must not start an unused default provider.
+            if !matches!(action, Action::Tui) {
+                s.tool = o
+                    .agent_tool
+                    .or(cfg.tool)
+                    .map_or_else(freehands::shell::ToolMode::preferred, Ok)?;
+                s.tool.register(&s.home).await?;
+                s.max_parallel_reads = preferences::CodeOptions::limit(
+                    s.tool,
+                    o.parallel_reads.or(cfg.parallel_reads),
+                );
+            }
             let model = o
                 .model
                 .take()
@@ -294,13 +305,6 @@ async fn start() -> Result<()> {
                         .and_then(|v| v.parse().ok())
                 })
                 .map(|v| v.max(1));
-            s.max_parallel_reads = o.parallel_reads.map_or_else(
-                || match s.tool {
-                    mode if mode.capabilities().inspect => 4,
-                    _ => 1,
-                },
-                std::num::NonZeroUsize::get,
-            );
             s.peer_share = o.peer_share;
             s.advertise_editing = o
                 .advertise_editing
