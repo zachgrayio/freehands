@@ -211,6 +211,123 @@ class PilotTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             extract(self.root, partial=True)
 
+    def test_export_rejects_mixed_auth(self):
+        checks = Path(__file__).with_name('pilot-extended-controls.json')
+        (self.root / 'extended-checks.json').write_bytes(checks.read_bytes())
+        self.meter.ledger.write_text(json.dumps({'auth': 'chatgpt'}))
+        with self.assertRaisesRegex(ValueError, 'authentication'):
+            extract(self.root, partial=True)
+
+    def test_plan_requires_self_and_no_fallback(self):
+        with self.assertRaises(ValueError):
+            Meter(self.root, 'plan', 'real-key', 1, plan_helper='helper')
+        meter = Meter(self.root, 'plan', None, 1, plan_helper='helper')
+        for change in (
+            {'store': True}, {'conversation': 'other'}, {'stream_id': 'other'},
+            {'input': [{'type': 'item_reference', 'id': 'private'}]},
+            {'input': [{'role': 'user', 'content': [{'type': 'input_file', 'file_id': 'other'}]}]},
+            {'tools': [{'type': 'namespace'}]},
+        ):
+            with self.assertRaises(web.HTTPBadRequest):
+                meter.prepare(REQUEST | {'input': [], 'store': False} | change)
+        self.assertFalse(meter.pending.exists())
+
+    def test_plan_codex_rejects_nonlocal_tools_and_overrides(self):
+        meter = Meter(self.root, 'v0-codex', None, 1, plan_helper='helper', codex=True)
+        for change in (
+            {'tools': [{'type': 'namespace', 'tools': [{'type': 'web_search'}]}]},
+            {'input': [{'type': 'tool_search_output', 'tools': [{'type': 'file_search'}]}]},
+            {'tools': [{'type': 'namespace'}]},
+            {'tool_choice': 'required'},
+            {'input': [{'type': 'configuration_update', 'reasoning': {'effort': 'low'}}]},
+            {'generate': False, 'input': [{'role': 'user', 'content': 'generate'}]},
+        ):
+            with self.subTest(change=change), self.assertRaises(web.HTTPBadRequest):
+                meter.prepare(REQUEST | {'input': [], 'store': False} | change)
+        self.assertFalse(meter.pending.exists())
+
+    async def test_plan_codex_warmup_and_continuation(self):
+        # Scripted host relay: a local warmup must never reach the provider or ledger.
+        helper = self.root / 'relay'
+        helper.write_text('''#!/usr/bin/env python3
+import json, sys
+print('ready', flush=True)
+for n, line in enumerate(sys.stdin):
+    obj = json.loads(line)
+    assert obj['input'] == [{'role':'user', 'content':'question'}]
+    assert obj['reasoning'] == {'effort':'high'}
+    assert obj.get('previous_response_id') == ('real' if n else None)
+    print(json.dumps({'type':'response.completed', 'response':{'id':'real',
+        'usage':{'input_tokens':10, 'output_tokens':2}}}), flush=True)
+''')
+        helper.chmod(0o700)
+        meter = Meter(self.root, 'v0-codex', None, 1, plan_helper=helper, codex=True)
+        port = await meter.start('127.0.0.1')
+        self.addAsyncCleanup(meter.runner.cleanup)
+        url = f'http://127.0.0.1:{port}/v1/responses'
+        headers = {'Authorization': 'Bearer ' + meter.token}
+        base = REQUEST | {'store': False, 'stream': True, 'input': []}
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(url, headers=headers) as ws:
+                await ws.send_json(base | {'generate': False})
+                warmup = (await ws.receive_json())['response']
+                self.assertEqual(warmup['usage']['total_tokens'], 0)
+                self.assertFalse(meter.ledger.exists() or meter.pending.exists())
+                for parent in (warmup['id'], 'real'):
+                    await ws.send_json(base | {
+                        'previous_response_id': parent,
+                        'input': [{'type': 'configuration_update', 'reasoning': {'effort': 'high'}},
+                                  {'role': 'user', 'content': 'question'}],
+                        'tools': [{'type': 'namespace', 'tools': [{'type': 'custom'}]}],
+                        'tool_choice': 'auto',
+                    })
+                    self.assertEqual((await ws.receive_json())['response']['id'], 'real')
+        rows = [json.loads(line) for line in meter.ledger.read_text().splitlines()]
+        self.assertEqual([r['previous_response_id_used'] for r in rows], [False, True])
+        for row in rows:
+            self.assertEqual(row['events'], 1)
+            self.assertGreaterEqual(row['total_s'], row['first_s'])
+            self.assertGreaterEqual(row['dispatch_s'], 0)
+        self.assertNotIn('question', meter.ledger.read_text())
+
+    async def test_plan_socket(self):
+        helper = self.root / 'helper'
+        helper.write_text('''#!/usr/bin/env python3
+import json, os, sys
+assert 'OPENAI_API_KEY' not in os.environ
+assert sys.argv[1:] == ['--relay']
+print('ready', flush=True)
+for line in sys.stdin:
+    obj = json.loads(line)
+    assert 'stream_id' not in obj and 'max_output_tokens' not in obj
+    print(json.dumps({'type':'response.completed', 'response':{'id':'local',
+        'usage':{'input_tokens':100, 'output_tokens':10}}}), flush=True)
+''')
+        helper.chmod(0o700)
+        meter = Meter(self.root, 'plan', None, 1, plan_helper=helper)
+        port = await meter.start('127.0.0.1')
+        self.addAsyncCleanup(meter.runner.cleanup)
+        url = f'http://127.0.0.1:{port}/v1/responses'
+        headers = {'Authorization': 'Bearer ' + meter.token}
+        request = REQUEST | {'input': [], 'store': False, 'stream_id': 'main', 'max_output_tokens': 4}
+        async with aiohttp.ClientSession() as client:
+            async with client.post(url, headers=headers) as response:
+                self.assertEqual(response.status, 400)
+            async with client.ws_connect(url, headers=headers) as ws:
+                await ws.send_json(request)
+                self.assertEqual((await ws.receive_json())['response']['id'], 'local')
+                await ws.send_json(request | {'previous_response_id': 'local'})
+                self.assertEqual((await ws.receive_json())['response']['id'], 'local')
+                await ws.send_json(request | {'previous_response_id': 'other'})
+                self.assertEqual((await ws.receive()).data, 1008)
+        self.assertFalse(meter.pending.exists())
+        rows = [json.loads(line) for line in meter.ledger.read_text().splitlines()]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['auth'], 'chatgpt')
+        self.assertEqual(rows[0]['usd_basis'], 'api_equivalent')
+        self.assertFalse(rows[0]['cache_write_reported'])
+        self.assertIsNone(rows[0]['output_cap'])
+
     async def test_proxy(self):
         received = []
         completed = COMPLETED | {'response': COMPLETED['response'] | {

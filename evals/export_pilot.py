@@ -62,6 +62,9 @@ def extract(root, *, partial=False):
         for x in suite['candidates']
     }
     usage = [json.loads(line) for line in (root / 'usage.jsonl').read_text().splitlines()]
+    plan = checks.get('auth') == 'chatgpt'
+    if any((r.get('auth') == 'chatgpt') != plan for r in usage):
+        raise ValueError('Meter authentication does not match the run plan')
     arms = arms_for(checks)
     jobs = {f'{key}-{arm}' for key in checks['selected'] for arm in arms}
     actual = {f.name for f in (root / 'jobs').iterdir() if f.is_dir()}
@@ -123,6 +126,7 @@ def extract(root, *, partial=False):
                     suite=SUITES[key[0]],
                     task=names[key],
                     arm=arm,
+                    **({'auth': 'chatgpt', 'usd_basis': 'api_equivalent'} if plan else {}),
                     **(
                         {'tool': checks['tool'] if arm == 'self' else ''}
                         if 'tool' in checks
@@ -147,7 +151,8 @@ def extract(root, *, partial=False):
             )
     if partial:
         return rows
-    print('All metered USD:', sum(c['usd'] for c in usage), file=sys.stderr)
+    unit = 'API-equivalent USD' if plan else 'metered USD'
+    print(f'All {unit}:', sum(c['usd'] for c in usage), file=sys.stderr)
     for job in sorted({c['job'] for c in usage} - jobs):
         print('Excluded:', job, sum(c['usd'] for c in usage if c['job'] == job), file=sys.stderr)
     return rows

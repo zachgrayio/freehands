@@ -1,4 +1,4 @@
-"""One-use Harbor Responses proxy. Only the proxy holds the provider key."""
+"""One-use Harbor Responses proxy. The provider credential stays on the host."""
 
 import asyncio
 import hmac
@@ -6,7 +6,9 @@ import json
 import os
 import secrets
 import subprocess
+import time
 from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiohttp
@@ -62,8 +64,117 @@ def reasoning_removals(transformations):
     return dict(counts)
 
 
+def plan_env():
+    return {k: os.environ[k] for k in ('HOME', 'FREEHANDS_HOME') if k in os.environ}
+
+
+def check_plan(helper):
+    subprocess.run([helper, '--check', MODEL], check=True, env=plan_env(), timeout=90)
+
+
+def local_tools(tools, codex):
+    if not isinstance(tools, list):
+        return False
+    for tool in tools:
+        if not isinstance(tool, dict):
+            return False
+        kind = tool.get('type')
+        if codex and kind == 'namespace':
+            if not local_tools(tool.get('tools'), codex):
+                return False
+        elif kind != 'function' and not (codex and kind == 'custom'):
+            return False
+    return True
+
+
+def local_input(value, codex):
+    # Local text trials do not need remote files, images or stored item references.
+    if isinstance(value, list):
+        return all(local_input(item, codex) for item in value)
+    if isinstance(value, dict):
+        if value.get('type') in ('item_reference', 'input_file', 'input_image'):
+            return False
+        if 'file_id' in value or ('tools' in value and not local_tools(value['tools'], codex)):
+            return False
+        return all(local_input(item, codex) for item in value.values())
+    return True
+
+
+def prepare_plan(obj, codex):
+    # Do not allow stored conversations, hosted tools or remote files on the host login.
+    allowed = {
+        'type', 'model', 'stream_id', 'reasoning', 'tools', 'text', 'input', 'store',
+        'include', 'parallel_tool_calls', 'prompt_cache_key', 'previous_response_id',
+        'max_output_tokens',
+    }
+    if codex:
+        allowed.update(('client_metadata', 'stream', 'generate', 'tool_choice'))
+    items = obj.get('input')
+    if (
+        obj.get('store') is not False or obj.keys() - allowed
+        or obj.get('stream_id') not in (None, 'main')
+        or obj.get('tool_choice') not in (None, 'auto')
+        or obj.get('generate', True) is not True
+        or not isinstance(items, list) or not local_input(items, codex)
+        or not local_tools(obj.get('tools', []), codex)
+    ):
+        raise web.HTTPBadRequest(text='Expected a non-stored local text request')
+    # Codex 0.178 repeats the effort in an input item unsupported by the plan.
+    # Only remove an exact duplicate of the already validated top-level effort.
+    duplicate = {'type': 'configuration_update', 'reasoning': {'effort': EFFORT}}
+    for item in items:
+        if isinstance(item, dict) and item.get('type') == 'configuration_update':
+            if not codex or item != duplicate:
+                raise web.HTTPBadRequest(text='Unexpected configuration update')
+    if codex:
+        obj['input'] = [item for item in items if item != duplicate]
+    obj.pop('stream_id', None)
+    obj.pop('max_output_tokens', None)
+
+
+class PlanSocket:
+    """One host-only, fixed-origin Responses WebSocket per client connection."""
+
+    def __init__(self, proc):
+        self.proc = proc
+
+    async def send_str(self, payload):
+        self.proc.stdin.write(payload.encode() + b'\n')
+        await self.proc.stdin.drain()
+
+    async def __aiter__(self):
+        while data := await asyncio.wait_for(self.proc.stdout.readline(), 600):
+            yield data.decode().rstrip('\n')
+
+
+@asynccontextmanager
+async def plan_socket(helper):
+    # Only the Rust process resolves a login. Never pass credentials as arguments,
+    # through the pipes or in the environment. No HTTP or API-key fallback.
+    proc = await asyncio.create_subprocess_exec(
+        helper, '--relay', stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        limit=LIMIT, env=plan_env(),
+    )
+    try:
+        if await asyncio.wait_for(proc.stdout.readline(), 90) != b'ready\n':
+            raise web.HTTPBadGateway(text='ChatGPT plan connection failed')
+        yield PlanSocket(proc)
+    finally:
+        proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.communicate(), 5)
+        except TimeoutError:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+
+
 class Meter:
-    def __init__(self, root, job, key, budget):
+    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False):
+        if plan_helper is not None and key is not None:
+            raise ValueError('Choose one authentication route')
+        self.plan_helper = plan_helper
+        self.codex = codex
         self.job = job
         self.key = key
         self.token = secrets.token_hex(32)
@@ -74,22 +185,30 @@ class Meter:
         self.active = True
         self.diagnostics = {}
 
-    def prepare(self, obj):
+    def check_budget(self):
         if not self.active or self.pending.exists() or self.remaining <= 0:
             raise web.HTTPPaymentRequired(text='Meter stopped: budget or unresolved usage')
+
+    def prepare(self, obj):
+        self.check_budget()
         if (
             obj.get('model') != MODEL
-            or (obj.get('reasoning') or {}).get('effort') != EFFORT
+            or not isinstance(obj.get('reasoning'), dict)
+            or obj['reasoning'].get('effort') != EFFORT
             or obj.get('service_tier') not in (None, 'auto', 'default')
             or obj.get('prompt_cache_retention') not in (None, 'in_memory')
+            or not isinstance(obj.get('tools', []), list)
             or any(
-                t.get('type')
-                not in ('function', 'custom', 'namespace', 'local_shell', 'tool_search')
+                not isinstance(t, dict)
+                or t.get('type') not in ('function', 'custom', 'namespace', 'local_shell', 'tool_search')
                 for t in obj.get('tools', [])
             )
         ):
             raise web.HTTPBadRequest(text='Unexpected model, effort, tier, retention or tools')
-        obj['max_output_tokens'] = min(obj.get('max_output_tokens') or OUTPUT_CAP, OUTPUT_CAP)
+        if self.plan_helper is not None:
+            prepare_plan(obj, self.codex)
+        else:
+            obj['max_output_tokens'] = min(obj.get('max_output_tokens') or OUTPUT_CAP, OUTPUT_CAP)
         if obj.get('service_tier') == 'auto':
             obj['service_tier'] = 'default'
         # Both transports hold the meter lock for the entire request/response.
@@ -146,7 +265,12 @@ class Meter:
         ) / 1e6
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
         row.update(self.diagnostics)
-        row['output_cap'] = OUTPUT_CAP
+        row['output_cap'] = OUTPUT_CAP if self.plan_helper is None else None
+        if self.plan_helper is not None:
+            row.update(
+                auth='chatgpt', usd_basis='api_equivalent',
+                cache_write_reported='cache_write_tokens' in detail,
+            )
         row['reasoning_tokens'] = (u.get('output_tokens_details') or {}).get('reasoning_tokens')
         if event['type'] != 'response.completed':
             row['incomplete_reason'] = (response.get('incomplete_details') or {}).get('reason')
@@ -172,20 +296,62 @@ class Meter:
     async def websocket(self, req, upstream):
         ws = web.WebSocketResponse(max_msg_size=LIMIT, compress=False)
         await ws.prepare(req)
+        parent = None
+        first_request = True
+        warmup_id = None
         # After upgrade, never let aiohttp send an HTTP error as WebSocket bytes.
         try:
             async for msg in ws:
                 obj = json.loads(msg.data)
-                if obj.get('type') != 'response.create':
+                if not isinstance(obj, dict) or obj.get('type') != 'response.create':
                     break
+                if self.plan_helper is not None:
+                    # The plan rejects Codex's empty socket probe. Acknowledge it
+                    # locally once; the synthetic ID is never an upstream parent.
+                    if (self.codex and first_request and obj.get('generate') is False
+                            and obj.get('input') == [] and obj.get('store') is False
+                            and not obj.get('tools') and obj.get('previous_response_id') is None):
+                        first_request = False
+                        warmup_id = 'resp_' + secrets.token_hex(12)
+                        await ws.send_json({'type': 'response.completed', 'response': {
+                            'id': warmup_id, 'object': 'response', 'status': 'completed',
+                            'output': [], 'usage': {
+                                'input_tokens': 0, 'output_tokens': 0, 'total_tokens': 0,
+                            },
+                        }})
+                        continue
+                    first_request = False
+                    if warmup_id and obj.get('previous_response_id') == warmup_id:
+                        obj.pop('previous_response_id')
+                    warmup_id = None
+                    if obj.get('previous_response_id') not in (None, parent):
+                        raise web.HTTPBadRequest(text='Invalid continuation')
+                received = time.monotonic()
                 async with self.lock:
-                    await upstream.send_str(self.prepare(obj))
+                    payload = self.prepare(obj)
+                    start = last = time.monotonic()
+                    self.diagnostics.update(dispatch_s=start - received, events=0, gap_s=0)
+                    await upstream.send_str(payload)
                     async for m in upstream:
-                        if m.type not in (WSMsgType.TEXT, WSMsgType.BINARY):
+                        if isinstance(m, str):
+                            data = m
+                        elif m.type in (WSMsgType.TEXT, WSMsgType.BINARY):
+                            data = m.data if isinstance(m.data, str) else m.data.decode()
+                        else:
                             break
-                        event = json.loads(m.data)
+                        now = time.monotonic()
+                        self.diagnostics.setdefault('first_s', now - start)
+                        self.diagnostics['events'] += 1
+                        self.diagnostics.update(
+                            total_s=now - start, ended=time.time(),
+                            gap_s=max(self.diagnostics['gap_s'], now - last),
+                        )
+                        last = now
+                        event = json.loads(data)
                         end = self.account(event, warmup=obj.get('generate') is False)
-                        await ws.send_str(m.data if isinstance(m.data, str) else m.data.decode())
+                        if end:
+                            parent = (event.get('response') or {}).get('id')
+                        await ws.send_str(data)
                         if end or event.get('type') == 'error':
                             break
                     if self.pending.exists():
@@ -201,6 +367,12 @@ class Meter:
     async def handle(self, req):
         if not hmac.compare_digest(req.headers.get('Authorization', ''), 'Bearer ' + self.token):
             raise web.HTTPUnauthorized()
+        if self.plan_helper is not None:
+            if req.method != 'GET' or not web.WebSocketResponse().can_prepare(req).ok:
+                raise web.HTTPBadRequest(text='ChatGPT benchmarks require WebSockets')
+            self.check_budget()
+            async with plan_socket(self.plan_helper) as upstream:
+                return await self.websocket(req, upstream)
         headers = {'Authorization': 'Bearer ' + self.key}
         for k in [
             'session_id',
