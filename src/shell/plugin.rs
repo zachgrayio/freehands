@@ -83,6 +83,19 @@ static USER: OnceLock<(PathBuf, Vec<(ToolMode, Plugin)>)> = OnceLock::new();
 // those harnesses need the profile's real CLI for worker supervision and rg.
 pub(super) fn host_executable() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
+    // Unix workers re-exec the CLI as their supervisor. A Bazel libtest
+    // harness lives beside the CLI but cannot accept --internal-probe.
+    #[cfg(unix)]
+    if std::env::var_os("TEST_SRCDIR").is_some()
+        && exe
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("_test") || name.ends_with("_integration"))
+        && exe.parent().is_some_and(|dir| dir.ends_with("dist"))
+        && exe.with_file_name("freehands").is_file()
+    {
+        return Ok(exe.with_file_name("freehands"));
+    }
     if std::env::var_os("NEXTEST").is_some()
         && exe.parent().is_some_and(|dir| dir.ends_with("out"))
         && let Some(profile) = exe
