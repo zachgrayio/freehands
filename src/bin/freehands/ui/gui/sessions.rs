@@ -211,7 +211,16 @@ impl Desktop {
                     self.reload();
                 }
             }
+            Update::Opening(meta) => {
+                worker.session = Some(meta);
+                if worker.keys.is_some() {
+                    worker.state = AgentState::Starting;
+                }
+            }
             Update::Session(meta, feed, prefix, notebook) => {
+                if worker.state == AgentState::Starting {
+                    worker.state = AgentState::Idle;
+                }
                 worker.notebook = notebook;
                 let switched = worker
                     .session

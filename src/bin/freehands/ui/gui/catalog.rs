@@ -1,89 +1,193 @@
 //! Project saved sessions and live worker state into sidebar entries.
-pub(super) type Catalog = (Vec<freehands_gui::Workspace>, Option<String>);
+use freehands::session::Meta;
+use freehands_gui::{AgentState, SessionEntry, Workspace};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
-pub(super) fn build(
-    home: &std::path::Path,
-    launch: std::path::PathBuf,
-    current: Option<freehands::session::Meta>,
-    live: &std::collections::HashMap<String, freehands_gui::AgentState>,
-) -> anyhow::Result<Catalog> {
-    use freehands_gui::{SessionEntry, Workspace};
-    use std::{collections::BTreeMap, path::PathBuf};
-    let mut folders = BTreeMap::<PathBuf, Vec<SessionEntry>>::new();
-    folders.entry(launch).or_default();
-    if let Some(projects) = freehands::config(home)?["projects"].as_object() {
-        for path in projects
-            .keys()
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        {
-            folders.entry(path).or_default();
+// Disk scans never capture selection or worker state. Those may have changed
+// by the time the scan finishes, or a worker may not have saved yet.
+#[derive(Default)]
+pub(super) struct Catalog {
+    roots: Vec<PathBuf>,
+    saved: Vec<Meta>,
+}
+
+impl Catalog {
+    pub(super) fn load(home: &Path, launch: PathBuf) -> anyhow::Result<Self> {
+        let mut roots = vec![launch];
+        if let Some(projects) = freehands::config(home)?["projects"].as_object() {
+            // These are trust decisions, not bookmarks. Removed worktrees can
+            // leave a decision behind. Saved sessions still get their own rows.
+            roots.extend(
+                projects
+                    .keys()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.is_dir()),
+            );
         }
+        Ok(Self {
+            roots,
+            saved: freehands::session::all(home)?,
+        })
     }
-    let mut saved = freehands::session::all(home)?;
-    let selected = current.as_ref().map(|m| m.id.clone());
-    let mut heading = None;
-    if let Some(mut active) = current {
-        if let Some(index) = saved.iter().position(|m| m.id == active.id) {
-            let meta = saved.swap_remove(index);
-            if active.title.is_empty() {
-                active.title = meta.title;
+
+    pub(super) fn project<'a>(
+        &self,
+        selected: Option<&str>,
+        workers: impl Iterator<Item = (&'a Meta, AgentState)>,
+        external: &HashSet<String>,
+    ) -> (Vec<Workspace>, Option<String>) {
+        let mut folders = BTreeMap::<PathBuf, Vec<SessionEntry>>::new();
+        for root in &self.roots {
+            folders.entry(root.clone()).or_default();
+        }
+        let mut heading = None;
+        let mut local: HashMap<_, _> = workers
+            .map(|(m, state)| (m.id.as_str(), (m, state)))
+            .collect();
+        let mut add = |m: &Meta, state: AgentState, fallback: &str| {
+            let title = if m.title.is_empty() {
+                fallback
+            } else {
+                &m.title
+            };
+            let title = crate::ui::clean(title)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let active = selected == Some(m.id.as_str());
+            let short: String = m.id.chars().take(8).collect();
+            if active {
+                heading = Some(format!("{}   ·   {}   {}", m.cwd.display(), short, title));
+            }
+            folders
+                .entry(m.cwd.clone())
+                .or_default()
+                .push(SessionEntry {
+                    title: if title.is_empty() { short } else { title },
+                    state,
+                    active,
+                    id: m.id.clone(),
+                });
+        };
+        for saved in &self.saved {
+            if let Some((m, state)) = local.remove(saved.id.as_str()) {
+                add(m, state, &saved.title);
+            } else {
+                let state = if external.contains(&saved.id) {
+                    AgentState::Elsewhere
+                } else {
+                    AgentState::Stopped
+                };
+                add(saved, state, "");
             }
         }
-        let title = crate::ui::clean(&active.title)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        heading = Some(format!(
-            "{}   ·   {}   {}",
-            active.cwd.display(),
-            active.id.chars().take(8).collect::<String>(),
-            title
-        ));
-        saved.push(active);
-    }
-    for m in saved {
-        let title = crate::ui::clean(&m.title)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        folders.entry(m.cwd).or_default().push(SessionEntry {
-            title: if title.is_empty() {
-                m.id.chars().take(8).collect()
-            } else {
-                title
-            },
-            state: live
-                .get(&m.id)
-                .copied()
-                .unwrap_or(freehands_gui::AgentState::Stopped),
-            active: selected.as_ref() == Some(&m.id),
-            id: m.id,
+        for (m, state) in local.into_values() {
+            add(m, state, "");
+        }
+        let mut groups: Vec<_> = folders
+            .into_iter()
+            .map(|(path, mut sessions)| {
+                // Selection and activity must not move a row.
+                sessions.sort_by_cached_key(|entry| (entry.title.to_lowercase(), entry.id.clone()));
+                Workspace { path, sessions }
+            })
+            .collect();
+        // BTreeMap supplies the full-path tie break for equal folder names.
+        groups.sort_by_cached_key(|w| {
+            w.path
+                .file_name()
+                .unwrap_or(w.path.as_os_str())
+                .to_string_lossy()
+                .to_lowercase()
         });
+        (groups, heading)
     }
-    let mut groups: Vec<_> = folders
-        .into_iter()
-        .map(|(path, mut sessions)| {
-            // Selection, activity and last-write time must not move a row.
-            sessions.sort_by_cached_key(|entry| (entry.title.to_lowercase(), entry.id.clone()));
-            Workspace { path, sessions }
-        })
-        .collect();
-    // BTreeMap iteration supplies the full-path tie break for equal folder names.
-    groups.sort_by_cached_key(|w| {
-        w.path
-            .file_name()
-            .unwrap_or(w.path.as_os_str())
-            .to_string_lossy()
-            .to_lowercase()
-    });
-    Ok((groups, heading))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use freehands::session::{Mode, Session};
+
+    #[tokio::test]
+    async fn background_worktree_survives_a_stale_scan_and_an_external_session_is_discovered()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let launch = home.join("launch");
+        let checkout = home.join("worktrees/repo/topic");
+        let gone = home.join("worktrees/repo/gone");
+        std::fs::create_dir_all(&launch)?;
+        std::fs::create_dir_all(&checkout)?;
+        let key = gone.to_str().expect("test path");
+        freehands::configure(home, |v| v["projects"][key] = serde_json::json!("trusted"))?;
+        let scan = || Catalog::load(home, launch.clone());
+        let open =
+            |path: &Path| Session::open(home, path, Mode::Local, "m".into(), "low".into(), None);
+        let first = open(&launch)?;
+        let stale = scan()?;
+        let mut new = open(&checkout)?;
+        let (starting, _) = stale.project(
+            Some(&new.meta.id),
+            std::iter::once((&new.meta, AgentState::Starting)),
+            &HashSet::new(),
+        );
+        assert!(
+            starting
+                .iter()
+                .flat_map(|w| &w.sessions)
+                .any(|r| r.id == new.meta.id && r.active && r.state == AgentState::Starting)
+        );
+        new.save().await?;
+        let view = |catalog: &Catalog| {
+            catalog
+                .project(
+                    Some(&first.meta.id),
+                    [
+                        (&first.meta, AgentState::Idle),
+                        (&new.meta, AgentState::Working),
+                    ]
+                    .into_iter(),
+                    &HashSet::new(),
+                )
+                .0
+        };
+        for groups in [view(&stale), view(&scan()?)] {
+            assert_eq!(groups.len(), 2);
+            let rows = &groups
+                .iter()
+                .find(|w| w.path == checkout)
+                .expect("new worktree")
+                .sessions;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, new.meta.id);
+            assert!(!rows[0].active);
+            assert_eq!(rows[0].state, AgentState::Working);
+        }
+        assert_eq!(freehands::config(home)?["projects"][key], "trusted");
+        let mut external = open(&checkout)?;
+        external.save().await?;
+        let id = external.meta.id.clone();
+        drop(external);
+        let external_row = || -> anyhow::Result<Option<SessionEntry>> {
+            Ok(view(&scan()?)
+                .into_iter()
+                .flat_map(|g| g.sessions)
+                .find(|row| row.id == id))
+        };
+        assert_eq!(
+            external_row()?.expect("discovered").state,
+            AgentState::Stopped
+        );
+        freehands::session::rename(home, &id, "new name")?;
+        assert_eq!(external_row()?.expect("renamed").title, "new name");
+        freehands::session::trash(home, &id)?;
+        assert!(external_row()?.is_none());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn catalog_groups_by_full_path_without_a_global_limit() -> anyhow::Result<()> {
@@ -120,7 +224,8 @@ mod tests {
             saved.save().await?;
         }
         let mut active = open(&b)?;
-        let (groups, heading) = build(home, launch.clone(), None, &Default::default())?;
+        let (groups, heading) =
+            Catalog::load(home, launch.clone())?.project(None, std::iter::empty(), &HashSet::new());
         assert!(heading.is_none());
         assert_eq!(
             groups
@@ -172,16 +277,21 @@ mod tests {
             .expect("last session")
             .id
             .clone();
-        let live = std::collections::HashMap::from([
-            (last.clone(), AgentState::Working),
-            (active.meta.id.clone(), AgentState::Idle),
-        ]);
+        let background_meta = freehands::session::resolve(home, &last)?;
         for saved in [false, true] {
             if saved {
                 active.meta.title = "Selected".into();
                 active.save().await?;
             }
-            let (groups, heading) = build(home, launch.clone(), Some(active.meta.clone()), &live)?;
+            let (groups, heading) = Catalog::load(home, launch.clone())?.project(
+                Some(&active.meta.id),
+                [
+                    (&active.meta, AgentState::Idle),
+                    (&background_meta, AgentState::Working),
+                ]
+                .into_iter(),
+                &HashSet::new(),
+            );
             let heading = heading.expect("active session heading");
             assert!(heading.contains(b.to_str().expect("UTF-8 workspace path")));
             assert!(heading.contains(&active.meta.id[..8]));
@@ -212,7 +322,11 @@ mod tests {
                 .find(|m| m.id == *id)
                 .expect("saved session")
                 .clone();
-            let (groups, _) = build(home, launch.clone(), Some(selected), &live)?;
+            let (groups, _) = Catalog::load(home, launch.clone())?.project(
+                Some(&selected.id),
+                std::iter::empty(),
+                &HashSet::new(),
+            );
             let marked: Vec<_> = groups
                 .iter()
                 .flat_map(|g| &g.sessions)

@@ -41,6 +41,12 @@ pub(in crate::ui) async fn drive(
     if options.worktree.is_some() {
         session.save().await?;
     }
+    // A new checkout can wait at the trust prompt before the agent exists.
+    // Publish its identity now, without enabling actions or saving extra state.
+    #[cfg(feature = "gui")]
+    if !resume && let Terminal::Native { panel, .. } = &term {
+        panel.opening(&session.meta).await;
+    }
     let Some((trusted, ctx)) = project(
         home,
         &session.meta.cwd,

@@ -68,6 +68,7 @@ pub(super) fn worktree_dialog(
     nav: Navigation,
     path: RwSignal<PathBuf>,
     open: RwSignal<bool, LocalStorage>,
+    filter: RwSignal<String, LocalStorage>,
 ) -> impl IntoView {
     let branch = RwSignal::new_local(String::new());
     view! {
@@ -81,6 +82,7 @@ pub(super) fn worktree_dialog(
                 DialogFooter {
                     DialogClose(variant=ButtonVariant::Outline) {"Cancel"}
                     DialogClose(on:click=move |_| {
+                        filter.set(String::new());
                         nav.request(Action::Worktree(path.get_untracked(),branch.get_untracked().trim().to_string()));
                         branch.set(String::new());
                     }) {"Create and start"}

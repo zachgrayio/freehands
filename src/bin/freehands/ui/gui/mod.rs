@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 type Frame = Option<Arc<Buffer>>;
 type PeerFeed = Option<watch::Receiver<PeerView>>;
 enum Update {
+    Opening(Box<Meta>),
     Session(Box<Meta>, PeerFeed, String, freehands::shell::NotebookView),
     Done(Tab, bool, Result<String>),
     RenameFailed(anyhow::Error),
@@ -95,6 +96,7 @@ impl Worker {
 }
 
 struct Desktop {
+    catalog: catalog::Catalog,
     inspector: Inspector,
     display: Display<PeerView>,
     workers: HashMap<Id, Worker>,
@@ -148,6 +150,12 @@ impl Desktop {
         notebook_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut poll = tokio::time::interval(std::time::Duration::from_secs(5));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Peers only report live membership. A CLI or another window can save,
+        // rename or trash sessions without changing that membership.
+        let period = std::time::Duration::from_secs(10);
+        let mut catalog_tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        catalog_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut size = self.display.dimensions();
         let mut peers = JoinSet::new();
         let mut scans = JoinSet::new();
@@ -194,19 +202,23 @@ impl Desktop {
                     let Ok(Ok(live)) = done else { continue };
                     if !self.peers_changed(live) { continue; }
                 }
+                _ = catalog_tick.tick(), if scans.is_empty() => {
+                    self.scan(&mut scans);
+                    continue;
+                }
                 Some(done) = scans.join_next() => {
-                    // If state changed during the scan, discard stale selection
-                    // and coalesce all requests into one new scan below.
-                    if !dirty {
-                        match done.map_err(anyhow::Error::from).and_then(|r| r) {
-                            Ok(groups) => self.apply_catalog(groups),
-                            Err(e) => {
-                                self.error = clean(&format!("Cannot refresh workspaces: {e:#}"));
-                                self.paint();
-                            }
+                    match done.map_err(anyhow::Error::from).and_then(|r| r) {
+                        Ok(catalog) => {
+                            self.catalog = catalog;
+                            self.apply_catalog();
                         }
-                        continue;
+                        Err(e) => {
+                            self.error = clean(&format!("Cannot refresh workspaces: {e:#}"));
+                            self.paint();
+                        }
                     }
+                    if std::mem::take(&mut dirty) { self.scan(&mut scans); }
+                    continue;
                 }
                 // Keep menu operations ordered (e.g. rename then resume), but
                 // service input, worker updates and window close during disk I/O.
@@ -295,6 +307,7 @@ async fn run(
         .unwrap_or_default();
     let (updates, rx) = mpsc::channel(128);
     let mut desk = Desktop {
+        catalog: catalog::Catalog::default(),
         inspector: Inspector::default(),
         display,
         settings,
