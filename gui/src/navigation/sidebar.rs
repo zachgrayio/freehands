@@ -172,26 +172,58 @@ fn workspace_group(
     });
     on_cleanup_local(move || drop(reveal));
     let disabled = Signal::derive_local(move || nav.disabled());
+    let new_session = UnsyncCallback::new(move |()| {
+        let path = target.get_untracked();
+        nav.folded.update(|paths| {
+            paths.remove(&path);
+        });
+        filter.set(String::new());
+        nav.request(Action::NewIn(path));
+    });
+    // Never infer emptiness from the filtered session preview.
+    let removable = move || {
+        nav.state.with(|s| {
+            target.with(|path| {
+                s.workspaces
+                    .iter()
+                    .any(|w| &w.path == path && w.managed && w.sessions.is_empty())
+            })
+        })
+    };
     view! {
         SidebarMenuItem(class="folder",class:hidden=hidden) {
             row(class="folder-header") {
                 column(class="folder-title") {
-                    SidebarMenuButton(label=label, on:click=move |_| {
-                        if filtering() {
-                            search_folded.update(|v| *v = !*v);
-                            return;
+                    ContextMenu {
+                        ContextMenuTrigger(class="session-target") {
+                            SidebarMenuButton(label=label, on:click=move |_| {
+                                if filtering() {
+                                    search_folded.update(|v| *v = !*v);
+                                    return;
+                                }
+                                nav.folded.update(|paths| {
+                                    if !paths.remove(&path) { paths.insert(path.clone()); }
+                                });
+                            }) {
+                                Icon(icon=Signal::derive_local(move || {
+                                    if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
+                                }), size=IconSize::Sm)
+                                text(class="recent selected") {{name}}
+                                spacer()
+                                text(class="active-count", class:hidden=move || count.get()==0) {
+                                    {move || format!("{} active", count.get())}
+                                }
+                            }
                         }
-                        nav.folded.update(|paths| {
-                            if !paths.remove(&path) { paths.insert(path.clone()); }
-                        });
-                    }) {
-                        Icon(icon=Signal::derive_local(move || {
-                            if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
-                        }), size=IconSize::Sm)
-                        text(class="recent selected") {{name}}
-                        spacer()
-                        text(class="active-count", class:hidden=move || count.get()==0) {
-                            {move || format!("{} active", count.get())}
+                        ContextMenuContent {
+                            MenuItem(disabled=disabled,on_select=new_session) {"New session"}
+                            MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
+                            if removable {
+                                MenuSeparator()
+                                MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
+                                    nav.request(Action::InspectWorktree(target.get_untracked()));
+                                })) {"Remove worktree…"}
+                            }
                         }
                     }
                 }
@@ -200,12 +232,7 @@ fn workspace_group(
                         Icon(icon=PLUS,size=IconSize::Sm)
                     }
                     DropdownMenuContent {
-                        MenuItem(on_select=UnsyncCallback::new(move |()| {
-                            let path=target.get_untracked();
-                            nav.folded.update(|paths|{paths.remove(&path);});
-                            filter.set(String::new());
-                            nav.request(Action::NewIn(path));
-                        })) {"New session"}
+                        MenuItem(on_select=new_session) {"New session"}
                         MenuItem(on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
                     }
                 }

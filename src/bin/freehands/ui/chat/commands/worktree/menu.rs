@@ -92,7 +92,10 @@ pub(super) async fn pick(
             Action::Finish(false),
         ),
         Choice::Remove => (
-            format!("Remove {source}?"),
+            match Layout::discover(target)?.commits_outside_main() {
+                Ok((n, base)) => format!("Remove {source}? · {n} commit(s) not in {base}"),
+                Err(_) => format!("Remove {source}? · merge status unknown"),
+            },
             "Remove checkout · keep branch",
             Action::Remove(Some(target.display().to_string()), false),
         ),

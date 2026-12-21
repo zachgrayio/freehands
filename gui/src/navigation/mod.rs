@@ -4,7 +4,7 @@ mod sidebar;
 #[cfg(test)]
 mod tests;
 use crate::{grid::Face, roster::Snapshot};
-pub(crate) use dialogs::{confirm_delete, rename_dialog};
+pub(crate) use dialogs::{confirm_cleanup, confirm_delete, rename_dialog};
 pub(crate) use sidebar::sidebar;
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
@@ -26,6 +26,7 @@ pub struct SessionEntry {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Workspace {
     pub path: PathBuf,
+    pub managed: bool,
     pub sessions: Vec<SessionEntry>,
 }
 
@@ -69,10 +70,19 @@ pub enum Action {
     Worktree(PathBuf, String),
     Stop(String),
     Delete(String),
+    InspectWorktree(PathBuf),
+    RemoveWorktree(String),
     Rename(String, String),
     NewIn(PathBuf),
     Resume(String),
     Theme(&'static str),
+}
+
+#[derive(Clone)]
+pub(super) struct CleanupOffer {
+    pub id: String,
+    pub message: String,
+    pub removable: bool,
 }
 
 #[derive(Clone)]
@@ -82,6 +92,7 @@ pub(super) struct Chrome {
     pub tab: Tab,
     pub workspaces: Arc<Vec<Workspace>>,
     pub current: Option<String>,
+    pub cleanup: Option<CleanupOffer>,
 }
 impl Default for Chrome {
     fn default() -> Self {
@@ -91,6 +102,7 @@ impl Default for Chrome {
             tab: Tab::Chat,
             workspaces: Default::default(),
             current: None,
+            cleanup: None,
         }
     }
 }

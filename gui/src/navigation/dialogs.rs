@@ -3,7 +3,7 @@ use super::{Action, Navigation};
 use std::path::PathBuf;
 use zgui::{
     prelude::*,
-    reactive::{LocalStorage, RwSignal, Signal},
+    reactive::{LocalStorage, RenderEffect, RwSignal, Signal},
 };
 use zgui_ui::prelude::*;
 
@@ -24,6 +24,43 @@ pub(crate) fn confirm_delete(nav: Navigation) -> impl IntoView {
                     AlertDialogAction(variant=ButtonVariant::Destructive,on:click=move |_| {
                         if let Some(row)=nav.deletion.get_untracked() {nav.request(Action::Delete(row.id));}
                     }) {"Delete session"}
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn confirm_cleanup(nav: Navigation) -> impl IntoView {
+    let open = RwSignal::new_local(false);
+    let offer = RwSignal::new(None::<super::CleanupOffer>);
+    // Never replace the target of an open confirmation if another worker exits.
+    let prompt = RenderEffect::new(move |_| {
+        if !open.get()
+            && let Some(next) = nav.state.with(|s| s.cleanup.clone())
+            && offer.with_untracked(|o| o.as_ref().is_none_or(|prev| prev.id != next.id))
+        {
+            offer.set(Some(next));
+            open.set(true);
+        }
+    });
+    on_cleanup_local(move || drop(prompt));
+    let removable = move || offer.with(|s| s.as_ref().is_some_and(|o| o.removable));
+    view! {
+        AlertDialog(open=open) {
+            AlertDialogContent {
+                AlertDialogHeader {
+                    AlertDialogTitle {{move || if removable() {"Remove worktree?"} else {"Worktree kept"}}}
+                    AlertDialogDescription {{move || offer.with(|s|s.as_ref().map(|o|o.message.clone()).unwrap_or_default())}}
+                }
+                AlertDialogFooter {
+                    AlertDialogCancel {"Keep worktree"}
+                    if removable {
+                        AlertDialogAction(variant=ButtonVariant::Destructive,on:click=move |_| {
+                            if let Some(id)=offer.with_untracked(|s|s.as_ref().map(|o|o.id.clone())) {
+                                nav.request(Action::RemoveWorktree(id));
+                            }
+                        }) {"Remove worktree"}
+                    }
                 }
             }
         }

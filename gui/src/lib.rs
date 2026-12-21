@@ -90,6 +90,15 @@ impl<T> Display<T> {
             while self.actions.try_recv().is_ok() {}
         }
     }
+    pub fn offer_cleanup(&self, id: String, message: String, removable: bool) {
+        self.chrome.send_modify(|s| {
+            s.cleanup = Some(navigation::CleanupOffer {
+                id,
+                message,
+                removable,
+            })
+        });
+    }
     pub fn tab(&self, tab: Tab) {
         self.chrome.send_modify(|state| state.tab = tab);
     }
@@ -212,6 +221,7 @@ fn workspace(
             SidebarProvider(class="workspace",collapse=SidebarCollapse::Offcanvas,shortcut=false) {
                 {navigation::sidebar(nav)}
                 {navigation::confirm_delete(nav)}
+                {navigation::confirm_cleanup(nav)}
                 {navigation::rename_dialog(nav)}
                 SidebarInset(class="main") {
                     row(class="toolbar") {
