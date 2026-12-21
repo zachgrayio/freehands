@@ -176,33 +176,33 @@ pub(super) fn drain_group(pid: i32) -> io::Result<()> {
     Ok(())
 }
 
-/// Stop the worker before taking a child census: once stopped it cannot
-/// spawn more helpers or reap and recycle the PIDs we are about to signal.
-/// Always let the normal group teardown proceed if this census fails.
+// Do not waitid(WNOWAIT) for a stop notification on Darwin. A stopped
+// child may keep a pending stop event until it resumes. Query its state
+// directly instead of going through the exit/reaping path during the census.
+fn stopped(pid: i32) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the unreaped leader pins pid. Read only a complete record.
+    unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        ) == size
+            && info.assume_init().pbi_status == libc::SSTOP
+    }
+}
+
+/// Freeze the interpreter so it cannot fork or reap during the census.
+/// The caller must still drain the group even if the census fails.
 pub(super) fn stop_helpers(pid: i32) {
     if signal(pid, libc::SIGSTOP).is_err() {
         return;
     }
     for _ in 0..100 {
-        // SAFETY: only observe our own child, never reap the group leader.
-        let stopped = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            if libc::waitid(
-                libc::P_PID,
-                pid as _,
-                &mut info,
-                libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            ) != 0
-            {
-                return;
-            }
-            if info.si_pid() == pid && info.si_code != libc::CLD_STOPPED {
-                // Already exited. Leave the leader waitable for drain_group.
-                return;
-            }
-            info.si_pid() == pid
-        };
-        if stopped {
+        if stopped(pid) {
             let mut children = vec![0i32; 256];
             loop {
                 // SAFETY: libproc accepts a writable array and its size in bytes.
@@ -223,7 +223,7 @@ pub(super) fn stop_helpers(pid: i32) {
                 children.resize(children.len() * 2, 0);
             }
             for child in children.into_iter().filter(|&c| c > 1) {
-                if !matches!(exited(pid), Ok(false)) {
+                if !stopped(pid) {
                     return;
                 }
                 let _ = signal(child, libc::SIGKILL);

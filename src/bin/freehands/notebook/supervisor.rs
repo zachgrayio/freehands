@@ -195,21 +195,15 @@ fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus
     signal(-pid, libc::SIGKILL)?;
     #[cfg(target_os = "macos")]
     {
-        // Darwin returns EPERM for killpg when the only member is a
-        // zombie. Stop the leader first and let the group census below
-        // decide whether there are descendants left to signal.
-        if !exited(pid)?
-            && let Err(e) = signal(pid, libc::SIGKILL)
+        // Signal the unreaped leader directly, without waiting for another
+        // child event while it is suspended for the helper census. An exited
+        // leader may reject the signal; its PID stays pinned until child.wait.
+        if let Err(e) = signal(pid, libc::SIGKILL)
             && !exited(pid)?
         {
             return Err(e);
         }
-        // A worker suspended for the child census may still be completing
-        // SIGSTOP when SIGKILL is queued. Wake it *after* the fatal signal;
-        // the unreaped leader still pins this PID. Never resume before kill.
-        if !exited(pid)? {
-            let _ = signal(pid, libc::SIGCONT);
-        }
+        let _ = signal(pid, libc::SIGCONT);
         // Do not decide the group is empty while the leader can still fork.
         let start = Instant::now();
         let mut retry = Duration::from_millis(50);
