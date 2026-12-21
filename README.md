@@ -35,24 +35,17 @@ You and the agent share a live REPL in [OCaml](docs/images/ocaml.png) (default),
 
 ### Code modes vs Codex
 
-**OCaml finished all 16 tasks and passed 13.** Rates use all 16 attempts, with timeouts and refusals listed separately from failed grades.
+**OCaml passed 13 of 16 tasks.** On the 14 tasks all five finished, it used 38% fewer model calls and cost 33% less than Codex.
 
-| All 16 tasks | Bash | Starlark | OCaml | JS | Codex |
-|---|---:|---:|---:|---:|---:|
-| Passed | 10 (62.50%) | 11 (68.75%) | **13 (81.25%)** | 10 (62.50%) | 10 (62.50%) |
-| Failed grading | 4 (25.00%) | 4 (25.00%) | **3 (18.75%)** | 4 (25.00%) | 4 (25.00%) |
-| Timed out | 1 | 1 | **0** | 1 | 1 |
-| Provider refused | 1 | **0** | **0** | 1 | 1 |
+| Code mode | Pass rate | Time (14 tasks) | Failed grading | Calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Bash | 10/16 (62.5%) | 2502.3 s | 4/16 (25%) | 221 | **5.78M** | $9.39 |
+| Starlark | 11/16 (68.75%) | 2321.9 s | 4/16 (25%) | 286 | 7.94M | $9.67 |
+| OCaml | **13/16 (81.25%)** | **2138.6 s** | **3/16 (18.75%)** | **211** | 6.14M | **$8.93** |
+| JavaScript | 10/16 (62.5%) | 2275.6 s | 4/16 (25%) | 239 | 7.29M | $9.72 |
+| Codex | 10/16 (62.5%) | 2504.8 s | 4/16 (25%) | 339 | 14.22M | $13.29 |
 
-On the 14 tasks all five finished, **OCaml used 38% fewer model calls and cost 33% less than Codex**. A stale test file accounts for the one-pass difference.
-
-| 14 tasks all finished | Bash | Starlark | OCaml | JS | Codex |
-|---|---:|---:|---:|---:|---:|
-| Passed | 10/14 | 10/14 | **11/14** | 10/14 | 10/14 |
-| Model calls | 221 | 286 | **211** | 239 | 339 |
-| Input tokens | **5.78M** | 7.94M | 6.14M | 7.29M | 14.22M |
-| Total time (s) | 2502.3 | 2321.9 | **2138.6** | 2275.6 | 2504.8 |
-| Estimated cost | $9.39 | $9.67 | **$8.93** | $9.72 | $13.29 |
+Rates include all 16 attempts. Timeouts and refusals count as neither passes nor grader failures. Resource totals cover the 14 shared completions, where a stale test file explains the difference between 11 and 10 passes.
 
 <details>
 <summary>All 16 problems: times, failures and interruptions</summary>
@@ -80,11 +73,13 @@ Numbers are seconds. **Bold** marks the fastest passing run. `F` marks a failed 
 
 On the **10 tasks all five passed**, every Freehands mode used fewer calls and cost less than Codex.
 
-| 10 tasks all passed | Bash | Starlark | OCaml | JS | Codex |
-|---|---:|---:|---:|---:|---:|
-| Total time (s) | 1321.3 | 1317.1 | 1368.4 | **1316.2** | 1316.9 |
-| Model calls | **130** | 168 | 139 | 149 | 182 |
-| Estimated cost | **$5.31** | $5.38 | $5.65 | $5.64 | $7.01 |
+| Code mode | Pass rate | Total time | Model calls | Est. cost |
+|---|---:|---:|---:|---:|
+| Bash | 10/10 (100%) | 1321.3 s | **130** | **$5.31** |
+| Starlark | 10/10 (100%) | 1317.1 s | 168 | $5.38 |
+| OCaml | 10/10 (100%) | 1368.4 s | 139 | $5.65 |
+| JavaScript | 10/10 (100%) | **1316.2 s** | 149 | $5.64 |
+| Codex | 10/10 (100%) | 1316.9 s | 182 | $7.01 |
 
 </details>
 
@@ -98,18 +93,30 @@ Give two agents conflicting tasks in **one checkout**, without separate worktree
 
 ### Peering on vs off
 
-**Peered pairs finished sooner and cost less in all five PeerBench scenarios.** Each pair shared one checkout and used the same Freehands build.
+**Peered pairs finished sooner and cost less in all five PeerBench scenarios.** Each pair shared one checkout and used the same Freehands build with independent OCaml notebooks.
 
-| Metric | Unpeered | Peered | Savings |
-|---|---:|---:|---:|
-| Checks passed | 9/10 (90%) | 9/10 (90%) | - |
-| Checks failed | 1/10 (10%) | 1/10 (10%) | - |
-| Wall time | 857.58 s | **671.05 s** | 21.8% |
-| Input tokens | 3,131,284 | **2,217,490** | 29.2% |
-| Reasoning tokens | 27,560 | **20,802** | 24.5% |
-| Estimated cost | $6.86 | **$5.63** | 18.0% |
+| Freehands | Check pass rate | Total time | Input tokens | Reasoning tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Unpeered | 9/10 (90%) | 857.58 s | 3,131,284 | 27,560 | $6.86 |
+| Peered | 9/10 (90%) | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
+| **Savings** | No change | **21.8%** | **29.2%** | **24.5%** | **18.0%** |
 
-One run per configuration per scenario. [Per-scenario results and limitations](docs/peering.md#peering-benchmark) | [Separate PeerBench comparison with Codex](docs/benchmarks.md#peerbench)
+One run per configuration per scenario. [Per-scenario results and limitations](docs/peering.md#peering-benchmark)
+
+<details>
+<summary>PeerBench by code mode vs Codex</summary>
+
+In a [separate three-scenario comparison](docs/benchmarks.md#peerbench), every configuration solved two scenarios outright and passed 9 of 10 checks. Freehands sessions used peering. Codex sessions shared only the checkout.
+
+| Code mode | Check pass rate | Total time | Model calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Bash | 9/10 (90%) | 1231.75 s | 257 | 8.36M | $11.15 |
+| Starlark | 9/10 (90%) | 1221.33 s | 251 | 7.64M | $10.52 |
+| OCaml | 9/10 (90%) | 1192.23 s | **207** | **6.85M** | **$10.14** |
+| JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
+| Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
+
+</details>
 
 ## Edit context together
 
