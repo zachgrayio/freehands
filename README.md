@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="#novel-contributions">Contributions</a> &nbsp; / &nbsp;
+  <a href="#novel-contributions">Novel Contributions</a> &nbsp; / &nbsp;
   <a href="#getting-started">Get started</a> &nbsp; / &nbsp;
   <a href="#working-with-freehands">Workflow</a> &nbsp; / &nbsp;
   <a href="#benchmarks">Benchmarks</a> &nbsp; / &nbsp;
