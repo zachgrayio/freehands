@@ -1,5 +1,6 @@
 """End-to-end test against the real supervised-worker wire format."""
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -7,16 +8,20 @@ import tempfile
 
 with tempfile.TemporaryDirectory() as tmp:
     output = pathlib.Path(tmp) / 'cell-π.txt'
-    def once(**message):
-        payload = json.dumps(message).encode()
+    def raw(payload):
         proc = subprocess.run([sys.argv[1]], input=len(payload).to_bytes(4, 'big') + payload,
                               stdout=subprocess.PIPE, timeout=30)
         assert len(proc.stdout) >= 4 and len(proc.stdout)-4 == int.from_bytes(proc.stdout[:4], 'big')
         return json.loads(proc.stdout[4:])
 
+    def once(**message):
+        return raw(json.dumps(message).encode())
+
+    assert raw(b'{')['type'] == 'error'
     assert once(type='prompt', protocol=1)['name'] == 'cpp'
     assert once(type='initialize', protocol=99)['type'] == 'error'
-    with subprocess.Popen([sys.argv[1]], start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen([sys.argv[1]], env=dict(os.environ, FH_ORIGINAL='π', FH_EMPTY=''),
+                          start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         def send(**msg):
             frame = json.dumps(msg).encode()
             proc.stdin.write(len(frame).to_bytes(4, 'big') + frame)
@@ -61,6 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
         cell('fprintf(stderr, "stderr test");', 'stderr test')
         cell('struct alignas(64) Aligned { int x; }; Aligned *a = new Aligned[4];', '')
         cell('delete[] a;', '')
+        # Windows RTDyld cannot reliably resolve JIT-local thrown type metadata.
+        if sys.platform != 'win32':
+            cell('try { throw 42; } catch (int n) { printf("value=%d",n); }', 'value=42')
+        cell('try { (void)std::stoi("abc"); } catch (...) { puts("handled"); }', 'handled')
         cell('throw 42;', 'C++ exception', 1)
         cell('std::stoi("abc");', 'C++ exception', 1)
         cell('v.at(200);', 'C++ exception', 1)
@@ -69,6 +78,11 @@ with tempfile.TemporaryDirectory() as tmp:
         cell('puts(fh::run(args).output.c_str());', 'Python')
         cell('std::vector<std::vector<std::string>> jobs{args, args};', '')
         cell('fh::parallel_capture(jobs).size()', '2')
+        cell('fh::parallel(std::vector<std::vector<std::string>>(9,args));', 'at most eight', 1)
+        script = json.dumps("import os; print(os.environ['FH_ORIGINAL'].encode().hex(), len(os.environ['FH_EMPTY']))")
+        check = f'puts(fh::run({{{python}, "-c", {script}}}).output.c_str());'
+        cell(check, 'cebb 0', env=[['FH_ORIGINAL','λ'], ['FH_EMPTY','']])
+        cell(check, 'cf80 0')
         cell('fh::read("no-such-file"); puts(fh::take_error() ? "handled" : "oops");', 'handled')
         cell('fh::read("no-such-file"); printf("%zu",fh::parallel_capture(jobs).size());', '2', 1)
         cell(f'std::vector<std::string> paths{{{path}}};', '')
@@ -77,6 +91,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if sys.platform != 'win32':
             assert send(type='drain')['type'] == 'drained'
             cell('#include <unistd.h>\nclose(0);', '')
+        else:
+            cell('#include <io.h>\n_close(0);', '')
         cell('puts("alive");', 'alive')
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])

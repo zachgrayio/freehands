@@ -36,7 +36,7 @@ constexpr char prelude[] =
 using namespace llvm;
 using Object = json::Object;
 using Path = std::filesystem::path;
-constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Check fh::take_error() to explicitly handle a helper failure and resume; otherwise later helpers are skipped to protect writes. At most eight commands per call, 4 MiB each, 16 MiB total captured; 4 MiB retained cell output. Use puts(s.c_str()) for strings.)";
+constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. On Windows avoid throwing user-defined exceptions or catching JIT-thrown values; use status results. Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Check fh::take_error() to explicitly handle a helper failure and resume; otherwise later helpers are skipped to protect writes. At most eight commands per call, 4 MiB each, 16 MiB total captured; 4 MiB retained cell output. Use puts(s.c_str()) for strings.)";
 
 // Neither C stdio nor inherited process standard handles should expose the wire.
 FILE *privatePipe(FILE *stream, bool input) {
@@ -289,7 +289,7 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
   InitializeNativeTargetAsmParser();
   clang::IncrementalCompilerBuilder builder;
   std::vector<const char *> args = {
-      "-std=c++20", "-fno-color-diagnostics",
+      "-std=c++20", "-fno-color-diagnostics", "-fexceptions", "-fcxx-exceptions",
 #ifdef _WIN32
       // Instantiate templates in their original cell. The incremental parser
       // also crashes on MSVC's deprecated CRT annotations (e.g. getenv).
@@ -336,6 +336,10 @@ int main(int, char **argv) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
+  auto reject = [&](const char *message) {
+    sendFrame(out, Object{{"type", "error"}, {"message", message}});
+    return 1;
+  };
   bool used = false;
   std::unique_ptr<clang::Interpreter> interp;
   for (;;) {
@@ -344,19 +348,19 @@ int main(int, char **argv) {
     if (!n && feof(in))
       return 0;
     if (n != 4)
-      return 1;
+      return reject("Incomplete frame header");
     uint32_t size = 0;
     for (auto byte : header)
       size = (size << 8) | byte;
     if (size > 16 * 1024 * 1024)
-      return 1;
+      return reject("Frame exceeds 16 MiB");
     std::string body(size, '\0');
     if (readBytes(in, body.data(), size) != size)
-      return 1;
+      return reject("Incomplete frame");
     auto value = json::parse(body);
     if (!value) {
       consumeError(value.takeError());
-      return 1;
+      return reject("Invalid JSON frame");
     }
     auto *request = value->getAsObject();
     if (!request || (!interp && request->getInteger("protocol") != 1)) {

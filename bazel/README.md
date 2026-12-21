@@ -57,7 +57,7 @@ It does not offer rollback, binding previews, draft checking or managed jobs.
 The build toolchain is not a runtime SDK. To include standard headers you
 need a compatible local C++ development environment (on Windows, MSVC and a
 Windows SDK). Native symbol resolution depends on the platform runtime;
-not all libraries or language features work in the JIT. Tested on Windows
+not all libraries or language features work in the JIT. Windows RTDyld can misreport locally thrown values in typed catch handlers. Use status returns instead. Tested on Windows
 x86-64, not yet validated on Linux or macOS.
 
 ## Tests and benchmarks

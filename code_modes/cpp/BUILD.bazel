@@ -34,6 +34,9 @@ cc_binary(
         "@platforms//os:windows": [
             "/STACK:16777216",
             "/DEFAULTLIB:synchronization.lib",
+            # Keep MSVC exception records and dispatch on the same modern CRT.
+            "/EXPORT:_CxxThrowException=vcruntime140._CxxThrowException",
+            "/EXPORT:__CxxFrameHandler3=vcruntime140.__CxxFrameHandler3",
             # MSVC normally links these CRT definitions into each application.
             # Make them visible to the in-process JIT too.
             "/EXPORT:??2@YAPEAX_K@Z",
