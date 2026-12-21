@@ -10,7 +10,9 @@ case "$(uname -s):$(uname -m)" in
         platform=macos
         asset=bazelisk-darwin-arm64
         digest=c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8
-        export BAZELISK_HOME=/cache/bkcache/bazelisk
+        # Buildkite mounts a sparse bundle at the declared checkout-relative path.
+        cache=$(cd bazel-cache && pwd -P)
+        export BAZELISK_HOME="$cache/bazelisk"
         ;;
     MINGW*:x86_64|MSYS*:x86_64)
         root=/c/fhci
@@ -54,17 +56,20 @@ echo "$digest  $bazel" | "${checksum[@]}" -c -
 chmod +x "$bazel"
 # Git Bash must not convert //package:target to a UNC path.
 export MSYS2_ARG_CONV_EXCL='//'
-config="--config=ci_$platform"
-"$bazel" build "$config" //:freehands
-"$bazel" test "$config" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
-"$bazel" run "$config" //xtask:standard -- package --check
+config=("--config=ci_$platform")
+if [[ $platform == macos ]]; then
+    config+=("--disk_cache=$cache/actions" "--repository_cache=$cache/repos")
+fi
+"$bazel" build "${config[@]}" //:freehands
+"$bazel" test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
+"$bazel" run "${config[@]}" //xtask:standard -- package --check
 if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
-    "$bazel" test "$config" //code_modes/cpp:smoke
+    "$bazel" test "${config[@]}" //code_modes/cpp:smoke
 fi
 unset MSYS2_ARG_CONV_EXCL
 # Keep process-isolated integration coverage during migration.
 bash tools/ci/test.sh run
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    archive=$(MSYS2_ARG_CONV_EXCL='//' "$bazel" run "$config" -c opt //xtask:standard -- package)
+    archive=$(MSYS2_ARG_CONV_EXCL='//' "$bazel" run "${config[@]}" -c opt //xtask:standard -- package)
     buildkite-agent artifact upload "$archive"
 fi
