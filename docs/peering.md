@@ -9,20 +9,21 @@ TUI and ACP sessions with the same Freehands home and resolved working directory
 join automatically (up to 16). Each worktree has its own group. An in-process
 worker uses `iceoryx2` shared memory. There is no broker.
 
-## Vanilla Bash schema
+## Running without edit declarations
 
-TUI and ACP advertise `editing` by default. For a benchmark with the vanilla Bash schema, set `"advertise_editing": false` in `~/.freehands/config.json`, set `FREEHANDS_ADVERTISE_EDITING=false`, or launch `freehands --advertise-editing=false`. CLI overrides environment, then configuration. The Harbor runner already uses the vanilla schema.
+TUI and ACP advertise `editing` by default. To benchmark without edit declarations, set `"advertise_editing": false` in `~/.freehands/config.json`, set `FREEHANDS_ADVERTISE_EDITING=false`, or launch `freehands --advertise-editing=false`. CLI overrides environment, then configuration.
 
 With the field disabled, peering still coordinates commands using a workspace-wide reservation. This is not authorship evidence. In either mode, undeclared changes observed during commands are **Unknown**, not local edits; changes outside commands are **External** when no peer evidence overrides them. Neither grants Undo or an ACP tool diff. Snapshots remain enabled. Without write declarations, even real writes may be unattributed.
 
 ## Write intent starts with the model
 
-Freehands exposes one [tool](../src/agent/request/body.rs): `bash` takes `command`, or `ocaml` takes `action` and, for evaluation, `code`. Both support optional `description` and `timeout_s`.
+Freehands exposes the selected [code mode](code_modes.md) as a tool. Each mode takes `action` and, for evaluation, `code`. All support optional `description` and `timeout_s`.
 Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field:
 
 ```json
 {
-  "command": "echo 'mod tests;' >> src/parser.rs",
+  "action": "eval",
+  "code": "echo 'mod tests;' >> src/parser.rs",
   "description": "Register the parser test module",
   "editing": ["src/parser.rs"]
 }
@@ -106,7 +107,7 @@ The original observation stays fixed. For model tools, check surviving peers fro
 - **WAIT** retries on wakeup or a short timer. Timeout (default 5 s) or **STALE** returns a conflict. The model resolves it, not an automatic merge.
 - [Paths](../src/peer/paths.rs) are sorted by NUL-separated components. Collapse descendants, then scan both lists in linear time. `src/api` covers `src/api/x`, not `src/api.rs`. `.` covers everything.
 - When `editing` is offered, omitted or empty `editing` takes **no reservation**.
-  Bash and OCaml reads neither wait for nor block edits, even to the same file.
+  Reads neither wait for nor block edits, even to the same file.
   A read may see a file mid-edit. It does not refresh the original observation
   for a later write in the same response. A peer joining during an edit sees
   the reserved paths, not a whole-workspace claim.
@@ -295,3 +296,49 @@ rejected, inspect the affected code before retrying.
 - **Membership:** Joining or leaving advances the epoch. New writes wait for acknowledgements. Resuming a session creates a new instance, so old observations cannot authorize edits.
 - **[Crash](../src/peer/roster/gate/recovery.rs):** A timeout never frees a claim. Confirm owner death, check tracked children have stopped, reverify the workspace, then retire the interrupted writer and advance the epoch. Missing proof keeps writes blocked.
 - **[Worktrees](../src/peer/lifecycle.rs):** Reserve affected checkouts in stable order. Release partial reservations before retrying. Moving a session switches its peer group.
+
+## Peering benchmark
+
+Does coordination help two agents finish a shared change sooner? In this
+historical PeerBench pilot (V10), two ACP sessions started together in a fresh
+checkout. Each got a different feature to implement and its own OCaml notebook.
+Both configurations used the same Freehands binary and GPT-6.3-Astra at high
+reasoning effort. **Peered** sessions shared `FREEHANDS_HOME` so they could
+discover each other. **Unpeered** sessions used separate homes but still saw
+each other's changes on disk.
+
+We graded the final shared patch against both features using the
+[CooperBench shared-checkout protocol](../evals/peerbench/README.md#cooperbench-shared-checkout-pilot).
+The scores below were identical with and without peering.
+
+| Scenario | Checks passed | Unpeered time | Peered time | Unpeered cost | Peered cost |
+|---|---:|---:|---:|---:|---:|
+| Jinja 1465 · groupby | 2/2 | 53.61 s | 52.01 s | $0.444 | $0.441 |
+| Chi 27 · patterns | 2/2 | 74.38 s | 64.38 s | $0.616 | $0.584 |
+| Jinja 1559 · translation | 2/2 | 180.14 s | 163.89 s | $1.149 | $1.026 |
+| Click 2800 · cleanup | 2/2 | 181.22 s | 87.53 s | $1.326 | $0.806 |
+| Chi 56 · methods | 1/2 | 368.23 s | 303.24 s | $3.328 | $2.771 |
+| **Total** | **9/10** | **857.58 s** | **671.05 s** | **$6.863** | **$5.628** |
+
+Time runs to the last agent's handoff, excluding setup and grading. Costs are
+estimates in USD summed over both agents. Across all five scenarios, model
+calls fell from 132 to 112, input tokens from 3,131,284 to 2,217,490 and output
+tokens from 69,561 to 58,768 (including 27,560 vs. 20,802 reasoning tokens).
+The [README reductions](../README.md#peering-benchmark) use the unrounded
+[per-run measurements](../evals/peerbench/peering-v10.csv): subtract the peered
+total from the unpeered total and divide by the unpeered total.
+
+**Why report results without Click?** It accounted for 93.69 of the 186.53
+seconds saved. Both patches passed the official checks, but only the unpeered
+patch passed a later check for releasing a parent resource after child parsing
+failed. That extra check was not part of the score. On Chi 56 both patches
+returned one comma-separated `Allow` value where the grader expected two
+separate values. Excluding both Click and Chi 56, the remaining three pairs
+still took 9.0% less time and cost 7.2% less with peering.
+
+These were five cases selected for overlapping changes, with one completed run
+per configuration per case. The runs were not all simultaneous. Request reuse
+also differed: 122 unpeered requests used `previous_response_id` and no peered
+requests did (`incremental` in the CSV). The measurements compare those two
+configurations, not the effect of any single coordination mechanism or a
+predicted speedup for other workloads.

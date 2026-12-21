@@ -1,5 +1,7 @@
 # Harbor comparison
 
+For multiple sessions editing one checkout, see [PeerBench](peerbench/README.md).
+
 **Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
 
 [The Harbor 0.28 adapter](harbor_agent.py) installs the production `freehands` executable, selected provider and its manifest in the task image and runs `freehands exec --json` as the task user, once per checkpoint. As with `codex exec`, the prompt is passed on stdin. The CLI owns model requests, workspace discovery, tools, memory and logs. No host tool worker, private runner or transcript synchronization is involved. OCaml is the default. `--ak tool=NAME` selects a bundled [code mode](../docs/code_modes.md) and `--ak max_turns=N` overrides the 1,000-step limit. Do not publish raw trial directories.
@@ -32,7 +34,7 @@ bash evals/run_eval.sh "$OUT"
 python3 evals/summarize.py --extract "$OUT" --reference "$RUNS" > "$RUNS/freehands-results.json"
 ```
 
-Review the output before replacing `evals/results.json`. Extraction refuses missing or duplicate trials. The official dataset is not vendored. This experiment only uses the nine tasks explicitly listed in `run_eval.sh`. The Python and Codex numbers are from prior trials, not re-executions. Reruns of this checkout include the WebSocket idle-rotation fix described in [the results](../EVAL_RESULTS.md).
+Review the output before replacing `evals/results.json`. Extraction refuses missing or duplicate trials. The official dataset is not vendored. This experiment only uses the nine tasks explicitly listed in `run_eval.sh`. The Python and Codex numbers are from prior trials, not re-executions. Reruns of this checkout include the WebSocket idle-rotation fix.
 
 ## Disconnect-only diagnostic (optional, also paid)
 

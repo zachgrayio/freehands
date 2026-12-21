@@ -101,6 +101,19 @@ Use `/worktree` for an isolated checkout, in which case peering is not a factor 
 
 [How peering works](docs/peering.md) explains reservations, Git checkpoints, conflict detection and recovery.
 
+### Peering benchmark
+
+In a PeerBench pilot, **peered pairs finished sooner and cost less in all five scenarios**. Each pair ran two concurrent Freehands sessions in one checkout, using the same build and independent OCaml notebooks. Peered and unpeered pairs each passed 9 of 10 feature checks.
+
+| Reduction vs. unpeered sessions | All five scenarios | Without Click |
+|---|---:|---:|
+| Wall time | 21.8% | 13.7% |
+| Input tokens | 29.2% | 20.9% |
+| Reasoning tokens | 24.5% | 15.6% |
+| Estimated cost | 18.0% | 12.9% |
+
+These are historical results from one completed run per configuration per scenario. See [peering benchmark details](docs/peering.md#peering-benchmark) for the per-scenario results, methodology and why we also report totals without Click.
+
 ## Development
 
 Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, build the debug providers with `cargo xtask build`, then run `cargo nt --workspace` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --workspace --all-targets`.
