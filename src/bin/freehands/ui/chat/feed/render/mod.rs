@@ -14,7 +14,7 @@ use ratatui::{
 use std::ops::Range;
 
 mod mark {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/mark.rs"));
+    include!("../../../../../../../icons/mark.rs");
 }
 
 fn banner_mark(row: usize, p: Palette, width: u16) -> Line<'static> {

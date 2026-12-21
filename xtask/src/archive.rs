@@ -84,7 +84,16 @@ pub fn package(check: bool) -> Result<()> {
             copy(&unpacked.join(&file), &single.path().join(file))?;
         }
         if p.id == "cpp" {
-            dist.resources(single.path())?;
+            let resources = unpacked.join("clang_resources");
+            ensure!(
+                resources.join("include/stddef.h").is_file(),
+                "Missing archived Clang headers"
+            );
+            ensure!(
+                unpacked.join("LLVM-LICENSE.txt").is_file(),
+                "Missing LLVM license"
+            );
+            super::copy_tree(&resources, &single.path().join("clang_resources"))?;
         }
         p.check(single.path())?;
     }

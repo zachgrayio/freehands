@@ -15,6 +15,7 @@ _INPUTS = [
 rust_binary(
     name = "gen_ci_pipeline",
     srcs = ["src/bin/gen_ci_pipeline.rs"],
+    rustc_flags = ["-Funsafe_code"],
     crate_root = "src/bin/gen_ci_pipeline.rs",
     compile_data = _INPUTS,
     aliases = aliases(),
@@ -24,5 +25,5 @@ rust_binary(
 rust_test(
     name = "pipeline_test",
     crate = ":gen_ci_pipeline",
-    compile_data = _INPUTS + ["Dockerfile", "//:.buildkite/pipeline.yml", "//:.cargo/config.toml"],
+    compile_data = _INPUTS + ["Dockerfile", "v8.sh", "//:MODULE.bazel", "//:Cargo.toml", "//:.buildkite/pipeline.yml", "//:.cargo/config.toml"],
 )

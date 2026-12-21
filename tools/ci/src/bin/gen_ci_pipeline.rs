@@ -80,13 +80,13 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     "security-opts": ["seccomp=tools/ci/seccomp.json"],
                     "shm-size": "1g",
                     environment: ["CRITERION_HOME", "RUST_BACKTRACE"],
-                    volumes: ["/cache/bkcache:/cache/bkcache"]
+                    volumes: ["/tmp/freehands-bazel-cache:/cache/bkcache"]
                 }
             }
         ],
         presets: {
             linux: {
-                cache: { name: "freehands-linux", paths: ["target"], size: "100g" },
+                cache: { name: "freehands-linux", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
                 timeout_in_minutes: 90
             }
         },
@@ -136,7 +136,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 preset: "linux",
                 depends_on: ["publish"],
                 commands: [
-                    bazel_test { target_patterns: runtime!("//:host_tests //tools/ci:pipeline_test //gui:gui_test //code_modes/... //xtask:package_test"), config: "ci_checks" },
+                    bazel_test { target_patterns: runtime!("//:host_tests //tools/ci:pipeline_test //gui:gui_test //code_modes/... //xtask:package_test //:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers"), config: "ci_checks" },
                     bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
                     cmd!("bash tools/ci/test.sh")
                 ]
@@ -182,7 +182,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 label: ":bazel: Windows C++ provider (Linux cross-build)",
                 // Parallel Linux jobs publish independent volume snapshots.
                 // Never overwrite the previous Windows graph with a Linux one.
-                cache: { name: "freehands-windows-cross", paths: ["target"], size: "100g" },
+                cache: { name: "freehands-windows-cross", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
                 timeout_in_minutes: 120,
                 depends_on: ["publish"],
                 r#if: r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#,
@@ -341,6 +341,50 @@ mod tests {
     }
 
     #[test]
+    fn bazel_and_cargo_pins_match() -> Result<()> {
+        let module = include_str!("../../../../MODULE.bazel");
+        let cargo = include_str!("../../../../Cargo.toml");
+        let rust = include_str!("../../../../rust-toolchain.toml")
+            .split('"')
+            .nth(1)
+            .context("Rust version")?;
+        assert!(module.contains(&format!("version = \"{rust}\"")));
+        let script = include_str!("../../v8.sh");
+        let version = script
+            .split("local version=")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .context("V8 version")?;
+        assert!(cargo.contains(&format!("v8 = \"={version}\"")));
+        assert!(module.contains(&format!("/releases/download/v{version}/")));
+        let mut digests = 0;
+        let mut target = None;
+        for line in script.lines() {
+            if let Some((triple, _)) = line.trim().split_once(')')
+                && triple.contains('-')
+                && !triple.contains(' ')
+            {
+                target = Some(triple);
+            }
+            if let Some((_, value)) = line.split_once("sha=") {
+                let digest = value.split_whitespace().next().context("V8 SHA256")?;
+                assert_eq!(hex::decode(digest)?.len(), 32);
+                let triple = target.take().context("missing V8 target")?;
+                assert!(
+                    module
+                        .lines()
+                        .any(|entry| entry.trim().starts_with(&format!("\"{triple}\": "))
+                            && entry.contains(digest)),
+                    "V8 checksum mismatch for {triple}"
+                );
+                digests += 1;
+            }
+        }
+        assert_eq!(digests, 3);
+        Ok(())
+    }
+
+    #[test]
     fn linux_containers_share_the_published_image() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         let publish = step(&yaml, "publish")?;
@@ -370,13 +414,17 @@ mod tests {
             assert!(build.contains(&format!("manifest inspect {image} ")));
             assert!(build.contains(&format!("--tag {image} ")));
             assert_eq!(docker["mount-buildkite-agent"], false);
-            assert_eq!(docker["volumes"][0], "/cache/bkcache:/cache/bkcache");
+            assert_eq!(
+                docker["volumes"][0],
+                "/tmp/freehands-bazel-cache:/cache/bkcache"
+            );
             let cache = if key == "cpp-windows" {
                 "freehands-windows-cross"
             } else {
                 "freehands-linux"
             };
             assert_eq!(job["cache"]["name"], cache);
+            assert_eq!(job["cache"]["paths"][0], "/tmp/freehands-bazel-cache");
         }
         Ok(())
     }
@@ -422,7 +470,12 @@ mod tests {
             for key in ["plugins", "cache", "secrets", "depends_on"] {
                 assert!(job[key].is_null(), "unexpected {os} {key}");
             }
-            assert!(job["command"].as_str().unwrap().ends_with(script));
+            assert!(
+                job["command"]
+                    .as_str()
+                    .context("expected a pipeline string")?
+                    .ends_with(script)
+            );
             assert!(job["artifact_paths"].is_null());
             assert_eq!(
                 job["env"]["TOOLCHAIN_PACKAGE"],
@@ -457,7 +510,12 @@ mod tests {
             let block = step(&yaml, &gate)?;
             assert_eq!(block["blocked_state"], "passed");
             assert_eq!(block["depends_on"], Value::Sequence(vec![]));
-            assert!(block["if"].as_str().unwrap().contains(&format!("({os}|")));
+            assert!(
+                block["if"]
+                    .as_str()
+                    .context("expected a pipeline string")?
+                    .contains(&format!("({os}|"))
+            );
             let job = step(&yaml, &format!("check-{os}"))?;
             if os == "macos" {
                 assert_eq!(job["cache"]["name"], "freehands-macos");
@@ -480,11 +538,21 @@ mod tests {
                 step(&all, &producer)?["env"]["TOOLCHAIN_PACKAGE"]
             );
             assert_eq!(
-                hex::decode(job["env"]["TOOLCHAIN_COMMIT"].as_str().unwrap())?.len(),
+                hex::decode(
+                    job["env"]["TOOLCHAIN_COMMIT"]
+                        .as_str()
+                        .context("expected a pipeline string")?
+                )?
+                .len(),
                 20
             );
             assert_eq!(
-                hex::decode(job["env"]["TOOLCHAIN_SHA256"].as_str().unwrap())?.len(),
+                hex::decode(
+                    job["env"]["TOOLCHAIN_SHA256"]
+                        .as_str()
+                        .context("expected a pipeline string")?
+                )?
+                .len(),
                 32
             );
             for key in ["plugins", "secrets", "soft_fail", "if_changed"] {

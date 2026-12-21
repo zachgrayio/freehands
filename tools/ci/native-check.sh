@@ -61,6 +61,7 @@ if [[ $platform == windows ]]; then
     df -h
 fi
 bz() { "$bazel" "${startup[@]}" "$@"; }
+if [[ $platform == windows ]]; then trap 'bz clean --expunge || bz shutdown || true' EXIT; fi
 bz build "${config[@]}" //:freehands
 bz test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
 if [[ $platform == windows ]]; then
@@ -79,8 +80,12 @@ if [[ $platform == windows && ${BUILDKITE_MESSAGE:-} =~ \[(windows-cpp|all-platf
     # The agent verifies the hash and defaults to the current build only.
     buildkite-agent artifact download freehands_cpp.exe "$prefix" --step cpp-windows
     export FREEHANDS_WINDOWS_CPP="$prefix/freehands_cpp.exe"
-    bz test "${config[@]}" --config=prebuilt_cpp //code_modes/cpp:smoke
+    config+=(--config=prebuilt_cpp)
+    check_cpp=true
 elif [[ $platform == macos && ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
-    bz test "${config[@]}" //code_modes/cpp:smoke
+    check_cpp=true
 fi
-if [[ $platform == windows ]]; then bz clean --expunge; fi
+if [[ ${check_cpp:-false} == true ]]; then
+    bz test "${config[@]}" //code_modes/cpp:smoke
+    bz run "${config[@]}" //:freehands_cpp_dist -- code_mode check cpp
+fi

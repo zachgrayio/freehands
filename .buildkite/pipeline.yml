@@ -9,8 +9,8 @@ steps:
     command: |
       set -e
       git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$(buildkite-agent secret get GITHUB_LFS_TOKEN)"; }; f'
-      cargo build --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
-      cargo test --manifest-path tools/ci/Cargo.toml
+      cargo build --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
+      cargo test --locked --manifest-path tools/ci/Cargo.toml
       /cache/bkcache/target/x86_64-unknown-linux-gnu/debug/gen_ci_pipeline > /tmp/ci-pipeline.yml
       buildkite-agent pipeline upload /tmp/ci-pipeline.yml
     env:

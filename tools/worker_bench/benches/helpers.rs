@@ -10,13 +10,13 @@ use std::{
 };
 
 fn old_range(path: &str, skip: usize) -> String {
-    let mut r = BufReader::new(File::open(path).unwrap());
+    let mut r = BufReader::new(File::open(path).expect("open fixture"));
     for _ in 0..skip {
-        r.skip_until(b'\n').unwrap();
+        r.skip_until(b'\n').expect("skip line");
     }
     let mut s = String::new();
     for _ in 0..30 {
-        if r.read_line(&mut s).unwrap() == 0 {
+        if r.read_line(&mut s).expect("read line") == 0 {
             break;
         }
     }
@@ -28,25 +28,30 @@ fn old_range(path: &str, skip: usize) -> String {
 
 fn old_many(paths: &[String], mut out: impl Write) {
     for p in paths {
-        writeln!(out, "--- {p} ---").unwrap();
-        let text = worker::read_text(p).unwrap();
-        out.write_all(text.as_bytes()).unwrap();
+        writeln!(out, "--- {p} ---").expect("write label");
+        let text = worker::read_text(p).expect("read fixture");
+        out.write_all(text.as_bytes()).expect("write contents");
         if !text.ends_with('\n') {
-            writeln!(out).unwrap();
+            writeln!(out).expect("write newline");
         }
     }
 }
 
 fn helpers(c: &mut Criterion) {
     let source = include_str!("../../../code_modes/starlark/src/main.rs");
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("source.rs").to_str().unwrap().to_owned();
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let path = dir
+        .path()
+        .join("source.rs")
+        .to_str()
+        .expect("UTF-8 fixture path")
+        .to_owned();
     for size in [4096, 65536, 1048576, 10485760] {
         let mut s = source.repeat(size / source.len() + 1);
         s.truncate(s.floor_char_boundary(size));
         s.push_str("\nTARGET_ONLY aaa");
         let text = s.as_str();
-        fs::write(&path, text).unwrap();
+        fs::write(&path, text).expect("create fixture");
         macro_rules! time {
             ($name:expr,$body:expr) => {
                 c.bench_function(&format!("{}/{}", $name, size), |b| {
@@ -62,8 +67,9 @@ fn helpers(c: &mut Criterion) {
             ("overlap", "aa"),
         ] {
             let old = || black_box(text).matches(black_box(p)).count() as i64;
-            let new = || worker::count_matches(black_box(text), black_box(p)).unwrap();
-            assert_eq!(new(), old());
+            let new =
+                || worker::count_matches(black_box(text), black_box(p)).expect("count matches");
+            assert_eq!(new(), old(), "match count");
             time!(format!("count_{kind}/std"), old());
             time!(format!("count_{kind}/worker"), new());
         }
@@ -86,22 +92,23 @@ fn helpers(c: &mut Criterion) {
         let pattern = "TARGET_ONLY";
         let old = || {
             let text = black_box(text);
-            let i = text.find(pattern).unwrap();
-            assert!(!text[i + 1..].contains(pattern));
+            let i = text.find(pattern).expect("fixture contains pattern");
+            assert!(!text[i + 1..].contains(pattern), "pattern must be unique");
             let mut t = String::with_capacity(text.len() - pattern.len() + 1);
             t.push_str(&text[..i]);
             t.push('x');
             t.push_str(&text[i + pattern.len()..]);
             t
         };
-        let new = || worker::replace_once(black_box(text), pattern, "x").unwrap();
-        assert_eq!(old(), new());
+        let new =
+            || worker::replace_once(black_box(text), pattern, "x").expect("replace unique match");
+        assert_eq!(old(), new(), "replacement");
         time!("replace/std", old());
         time!("replace/worker", new());
         time!("replace/clone", {
             let mut t = black_box(text).to_owned();
-            let i = t.find(pattern).unwrap();
-            assert!(!t[i + 1..].contains(pattern));
+            let i = t.find(pattern).expect("locate match");
+            assert!(!t[i + 1..].contains(pattern), "pattern must be unique");
             t.replace_range(i..i + pattern.len(), "x");
             t
         });
@@ -111,12 +118,12 @@ fn helpers(c: &mut Criterion) {
                 black_box(text.as_bytes())
                     .take(4194305)
                     .read_to_end(&mut v)
-                    .unwrap();
+                    .expect("capture baseline");
                 String::from_utf8_lossy(&v).into_owned()
             });
             time!(
                 "capture/worker",
-                worker::capture_pipe(black_box(text.as_bytes())).unwrap()
+                worker::capture_pipe(black_box(text.as_bytes())).expect("capture worker")
             );
         }
         let old_preview = || {
@@ -130,20 +137,20 @@ fn helpers(c: &mut Criterion) {
             let end = s.char_indices().nth(120).map_or(s.len(), |(i, _)| i);
             format!("str = {:?}", &s[..end])
         };
-        assert_eq!(old_preview(), new_preview());
+        assert_eq!(old_preview(), new_preview(), "preview");
         time!("preview/collect", old_preview());
         time!("preview/slice", new_preview());
         let skip = text.lines().count() / 2;
-        let range = || worker::read_lines(&path, skip as i32 + 1, 30).unwrap();
-        assert_eq!(range(), old_range(&path, skip));
+        let range = || worker::read_lines(&path, skip as i32 + 1, 30).expect("read range");
+        assert_eq!(range(), old_range(&path, skip), "line range");
         time!("lines/std", old_range(&path, skip));
         time!("lines/worker", range());
         let paths = vec![path.clone(); 4];
         let mut output = Vec::new();
         let mut expected = Vec::new();
         old_many(&paths, &mut expected);
-        worker::read_many(&paths, &mut output).unwrap();
-        assert_eq!(output, expected);
+        worker::read_many(&paths, &mut output).expect("read files");
+        assert_eq!(output, expected, "file contents");
         time!("many/std", {
             output.clear();
             old_many(&paths, &mut output);
@@ -151,7 +158,7 @@ fn helpers(c: &mut Criterion) {
         });
         time!("many/worker", {
             output.clear();
-            worker::read_many(&paths, &mut output).unwrap();
+            worker::read_many(&paths, &mut output).expect("read files");
             black_box(&output);
         });
     }

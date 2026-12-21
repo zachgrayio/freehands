@@ -13,7 +13,7 @@ platform(
     constraint_values = ["@llvm//constraints/windows/abi:msvc"],
 )
 
-exports_files(["Cargo.toml", "Cargo.lock", ".buildkite/pipeline.yml", ".cargo/config.toml", "rust-toolchain.toml"])
+exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Cargo.lock", ".buildkite/pipeline.yml", ".cargo/config.toml", "rust-toolchain.toml"])
 
 exports_files(["icons/capture.rs", "icons/mark.rs", "icons/freehands.png", "icons/sidebar.png"])
 
@@ -26,6 +26,27 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True),
     version = "0.1.0",
+)
+
+rust_binary(
+    name = "terminal",
+    crate_name = "freehands",
+    crate_root = "src/bin/freehands/main.rs",
+    srcs = glob(["src/bin/freehands/**/*.rs"]),
+    compile_data = ["icons/mark.rs", "//gui:src/model.rs"],
+    aliases = aliases(),
+    crate_features = [],
+    deps = [":core"] + all_crate_deps(normal = True),
+    tags = ["manual"],
+)
+
+genrule(
+    name = "windows_icon",
+    srcs = ["icons/freehands.rc", "icons/freehands.ico"],
+    outs = ["freehands.res"],
+    tools = ["@llvm//tools:llvm-rc"],
+    cmd = "$(execpath @llvm//tools:llvm-rc) -no-preprocess -fo $@ $(location icons/freehands.rc)",
+    tags = ["manual"],
 )
 
 # Match the Cargo distribution layout next to the host executable.
@@ -107,7 +128,10 @@ alias(
     crate_name = "freehands",
     srcs = glob(["src/bin/freehands/**/*.rs"]),
     crate_root = "src/bin/freehands/main.rs",
-    compile_data = ["icons/mark.rs", "//gui:src/model.rs"],
+    compile_data = ["icons/mark.rs", "//gui:src/model.rs"] + select({
+        "@platforms//os:windows": [":windows_icon"],
+        "//conditions:default": [],
+    }),
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
     data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
@@ -116,7 +140,7 @@ alias(
     }),
     deps = [":core"] + all_crate_deps(normal = True),
     rustc_flags = select({
-        "@platforms//os:windows": ["-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
+        "@platforms//os:windows": ["-Clink-arg=$(execpath :windows_icon)", "-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
         "//conditions:default": [],
     }),
     version = "0.1.0",
@@ -129,7 +153,7 @@ rust_test(
     name = "dist/core_test",
     crate = ":core",
     data = [":freehands"],
-    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
     deps = all_crate_deps(normal_dev = True),
 )
 
@@ -138,7 +162,7 @@ rust_test(
     name = "dist/" + suite + "_integration",
     crate_name = suite,
     crate_root = "tests/mcp.rs" if suite == "mcp" else "tests/" + suite + "/main.rs",
-    srcs = glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
+    srcs = ["//bazel:runfiles.rs"] + glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
     compile_data = [
         "src/agent/request/prompt.txt",
         "//code_modes/bash:prompt.txt",
@@ -151,7 +175,7 @@ rust_test(
     }),
     data = [":freehands"],
     aliases = aliases(),
-    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "PYTHON3"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"],
     crate_features = crate_data()["crate_features"],
     deps = [":core"] + all_crate_deps(normal = True, normal_dev = True),
 ) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
@@ -160,7 +184,7 @@ rust_test(
     name = "dist/cli_test",
     crate = ":dist/freehands",
     data = [":freehands"],
-    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
     deps = all_crate_deps(normal_dev = True),
 )
 
@@ -174,7 +198,7 @@ _HOST_TESTS = ["dist/core_test", "dist/cli_test"] + ["dist/" + suite + "_integra
     args = ["$(rlocationpath :%s)" % target],
     data = [":" + target, ":freehands"],
     deps = ["@rules_python//python/runfiles"],
-    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "PYTHON3"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"],
     tags = ["manual"],
 ) for target in _HOST_TESTS]
 

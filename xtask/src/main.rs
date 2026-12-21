@@ -1,5 +1,31 @@
 //! Source builds and distribution assembly. No interpreter-specific dispatch.
 mod archive;
+#[cfg(feature = "bazel")]
+#[path = "../../bazel/runfiles.rs"]
+mod runfiles;
+
+#[cfg(feature = "bazel")]
+fn runfile(path: &str) -> Result<PathBuf> {
+    if let Some(file) = env::var_os("RUNFILES_MANIFEST_FILE") {
+        return runfiles::lookup(&fs::read_to_string(file)?, path)
+            .map(PathBuf::from)
+            .with_context(|| format!("Missing runfile {path}"));
+    }
+    if let Some(root) = env::var_os("RUNFILES_DIR") {
+        return Ok(PathBuf::from(root).join("_main").join(path));
+    }
+    let exe = env::current_exe()?;
+    let mut manifest = exe.as_os_str().to_owned();
+    manifest.push(".runfiles_manifest");
+    if Path::new(&manifest).is_file() {
+        return runfiles::lookup(&fs::read_to_string(manifest)?, path)
+            .map(PathBuf::from)
+            .with_context(|| format!("Missing runfile {path}"));
+    }
+    let mut tree = exe.into_os_string();
+    tree.push(".runfiles");
+    Ok(PathBuf::from(tree).join("_main").join(path))
+}
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -72,8 +98,14 @@ impl Distribution {
     fn build(release: bool) -> Result<Self> {
         // Bazel passes its exact output names, not a directory glob: old
         // manifests from a different configuration must never enter a release.
+        #[cfg(feature = "bazel")]
         if let Some(folder) = option_env!("FH_BAZEL_DIST") {
-            let bin = env::current_dir()?.join("bazel-bin").join(folder);
+            ensure!(
+                !release || option_env!("FH_PROFILE") == Some("opt"),
+                "Use bazel run -c opt for release packaging or installation"
+            );
+            let host = runfile(&format!("{folder}/{}", host_name()))?;
+            let bin = host.parent().context("Bazel distribution directory")?;
             let providers = option_env!("FH_BAZEL_MODES")
                 .context("Missing Bazel providers")?
                 .split(',')
@@ -177,6 +209,11 @@ impl Distribution {
 
     fn resources(&self, bin: &Path) -> Result<()> {
         if option_env!("FH_BAZEL_DIST") == Some("cpp_dist") {
+            #[cfg(feature = "bazel")]
+            copy(
+                &runfile("xtask/LLVM-LICENSE.txt")?,
+                &bin.join("LLVM-LICENSE.txt"),
+            )?;
             copy_tree(
                 &self.host.with_file_name("clang_resources"),
                 &bin.join("clang_resources"),

@@ -26,16 +26,25 @@ impl Process {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
-                .unwrap(),
+                .expect("launch worker"),
         )
     }
     fn call(&mut self, msg: Host<'_>) -> Worker {
-        let data = wire::encode(&msg, wire::HOST_LIMIT).unwrap();
-        self.0.stdin.as_mut().unwrap().write_all(&data).unwrap();
+        let data = wire::encode(&msg, wire::HOST_LIMIT).expect("encode request");
+        self.0
+            .stdin
+            .as_mut()
+            .expect("worker stdin")
+            .write_all(&data)
+            .expect("write frame");
         let mut out = Vec::new();
-        assert!(wire::receive(self.0.stdout.as_mut().unwrap(), &mut out).unwrap());
-        assert!(out.len() <= wire::WORKER_LIMIT);
-        serde_json::from_slice(&out).unwrap()
+        assert!(
+            wire::receive(self.0.stdout.as_mut().expect("worker stdout"), &mut out)
+                .expect("read frame"),
+            "unexpected worker EOF"
+        );
+        assert!(out.len() <= wire::WORKER_LIMIT, "oversize reply");
+        serde_json::from_slice(&out).expect("decode response")
     }
     fn init(&mut self, check_only: bool) -> Capabilities {
         let Worker::Ready {
@@ -56,7 +65,7 @@ impl Process {
             action,
             code: code.into(),
             description: "benchmark".into(),
-            output: output.to_str().unwrap().into(),
+            output: output.to_str().expect("UTF-8 output path").into(),
             env: vec![],
         });
         let Worker::Completed {
@@ -82,13 +91,17 @@ fn main() {
     let dirs = env::var_os("FREEHANDS_BENCH_DIRS")
         .unwrap_or_else(|| root.join("bazel-bin/cpp_dist").into_os_string());
     let mut found = 0;
-    for entry in fs::read_dir(root.join("code_modes")).unwrap() {
-        let path = entry.unwrap().path();
+    for entry in fs::read_dir(root.join("code_modes")).expect("list providers") {
+        let path = entry.expect("read provider entry").path();
         let fixture = path.join("benchmarks.json");
         if !fixture.is_file() {
             continue;
         }
-        let name = path.file_name().unwrap().to_str().unwrap();
+        let name = path
+            .file_name()
+            .expect("provider directory name")
+            .to_str()
+            .expect("UTF-8 provider name");
         let Some(exe) = env::split_paths(&dirs)
             .map(|d| d.join(format!("freehands_{name}{}", env::consts::EXE_SUFFIX)))
             .find(|p| p.is_file())
@@ -96,15 +109,16 @@ fn main() {
             eprintln!("Skipping unavailable worker {name}");
             continue;
         };
-        let exe = std::path::absolute(exe).unwrap();
+        let exe = std::path::absolute(exe).expect("resolve worker");
         let workloads: BTreeMap<String, String> =
-            serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(fixture).expect("read workloads"))
+                .expect("parse workloads");
         found += 1;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().expect("create tempdir");
         let dir = tmp.path();
         let output = dir.join("out");
         let written = dir.join("result.txt");
-        fs::write(dir.join("fixture.txt"), "abc\n".repeat(16384)).unwrap();
+        fs::write(dir.join("fixture.txt"), "abc\n".repeat(16384)).expect("write fixture");
         let spawn = || Process::spawn(&exe, dir);
         let caps = spawn().init(false);
         let mut group = c.benchmark_group(name);
@@ -140,14 +154,14 @@ fn main() {
                     let mut elapsed=Duration::ZERO;
                     for i in 0..iters {
                         let code=template.replace('@',&i.to_string());
-                        if op=="write" && written.exists(){fs::remove_file(&written).unwrap();}
+                        if op=="write" && written.exists(){fs::remove_file(&written).expect("remove prior output");}
                         if matches!(op,"startup"|"prompt"|"inspect"|"check") || !caps.persistent {
                             let start=Instant::now();
                             let mut p=spawn();
                             match op {
-                                "prompt"=>assert!(matches!(p.call(Host::Prompt{protocol:VERSION}),Worker::Prompt{protocol:VERSION,..})),
+                                "prompt"=>assert!(matches!(p.call(Host::Prompt{protocol:VERSION}),Worker::Prompt{protocol:VERSION,..}), "invalid prompt reply"),
                                 "startup"=>{p.init(false);},
-                                "check"=>{p.init(true);assert!(matches!(p.call(Host::Check{code:code.as_str().into()}),Worker::Diagnostics{errors} if errors.is_empty()));},
+                                "check"=>{p.init(true);assert!(matches!(p.call(Host::Check{code:code.as_str().into()}),Worker::Diagnostics{errors} if errors.is_empty()), "unexpected diagnostics");},
                                 _=>{p.init(false);p.execute(action,&code,&output);}
                             }
                             elapsed+=start.elapsed();
@@ -159,15 +173,15 @@ fn main() {
                             let start=Instant::now();
                             let depth=p.execute(action,&code,&output);
                             elapsed+=start.elapsed();
-                            if op=="pop" {assert_eq!(depth,0);}
+                            if op=="pop" {assert_eq!(depth,0,"pop restores depth");}
                         }
                         let expected=match op {
                             "eval"|"inspect"=> (10000+i).to_string(),
                             "read"=>"65536".into(),"count"=>"16384".into(),
-                            "write"=>{assert_eq!(fs::read_to_string(&written).unwrap(),format!("10000-{i}"));continue;},
+                            "write"=>{assert_eq!(fs::read_to_string(&written).expect("read written fixture"),format!("10000-{i}"),"written content");continue;},
                             _=>continue
                         };
-                        let actual=fs::read_to_string(&output).unwrap();
+                        let actual=fs::read_to_string(&output).expect("read cell output");
                         assert!(actual.contains(&expected),"{op}: {actual}");
                     }
                     elapsed

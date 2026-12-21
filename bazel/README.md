@@ -23,11 +23,11 @@ bazel run -c opt //xtask:full -- install --root /absolute/prefix
 bazel run -c opt //xtask:full -- package
 ```
 
-Run from the checkout with the default `bazel-bin` symlink. `install` uses
+Packaging uses Bazel runfiles and does not require convenience symlinks. `install` uses
 `ROOT/bin` (default: Cargo's install location); close running copies on Windows.
 `package` writes a verified archive to the checkout. Use `//xtask:standard` to
 omit C++ and the LLVM source build, or `cargo xtask install` for a Cargo-only
-build without C++. Windows icon resources are still Cargo-only.
+build without C++. Installation and release packaging require `-c opt`; use `package --check` to test a debug archive.
 Bazel does not automatically trust the source checkout for `.env` loading.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
@@ -100,7 +100,7 @@ of `--bench` for one correctness pass. Startup ends at the handshake; persistent
 cells exclude startup and retirement. Inspections, draft checks and stateless
 commands include fresh workers. Workloads use temporary directories.
 
-Bazel caches Rust test binaries per target via `rust_test` (libtest). Cargo
+Bazel caches Rust test binaries per target via `rust_test` (libtest).
 The Windows suite runs the core IPC fixtures in independent processes.
 CI runs the peer stress repetitions uncached on Unix;
 `cargo nt --workspace --exclude worker_bench` is the local Cargo path.

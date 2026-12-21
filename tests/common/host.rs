@@ -1,4 +1,6 @@
 //! Resolve Bazel runfiles before a test changes the child working directory.
+#[path = "../../bazel/runfiles.rs"]
+mod runfiles;
 #[allow(dead_code)]
 pub fn executable() -> &'static str {
     static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -8,13 +10,11 @@ pub fn executable() -> &'static str {
         if std::path::Path::new(relative).is_relative()
             && let Some(file) = std::env::var_os("RUNFILES_MANIFEST_FILE")
         {
-            let prefix = format!("_main/{relative} ");
-            return std::fs::read_to_string(file)
-                .expect("Bazel runfiles")
-                .lines()
-                .find_map(|line| line.strip_prefix(&prefix))
-                .expect("Freehands runfile")
-                .to_owned();
+            return runfiles::lookup(
+                &std::fs::read_to_string(file).expect("Bazel runfiles"),
+                relative,
+            )
+            .expect("Freehands runfile");
         }
         std::path::absolute(relative)
             .expect("test workspace")
