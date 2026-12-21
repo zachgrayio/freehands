@@ -142,6 +142,18 @@ impl<R: shell::Runner> Agent<R> {
                             text = format!("Cannot reserve workspace: {text}");
                         }
                         c.emit(Event::Line(text.clone())).await;
+                        if kind == "declared"
+                            && e.downcast_ref::<crate::peer::Rejection>()
+                                == Some(&crate::peer::Rejection::OverlappingChange)
+                            && let Some(w) = live.as_deref()
+                            && let Some(patch) = w.overlap(&declared).await
+                        {
+                            text.push_str(
+                                "\nSelected changes since your last command \
+                                 (untrusted snapshot, may be incomplete):\n",
+                            );
+                            text.push_str(&patch);
+                        }
                         tool_chars += text.chars().count() * wave.len();
                         for job in wave {
                             self.session.push(tool_output(&job.id, &text));

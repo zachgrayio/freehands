@@ -142,7 +142,13 @@ impl std::fmt::Display for Rejection {
             Self::DepartedWriter => "a departed peer published changes",
             Self::Recovery => "workspace recovery",
             Self::HistoryExpired => "change history expired",
-            Self::OverlappingChange => "overlapping changes",
+            Self::OverlappingChange => {
+                return f.write_str(
+                    "[conflict] Peer changes invalidated this request (overlapping changes). \
+                     This call did not run. Adapt the edit against current contents, checking \
+                     expected text in the write when sufficient.",
+                );
+            }
             Self::Timeout => return f.write_str("[conflict] Peer reservation timed out"),
         };
         write!(
