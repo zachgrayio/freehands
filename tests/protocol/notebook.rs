@@ -559,12 +559,53 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
         json!({"action":"eval", "description":"  ", "code": r#"
         let edit text = replace_once text ~pattern:"aa" ~with_:"x" in
         assert (count_matches "aaaaa" ~pattern:"aa" = 2);
+        assert (count_matches "aaa" ~pattern:"aa" = 1);
+        (match edit "before\naa\r\n  aa" with
+        | exception Invalid_argument msg ->
+            assert (Base.String.is_substring msg ~substring:"2:1 and 3:3")
+        | _ -> assert false);
         List.iter (fun s -> match edit s with
           | exception Invalid_argument _ -> () | _ -> assert false) [""; "aaa"; "aa-aa"];
         edit "baac";;"#}),
     )
     .await?;
     ensure!(text.contains("\"bxc\""), "{text}");
+    let text = eval(
+        &mut ws,
+        "ambiguous",
+        r#"let x = 99
+           let helper text = replace_once text ~pattern:"aa" ~with_:"x"
+           let () = ignore (helper "πaaa\naa");;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("multiple matches")
+            && text.contains("aa")
+            && text.contains("1:3 and 1:4")
+            && text.contains("New bindings were not saved")
+            && text.contains("side effects may persist")
+            && text.contains(r#"file "cell", line 3"#)
+            && !text.contains("unknown location"),
+        "{text}"
+    );
+    let text = eval(&mut ws, "unbound", "helper;;").await?;
+    ensure!(text.contains("Unbound value"), "{text}");
+    let text = eval(
+        &mut ws,
+        "missing",
+        r#"let pattern = "needle\n" ^ String.make 5000 'Z' ^ "hidden-tail" in
+           replace_once "haystack" ~pattern ~with_:"something";;"#,
+    )
+    .await?;
+    ensure!(
+        text.contains("no match")
+            && text.contains("needle")
+            && text.contains("...")
+            && !text.contains("hidden-tail")
+            && !text.contains("haystack")
+            && text.len() < 1024,
+        "{text}"
+    );
     let text = eval(
         &mut ws,
         "discovery",
