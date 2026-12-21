@@ -16,8 +16,9 @@ import harbor
 from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
+from .distribution import distribution_files, installed_binary
 from .export_pilot import arms_for, extract
-from .pilot_meter import EFFORT, MODEL, Meter, cargo_binary, check_plan, gateway, spent
+from .pilot_meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 from .pinned_codex import FILES
 
 HERE = Path(__file__).resolve().parent
@@ -53,10 +54,13 @@ def preflight(args):
     for name, expected in FILES.items():
         if digest(args.codex / name) != expected:
             raise SystemExit(f'Wrong Codex distribution: {name}')
-    if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
-        raise SystemExit('Build the Freehands CLI first')
+    try:
+        files = distribution_files(args.binary, args.tool)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f'{exc}. Use cargo xtask install --no-default-features') from exc
     checks.update(tool=args.tool, self_continuation=args.self_continuation,
-                  freehands_sha256=digest(args.binary), transport='exec')
+                  freehands_sha256=digest(files.pop('freehands')), transport='exec',
+                  provider_sha256={name: digest(path) for name, path in files.items()})
     checks['override_cpus'] = args.override_cpus
     if args.chatgpt_helper is not None:
         if not args.chatgpt_helper.is_file() or not os.access(args.chatgpt_helper, os.X_OK):
@@ -78,7 +82,10 @@ def preflight(args):
 async def launch(args, key, bridge, task, arm):
     root = args.run
     job = f'{task}-{arm}'
-    meter = Meter(root, job, key, args.budget, plan_helper=args.chatgpt_helper, codex=arm == 'codex')
+    meter = Meter(
+        root, job, key, args.budget, plan_helper=args.chatgpt_helper, codex=arm == 'codex',
+        expected_tool=args.tool if arm == 'self' else None,
+    )
     port = await meter.start(bridge)
     try:
         # Do not pass the provider credential (or other host auth) to Harbor.
@@ -209,7 +216,7 @@ def main():
         '--chatgpt-helper', type=Path, metavar='PATH',
         help='Use a trusted host pilot_plan binary and shared ChatGPT quota instead of an API key',
     )
-    parser.add_argument('--tool', choices=('bash', 'ocaml'), default='ocaml')
+    parser.add_argument('--tool', default='ocaml', help='Bundled code mode ID (default: ocaml)')
     parser.add_argument(
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',
@@ -228,7 +235,7 @@ def main():
         parser.error('--override-cpus must be positive')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         parser.error('--run requires a finite positive --budget')
-    args.binary = args.binary or cargo_binary()
+    args.binary = args.binary or installed_binary()
     checks, bridge = preflight(args)
     if args.run:
         if args.chatgpt_helper is not None:

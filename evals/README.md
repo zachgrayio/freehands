@@ -2,9 +2,9 @@
 
 **Native Linux pilot:** [26 matched tasks](native-linux-pilot.md) · [Reproduce the context audit offline](compaction-repro.md) · [Legacy comparison](native-linux-legacy.md)
 
-[The Harbor 0.28 adapter](harbor_agent.py) installs the production `freehands` executable in the task image and runs `freehands exec --json` as the task user, once per checkpoint. As with `codex exec`, the prompt is passed on stdin. The CLI owns model requests, workspace discovery, tools, memory and logs. No host tool worker, private runner or transcript synchronization is involved. OCaml is the default. `--ak tool=bash` selects Bash and `--ak max_turns=N` overrides the 1,000-step limit. Do not publish raw trial directories.
+[The Harbor 0.28 adapter](harbor_agent.py) installs the production `freehands` executable, selected provider and its manifest in the task image and runs `freehands exec --json` as the task user, once per checkpoint. As with `codex exec`, the prompt is passed on stdin. The CLI owns model requests, workspace discovery, tools, memory and logs. No host tool worker, private runner or transcript synchronization is involved. OCaml is the default. `--ak tool=NAME` selects a bundled [code mode](../docs/code_modes.md) and `--ak max_turns=N` overrides the 1,000-step limit. Do not publish raw trial directories.
 
-To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` (Bash default) or `FREEHANDS_PARALLEL_READS=4` (OCaml default) before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Changing the limit does not change the selected tool schema or prompt.
+To compare serial and parallel reads, set `FREEHANDS_PARALLEL_READS=1` or `FREEHANDS_PARALLEL_READS=4` (default for providers with `inspect`) before starting Harbor. The agent argument `max_parallel_reads` overrides the environment. Changing the limit does not change the selected tool schema or prompt.
 
 ## Review the recorded run (offline)
 
@@ -18,7 +18,7 @@ The report counts setup and runtime exceptions as failures. It excludes them fro
 
 ## Repeat the Rust trials (paid, requires Docker)
 
-Use a dedicated Linux host with Docker, Rust, Harbor 0.28.0 and the same local `terminal-bench-sample@2.0` files. Activate the environment containing Harbor. Set `HARBOR` to its executable and `DATASET` to the dataset directory. Set `RUNS` to the directory containing the baseline runs. For this legacy script, supply your own Responses proxy via `OPENAI_BASE_URL` and `FREEHANDS_METER_TOKEN` (a scoped proxy credential, **not** your provider key). For the built-in meter use `evals.run_pilot` below. Do not mount the repo or `.env` inside the task environment.
+Use a dedicated Linux host with Docker, Rust, Harbor 0.28.0 and the same local `terminal-bench-sample@2.0` files. Activate the environment containing Harbor. Set `DATASET` to the dataset directory. The script runs `harbor` from PATH unless you set `HARBOR` to its executable. Set `RUNS` to the directory containing the baseline runs. For this legacy script, supply your own Responses proxy via `OPENAI_BASE_URL` and `FREEHANDS_METER_TOKEN` (a scoped proxy credential, **not** your provider key). The script uses a temporary headless `cargo xtask install` and defaults to Bash for the legacy comparison. Override with `FREEHANDS_TOOL`. For the built-in meter use `evals.run_pilot` below. Do not mount the repo or `.env` inside the task environment.
 
 ```sh
 # Offline adapter tests with the installed Harbor library
@@ -104,7 +104,9 @@ From the repository root, in Bash:
 RUNS="${RUNS:-$HOME/benchmark-runs}"
 mkdir -p "$RUNS"
 pilot=(python -m evals.run_pilot --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
-cargo build --locked --release --no-default-features --bin freehands --target-dir target
+INSTALL=$(mktemp -d "$RUNS/install-XXXXXX")
+cargo xtask install --no-default-features --root "$INSTALL"
+export FREEHANDS_BINARY="$INSTALL/bin/freehands"
 python -m unittest evals.test_harbor evals.test_pilot
 "${pilot[@]}"  # preflight only; no model requests
 
@@ -119,6 +121,8 @@ echo "$OUT"
 "${pilot[@]}" --run "$OUT" --budget 100 &&
     python evals/export_pilot.py "$OUT" > "$OUT/results.csv"
 ```
+
+Select an installed provider with `--tool NAME` (default `ocaml`). `--binary` takes precedence over `FREEHANDS_BINARY`, then the default `cargo xtask install` location. Use a trusted install and keep it unchanged until all trials finish. A standalone CLI is not enough. Preflight verifies that the selected manifest and worker are present and pins both digests alongside the host's. Harbor runs `code_mode check` as the task user before timed execution. The meter checks that Freehands requests advertise the selected function.
 
 For a three-way comparison, install `freehand-ai==0.1.6` in the Harbor environment and pass `--include-python` to preflight and execution. This adds one trial per task under the **same** spending threshold. Python uses its upstream Harbor runtime and nonstreaming Responses API, with the actual task working directory, a fresh session for each checkpoint, and the same temporary meter credentials. The selection and version are recorded in the run plan. The exporter requires all three results per task and compares Rust against each control by task ID.
 
@@ -147,17 +151,18 @@ Codex 0.178's empty `generate: false` warmup is acknowledged locally, without fo
 
 For both WebSocket routes, `usage.jsonl` records seconds for request preparation including lock wait (`dispatch_s`), first upstream event (`first_s`, not first token), last event (`total_s`), longest gap including the first wait (`gap_s`), event count (`events`) and finish time (`ended`, Unix seconds). These include transport time, not just model execution.
 
-## Benchmark the embedded OCaml notebook
+## Check the installed code modes
 
-Use the same Linux host, pinned Codex, tasks and Harbor venv as above. Build the production terminal binary without the GUI so task images do not need desktop libraries. The notebook is embedded; the task needs compatible Linux libraries, Bash and coreutils, not an OCaml installation.
+Use the same headless install (`FREEHANDS_BINARY`), Linux host, pinned Codex, tasks and Harbor venv as above. Task images need compatible Linux libraries, Bash and coreutils, not desktop libraries or a separate OCaml installation.
 
 ```bash
-cargo build --locked --release --no-default-features --target-dir target --bin freehands
-export FREEHANDS_BINARY="$PWD/target/$(rustc --print host-tuple)/release/freehands"
-# No provider calls: exercise persistence, stack, pop and timeout/reset on a local image.
+# No model calls: exercise persistence, stack, pop and timeout/reset on a local image.
 FREEHANDS_TEST_IMAGE=ubuntu:24.04 python -m unittest evals.test_notebook
-# Scripted local Responses server, real Harbor task, no grader or API key.
-python -m evals.check_self_edit --tool ocaml "$TASKS/t7"
+# Check tool attribution and SELF edits against a scripted local Responses server.
+# Real Harbor task, no grader or API key.
+for tool in bash ocaml javascript starlark; do
+    python -m evals.check_self_edit --tool "$tool" "$TASKS/t7" || break
+done
 
 pilot=(python -m evals.run_pilot --tool ocaml --binary "$FREEHANDS_BINARY" \
        --tasks "${TASKS:?set TASKS}" --codex "${CODEX_VENDOR:?set CODEX_VENDOR}")
@@ -173,7 +178,7 @@ Use `--override-cpus 8` to give both agents eight CPUs per task instead of the t
 
 Freehands uses connection-local SELF deltas by default. Add `--no-self-continuation` to the pilot command for a full-history comparison. Use a fresh run directory. The plan records this setting; check `incremental`, `request_bytes` and `ttft_s` on `api_response` events to verify actual reuse and latency.
 
-Each Freehands checkpoint starts a fresh notebook. The normal Freehands [notebook startup](../docs/ocaml_mode.md#what-changes-in-the-prompt) discovers tool paths as the task user. Harbor does not activate any Python environment or choose an interpreter. Cells still run directly, without shell wrappers. Live cells run in order and share state within that checkpoint. Consecutive `inspect` calls can overlap in disposable interpreters. Harbor collects the CLI's session logs under `agent/rust/sessions/`. Setup installs the CLI before the timed execution phase. The plan pins the selected tool and binary digest. Use `--tool bash` for a Bash comparison. `self` denotes the memory mode, **not** Bash. Previous published timings used the old adapter; keep new results separate.
+In the OCaml example each Freehands checkpoint starts a fresh notebook. The normal Freehands [notebook startup](../docs/ocaml_mode.md#what-changes-in-the-prompt) discovers tool paths as the task user. Harbor does not activate any Python environment or choose an interpreter. Cells still run directly, without shell wrappers. Live cells run in order and share state within that checkpoint. Consecutive `inspect` calls can overlap in disposable interpreters. Harbor collects the CLI's session logs under `agent/rust/sessions/`. `self` denotes the memory mode, **not** Bash. Previous published timings used the old adapter; keep new results separate.
 
 ## Reproduce the measured deltas offline
 

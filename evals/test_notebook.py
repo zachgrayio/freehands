@@ -1,4 +1,4 @@
-"""Opt-in Docker check of the real embedded notebook, without a model or API key."""
+"""Opt-in Docker check of the installed OCaml notebook, without a model or API key."""
 
 import asyncio
 import os
@@ -11,8 +11,9 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from aiohttp import web
+
 from evals.harbor_agent import RustAgent
-from evals.pilot_meter import cargo_binary, gateway
+from evals.pilot_meter import gateway
 
 
 async def docker(*args):
@@ -119,13 +120,15 @@ PROFILE
         host = gateway()
         await web.TCPSite(runner, host, 0).start()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
-            'FREEHANDS_BINARY': str(cargo_binary()),
             'FREEHANDS_METER_TOKEN': token, 'FREEHANDS_SELF_CONTINUATION': '0',
             'OPENAI_BASE_URL': f'http://{host}:{runner.addresses[0][1]}/v1',
         }):
             agent = RustAgent(logs_dir=Path(tmp), environment_logs_dir=Path('/tmp/logs'),
                               logger=Mock(), model_name='openai/gpt-6.3-astra')
             await agent.setup(self)
+            # The independent code_mode check also probes the login environment.
+            self.assertEqual((await self.exec('cat "$HOME/count"')).stdout, 'login\n')
+            await self.exec('rm "$HOME/count"')
             context = SimpleNamespace()
             try:
                 await agent.run('Exercise the notebook', self, context)

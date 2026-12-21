@@ -12,7 +12,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .pilot_meter import cargo_binary, gateway
+from .distribution import installed_binary
+from .pilot_meter import gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 # Read the shipped checkout (not tests or solutions) and retain only a note.
@@ -28,6 +29,25 @@ x['output'] = 'Inspected SGLang runtime file list; rerun listing if needed.'
 p.write_text(json.dumps(d))
 print('edit complete')
 PYCODE"""
+
+
+# Only the scripted test needs language-specific source. In persistent modes
+# the second cell depends on a binding from the first.
+CELLS = {
+    'bash': [READ, EDIT],
+    'ocaml': [
+        f'let shell = let f s = run "bash" ["-c"; s] in ignore (f {{|{READ}|}}); f;;',
+        f'shell {{|{EDIT}|}};;',
+    ],
+    'javascript': [
+        f'const shell = s => print(run("bash", ["-c", s]).stdout)\nshell({json.dumps(READ)})',
+        f'shell({json.dumps(EDIT)})',
+    ],
+    'starlark': [
+        f'def shell(s):\n    print(run("bash", ["-c", s])[1])\nshell({json.dumps(READ)})',
+        f'shell({json.dumps(EDIT)})',
+    ],
+}
 
 
 async def main(task, tool):
@@ -47,19 +67,11 @@ async def main(task, tool):
             i = len(requests)
             requests.append(req)
             if i < 2:
-                args = {'description': ['List runtime files', 'Trim listing'][i]}
-                if tool == 'ocaml':
-                    # The second cell requires the live binding created by the first.
-                    args['action'] = 'eval'
-                    args['code'] = [
-                        (
-                            'let shell = let f s = run "bash" ["-c"; s] in '
-                            f'ignore (f {{|{READ}|}}); f;;'
-                        ),
-                        f'shell {{|{EDIT}|}};;',
-                    ][i]
-                else:
-                    args['command'] = [READ, EDIT][i]
+                args = {
+                    'description': ['List runtime files', 'Trim listing'][i],
+                    'action': 'eval',
+                    'code': CELLS[tool][i],
+                }
                 item = {
                     'type': 'function_call',
                     'name': tool,
@@ -92,7 +104,7 @@ async def main(task, tool):
             await web.TCPSite(runner, host, 0).start()
             env = {
                 'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'PYTHONPATH': str(ROOT),
-                'FREEHANDS_BINARY': str(cargo_binary()),
+                'FREEHANDS_BINARY': str(installed_binary()),
                 'FREEHANDS_METER_TOKEN': token,
                 'OPENAI_BASE_URL': f'http://{host}:{runner.addresses[0][1]}/v1',
                 'FREEHANDS_SELF_CONTINUATION': '1', 'OPENAI_API_KEY': token,
@@ -138,7 +150,13 @@ async def main(task, tool):
             meta = trial['agent_result']['metadata']
             assert meta['tool'] == tool and meta['tool_calls'] == 2 and meta['turns'] == 3
             session = result.parent / 'agent/rust/sessions' / meta['session_id']
-            assert (session / 'events.jsonl').is_file() and (session / 'transcript.json').is_file()
+            assert (session / 'events.jsonl').is_file()
+            items = json.loads((session / 'transcript.json').read_text())['items']
+            calls = [(x['name'], x['call_id']) for x in items if x.get('type') == 'function_call']
+            assert calls == [(tool, 'call0'), (tool, 'call1')], calls
+            assert [x['call_id'] for x in items if x.get('type') == 'function_call_output'] == [
+                'call0', 'call1',
+            ]
             assert meta['transcript_edits'] == 1
     finally:
         await runner.cleanup()
@@ -170,6 +188,6 @@ async def main(task, tool):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('task', type=Path)
-    parser.add_argument('--tool', choices=('bash', 'ocaml'), default='bash')
+    parser.add_argument('--tool', choices=CELLS, default='bash')
     args = parser.parse_args()
     asyncio.run(main(args.task.resolve(), args.tool))
