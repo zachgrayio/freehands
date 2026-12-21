@@ -257,9 +257,7 @@ pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
             Ok(ids) if !ids.is_empty() => return Ok(false),
             Ok(_) => (),
             Err(e)
-                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) =>
-            {
-                ()
+                if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
             }
             Err(e) => return Err(e),
         }

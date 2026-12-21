@@ -24,8 +24,20 @@ async fn writer_process() -> Result<()> {
         dir.join("token"),
         g.writers.as_ref().context("tracking")?.id.to_string(),
     )?;
+    // The provider supervisor now terminates Bash when its owner dies. Also
+    // exercise the gate with a tracked writer outside that lease, so a real
+    // orphan must still drain before the workspace can be verified.
+    #[cfg(unix)]
+    let _orphan = g.track(async {
+        let mut cmd = crate::shell::command("/bin/bash");
+        cmd.command_mut().current_dir(&root).args([
+            "-c",
+            "for i in {1..400}; do if test -e ../release; then printf second >> edit; exit 0; fi; sleep 0.05; done",
+        ]);
+        cmd.spawn()
+    }).await?;
     let args: Args = serde_json::from_value(serde_json::json!({
-        "command": "printf first > edit; for i in {1..400}; do if test -e ../release; then printf second >> edit; exit 0; fi; sleep 0.05; done",
+        "command": "printf first > edit; sleep 20",
         "editing": ["edit"]
     }))?;
     g.track(Local::new(1).execute(&args, &root, &dir, &dir.join("out"), &cancel))
