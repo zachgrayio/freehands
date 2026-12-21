@@ -117,6 +117,15 @@ lock). If a command intentionally changes source files, declare them. This is
 cooperative, not a sandbox: undeclared writes can race. Snapshot verification
 still records observed changes without claiming authorship for a read.
 
+A stale write **does not run**. When a peer change overlaps a declared edit,
+Freehands may include up to 4 KiB of text patches in the model's rejection
+result. It compares the last verified local command boundary with a fresh
+preview, not the peer's transcript. Only modified files named exactly in
+`editing` qualify; declaring a directory does not include its children.
+These changes may include other edits and are not evidence of authorship.
+Check current contents before retrying. A guarded replacement can do that
+in the write itself. Nothing is automatically retried or reserved by the preview.
+
 `events.jsonl` records `peer_admission` for contested or peered tool waves,
 including the request number, command and start counts, outcome, and, when
 applicable, claim time (`wait_s`) and rejection reason. Invalid arguments are
