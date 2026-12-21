@@ -129,8 +129,7 @@ We graded the combined changes with two feature checks per scenario. Total time 
 
 Peered pairs finished sooner and cost less in all five scenarios. Both configurations passed the same nine checks. One scenario accounted for half the time saved. The configurations also differed in [how they reused previous model responses](docs/peering.md#peering-benchmark), so the comparison does not isolate the effect of peering alone.
 
-<details>
-<summary>PeerBench by code mode vs Codex</summary>
+### PeerBench by code mode vs Codex
 
 A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering. Codex sessions shared only the checkout. Every configuration passed all checks on two scenarios and missed the same check on the third.
 
@@ -141,7 +140,5 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 | OCaml | 9/10 (90%) | 1192.23 s | **207** | **6.85M** | **$10.14** |
 | JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
 | Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
-
-</details>
 
 [Session guide](docs/getting-started.md#shared-context) | [Code modes](docs/code_modes.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
