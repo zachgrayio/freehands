@@ -6,15 +6,24 @@ A terminal coding assistant for the OpenAI Responses API.
 
 ## Native workspace (experimental)
 
-The default build includes the native workspace. Build the providers first (see below), then run `cargo run --locked --bin freehands -- --gui`. `cargo build --locked --workspace --bins` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build`. See [the native workspace guide](gui/README.md) for setup and current limits.
+The default build includes the native workspace. Run `cargo xtask run --release -- --gui` to build and start it with every provider. `cargo xtask build` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build`. See [the native workspace guide](gui/README.md) for setup and current limits.
 
-## Start on macOS or Linux
+## Run from source
+
+```sh
+cargo xtask run --release                  # Terminal
+cargo xtask run --release -- --gui         # Desktop
+cargo xtask run --release -- --tool starlark
+```
+
+Omit `--release` for debug builds. Plain `cargo run` and `cargo install --path .` only build the host, not the providers.
+
+## Install on macOS or Linux
 
 You need [stable Rust](https://rustup.rs/), Git, Bash, Python 3 and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](code_modes/ocaml/README.md#build-once) on the first build. For prebuilt releases, extract the whole archive to a trusted directory and add that directory to `PATH`.
 
 ```bash
-cargo build --locked --workspace --release --bins
-export PATH="$PWD/target/$(rustc --print host-tuple)/release:$PATH"
+cargo xtask install               # Install the verified distribution into Cargo's bin directory
 freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
 
 cd /path/to/your/project
@@ -94,4 +103,4 @@ Use `/worktree` for an isolated checkout, in which case peering is not a factor 
 
 ## Development
 
-Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, build the debug providers with `cargo build --locked --workspace --bins`, then run `cargo nt --workspace` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --workspace --all-targets`.
+Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, build the debug providers with `cargo xtask build`, then run `cargo nt --workspace` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --workspace --all-targets`.

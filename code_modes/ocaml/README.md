@@ -7,8 +7,7 @@ The TUI and ACP default to OCaml. The model sees only the selected tool. The not
 Run from the repository root. No opam installation, shell activation or Cargo feature is needed.
 
 ```bash
-cargo build --locked --release -p freehands_ocaml
-cargo run --locked --release -- -c
+cargo xtask run --release -- -c
 ```
 
 Build natively with Rust, Git, Bash, curl and a C/C++ toolchain. On Windows x64 use Git for Windows and Visual Studio C++ tools with Rust MSVC. PowerShell works directly. On Linux install `make`, `patch`, `unzip`, `bubblewrap` and `rsync`.

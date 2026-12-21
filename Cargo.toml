@@ -1,13 +1,31 @@
 [workspace]
 resolver = "3"
-members = [".", "gui", "code_modes/protocol", "code_modes/bash", "code_modes/ocaml", "code_modes/starlark"]
+members = [".", "xtask", "gui", "code_modes/protocol", "code_modes/bash", "code_modes/ocaml", "code_modes/starlark"]
 default-members = ["."]
 exclude = ["tools/ci", "code_modes/examples"]
 
-[package]
-name = "freehands"
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+freehands_code_mode = { path = "code_modes/protocol" }
+freehands-gui = { path = "gui" }
+libc = "0.2"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = "1"
+unicode-width = "0.2"
+which = "8"
+
+[package]
+name = "freehands"
+version.workspace = true
+edition.workspace = true
 
 [features]
 default = ["gui"]
@@ -16,17 +34,17 @@ gui = ["dep:freehands-gui"]
 [dependencies]
 arrayvec = "0.7"
 toml = "1"
-freehands_code_mode = { path = "code_modes/protocol" }
-freehands-gui = { path = "gui", optional = true }
+freehands_code_mode.workspace = true
+freehands-gui = { workspace = true, optional = true }
 agent-client-protocol-schema = { version = "1.25", default-features = false }
-anyhow = "1"
+anyhow.workspace = true
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 async-openai = { version = "0.43", default-features = false, features = ["response-types"] }
 axum = "0.8"
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-clap = { version = "4", features = ["derive", "env"] }
+clap = { workspace = true, features = ["env"] }
 shell-words = "1"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dotenvy = "0.15"
@@ -46,25 +64,25 @@ ratatui-textarea = "0.9"
 rayon = "1"
 reqwest = { version = "0.13", features = ["json", "stream", "form", "http2"] }
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "which-command"] }
-schemars = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 serde_yaml_ng = "0.10"
 sha2 = "0.10"
 similar = "2"
 # Same grammar and theme bundle as tui-markdown, without reparsing source as Markdown.
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
-tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "fs", "time", "signal", "sync", "io-util", "net"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs", "time", "signal", "sync", "io-util", "net"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["codec", "rt", "io"] }
 tui-markdown = "0.3"
 unicode-segmentation = "1"
-unicode-width = "0.2"
+unicode-width.workspace = true
 uuid = { version = "1", features = ["v4"] }
 vte = "0.14"
 webbrowser = "1"
-which = "8"
+which.workspace = true
 
 # Use one revision for the linked CLI and its search crates to avoid duplicate engines.
 ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
@@ -79,7 +97,7 @@ debug = 2
 strip = "none"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
@@ -101,6 +119,13 @@ vt100 = "0.16.2"
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+missing_safety_doc = "warn"
+derivable_impls = "warn"
+new_without_default = "warn"
+
+# The public host API additionally enforces documentation and extensibility.
 [lints.rust]
 missing_docs = "warn"
 

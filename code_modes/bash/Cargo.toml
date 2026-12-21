@@ -1,13 +1,16 @@
 [package]
 name = "freehands_bash"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 publish = false
 build = "../bundle.rs"
 
 [dependencies]
-anyhow = "1"
-which = "8"
-serde_json = "1"
+anyhow.workspace = true
+which.workspace = true
+serde_json.workspace = true
 brush-parser = "0.5"
-freehands_code_mode = { path = "../protocol" }
+freehands_code_mode.workspace = true
+
+[lints]
+workspace = true

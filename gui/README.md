@@ -3,9 +3,8 @@
 From the repository root, install the [usual prerequisites](../README.md), plus a working Python 3 for Stylo's build script. On Windows, if `python.exe` is a Store alias, set `$env:PYTHON3 = (uv python find)` in PowerShell or set `PYTHON3` to a Python executable path.
 
 ```sh
-cargo build --locked --workspace --bins
-cargo run --locked -- --gui
-cargo run --locked -- --gui --resume
+cargo xtask run --release -- --gui
+cargo xtask run --release -- --gui --resume
 ```
 
 Start `freehands --gui` from any folder. The window shows a global workspace chooser and starts no agent until you select a session or start a new one. Use `--gui -c` for the latest session here or `--gui --resume ID` to open a specific session. Plain `freehands` still opens the terminal. Use `cargo build --locked --no-default-features` for a terminal-only binary without the graphics stack.

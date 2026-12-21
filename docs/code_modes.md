@@ -13,7 +13,9 @@ Bash, OCaml and Starlark ship as separate executables alongside Freehands. Each 
 
 ## Build and distribute
 
-`cargo build --locked` builds the host only. Build one provider with `cargo build --locked -p freehands_starlark`, or build the distribution with `cargo build --locked --workspace --bins`. Each provider stages its manifest under `code_modes/` beside the binaries. Run `cargo run --locked -- code_mode list` to inspect the result.
+`cargo build --locked` builds the host only. Build one provider with `cargo build --locked -p freehands_starlark`, or build the distribution with `cargo xtask build`. Each provider stages its manifest under `code_modes/` beside the binaries. Run `cargo run --locked -- code_mode list` to inspect the result.
+
+Use `cargo xtask run --release` to build and launch together. Pass Freehands options after `--`. To verify and install all workers alongside the application use `cargo xtask install` (or `cargo xtask install --root DIR` to install into `DIR/bin`). This replaces matching files; close running copies before upgrading on Windows. Cargo does not track this installation. Plain `cargo install --path .` installs the host alone.
 
 Extract a release into a **trusted, private directory** and keep its layout intact. Add that directory to PATH rather than copying just `freehands`. The host discovers `code_modes/NAME.toml` beside itself, not relative to the current project. Of the available bundled providers the highest `priority` wins by default. User registrations require explicit selection. The bundled manifests reference `../freehands_NAME` (`.exe` on Windows).
 

@@ -1,7 +1,7 @@
 [package]
 name = "freehands_ocaml"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 publish = false
 
 [[bin]]
@@ -9,3 +9,6 @@ name = "freehands_ocaml"
 path = "src/main.rs"
 test = false
 bench = false
+
+[lints]
+workspace = true
