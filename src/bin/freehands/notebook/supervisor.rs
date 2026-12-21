@@ -204,13 +204,23 @@ fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus
         {
             return Err(e);
         }
+        // A worker suspended for the child census may still be completing
+        // SIGSTOP when SIGKILL is queued. Wake it *after* the fatal signal;
+        // the unreaped leader still pins this PID. Never resume before kill.
+        if !exited(pid)? {
+            let _ = signal(pid, libc::SIGCONT);
+        }
         // Do not decide the group is empty while the leader can still fork.
         let start = Instant::now();
-        let mut reported = false;
+        let mut retry = Duration::from_millis(50);
         while !exited(pid)? {
-            if !reported && start.elapsed() >= Duration::from_secs(2) {
-                eprintln!("Waiting for group leader {pid} to exit after SIGKILL");
-                reported = true;
+            if start.elapsed() >= retry {
+                if retry >= Duration::from_secs(2) {
+                    eprintln!("Waiting for group leader {pid} to exit after SIGKILL");
+                }
+                let _ = signal(pid, libc::SIGKILL);
+                let _ = signal(pid, libc::SIGCONT);
+                retry = retry.saturating_mul(2);
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -275,11 +285,10 @@ fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
         Ok(())
     })();
     #[cfg(target_os = "macos")]
-    if probe {
-        // A prompt/check probe cannot start managed jobs or evaluate a cell.
-        // Its stdin was just closed. Do not race normal process exit with a
-        // SIGSTOP for the live interpreter's detached-helper census. Give it
-        // a short grace period, then drain its whole group as usual.
+    if probe || !INTERRUPTED.load(Ordering::Relaxed) {
+        // An idle worker or a prompt/check probe exits on EOF. Don't race
+        // shutdown with SIGSTOP. A host that dies can also close the lease;
+        // still freeze and census any worker that doesn't exit promptly.
         let start = Instant::now();
         while !exited(child.id() as i32)? {
             if start.elapsed() >= Duration::from_millis(100) {
@@ -287,7 +296,9 @@ fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-    } else if !exited(child.id() as i32)? {
+    }
+    #[cfg(target_os = "macos")]
+    if !probe && !exited(child.id() as i32)? {
         darwin::stop_helpers(child.id() as i32);
     }
     drain(&mut child)?;

@@ -101,6 +101,8 @@ struct Worker {
     jobs: jobs::Jobs,
     mode: ToolMode,
     ready: bool,
+    #[cfg(target_os = "macos")]
+    idle: bool,
     #[cfg(unix)]
     leader: u32,
     #[cfg(windows)]
@@ -186,6 +188,8 @@ impl Worker {
             child,
             mode,
             ready: false,
+            #[cfg(target_os = "macos")]
+            idle: false,
             #[cfg(windows)]
             stopped: false,
             #[cfg(windows)]
@@ -204,15 +208,22 @@ impl Worker {
         #[cfg(target_os = "macos")]
         let _lease = {
             let lease = self.child.stdin().take();
-            if let Some(pid) = self.child.id() {
-                // SAFETY: this is our unreaped supervisor. Wake it explicitly
-                // even for probes; stdin readiness is shared with the worker.
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGTERM);
+            // An idle interpreter has acknowledged completion and our last
+            // census found no children. EOF can safely release its read loop.
+            // Keep the lease for cancellation and failed helper checks.
+            let idle = self.leader == 0 || self.idle;
+            if idle {
+                drop(lease);
+                None
+            } else {
+                if let Some(pid) = self.child.id() {
+                    // SAFETY: this is our unreaped supervisor and it handles SIGTERM.
+                    unsafe {
+                        libc::kill(pid as i32, libc::SIGTERM);
+                    }
                 }
+                lease
             }
-            // Disposable probes never evaluate cells and may also exit on EOF.
-            lease.filter(|_| self.leader != 0)
         };
         #[cfg(windows)]
         {
@@ -236,7 +247,20 @@ impl Worker {
             tokio::join!(wait, self.jobs.shutdown())
         })
         .await
-        .context("Timed out stopping notebook processes")?;
+        .map_err(|_| {
+            #[cfg(target_os = "macos")]
+            if let Some(pid) = self.child.id() {
+                // Diagnostics only. Do not include arguments or environment.
+                let pids = format!("{pid},{}", self.leader);
+                let snapshot = std::process::Command::new("/bin/ps")
+                    .args(["-p", &pids, "-o", "pid,ppid,pgid,state,wchan,comm"])
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                return anyhow::anyhow!("Timed out stopping notebook processes: {snapshot:?}");
+            }
+            anyhow::anyhow!("Timed out stopping notebook processes")
+        })?;
         status?;
         #[cfg(windows)]
         {
@@ -318,6 +342,10 @@ impl Worker {
                 .await
                 .context("Code mode handshake timed out")??;
         }
+        #[cfg(target_os = "macos")]
+        {
+            self.idle = false;
+        }
         self.send(request).await?;
         // The same timeout, cancellation and monitoring cover all job calls.
         let (status, depth, bindings) = loop {
@@ -361,6 +389,13 @@ impl Worker {
             !self.mode.is_notebook() || self.alone().await?,
             "Notebook left a subprocess running"
         );
+        #[cfg(target_os = "macos")]
+        {
+            // Stateless workers don't receive Drain. Only release their
+            // lease early if the same census proves no helpers are left.
+            self.idle = self.mode.is_notebook()
+                || super::writers::alone(self.leader as i32).unwrap_or(false);
+        }
         Ok((status, depth, bindings))
     }
 
