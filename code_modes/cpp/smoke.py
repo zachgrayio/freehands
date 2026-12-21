@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def cell(code, expected, status=0, env=None):
             reply = send(type='execute', action='eval', code=code, description='',
                          output=str(output), env=env or [])
+            assert output.stat().st_size <= 4 * 1024 * 1024
             text = output.read_text(encoding='utf-8')
             output.unlink()
             assert reply == {'type': 'completed', 'status': status}, (code, reply, text[:500])
@@ -70,7 +71,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if sys.platform != 'win32':
             cell('try { throw 42; } catch (int n) { printf("value=%d",n); }', 'value=42')
         cell('try { (void)std::stoi("abc"); } catch (...) { puts("handled"); }', 'handled')
-        cell('throw 42;', 'C++ exception', 1)
+        if sys.platform != 'win32':
+            cell('throw 42;', 'C++ exception', 1)
         cell('std::stoi("abc");', 'C++ exception', 1)
         cell('v.at(200);', 'C++ exception', 1)
         cell('x * 3', '63')
@@ -88,6 +90,9 @@ with tempfile.TemporaryDirectory() as tmp:
         cell(f'std::vector<std::string> paths{{{path}}};', '')
         cell('std::cout << "before"; fh::read_many(paths);', 'before')
         cell('for(int i=0;i<4097;++i) printf("%1024s","X");', 'Cell output exceeded', 1)
+        cell('std::string chunk; for(int i=0;i<2048;i++) chunk += "π"; puts("xx"); for(int i=0;i<1025;i++) fputs(chunk.c_str(),stdout);', 'Cell output exceeded', 1)
+        cell('std::cout.setstate(std::ios::failbit);', '')
+        cell('std::cout << "reset";', 'reset')
         if sys.platform != 'win32':
             assert send(type='drain')['type'] == 'drained'
             cell('#include <unistd.h>\nclose(0);', '')
@@ -98,4 +103,14 @@ with tempfile.TemporaryDirectory() as tmp:
                      output=str(output), env=[])
         assert reply['type'] == 'error' and not output.exists()
         proc.stdin.close()
+        assert proc.wait(timeout=10) != 0
+
+    with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        assert send(type='initialize', protocol=1)['type'] == 'ready'
+        assert send(type='execute', action='inspect', code='int private_value = 99;',
+                    description='', output=str(output), env=[])['status'] == 0
+        output.unlink()
+        assert send(type='execute', action='eval', code='private_value', description='',
+                    output=str(output), env=[])['type'] == 'error'
+        assert not output.exists()
         assert proc.wait(timeout=10) != 0

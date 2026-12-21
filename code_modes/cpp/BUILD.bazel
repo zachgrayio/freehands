@@ -25,7 +25,7 @@ exports_files(["plugin.toml"])
 
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp", "prelude.inc", "windows_jit.h"],
+    srcs = ["main.cpp", "output.h", "prelude.inc", "windows_jit.h"],
     copts = select({
         "@platforms//os:windows": ["/EHsc"],
         "//conditions:default": ["-fexceptions"],
@@ -33,6 +33,7 @@ cc_binary(
     linkopts = select({
         "@platforms//os:windows": [
             "/STACK:16777216",
+            "/EXPORT:atexit",
             "/DEFAULTLIB:synchronization.lib",
             # Keep MSVC exception records and dispatch on the same modern CRT.
             "/EXPORT:_CxxThrowException=vcruntime140._CxxThrowException",
@@ -61,6 +62,7 @@ cc_binary(
                 "_fileno", "_fdopen", "freopen", "_wfreopen", "_wfopen", "_open", "_close",
                 "_read", "_write", "_dup", "_dup2", "_get_osfhandle", "_open_osfhandle",
                 "_popen", "_pclose", "_putenv_s", "_wputenv_s", "getenv_s", "_wgetenv_s",
+                "setlocale", "rand", "srand", "strerror", "tmpfile",
                 "_errno", "system", "exit", "abort",
                 "getenv", "_wgetenv", "_putenv", "_wputenv",
                 "fflush", "puts", "putchar", "fwrite", "fputs", "fputc",

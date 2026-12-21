@@ -1,6 +1,7 @@
 name = "cpp"
 label = "C++"
 protocol = 1
+startup_timeout_s = 45
 command = "../freehands_cpp"
 description = "Evaluate C++20 with Clang's incremental interpreter."
 

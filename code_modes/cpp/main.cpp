@@ -22,6 +22,7 @@
 #include <unistd.h>
 #endif
 
+#include "output.h"
 #ifndef _WIN32
 extern "C" bool fh_drain();
 #endif
@@ -76,6 +77,7 @@ FILE *privatePipe(FILE *stream, bool input) {
 size_t readBytes(FILE *in, void *ptr, size_t size) {
   size_t used = 0;
   while (used < size) {
+    errno = 0;
     used += fread(static_cast<char *>(ptr) + used, 1, size - used, in);
     if (!ferror(in) || errno != EINTR)
       break;
@@ -94,6 +96,7 @@ bool sendFrame(FILE *out, Object message) {
     header[i] = body.size() >> (24 - 8 * i);
   auto writeBytes = [&](const void *ptr, size_t size) {
     while (size) {
+      errno = 0;
       auto n = fwrite(ptr, 1, size, out);
       ptr = static_cast<const char *>(ptr) + n;
       size -= n;
@@ -107,31 +110,6 @@ bool sendFrame(FILE *out, Object message) {
     return true;
   };
   return writeBytes(header, 4) && writeBytes(body.data(), body.size());
-}
-
-bool redirect(const Path &path) {
-#ifdef _WIN32
-  int input = _wopen(L"NUL", _O_RDONLY);
-  if (input < 0 || (input && _dup2(input, 0)))
-    return false;
-  if (input) _close(input);
-  int fd = _wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY,
-                  _S_IREAD | _S_IWRITE);
-  if (fd < 0 || (fd != 1 && _dup2(fd, 1)) || (fd != 2 && _dup2(fd, 2)))
-    return false;
-  if (fd > 2) _close(fd);
-  return SetStdHandle(STD_INPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(0))) &&
-         SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(1))) &&
-         SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(2)));
-#else
-  int input = open("/dev/null", O_RDONLY);
-  if (input < 0 || dup2(input, 0) < 0) return false;
-  if (input) close(input);
-  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (fd < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) return false;
-  if (fd > 2) close(fd);
-  return true;
-#endif
 }
 
 #ifdef _WIN32
@@ -187,20 +165,6 @@ int evaluate(clang::Interpreter &interp, StringRef code) {
   return 0;
 }
 
-#ifdef _WIN32
-// The JIT uses the Microsoft STL, whereas this host uses libc++. Do not
-// reinterpret its exception objects as libc++ objects. Only intercept the
-// MSVC C++ exception code; let the supervisor handle native faults.
-int evaluateWindows(clang::Interpreter &interp, StringRef code) {
-  __try {
-    return evaluate(interp, code);
-  } __except (GetExceptionCode() == 0xe06d7363 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-    std::fputs("C++ exception\n", stderr);
-    return 1;
-  }
-}
-#endif
-
 std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   auto code = request.getString("code");
   auto path = request.getString("output");
@@ -230,56 +194,41 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
     if (!previous(*name, prior.second) || !setVariable(*name, value))
       return std::nullopt;
   }
-  if (!redirect(*destination)) return std::nullopt;
+  CellOutput output;
+  if (!output.start(*destination)) return std::nullopt;
   fh_take_error();
   int status = 0;
   try {
-#ifdef _WIN32
-    status = evaluateWindows(interp, *code);
-#else
     status = evaluate(interp, *code);
-#endif
+#ifndef _WIN32
   } catch (const std::exception &e) {
     errs() << "C++ exception: " << e.what() << '\n';
     status = 1;
+#endif
   } catch (...) {
     errs() << "C++ exception\n";
     status = 1;
   }
   if (fh_take_error())
     status = 1;
+  auto finish = interp.getSymbolAddress("fh_finish_streams");
+  if (!finish) {
+    consumeError(finish.takeError());
+    return std::nullopt;
+  }
+  finish->toPtr<void (*)()>()();
   std::cout.flush();
   std::cerr.flush();
   outs().flush();
   errs().flush();
   if (fflush(stdout) || fflush(stderr))
     return std::nullopt;
-  // Cap the retained file via its open descriptor, not a path the cell may
-  // have replaced. Report overflow rather than silently truncating a result.
-  constexpr long limit = 4 * 1024 * 1024;
-  constexpr char notice[] = "\n[Cell output exceeded 4 MiB]\n";
-#ifdef _WIN32
-  if (_filelengthi64(1) > limit) {
-    if (_chsize_s(1, limit) || _lseeki64(1, limit - sizeof(notice) + 1, SEEK_SET) < 0)
-#else
-  if (lseek(1, 0, SEEK_END) > limit) {
-    if (ftruncate(1, limit) || lseek(1, limit - sizeof(notice) + 1, SEEK_SET) < 0)
-#endif
-      return std::nullopt;
-    if (std::fputs(notice, stdout) < 0 || std::fflush(stdout)) return std::nullopt;
-    status = 1;
-  }
+  if (!output.finish(status)) return std::nullopt;
   std::filesystem::current_path(cwd, ec);
   for (auto it = saved.rbegin(); it != saved.rend(); ++it)
     if (!setVariable(it->first, it->second))
       return std::nullopt;
-  // Release the file before the host reads, moves or deletes it.
-#ifdef _WIN32
-  constexpr auto sink = "NUL";
-#else
-  constexpr auto sink = "/dev/null";
-#endif
-  if (ec || !redirect(sink)) return std::nullopt;
+  if (ec) return std::nullopt;
   return status;
 }
 
@@ -340,7 +289,7 @@ int main(int, char **argv) {
     sendFrame(out, Object{{"type", "error"}, {"message", message}});
     return 1;
   };
-  bool used = false;
+  bool used = false, inspected = false;
   std::unique_ptr<clang::Interpreter> interp;
   for (;;) {
     unsigned char header[4];
@@ -387,6 +336,8 @@ int main(int, char **argv) {
         sendFrame(out, Object{{"type", "error"}, {"message", "inspect requires a fresh worker"}});
         return 1;
       }
+      if (inspected) return reject("inspect workers cannot be reused");
+      inspected = request->getString("action") == "inspect";
       used = true;
       auto status = execute(*interp, *request);
       if (!status) {
@@ -396,7 +347,8 @@ int main(int, char **argv) {
       if (!sendFrame(out, Object{{"type", "completed"}, {"status", *status}}))
         return 1;
 #ifndef _WIN32
-    } else if (interp && type == "drain" && fh_drain()) {
+    } else if (interp && type == "drain") {
+      if (!fh_drain()) return reject("C++ helper drain failed; resetting worker");
       if (!sendFrame(out, Object{{"type", "drained"}})) return 1;
 #endif
     } else {

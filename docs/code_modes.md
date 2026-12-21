@@ -8,6 +8,7 @@ Set `tool` in global settings for new sessions. `parallel_reads` controls indepe
 - `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.
 - `javascript`: persistent V8 notebook with binding checkpoints and top-level `await`.
 - `bash`: a fresh shell per command. Use `inspect` for independent reads (up to four at once by default), and `eval` for writes or ordered commands. The provider does not analyze shell syntax.
+- `cpp` (optional [full Bazel build](../bazel/README.md)): persistent native C++20 with Clang.
 - An installed executable plugin, for example `python` below.
 
 Bash, JavaScript, OCaml and Starlark ship as separate executables alongside Freehands. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
@@ -136,7 +137,7 @@ Host first, then worker:
 {"type":"ready","protocol":1,"name":"python","capabilities":{"persistent":true,"bindings":true,"diagnostics":true}}
 ```
 
-The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds. A Windows worker behind a launcher should include its own numeric `pid` in `ready`. The host verifies job membership before evaluation and keeps both processes under supervision. Missing flags default to false. All workers support `eval`.
+The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds by default. For slow interpreter initialization, set `startup_timeout_s` in the manifest (clamped to 1–60 seconds). A Windows worker behind a launcher should include its own numeric `pid` in `ready`. The host verifies job membership before evaluation and keeps both processes under supervision. Missing flags default to false. All workers support `eval`.
 
 | Flag | Contract |
 |---|---|

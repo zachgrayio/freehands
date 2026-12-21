@@ -3,10 +3,18 @@ R"cpp(
 #include <cstdlib>
 #include <cstdio>
 #include <iostream>
+#include <new>
 #include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
+// On Windows the JIT and host have distinct C++ stream objects.
+extern "C" void fh_finish_streams() {
+  std::cout.flush();
+  std::cerr.flush();
+  std::cout.clear();
+  std::cerr.clear();
+}
 namespace fh {
 using text = std::string_view;
 struct result { int code; std::string output; };
@@ -19,12 +27,15 @@ struct view {
   size_t command;
   view(text t, size_t index = 0) : ptr(t.data()), size(t.size()), command(index) {}
 };
-using sink = void (*)(void *, int, const char *, size_t);
-using call_fn = bool (*)(unsigned, const void *, size_t, int, int, void *, sink);
+extern "C" {
+typedef void sink_fn(void *, int, const char *, size_t);
+typedef bool bridge_fn(unsigned, const void *, size_t, int, int, void *, sink_fn *);
+}
+using call_fn = bridge_fn *;
 inline auto fh_call = reinterpret_cast<call_fn>(fh_call_pointer);
 #undef fh_call_pointer
 struct response { results values; bool failed = false; };
-inline void emit(void *ctx, int code, const char *ptr, size_t size) noexcept {
+extern "C" inline void fh_prelude_emit(void *ctx, int code, const char *ptr, size_t size) noexcept {
   auto &r = *static_cast<response *>(ctx);
   try {
     r.values.push_back({code, std::string(ptr, size)});
@@ -37,12 +48,12 @@ inline results call(unsigned op, const std::vector<view> &args, int first = 0, i
   std::cout.flush();
   std::fflush(stdout);
   std::fflush(stderr);
-  bool ok = fh_call(op, args.data(), args.size(), first, count, &out, emit);
+  bool ok = fh_call(op, args.data(), args.size(), first, count, &out, fh_prelude_emit);
   if (out.failed) throw std::bad_alloc();
   if (!ok) {
     const auto message = out.values.empty() ? std::string("helper failure") : out.values.back().output;
     std::fprintf(stderr, "fh: %s\n", message.c_str());
-    if (op == 7) return results(count, result{-1, message});
+    if (op == 7 && count > 0 && count <= 8) return results(count, result{-1, message});
   }
   return std::move(out.values);
 }
@@ -50,6 +61,7 @@ template<typename List> inline results batch(unsigned op, const List &cmds) {
   std::vector<view> args;
   size_t i = 0;
   for (const auto &cmd : cmds) {
+    if (i == 8) return call(op, {}, 0, 9);
     for (text s : cmd) args.emplace_back(s, i);
     ++i;
   }

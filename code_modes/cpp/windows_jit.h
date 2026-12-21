@@ -10,15 +10,32 @@ namespace {
 class WindowsSections final : public llvm::SectionMemoryManager {
   uintptr_t base = UINTPTR_MAX;
   std::vector<PRUNTIME_FUNCTION> tables;
-  uint8_t *track(uint8_t *p) {
-    if (p && reinterpret_cast<uintptr_t>(p) < base)
-      base = reinterpret_cast<uintptr_t>(p);
+  uintptr_t end = 0;
+  uint8_t *track(uint8_t *p, uintptr_t n) {
+    // LLVM can fall back to separate pools if the reservation fails.
+    auto address = reinterpret_cast<uintptr_t>(p);
+    if (!p || n > UINTPTR_MAX - address)
+      llvm::report_fatal_error("Cannot allocate JIT section");
+    if (address < base) base = address;
+    if (address + n > end) end = address + n;
+    if (end - base > UINT32_MAX)
+      llvm::report_fatal_error("JIT sections exceed COFF RVA range");
     return p;
   }
 public:
+  WindowsSections() : SectionMemoryManager(nullptr, true) {}
+  void reserveAllocationSpace(uintptr_t code, llvm::Align ca, uintptr_t ro,
+                              llvm::Align ra, uintptr_t rw, llvm::Align wa) override {
+    // RTDyld counts .xdata in the data estimate, but we allocate it RX.
+    // Reserve room in both pools and keep all RVAs inside one allocation.
+    if (code > UINT32_MAX || ro > UINT32_MAX || rw > UINT32_MAX ||
+        code + 2 * (ro + rw) + 1024 * 1024 > UINT32_MAX)
+      llvm::report_fatal_error("JIT object exceeds COFF RVA range");
+    SectionMemoryManager::reserveAllocationSpace(code + ro + rw, ca, ro, ra, rw, wa);
+  }
   uint8_t *allocateCodeSection(uintptr_t n, unsigned align, unsigned id,
                                llvm::StringRef name) override {
-    return track(SectionMemoryManager::allocateCodeSection(n, align, id, name));
+    return track(SectionMemoryManager::allocateCodeSection(n, align, id, name), n);
   }
   uint8_t *allocateDataSection(uintptr_t n, unsigned align, unsigned id,
                                llvm::StringRef name, bool ro) override {
@@ -26,7 +43,7 @@ public:
     // referencing .xdata section. Finalize it RX, not read-only/NX.
     if (name.starts_with(".xdata"))
       return allocateCodeSection(n, align, id, name);
-    return track(SectionMemoryManager::allocateDataSection(n, align, id, name, ro));
+    return track(SectionMemoryManager::allocateDataSection(n, align, id, name, ro), n);
   }
   void registerEHFrames(uint8_t *p, uint64_t, size_t n) override {
     if (!n) return;

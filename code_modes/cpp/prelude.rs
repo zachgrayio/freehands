@@ -137,6 +137,10 @@ pub unsafe extern "C" fn fh_call(
         }
         Ok(())
     };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "never unwind through the JIT C ABI"
+    )]
     match std::panic::catch_unwind(run) {
         Ok(Ok(())) => return true,
         Ok(Err(e)) => emit(-1, &e),

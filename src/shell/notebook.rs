@@ -338,7 +338,7 @@ impl Worker {
         allow_spawn: Option<&CancellationToken>,
     ) -> Result<(i32, usize, Vec<protocol::Binding>)> {
         if !self.ready {
-            tokio::time::timeout(Duration::from_secs(10), self.initialize(false))
+            tokio::time::timeout(self.mode.startup_timeout(), self.initialize(false))
                 .await
                 .context("Code mode handshake timed out")??;
         }
@@ -588,7 +588,7 @@ pub async fn check_draft(mode: ToolMode, code: &str) -> Result<Vec<protocol::Dia
 /// Start a disposable worker and verify its protocol and declared capabilities.
 pub async fn check_worker(mode: ToolMode) -> Result<()> {
     probe(mode, async |worker| {
-        tokio::time::timeout(Duration::from_secs(10), worker.initialize(false))
+        tokio::time::timeout(mode.startup_timeout(), worker.initialize(false))
             .await
             .context("Code mode handshake timed out")?
     })

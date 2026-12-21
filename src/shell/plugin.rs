@@ -57,6 +57,7 @@ struct Plugin {
     command: PathBuf,
     #[serde(default)]
     args: Vec<String>,
+    startup_timeout_s: Option<u64>,
     label: Option<String>,
     description: Option<String>,
     #[serde(default)]
@@ -368,6 +369,13 @@ impl ToolMode {
     /// Operations declared by the manifest and checked on worker startup.
     pub fn capabilities(self) -> Capabilities {
         self.plugin().map(|p| p.capabilities).unwrap_or_default()
+    }
+    pub(super) fn startup_timeout(self) -> std::time::Duration {
+        let seconds = self
+            .plugin()
+            .and_then(|p| p.startup_timeout_s)
+            .unwrap_or(10);
+        std::time::Duration::from_secs(seconds.clamp(1, 60))
     }
     /// Editor metadata, without starting a worker.
     pub fn editor(self) -> &'static freehands_code_mode::Editor {
