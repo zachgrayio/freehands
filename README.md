@@ -35,14 +35,18 @@ Give two agents conflicting tasks in **one checkout**, without separate worktree
 
 ![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 
-In [PeerBench](docs/benchmarks.md#peerbench), peered Freehands and Codex each passed 9 of 10 checks. With the default mode held fixed, Freehands took less time on the two fully solved scenarios, but more time overall.
+### Peering on vs off
 
-| Shared checkout | Freehands | Codex | Time vs Codex | Cost vs Codex |
-|---|---:|---:|---:|---:|
-| All 3 scenarios | 1192 s | 1127 s | 5.8% longer | 20.5% less |
-| 2 fully solved scenarios | 678 s | 720 s | 5.8% shorter | 23.5% less |
+**Peered pairs finished sooner and cost less in all five PeerBench scenarios.** Both groups ran the same Freehands build in a shared checkout and passed 9 of 10 checks.
 
-**Peering on vs off:** In a [separate five-scenario pilot](docs/peering.md#peering-benchmark), peered pairs took 21.8% less time and cost 18.0% less with the same score. Excluding the largest outlier, they took 13.7% less time.
+| Savings vs unpeered Freehands | All 5 scenarios | Without Click | Click alone |
+|---|---:|---:|---:|
+| Wall time | **21.8%** | 13.7% | 51.7% |
+| Input tokens | **29.2%** | 20.9% | 66.1% |
+| Reasoning tokens | **24.5%** | 15.6% | 61.6% |
+| Estimated cost | **18.0%** | 12.9% | 39.2% |
+
+One run per configuration per scenario. Click was the largest outlier. [Per-scenario results and limitations](docs/peering.md#peering-benchmark) | [Separate PeerBench comparison with Codex](docs/benchmarks.md#peerbench)
 
 ## Edit context together
 

@@ -58,6 +58,11 @@ Totals use unrounded times. The 14-task comparison excludes Tauri and Tree-sitte
 
 Wall time runs until the last handoff, not the sum of agent times. Calls and cost sum all participants. Every group missed the same Chi check: one comma-separated `Allow` header instead of two separate values. The two three-agent Rust scenarios passed outright.
 
-The README uses the same default mode (OCaml) in both rows. Time change is `100 * (Freehands seconds / Codex seconds - 1)`: 1192.23 vs 1126.71 overall, 678.17 vs 720.20 on the two fully solved problems. Even the fastest fixed mode overall (JavaScript) took 3.4% longer than Codex. Selecting a different winner after each problem would not measure any one configuration.
+The default mode (OCaml) stayed fixed across scenarios. Changes are relative to Codex, using unrounded totals. Negative means less time, fewer tokens or lower cost.
+
+| Scenarios | Freehands | Codex | Wall time | Input tokens | Estimated cost |
+|---|---:|---:|---:|---:|---:|
+| All 3 | 1192.23 s | 1126.71 s | +5.8% | -50.0% | -20.5% |
+| 2 fully solved | 678.17 s | 720.20 s | -5.8% | -49.7% | -23.5% |
 
 This compares clients, not the effect of enabling peering. For that question see the [same-build peered vs unpeered pilot](peering.md#peering-benchmark).
