@@ -1,0 +1,13 @@
+load("@crates//freehands_starlark:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+rust_binary(
+    name = "freehands_starlark",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = glob(["*.txt"]),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["plugin.toml"])

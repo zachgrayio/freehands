@@ -1,0 +1,110 @@
+module(name = "freehands")
+
+bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "llvm", version = "0.8.28")
+bazel_dep(name = "rules_rs", version = "0.2.7")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+# v0.8.28 plus the fix for the MSVC assembler depending on itself.
+git_override(
+    module_name = "llvm",
+    remote = "https://github.com/zachgrayio/hermetic-llvm.git",
+    commit = "dbdce2ca93c76becc1100f6ec0070c52f6dda463",
+)
+
+# rustc sends LINK arguments, not clang-cl compiler-driver arguments.
+single_version_override(
+    module_name = "rules_rs",
+    version = "0.2.7",
+    patches = ["//:rules_rs_msvc.patch"],
+    patch_strip = 1,
+)
+
+llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+use_repo(llvm, "llvm-project")
+
+toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+toolchains.toolchain(
+    edition = "2024",
+    version = "1.100.1",
+)
+use_repo(toolchains, "default_rust_toolchains")
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+use_repo(rules_rust, "rules_rust")
+
+register_toolchains(
+    "@default_rust_toolchains//...",
+    "@llvm//toolchain:all",
+)
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")
+
+# zgui lists crates/* in its Git workspace; rules_rs needs explicit member paths.
+[crate.annotation(crate = name, strip_prefix = "crates/" + name) for name in [
+    "zgui",
+    "zgui-a11y",
+    "zgui-anim",
+    "zgui-arena",
+    "zgui-atlas",
+    "zgui-bits",
+    "zgui-canvas",
+    "zgui-color",
+    "zgui-css",
+    "zgui-custom",
+    "zgui-dom",
+    "zgui-edit",
+    "zgui-elements",
+    "zgui-geom",
+    "zgui-image",
+    "zgui-input",
+    "zgui-interned",
+    "zgui-layout",
+    "zgui-paint",
+    "zgui-platform",
+    "zgui-platform-wayland",
+    "zgui-platform-web",
+    "zgui-platform-winit",
+    "zgui-profile",
+    "zgui-reactive",
+    "zgui-render",
+    "zgui-render-vector-coverage",
+    "zgui-render-vector-vello",
+    "zgui-render-wgpu",
+    "zgui-runtime",
+    "zgui-scene",
+    "zgui-scroll",
+    "zgui-shader",
+    "zgui-shader-macro",
+    "zgui-style",
+    "zgui-svg",
+    "zgui-text",
+    "zgui-text-parley",
+    "zgui-text-style",
+    "zgui-ui",
+    "zgui-ui-icons",
+    "zgui-ui-primitives",
+    "zgui-ui-tokens",
+    "zgui-view",
+    "zgui-view-dom",
+    "zgui-view-macro",
+    "zgui-vocab",
+    "zgui-wgpu",
+    "zgui-wgsl",
+]]

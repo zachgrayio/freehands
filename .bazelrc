@@ -1,0 +1,8 @@
+# Bazelisk reads the stable release pin from .bazelversion.
+common --enable_bzlmod
+common --enable_platform_specific_config
+build --incompatible_strict_action_env
+test --test_output=errors
+common:windows --host_platform=//:windows_msvc
+common:windows --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1
+common:windows --repo_env=BAZEL_WINDOWS_SDK_EULA=1

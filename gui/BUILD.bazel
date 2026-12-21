@@ -1,0 +1,12 @@
+load("@crates//freehands-gui:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "gui",
+    crate_name = "freehands_gui",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    compile_data = glob(["assets/**"]) + ["//:icons/freehands.png", "//:icons/sidebar.png"],
+    deps = all_crate_deps(normal = True),
+    visibility = ["//:__pkg__"],
+)

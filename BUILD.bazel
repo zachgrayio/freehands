@@ -1,0 +1,39 @@
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+platform(
+    name = "windows_msvc",
+    parents = ["@platforms//host"],
+    constraint_values = ["@llvm//constraints/windows/abi:msvc"],
+)
+
+exports_files(["Cargo.toml", "Cargo.lock"])
+
+exports_files(["icons/freehands.png", "icons/sidebar.png"])
+
+rust_library(
+    name = "core",
+    crate_name = "freehands",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
+    compile_data = ["src/agent/request/prompt.txt", "src/session/models.json"],
+    crate_features = crate_data()["crate_features"],
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True),
+    version = "0.1.0",
+)
+
+rust_binary(
+    name = "freehands",
+    srcs = glob(["src/bin/freehands/**/*.rs"]),
+    crate_root = "src/bin/freehands/main.rs",
+    compile_data = ["icons/mark.rs"],
+    crate_features = crate_data()["crate_features"],
+    aliases = aliases(),
+    deps = [":core"] + all_crate_deps(normal = True),
+    rustc_flags = select({
+        "@platforms//os:windows": ["-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
+        "//conditions:default": [],
+    }),
+    version = "0.1.0",
+)
