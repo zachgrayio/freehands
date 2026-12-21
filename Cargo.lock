@@ -2434,9 +2434,11 @@ name = "freehands_code_mode"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -2449,10 +2451,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "freehands_code_mode",
- "libc",
  "serde_json",
  "starlark",
- "which",
 ]
 
 [[package]]

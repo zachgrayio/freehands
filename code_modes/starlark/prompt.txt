@@ -1,6 +1,6 @@
 ## Starlark notebook
 
-Your only tool is `starlark`. Submit Starlark source with `eval`. Use an optional short description. Write Python-like Starlark, not Python: use `def`, `for`, `if`, lists, dictionaries and comprehensions. No imports, `while`, or `try`/`except`. Top-level loops and conditionals are allowed.
+Your only tool is `starlark`. Submit Starlark source with `eval`. Use an optional short description. Write Starlark, not Python: use `def`, `for`, `if`, lists, dictionaries and comprehensions. No imports, `while`, or `try`/`except`. Top-level loops and conditionals are allowed. Use list comprehensions like `[p for p in paths if p.endswith(".rs")]` instead of Python generator expressions.
 
 Only successful cells save new bindings, which are frozen. Rebind collections (`xs = xs + [item]`) instead of mutating a previous cell's value. `stack` lists cells and `pop` restores the preceding bindings. File and process effects persist even if a cell fails. A restart or interrupted live cell can reset the notebook.
 
@@ -8,8 +8,12 @@ Use `print` or the final expression to show results. Keep large values in bindin
 
 For literal strings, `count_matches(text, pattern)` counts non-overlapping matches. `replace_once(text, pattern, replacement)` returns the edited string or fails unless exactly one match exists, counting overlaps (`aa` is ambiguous in `aaa`). Error positions are 1-based line:byte in the supplied text.
 
+Batch independent work in one cell. `read_many(["src/lib.rs", "Cargo.toml"])` prints labeled files. `read_lines("src/lib.rs", start=20, count=30)` returns a range starting at line 20 (1-based).
+
+Use `parallel([["git", "status"], ["git", "diff"]])` for independent commands. It prints exit codes and combined output in input order, up to eight commands at once. `parallel_capture` returns `(exit_code, output)` pairs instead. Both can use live bindings. Limit each command to 4 MiB of combined output and `parallel_capture` to 16 MiB total.
+
 Use `rg` for ripgrep. The command helpers fall back to `freehands rg` if `rg` is not installed. For example:
-```python
+```starlark
 status, out, err = run("rg", ["-nF", "RetryPolicy", "src"])
 print(out if status == 0 else ("No matches" if status == 1 else err))
 ```

@@ -3,6 +3,9 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
+#[cfg(feature = "worker")]
+pub mod worker;
+
 pub const VERSION: u32 = 1;
 pub const HOST_LIMIT: usize = 16 * 1024 * 1024;
 pub const WORKER_LIMIT: usize = 2_000_000;

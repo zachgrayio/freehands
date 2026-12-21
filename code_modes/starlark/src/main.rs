@@ -18,44 +18,24 @@ use std::{
     process::Command,
 };
 
-// Resolve both foreground commands and host-owned jobs the same way. Bash
-// must check its own PATH after startup files, not the worker's PATH.
-fn resolve(program: &str, mut args: Vec<String>) -> Result<(String, Vec<String>)> {
-    if program == "rg" && which::which(program).is_err() {
-        args.insert(0, "rg".into());
-        return Ok((
-            std::env::var("FREEHANDS_EXE").context("Missing Freehands path")?,
-            args,
-        ));
-    }
-    if let [flag, script, ..] = args.as_mut_slice()
-        && matches!(flag.as_str(), "-c" | "-lc" | "-cl")
-        && std::path::Path::new(program).file_name().is_some_and(|s| {
-            s == "bash"
-                || cfg!(windows)
-                    && (s.eq_ignore_ascii_case("bash.exe") || s.eq_ignore_ascii_case("bash"))
-        })
-    {
-        script.insert_str(0, include_str!("../../protocol/rg.bash"));
-    }
-    Ok((program.into(), args))
-}
-
-fn job(request: Request) -> Result<Reply> {
-    wire::send(io::stdout().lock(), &Worker::Job { request })?;
-    let mut buf = Vec::new();
-    ensure!(wire::receive(io::stdin().lock(), &mut buf)?, "Host closed");
-    match serde_json::from_slice(&buf)? {
-        Host::JobResult {
-            result: Reply::Error { error },
-        } => bail!("{error}"),
-        Host::JobResult { result } => Ok(result),
-        _ => bail!("Expected job result"),
-    }
-}
+use wire::worker::{self, job, resolve};
 
 #[derive(ProvidesStaticType)]
-struct Environment(Vec<(String, String)>);
+struct Environment {
+    vars: Vec<(String, String)>,
+    out: Output,
+}
+
+fn environment<'a>(eval: &'a Evaluator) -> Result<&'a Environment> {
+    eval.extra
+        .and_then(|v| v.downcast_ref::<Environment>())
+        .context("Missing environment")
+}
+
+type Commands = UnpackList<UnpackList<String>>;
+fn argv(commands: Commands) -> Vec<Vec<String>> {
+    commands.items.into_iter().map(|cmd| cmd.items).collect()
+}
 
 // Include call sites without echoing potentially large or sensitive source
 // lines (particularly literal replacement arguments). Leave print output alone.
@@ -76,48 +56,33 @@ fn runtime_error(error: starlark::Error) -> anyhow::Error {
 #[starlark_module]
 fn primitives(builder: &mut GlobalsBuilder) {
     fn count_matches(text: &str, pattern: &str) -> anyhow::Result<i64> {
-        ensure!(!pattern.is_empty(), "count_matches: empty pattern");
-        Ok(text.matches(pattern).count() as i64)
+        worker::count_matches(text, pattern)
     }
     fn replace_once(text: &str, pattern: &str, replacement: &str) -> anyhow::Result<String> {
-        ensure!(!pattern.is_empty(), "replace_once: empty pattern");
-        let preview = || {
-            let short = &pattern[..pattern.floor_char_boundary(80)];
-            let suffix = if short.len() < pattern.len() {
-                "..."
-            } else {
-                ""
-            };
-            format!("{short:?}{suffix}")
-        };
-        let Some(first) = text.find(pattern) else {
-            bail!("replace_once: no match for {}", preview());
-        };
-        // Restart one character after the first start, not after the match.
-        let next = text.ceil_char_boundary(first + 1);
-        if let Some(delta) = text[next..].find(pattern) {
-            let position = |offset| {
-                let prefix = &text[..offset];
-                let line = prefix.matches('\n').count() + 1;
-                let byte = offset + 1 - prefix.rfind('\n').map_or(0, |i| i + 1);
-                format!("{line}:{byte}")
-            };
-            bail!(
-                "replace_once: multiple matches (first two at {} and {}, line:byte) for {}",
-                position(first),
-                position(next + delta),
-                preview()
-            );
-        }
-        let mut edited = String::with_capacity(text.len() - pattern.len() + replacement.len());
-        edited.push_str(&text[..first]);
-        edited.push_str(replacement);
-        edited.push_str(&text[first + pattern.len()..]);
-        Ok(edited)
+        worker::replace_once(text, pattern, replacement)
     }
+
     fn read(path: &str) -> anyhow::Result<String> {
         let text = std::fs::read_to_string(path)?;
         Ok(text)
+    }
+    fn read_lines(path: &str, start: i32, count: i32) -> anyhow::Result<String> {
+        worker::read_lines(path, start, count)
+    }
+    fn read_many(paths: UnpackList<String>, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
+        worker::read_many(&paths.items, &environment(eval)?.out.0)?;
+        Ok(NoneType)
+    }
+    fn parallel(commands: Commands, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
+        let env = environment(eval)?;
+        worker::parallel(argv(commands), &env.vars, &env.out.0)?;
+        Ok(NoneType)
+    }
+    fn parallel_capture(
+        commands: Commands,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<Vec<(i32, String)>> {
+        worker::parallel_capture(argv(commands), &environment(eval)?.vars)
     }
     fn write(path: &str, text: &str) -> anyhow::Result<NoneType> {
         std::fs::write(path, text)?;
@@ -128,14 +93,11 @@ fn primitives(builder: &mut GlobalsBuilder) {
         args: UnpackList<String>,
         eval: &mut Evaluator,
     ) -> anyhow::Result<(i32, String, String)> {
-        let env = eval
-            .extra
-            .and_then(|v| v.downcast_ref::<Environment>())
-            .context("Missing environment")?;
+        let env = environment(eval)?;
         let (program, args) = resolve(program, args.items)?;
         let out = Command::new(program)
             .args(args)
-            .envs(env.0.iter().map(|(k, v)| (k, v)))
+            .envs(env.vars.iter().map(|(k, v)| (k, v)))
             .output()?;
         let text = |bytes| {
             String::from_utf8(bytes)
@@ -235,8 +197,8 @@ impl Notebook {
         title: &str,
         code: String,
         env: &Environment,
-        out: &Output,
     ) -> Result<()> {
+        let out = &env.out;
         match action {
             Action::Pop => {
                 let cell = self.0.pop().context("Notebook is empty")?;
@@ -296,51 +258,6 @@ impl Notebook {
     }
 }
 
-// Only the single-threaded worker may reap its adopted descendants. The host
-// verifies the census again and tears down the worker on any failure.
-#[cfg(unix)]
-fn drain_helpers() -> Result<()> {
-    use std::{
-        thread,
-        time::{Duration, Instant},
-    };
-    // SAFETY: this disposable interpreter is idle between cells. Signal only
-    // our own private session's group, never the parent or another session.
-    unsafe {
-        let pid = libc::getpid();
-        ensure!(
-            pid > 1 && libc::getsid(0) == pid && libc::getpgrp() == pid,
-            "Worker is not isolated"
-        );
-        let prev = libc::signal(libc::SIGTERM, libc::SIG_IGN);
-        ensure!(prev != libc::SIG_ERR, "Cannot protect interpreter");
-        let sent = libc::kill(-pid, libc::SIGTERM);
-        let restored = libc::signal(libc::SIGTERM, prev);
-        ensure!(
-            sent == 0 && restored != libc::SIG_ERR,
-            "Cannot drain helper processes"
-        );
-    }
-    let until = Instant::now() + Duration::from_millis(250);
-    loop {
-        // SAFETY: no command is in flight. No status is requested or read.
-        let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if child < 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::ECHILD) {
-                return Ok(());
-            }
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e.into());
-            }
-        }
-        ensure!(Instant::now() < until, "Worker helper did not exit");
-        if child == 0 {
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
 fn parse(code: String) -> starlark::Result<AstModule> {
     AstModule::parse(
         "cell.star",
@@ -352,15 +269,19 @@ fn parse(code: String) -> starlark::Result<AstModule> {
     )
 }
 
-/// Serve the same framed protocol as any standalone executable plugin.
-fn main() -> Result<()> {
-    let globals = GlobalsBuilder::extended_by(&[
+fn globals() -> Globals {
+    GlobalsBuilder::extended_by(&[
         LibraryExtension::Print,
         LibraryExtension::Json,
         LibraryExtension::StructType,
     ])
     .with(primitives)
-    .build();
+    .build()
+}
+
+/// Serve the same framed protocol as any standalone executable plugin.
+fn main() -> Result<()> {
+    let globals = globals();
     let mut book = Notebook::default();
     let mut buf = Vec::new();
     let mut ready = false;
@@ -415,19 +336,20 @@ fn main() -> Result<()> {
                 output,
                 env,
             } if ready => {
-                let out = Output(File::create(output.as_ref())?);
-                let env = Environment(
-                    env.into_iter()
+                let env = Environment {
+                    out: Output(File::create(output.as_ref())?),
+                    vars: env
+                        .into_iter()
                         .map(|(k, v)| (k.into_owned(), v.into_owned()))
                         .collect(),
-                );
+                };
+                let out = &env.out;
                 let status = match book.execute(
                     &globals,
                     action,
                     &description,
                     code.into_owned(),
                     &env,
-                    &out,
                 ) {
                     Ok(()) => 0,
                     Err(e) => {
@@ -455,7 +377,7 @@ fn main() -> Result<()> {
             }
             #[cfg(unix)]
             Host::Drain if ready => {
-                drain_helpers()?;
+                worker::drain_helpers()?;
                 Worker::Drained
             }
             _ => bail!("Unexpected host message"),
@@ -464,3 +386,6 @@ fn main() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
