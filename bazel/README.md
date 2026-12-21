@@ -63,7 +63,7 @@ x86-64, not yet validated on Linux or macOS.
 ## Tests and benchmarks
 
 ```sh
-bazel test //:dist/mcp_integration //:dist/state_integration //xtask:package_test
+bazel test //:host_tests //xtask:package_test  # Windows: use //:host_tests_windows
 bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
 bazel run //tools/ci:gen_ci_pipeline
 cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
@@ -92,5 +92,6 @@ cells exclude startup and retirement. Inspections, draft checks and stateless
 commands include fresh workers. Workloads use temporary directories.
 
 Bazel caches Rust test binaries per target via `rust_test` (libtest). Cargo
-Nextest is still used for process-isolated integration and peer stress tests;
+The Windows suite runs the core IPC fixtures in independent processes.
+CI runs the peer stress repetitions uncached on Unix;
 `cargo nt --workspace --exclude worker_bench` is the local Cargo path.

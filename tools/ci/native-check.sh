@@ -40,8 +40,9 @@ printf 'Authorization: Bearer %s\n' "$token" | curl --fail --silent --show-error
 unset token
 echo "$TOOLCHAIN_SHA256  $archive" | "${checksum[@]}" -c -
 mkdir "$root"
-# Restore the locked opam switch now, defer Cargo until after Bazel cleanup.
+# Only the locked opam switch is needed; Bazel supplies Rust.
 "$unpack" -xzf "$archive" -C "$root" opam
+rm "$archive"
 export FREEHANDS_OPAM_ROOT="$prefix/opam"
 # The bootstrap shell owns the restored PATH, MSVC and opam prefix. Never
 # expose credentials to Bazel, its repository rules, or the tests.
@@ -69,6 +70,12 @@ fi
 bz() { "$bazel" "${startup[@]}" "$@"; }
 bz build "${config[@]}" //:freehands
 bz test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
+if [[ $platform == windows ]]; then
+    bz test "${config[@]}" //:host_tests_windows
+else
+    bz test "${config[@]}" //:host_tests
+    source tools/ci/test.sh
+fi
 bz run "${config[@]}" //xtask:standard -- package --check
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
     release=$(bz run "${config[@]}" -c opt //xtask:standard -- package)
@@ -79,9 +86,3 @@ if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
     bz test "${config[@]}" //code_modes/cpp:smoke
 fi
 if [[ $platform == windows ]]; then bz clean --expunge; fi
-unset MSYS2_ARG_CONV_EXCL
-"$unpack" -xzf "$archive" -C "$root" rustup cargo/bin
-rm "$archive"
-export RUSTUP_HOME="$prefix/rustup" CARGO_HOME="$prefix/cargo" RUSTUP_AUTO_INSTALL=0
-export PATH="$root/cargo/bin:$PATH"
-bash tools/ci/test.sh run

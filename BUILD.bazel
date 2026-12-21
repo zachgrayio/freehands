@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
@@ -13,7 +14,7 @@ platform(
 
 exports_files(["Cargo.toml", "Cargo.lock", ".buildkite/pipeline.yml", ".cargo/config.toml", "rust-toolchain.toml"])
 
-exports_files(["icons/freehands.png", "icons/sidebar.png"])
+exports_files(["icons/capture.rs", "icons/mark.rs", "icons/freehands.png", "icons/sidebar.png"])
 
 rust_library(
     name = "core",
@@ -88,7 +89,7 @@ alias(
     crate_name = "freehands",
     srcs = glob(["src/bin/freehands/**/*.rs"]),
     crate_root = "src/bin/freehands/main.rs",
-    compile_data = ["icons/mark.rs"],
+    compile_data = ["icons/mark.rs", "//gui:src/model.rs"],
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
     data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
@@ -107,9 +108,10 @@ alias(
 ]]
 
 rust_test(
-    name = "core_test",
+    name = "dist/core_test",
     crate = ":core",
-    env_inherit = ["PATH"],
+    data = [":freehands"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec"],
     deps = all_crate_deps(normal_dev = True),
 )
 
@@ -135,3 +137,36 @@ rust_test(
     crate_features = crate_data()["crate_features"],
     deps = [":core"] + all_crate_deps(normal = True, normal_dev = True),
 ) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
+
+rust_test(
+    name = "dist/cli_test",
+    crate = ":dist/freehands",
+    data = [":freehands"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec"],
+    deps = all_crate_deps(normal_dev = True),
+)
+
+_HOST_TESTS = ["dist/core_test", "dist/cli_test"] + ["dist/" + suite + "_integration" for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
+
+# Use manifest resolution on Windows, where --run_under requires symlinks.
+[py_test(
+    name = target + "_windows",
+    main = "windows_test.py",
+    srcs = ["windows_test.py"],
+    args = ["$(rlocationpath :%s)" % target],
+    data = [":" + target, ":freehands"],
+    deps = ["@rules_python//python/runfiles"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "PYTHON3"],
+    tags = ["manual"],
+) for target in _HOST_TESTS]
+
+test_suite(
+    name = "host_tests",
+    tests = [":" + target for target in _HOST_TESTS],
+)
+
+test_suite(
+    name = "host_tests_windows",
+    tags = ["manual"],
+    tests = [":" + target + "_windows" for target in _HOST_TESTS],
+)

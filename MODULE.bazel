@@ -140,6 +140,7 @@ crate.annotation(
     ("cc", "cc"),
     ("libgit2-sys", "libgit2"),
     ("aws-lc-sys", "aws"),
+    ("objc-sys", "objc_sys"),
     ("vello_shaders", "vello"),
     ("khronos_api", "khronos"),
 ]]

@@ -185,7 +185,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["lint"],
                 if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
                 r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
-                commands: [cmd!("bash tools/ci/test.sh build")]
+                commands: [bazel_build { target_patterns: runtime!("//:host_tests"), config: "ci_linux" }]
             },
             command {
                 key: "test",
@@ -194,7 +194,11 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["build-tests"],
                 if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
                 r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
-                commands: [cmd!("bash tools/ci/test.sh run")]
+                commands: [
+                    bazel_test { target_patterns: runtime!("//:host_tests"), config: "ci_linux" },
+                    bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
+                    cmd!("bash tools/ci/test.sh")
+                ]
             },
             // The branch suite is diff-filtered and excludes tags. A release
             // always needs real Linux tests, even if its diff against main is empty.
@@ -204,7 +208,11 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish"],
                 preset: "linux",
                 r#if: runtime!(RELEASE_IF),
-                commands: [cmd!("bash tools/ci/test.sh run")]
+                commands: [
+                    bazel_test { target_patterns: runtime!("//:host_tests"), config: "ci_linux" },
+                    bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
+                    cmd!("bash tools/ci/test.sh")
+                ]
             },
             // Main may be its own diff base. Never use if_changed on artifacts.
             command {
@@ -496,7 +504,7 @@ mod tests {
         assert!(publish["cache"].is_null());
         assert!(publish["if_changed"].is_null());
         assert!(tests["if_changed"].is_null());
-        assert_eq!(tests["command"], "bash tools/ci/test.sh run");
+        assert_eq!(tests["commands"], step(&yaml, "test")?["commands"]);
         assert_eq!(
             step(&yaml, "package-linux")?["depends_on"][1],
             "release-test-linux"
@@ -526,8 +534,15 @@ mod tests {
         assert_eq!(test["depends_on"][0], "build-tests");
         assert_eq!(build["if_changed"], test["if_changed"]);
         assert_eq!(build["if"], test["if"]);
-        assert_eq!(build["command"], "bash tools/ci/test.sh build");
-        assert_eq!(test["command"], "bash tools/ci/test.sh run");
+        assert_eq!(
+            build["command"],
+            "bazel build --config=ci_linux --invocation_id=$$BUILDKITE_JOB_ID //:host_tests"
+        );
+        assert_eq!(
+            test["commands"][0],
+            "bazel test --config=ci_linux //:host_tests"
+        );
+        assert_eq!(test["commands"][2], "bash tools/ci/test.sh");
         assert_eq!(lint["if_changed"], test["if_changed"]);
         assert_eq!(lint["if_changed"]["exclude"][0], "**.md");
         assert_eq!(

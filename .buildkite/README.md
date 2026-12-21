@@ -36,7 +36,7 @@ after lint. `build-tests` builds the CLI and the workspace test binaries without
 them. Its successful exit commits the hosted volume before `test` starts, so a
 test failure does not discard compilation. The runner can also start cold if
 the volume is unavailable. It fetches locked dependencies, checks the CLI build,
-then runs Nextest offline and repeats the 16/12/16 peer stress cases.
+then runs Bazel tests and repeats the 16/12/16 peer stress cases uncached.
 Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge]`
 build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
 create a draft GitHub release.
@@ -44,7 +44,7 @@ create a draft GitHub release.
 [The V8 prefetch wrapper](../tools/ci/v8.sh) caches the target archive under Cargo home before offline builds. When updating the pinned v8 crate, update its version and all three release asset SHA-256 values in the wrapper. The generated Rust binding comes from the locked crate.
 
 Before running the workspace tests, each platform builds a temporary archive with
-`cargo xtask package --check`. It extracts the archive outside Cargo's target
+`bazel run //xtask:standard -- package --check`. It extracts the archive outside Cargo's target
 tree and verifies each provider with `code_mode check` using an empty home.
 Release packaging repeats this check on the optimized distribution before upload.
 
@@ -144,4 +144,4 @@ cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
 
 To exercise the Linux suite outside Docker, install the usual native build
-prerequisites and Nextest 0.9.154, then run `bash tools/ci/test.sh`.
+prerequisites and Bazelisk, then run `bazel test //:host_tests //gui:gui_test //code_modes/...`.
