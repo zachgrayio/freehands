@@ -322,7 +322,7 @@ discover each other. **Unpeered** sessions used separate homes but still saw
 each other's changes on disk.
 
 We graded the final shared patch against both features using the
-[CooperBench shared-checkout protocol](../evals/peerbench/README.md#cooperbench-shared-checkout-pilot).
+[CooperBench shared-checkout protocol](../evals/peerbench/README.md#cooperbench-pairs).
 The scores below were identical with and without peering.
 
 | Scenario | Checks passed | Unpeered time | Peered time | Unpeered cost | Peered cost |
@@ -339,7 +339,7 @@ estimates in USD summed over both agents. Across all five scenarios, model
 calls fell from 132 to 112, input tokens from 3,131,284 to 2,217,490 and output
 tokens from 69,561 to 58,768 (including 27,560 vs. 20,802 reasoning tokens).
 The [README reductions](../README.md#peering-on-vs-off) use the unrounded
-[per-run measurements](../evals/peerbench/peering-v10.csv): subtract the peered
+[per-run measurements](../evals/results/peering.csv): subtract the peered
 total from the unpeered total and divide by the unpeered total.
 
 **Why report results without Click?** It accounted for 93.69 of the 186.53

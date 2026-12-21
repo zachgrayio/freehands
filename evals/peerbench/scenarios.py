@@ -2,8 +2,6 @@
 
 from dataclasses import dataclass
 
-from . import solarik
-
 
 @dataclass(frozen=True)
 class Scenario:
@@ -20,16 +18,6 @@ class Scenario:
 
 
 CRATE = 'cargo test --locked --offline -p solarik-streamline-wgpu --lib'
-MOCK = ('verify_solarik.py', 'streamline_fixture.rs')
-DLSS = Scenario(
-    solarik.REPOSITORY,
-    solarik.REVISION,
-    'bd39d5c5f4bbb0018a2253cb051e9d351ec2d4f0',
-    solarik.COMMON,
-    solarik.TASKS,
-    CRATE.split(),
-    (*MOCK, 'solarik_checks.rs'),
-)
 
 SHARED = """You share one checkout with other developers. Implement your ticket, preserving
 concurrent changes. No Git resets, commits or blanket formatting. Include focused
@@ -37,7 +25,7 @@ regression tests and describe what you verified. Work offline; no external servi
 """
 
 SURFACE = Scenario(
-    solarik.REPOSITORY,
+    'https://github.com/zachgrayio/bevy_solarik.git',
     '1732b7465b899c47a5de3355c624d4160519b3f8',
     '08a4e1a9f8d4e2acae70ca76ca6ea8320b3e72a4',
     SHARED
@@ -91,46 +79,7 @@ Keep the existing resize path as fallback and avoid counting the same present tw
 Use the Vulkan merge API to preserve other registered hooks.""",
     },
     CRATE.split(),
-    (*MOCK, 'surface_checks.rs'),
-)
-
-STREAMS = Scenario(
-    'https://github.com/urllib3/urllib3.git',
-    'aaab4eccc10c965897540b21e15f11859d0b62e7',
-    'd9f9b0ad5b99247e06aa9a50b7a5747aa5c2e35d',
-    SHARED
-    + """Project: make HTTPResponse streaming incremental across arbitrary read boundaries.
-Shared contract in src/urllib3/response.py: gzip and deflate decoders will support
-.decompress(data, max_length=-1) and a boolean .has_unconsumed_tail property. Empty input
-can drain pending data. BaseHTTPResponse._decode accepts optional max_length=None for
-unbounded output. Preserve existing public APIs and compatibility with other encodings.
-Use PYTHONPATH=src python3 and standard library unittest; don't depend on pytest.\n\n""",
-    {
-        'codecs': """Implement bounded incremental decoding for gzip (including concatenated
-members), zlib and raw deflate. Negative limits are unlimited. Limit zero stores input
-without emitting data. Keep compressed leftovers in order, including when more input
-arrives before the tail is drained. Bound output at decompression time, not by fully
-inflating and slicing. Preserve trailing garbage and error behavior. Adapt the shared
-_decode path to forward the bound without breaking unbounded or optional codecs.""",
-        'reads': """Make read, read1 and readinto interoperate without losing decoded bytes.
-Bound decoded work for sized reads. Drain any buffered output and decoder tail before EOF,
-including on transitions to read(None) or read(-1). A zero read is inert. Reject switching
-to raw reads after decoding before consuming any bytes or changing tell(). Never cache a
-suffix as the whole response after partial consumption, including via the data property.
-Preserve full-response caching and the read1 short-read contract.""",
-        'stream': """Implement bounded stream and read_chunked iteration for encoded and raw
-bodies. A positive amt caps each yielded decoded chunk. Drain decoder leftovers before
-reading further wire chunks or concluding EOF, even after the underlying stream closes.
-Keep the final flush and trailers correct. Zero must terminate without consuming input,
-negative remains unbounded. Iteration must also work after partial read/read1 on a
-non-chunked body, without duplicating bytes or caching a suffix as the whole body.""",
-    },
-    [
-        'python3',
-        '-c',
-        'from urllib3.response import HTTPResponse; assert HTTPResponse(body=b"a").data == b"a"',
-    ],
-    ('verify_streams.py',),
+    ('verify_surface.py', 'streamline_fixture.rs', 'surface_checks.rs'),
 )
 
 HTTP = 'cargo test --offline --no-default-features --features cookies,gzip,blocking --lib'
@@ -171,4 +120,4 @@ encoded bodies and headers intact. Do not require gzip for a no-default-features
     ('middleware_checks.rs',),
 )
 
-SCENARIOS = {'dlss': DLSS, 'surface': SURFACE, 'streams': STREAMS, 'middleware': MIDDLEWARE}
+SCENARIOS = {'surface': SURFACE, 'middleware': MIDDLEWARE}

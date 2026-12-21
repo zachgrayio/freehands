@@ -10,7 +10,7 @@ Both comparisons used GPT-6.3-Astra at high reasoning effort with ChatGPT authen
 
 ## Single-agent tasks
 
-We ran [80 trials](../evals/code-modes.csv) with [Harbor](../evals/README.md) 0.28. Each trial used a fresh four-CPU container. Freehands ran at `7be4953` in SELF mode without peering. We ran the five configurations in parallel on one task at a time.
+We ran [80 trials](../evals/results/harbor-code-modes.csv) with [Harbor](../evals/README.md) 0.28. Each trial used a fresh four-CPU container. Freehands ran at `7be4953` in SELF mode without peering. We ran the five configurations in parallel on one task at a time.
 
 ### Outcomes on all 16 tasks
 
@@ -78,7 +78,7 @@ Times are in seconds. `F` means the run finished but failed grading. Bold marks 
 
 ## PeerBench
 
-Three scenarios had interrupted Codex runs in earlier pilots. We reran all five configurations with an $8 stop threshold per agent. [All 15 groups](../evals/peerbench/code-modes.csv) finished, for 40 agent runs. Each group had a fresh checkout, six CPUs and 12 GiB of memory.
+Three scenarios had interrupted Codex runs in earlier pilots. We reran all five configurations with an $8 stop threshold per agent. [All 15 groups](../evals/results/peerbench-code-modes.csv) finished, for 40 agent runs. Each group had a fresh checkout, six CPUs and 12 GiB of memory.
 
 Freehands used `511d80c` with the headless install changes from `162786f`. Its ACP sessions shared peer discovery but not interpreters. Codex processes shared only the checkout. The [PeerBench harness](../evals/peerbench/README.md) graded the final tree for each group.
 
