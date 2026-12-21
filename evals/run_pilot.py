@@ -17,8 +17,7 @@ from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
 from .export_pilot import arms_for, extract
-from .pilot_meter import cargo_binary, gateway
-from .pilot_meter import EFFORT, MODEL, Meter, spent
+from .pilot_meter import EFFORT, MODEL, Meter, cargo_binary, check_plan, gateway, spent
 from .pinned_codex import FILES
 
 HERE = Path(__file__).resolve().parent
@@ -59,6 +58,12 @@ def preflight(args):
     checks.update(tool=args.tool, self_continuation=args.self_continuation,
                   freehands_sha256=digest(args.binary), transport='exec')
     checks['override_cpus'] = args.override_cpus
+    if args.chatgpt_helper is not None:
+        if not args.chatgpt_helper.is_file() or not os.access(args.chatgpt_helper, os.X_OK):
+            raise SystemExit('Build the host pilot_plan helper first')
+        args.chatgpt_helper = args.chatgpt_helper.resolve()
+        checks.update(auth='chatgpt', helper_sha256=digest(args.chatgpt_helper))
+        print('Host ChatGPT login: shared quota, API-equivalent USD, no output token cap')
     bridge = gateway()
     print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) vs Codex 0.178.0, Docker bridge {bridge}')
     if args.include_python:
@@ -73,7 +78,7 @@ def preflight(args):
 async def launch(args, key, bridge, task, arm):
     root = args.run
     job = f'{task}-{arm}'
-    meter = Meter(root, job, key, args.budget)
+    meter = Meter(root, job, key, args.budget, plan_helper=args.chatgpt_helper, codex=arm == 'codex')
     port = await meter.start(bridge)
     try:
         # Do not pass the provider credential (or other host auth) to Harbor.
@@ -183,7 +188,7 @@ async def run(args, checks, bridge, key):
                     job,
                     'score',
                     done[job]['score'],
-                    'total estimated USD',
+                    'total API-equivalent USD' if args.chatgpt_helper else 'total estimated USD',
                     round(spent(root), 4),
                     flush=True,
                 )
@@ -200,6 +205,10 @@ def main():
         '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
     )
     parser.add_argument('--include-python', action='store_true', help='Add freehand-ai 0.1.6 to each task')
+    parser.add_argument(
+        '--chatgpt-helper', type=Path, metavar='PATH',
+        help='Use a trusted host pilot_plan binary and shared ChatGPT quota instead of an API key',
+    )
     parser.add_argument('--tool', choices=('bash', 'ocaml'), default='ocaml')
     parser.add_argument(
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
@@ -213,6 +222,8 @@ def main():
         '--budget', type=float, help='Estimated USD stop threshold for the whole run'
     )
     args = parser.parse_args()
+    if args.chatgpt_helper is not None and args.include_python:
+        parser.error('--chatgpt-helper requires WebSockets; cannot combine with --include-python')
     if args.override_cpus is not None and args.override_cpus < 1:
         parser.error('--override-cpus must be positive')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
@@ -220,9 +231,13 @@ def main():
     args.binary = args.binary or cargo_binary()
     checks, bridge = preflight(args)
     if args.run:
-        key = os.getenv('OPENAI_API_KEY') or dotenv_values(REPO / '.env').get('OPENAI_API_KEY')
-        if not key:
-            parser.error('Set OPENAI_API_KEY')
+        if args.chatgpt_helper is not None:
+            check_plan(args.chatgpt_helper)
+            key = None
+        else:
+            key = os.getenv('OPENAI_API_KEY') or dotenv_values(REPO / '.env').get('OPENAI_API_KEY')
+            if not key:
+                parser.error('Set OPENAI_API_KEY')
         asyncio.run(run(args, checks, bridge, key))
 
 

@@ -89,6 +89,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["io-std"] }
 portable-pty = "0.9"
 vt100 = "0.16.2"
 

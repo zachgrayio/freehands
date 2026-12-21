@@ -95,7 +95,7 @@ Use a dedicated Linux x86-64 Docker host with the local Harbor 0.28.0 Python 3.1
 
 - `--tasks` contains the ID links (`v0`, `t0`, etc.) pointing at the extracted task directories from [the frozen draw](selection.json). Directory checksums must match both [recorded controls](pilot-extended-controls.json). Preflight does not download datasets, rerun controls or verify Docker image availability.
 - `--codex` contains `bin/codex`, `bin/codex-code-mode-host` and `codex-path/rg` from `@openai/codex@0.178.0-linux-x64` (`vendor/x86_64-unknown-linux-musl`). All three SHA-256 hashes are checked. The system `codex` is not used.
-- Set `OPENAI_API_KEY` in the environment or the checkout's ignored `.env`. The host meter uses the real key; Harbor gets a temporary token. Both containers must be able to reach the host's Docker bridge gateway. Both use the same ephemeral HTTP meter on an isolated host. `exec --allow-private-http --auth api` permits a literal private IPv4 address for this purpose; never send a provider key over plaintext. Keep raw runs outside Git.
+- For the default API route, set `OPENAI_API_KEY` in the environment or the checkout's ignored `.env`. The host meter uses the real key; Harbor gets a temporary token. Both containers must be able to reach the host's Docker bridge gateway. Both use the same ephemeral HTTP meter on an isolated host. `exec --allow-private-http --auth api` permits a literal private IPv4 address for this purpose; never send a provider key over plaintext. Keep raw runs outside Git.
 
 From the repository root, in Bash:
 
@@ -122,11 +122,30 @@ echo "$OUT"
 
 For a three-way comparison, install `freehand-ai==0.1.6` in the Harbor environment and pass `--include-python` to preflight and execution. This adds one trial per task under the **same** spending threshold. Python uses its upstream Harbor runtime and nonstreaming Responses API, with the actual task working directory, a fresh session for each checkpoint, and the same temporary meter credentials. The selection and version are recorded in the run plan. The exporter requires all three results per task and compares Rust against each control by task ID.
 
-The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input. All arms have a 32,768-token output ceiling per response, including reasoning. Lower requested limits are preserved. Each new `usage.jsonl` entry records the meter ceiling as `output_cap` and provider-reported `reasoning_tokens` (null if unavailable); earlier runs used 8,192. For incomplete or failed responses with usage, the private ledger also records `incomplete_reason` and, if returned, the last unfinished tool input's character count and final 500 characters. Keep this ledger private; the CSV exporter excludes these diagnostics. Both task order and within-task agent order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
+The budget is an **estimated stop threshold**, not an invoice or a hard spending cap. The meter checks before each request, so the last call can exceed it. It uses the [pilot rates](native-linux-pilot.md), doubling input rates and using $60/M output above 272k input. All API-key arms have a 32,768-token output ceiling per response, including reasoning. Lower requested limits are preserved. Each new `usage.jsonl` entry records the meter ceiling as `output_cap` and provider-reported `reasoning_tokens` (null if unavailable); earlier runs used 8,192. For incomplete or failed responses with usage, the private ledger also records `incomplete_reason` and, if returned, the last unfinished tool input's character count and final 500 characters. Keep this ledger private; the CSV exporter excludes these diagnostics. Both task order and within-task agent order use seed 42. SlopCodeBench contributes `strict_pass_rate`, the others `reward`.
 
 For reasoning diagnostics, the private ledger records `requested_reasoning_context` (null if omitted), the effective `reasoning_context` reported by the provider, and `previous_response_id_used` (boolean, not the ID). `input_transformations_count` counts all reported transformations. `reasoning_removals` counts only removed reasoning items by reason, grouping unknown reasons under `other`. No raw transformations or reasoning content are logged. Missing reports are `null`, not evidence of zero removals; `{}` means a transformation list was supplied but contained no reported reasoning removals. A successful continuation or cache hit alone does not prove reasoning was rendered.
 
 To resume **between** trials, reuse the same `--run` path, selection and binary. Start a fresh run for the in-container CLI; old host-worker runs are not resumable with this adapter. Completed jobs are validated against the ledger and skipped. A partial job, exception, `unresolved` marker or token mismatch stops the run. Inspect the job log and preserve the raw records; do not delete the marker or count an interrupted trial as a model failure. The CSV exporter requires all requested pairs. The summary on stderr gives sums, not percentages; divide each arm's score sum by its task count.
+
+### Optional host ChatGPT login
+
+For **text-only Freehands SELF and pinned Codex** trials, use a trusted checkout and the host's existing `freehands login` (default home or `FREEHANDS_HOME`). Use only where permitted by your plan. This consumes quota shared with interactive sessions. From the same shell as the pilot example:
+
+```bash
+cargo build --locked --no-default-features --example pilot_plan --target-dir target
+helper="$PWD/target/$(rustc --print host-tuple)/debug/examples/pilot_plan"
+"${pilot[@]}" --chatgpt-helper "$helper" --only v0  # offline preflight
+# Live pair: checks model availability, then runs both arms through the host helper.
+OUT=$(mktemp -d "$RUNS/plan-XXXXXX")
+"${pilot[@]}" --chatgpt-helper "$helper" --only v0 --run "$OUT" --budget 5
+```
+
+The meter starts the helper **on the host** for a fixed-origin WebSocket. Only the Rust helper reads or refreshes the login. Do not mount it or the login directory into task containers. Both agents still receive temporary meter tokens. This route requires `store: false` and allows continuation only from the last response on the same socket. It rejects HTTP, remote file references and hosted tools. There is no API-key fallback; `--include-python` requires the regular API route. The helper hash and route are pinned on resume.
+
+Codex 0.178's empty `generate: false` warmup is acknowledged locally, without forwarding its synthetic ID or charging a turn. Only a redundant `configuration_update` matching the required high reasoning effort is removed. Keep comparisons on the same auth route. The plan does **not** support the API output cap. The budget, ledger and exported costs are **API-equivalent estimates**, not billed charges or remaining quota. If `cache_write_reported` is false, uncached input is priced as ordinary input.
+
+For both WebSocket routes, `usage.jsonl` records seconds for request preparation including lock wait (`dispatch_s`), first upstream event (`first_s`, not first token), last event (`total_s`), longest gap including the first wait (`gap_s`), event count (`events`) and finish time (`ended`, Unix seconds). These include transport time, not just model execution.
 
 ## Benchmark the embedded OCaml notebook
 
