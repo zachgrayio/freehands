@@ -416,6 +416,8 @@ async fn start_with_path(
             prompt.contains("Starlark notebook")
                 && prompt.contains("freehands rg")
                 && prompt.contains("wait(job)")
+                && prompt.contains("replace_once")
+                && prompt.contains("line:byte")
                 && !prompt.contains("OCaml"),
             "{prompt}"
         );
@@ -1114,6 +1116,49 @@ print(status, out.strip())"#;
 #[tokio::test]
 async fn starlark_checkpoints_inspect_and_managed_jobs() -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("starlark").await?;
+    let failed = call_mode(
+        &mut ws,
+        "starlark",
+        "ambiguous",
+        json!({"action":"eval", "code": r#"def helper(s):
+    return replace_once(s, "aa", "secret-replacement")
+print("at unknown location")
+helper("πaaa\naa")"#}),
+    )
+    .await?;
+    ensure!(
+        failed.contains("multiple matches")
+            && failed.contains("1:3 and 1:4")
+            && failed.contains("cell.star:2")
+            && failed.contains("cell.star:4")
+            && failed.contains("New bindings were not saved")
+            && failed.contains("side effects may persist")
+            && failed.contains("at unknown location")
+            && !failed.contains("secret-replacement"),
+        "{failed}"
+    );
+    let code = r#"write("failed-cell", "persisted")
+replace_once("haystack", "needle\n" + "π" * 5000 + "hidden-tail", "secret-replacement")"#;
+    let missing = call_mode(
+        &mut ws,
+        "starlark",
+        "missing",
+        json!({"action":"eval", "code":code}),
+    )
+    .await?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("failed-cell"))?,
+        "persisted"
+    );
+    ensure!(
+        missing.contains("no match")
+            && missing.contains("needle\\n")
+            && missing.contains("...")
+            && !missing.contains("hidden-tail")
+            && !missing.contains("haystack")
+            && missing.len() < 1024,
+        "{missing}"
+    );
     for (i, (action, code, expected)) in [
         (
             "eval",
@@ -1127,7 +1172,19 @@ async fn starlark_checkpoints_inspect_and_managed_jobs() -> Result<()> {
         ),
         ("inspect", "print(x)", "not found"),
         ("eval", "x = 0\nfail('reject')", "reject"),
-        ("eval", "print(x)", "42"),
+        ("eval", "helper('aa')", "not found"),
+        (
+            "eval",
+            r#"replace_once("before\naa\r\n  aa", "aa", "x")"#,
+            "2:1 and 3:3",
+        ),
+        ("eval", "replace_once('πππ', 'ππ', 'x')", "1:1 and 1:3"),
+        ("eval", "replace_once('abc', '', 'x')", "empty pattern"),
+        (
+            "eval",
+            "print(x, count_matches('aaa', 'aa'), replace_once('baac', 'aa', 'x'))",
+            "42 1 bxc",
+        ),
         ("stack", "", "3 cells"),
         ("pop", "", "Removed"),
         ("pop", "", "Removed"),
@@ -1163,6 +1220,9 @@ async fn starlark_checkpoints_inspect_and_managed_jobs() -> Result<()> {
         )
         .await?;
         ensure!(text.contains(expected), "{i} {code}: {text}");
+        if action == "inspect" {
+            ensure!(!text.contains("New bindings were not saved"), "{text}");
+        }
     }
     assert_eq!(
         std::fs::read_to_string(dir.path().join("example"))?,

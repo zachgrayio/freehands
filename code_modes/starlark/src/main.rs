@@ -57,8 +57,64 @@ fn job(request: Request) -> Result<Reply> {
 #[derive(ProvidesStaticType)]
 struct Environment(Vec<(String, String)>);
 
+// Include call sites without echoing potentially large or sensitive source
+// lines (particularly literal replacement arguments). Leave print output alone.
+fn runtime_error(error: starlark::Error) -> anyhow::Error {
+    use std::fmt::Write as _;
+    let mut message = error.without_diagnostic().to_string();
+    if let Some(span) = error.span() {
+        let _ = write!(message, "\n  at {span}");
+    }
+    for frame in error.call_stack().frames.iter().rev() {
+        if frame.location.is_some() && frame.location.as_ref() != error.span() {
+            let _ = write!(message, "\n  {frame}");
+        }
+    }
+    anyhow::Error::msg(message)
+}
+
 #[starlark_module]
 fn primitives(builder: &mut GlobalsBuilder) {
+    fn count_matches(text: &str, pattern: &str) -> anyhow::Result<i64> {
+        ensure!(!pattern.is_empty(), "count_matches: empty pattern");
+        Ok(text.matches(pattern).count() as i64)
+    }
+    fn replace_once(text: &str, pattern: &str, replacement: &str) -> anyhow::Result<String> {
+        ensure!(!pattern.is_empty(), "replace_once: empty pattern");
+        let preview = || {
+            let short = &pattern[..pattern.floor_char_boundary(80)];
+            let suffix = if short.len() < pattern.len() {
+                "..."
+            } else {
+                ""
+            };
+            format!("{short:?}{suffix}")
+        };
+        let Some(first) = text.find(pattern) else {
+            bail!("replace_once: no match for {}", preview());
+        };
+        // Restart one character after the first start, not after the match.
+        let next = text.ceil_char_boundary(first + 1);
+        if let Some(delta) = text[next..].find(pattern) {
+            let position = |offset| {
+                let prefix = &text[..offset];
+                let line = prefix.matches('\n').count() + 1;
+                let byte = offset + 1 - prefix.rfind('\n').map_or(0, |i| i + 1);
+                format!("{line}:{byte}")
+            };
+            bail!(
+                "replace_once: multiple matches (first two at {} and {}, line:byte) for {}",
+                position(first),
+                position(next + delta),
+                preview()
+            );
+        }
+        let mut edited = String::with_capacity(text.len() - pattern.len() + replacement.len());
+        edited.push_str(&text[..first]);
+        edited.push_str(replacement);
+        edited.push_str(&text[first + pattern.len()..]);
+        Ok(edited)
+    }
     fn read(path: &str) -> anyhow::Result<String> {
         let text = std::fs::read_to_string(path)?;
         Ok(text)
@@ -211,9 +267,7 @@ impl Notebook {
                         let mut eval = Evaluator::new(&module);
                         eval.set_print_handler(out);
                         eval.extra = Some(env);
-                        let result = eval
-                            .eval_module(ast, globals)
-                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        let result = eval.eval_module(ast, globals).map_err(runtime_error)?;
                         if !result.is_none() {
                             writeln!(&out.0, "{}", result.to_repr())?;
                         }
@@ -377,6 +431,12 @@ fn main() -> Result<()> {
                     Ok(()) => 0,
                     Err(e) => {
                         writeln!(&out.0, "{e:#}")?;
+                        if action == Action::Eval {
+                            writeln!(
+                                &out.0,
+                                "Cell failed. New bindings were not saved; side effects may persist."
+                            )?;
+                        }
                         1
                     }
                 };

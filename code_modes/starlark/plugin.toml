@@ -5,7 +5,7 @@ command = "../freehands_starlark"
 priority = 20
 [editor]
 extension = "py"
-keywords = "def if else for in return True False None len print list dict range read write run spawn wait poll cancel json.encode json.decode"
+keywords = "def if else for in return True False None len print list dict range read write count_matches replace_once run spawn wait poll cancel json.encode json.decode"
 example = "x = 21"
 [capabilities]
 persistent = true

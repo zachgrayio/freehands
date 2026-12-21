@@ -41,6 +41,8 @@ The agent and user share the same live interpreter. During a turn the inspector 
 
 `print` and the last non-None expression produce output. Successful evaluations freeze a checkpoint. Rebind a value (`xs = xs + [1]`) rather than mutating a previous cell's list. A failed evaluation does not replace the checkpoint. `pop` restores bindings, **not** filesystem or process effects. `inspect` uses a fresh worker with no live bindings.
 
+`count_matches(text, pattern)` counts non-overlapping literal matches. `replace_once(text, pattern, replacement)` requires exactly one match, including overlaps. Like OCaml, it reports the first two matching positions as 1-based line:byte offsets within the input. Runtime errors identify the cell location separately. Failed cells can still change files and start processes.
+
 `read(path)` and `write(path, text)` use UTF-8. `run(program, args)` takes literal arguments and returns `(exit_code, stdout, stderr)`. Use an explicit shell for shell syntax. `json.encode` and `json.decode` are available. In an unpeered eval without declared edits, `job = spawn("cargo", ["build"], timeout_s=600)` starts a managed job. `poll(job)` reports completion. `wait(job)` returns the exit code and bounded combined output; `cancel(job)` stops it. Collect each job only once. Outstanding jobs stop at turn end.
 
 ## Install a trusted executable
