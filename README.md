@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  A coding agent for the terminal, desktop and ACP-compatible editors.
+  A fast, token-efficient coding agent for the terminal, desktop and ACP-compatible editors.
 </p>
 
 <p align="center">
@@ -14,13 +14,16 @@
   <a href="#benchmarks">Benchmarks</a>
 </p>
 
-Freehands is written in Rust and builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442). The model writes programs to interact with the repository and decides what to keep in its working context.
+Freehands builds on two ideas from Microsoft's [Freehand paper](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool, Bash, and manages its own working context.
+
+Freehands extends the single-tool approach to other programming languages through code modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
 ## Novel Contributions
 
-- **[Peering](docs/peering.md)** lets agents work in one checkout. Freehands reserves declared write paths and rejects stale edits when another agent changes the same file.
-- **[Pluggable code modes](docs/code_modes.md)** let each session choose its programming environment. In persistent modes, you and the agent share a live interpreter.
-- **[Code mode protocol](docs/code_modes.md#protocol-v1)** defines how external language providers declare their capabilities, evaluate code and return results. Bundled providers use the same interface.
+- **[Peering](docs/peering.md)** coordinates edits through path reservations and change tracking. Freehands rejects stale writes so agents can revise their plans against the latest files.
+- **[Collaborative Notebooks](docs/code_modes.md#share-a-repl)** give the agent a persistent interpreter for writing and running code. You can follow its work or run your own cells using the variables and functions it defined.
+- **[Pluggable Code Mode Protocol](docs/code_modes.md#protocol-v1)** lets developers add a new interpreter as a standalone executable without modifying the agent runtime.
+- **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and remove selected items without changing the chat history.
 
 ## Getting started
 
@@ -37,7 +40,7 @@ From your project directory, run `freehands` for the terminal or `freehands --gu
 
 ## Working with Freehands
 
-### Pluggable code modes
+### Collaborative Notebooks
 
 Freehands defaults to [OCaml](docs/images/ocaml.png). To use JavaScript, run `freehands --tool javascript` or switch between turns with `/code javascript`.
 
