@@ -192,3 +192,11 @@ crate.annotation(
 
 opam_environment = use_repo_rule("//bazel:opam.bzl", "opam_environment")
 opam_environment(name = "opam_host")
+
+# Keep host pkg-config directories out of the hermetic link action.
+crate.annotation(crate = "libz-sys", crate_features = ["static"])
+crate.annotation(crate = "pcre2-sys", build_script_env = {"PCRE2_SYS_STATIC": "1"})
+crate.annotation(crate = "yeslogic-fontconfig-sys", crate_features = ["dlopen"], build_script_env = {"RUST_FONTCONFIG_DLOPEN": "1"})
+crate.annotation(crate = "fontique", crate_features = ["fontconfig-dlopen"])
+# xkbcommon itself declares its link requirement. Do not probe host pkg-config.
+crate.annotation(crate = "smithay-client-toolkit", gen_build_script = "off")

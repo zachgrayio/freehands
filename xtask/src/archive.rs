@@ -34,7 +34,11 @@ pub fn package(check: bool) -> Result<()> {
     let archive = work.path().join(name);
     let stage = work.path().join("stage");
     dist.stage(&stage)?;
-    let repo = super::workspace();
+    let repo = if option_env!("FH_BAZEL_DIST").is_some() {
+        env::current_dir()?
+    } else {
+        super::workspace().to_owned()
+    };
     for notice in [
         "THIRD_PARTY_NOTICES.md",
         "code_modes/javascript/NOTICES.md",
@@ -78,6 +82,9 @@ pub fn package(check: bool) -> Result<()> {
         let manifest = Path::new("code_modes").join(format!("{}.toml", p.id));
         for file in [PathBuf::from(host_name()), PathBuf::from(binary), manifest] {
             copy(&unpacked.join(&file), &single.path().join(file))?;
+        }
+        if p.id == "cpp" {
+            dist.resources(single.path())?;
         }
         p.check(single.path())?;
     }

@@ -826,7 +826,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     wait_for_exit(&mut term).await?;
     drop(term);
 
-    let listed = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let listed = std::process::Command::new(crate::host::executable())
         .current_dir(&main)
         .env("FREEHANDS_HOME", home)
         .arg("sessions")

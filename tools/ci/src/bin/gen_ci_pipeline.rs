@@ -159,7 +159,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish"],
                 commands: [
                     bazel_build { target_patterns: runtime!("//:freehands //tools/ci:gen_ci_pipeline"), config: "ci_linux" },
-                    bazel_test { target_patterns: runtime!("//tools/ci:pipeline_test //gui:gui_test //code_modes/..."), config: "ci_linux" },
+                    bazel_test { target_patterns: runtime!("//tools/ci:pipeline_test //gui:gui_test //code_modes/... //xtask:package_test"), config: "ci_linux" },
                     bazel_run { target_patterns: runtime!("//:freehands"), config: "ci_linux", args: ["code_mode", "check", "starlark"] }
                 ]
             },
@@ -213,7 +213,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish", "release-test-linux"],
                 preset: "linux",
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
-                commands: [cmd!("bash tools/ci/v8.sh cargo xtask package")],
+                commands: [bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", compilation_mode: "opt", args: ["package"] }],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
             },
             command {

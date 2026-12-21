@@ -4,9 +4,11 @@ A terminal coding assistant for the OpenAI Responses API.
 
 **Tools run as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
 
+For the full distribution including the experimental C++ notebook, use [Bazel setup and installation](bazel/README.md). Cargo builds the four standard providers only.
+
 ## Native workspace (experimental)
 
-The default build includes the native workspace. Run `cargo xtask run --release -- --gui` to build and start it with every provider. `cargo xtask build` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build`. See [the native workspace guide](gui/README.md) for setup and current limits.
+The default build includes the native workspace. Run `cargo xtask run --release -- --gui` to build and start it with the standard providers. `cargo xtask build` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build`. See [the native workspace guide](gui/README.md) for setup and current limits.
 
 ## Run from source
 

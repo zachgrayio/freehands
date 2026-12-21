@@ -7,7 +7,7 @@ use std::{
 };
 
 fn cli(home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_freehands"))
+    Command::new(crate::host::executable())
         .current_dir(cwd)
         .env("FREEHANDS_HOME", home)
         .env_remove("OPENAI_API_KEY")

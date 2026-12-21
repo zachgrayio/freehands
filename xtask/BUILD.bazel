@@ -1,0 +1,38 @@
+load("@crates//xtask:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+rust_binary(
+    name = "standard",
+    srcs = glob(["src/*.rs"]),
+    crate_features = ["bazel"],
+    crate_root = "src/main.rs",
+    data = ["//:freehands"],
+    rustc_env = {
+        "CARGO": "cargo",
+        "FH_BAZEL_DIST": "dist",
+        "FH_BAZEL_MODES": "bash,starlark,javascript,ocaml",
+    },
+    tags = ["manual"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_binary(
+    name = "full",
+    srcs = glob(["src/*.rs"]),
+    crate_features = ["bazel"],
+    crate_root = "src/main.rs",
+    data = ["//:freehands_cpp_dist"],
+    rustc_env = {
+        "CARGO": "cargo",
+        "FH_BAZEL_DIST": "cpp_dist",
+        "FH_BAZEL_MODES": "bash,starlark,javascript,ocaml,cpp",
+    },
+    tags = ["manual"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "package_test",
+    crate = ":standard",
+)

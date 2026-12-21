@@ -60,6 +60,9 @@ struct Provider {
 }
 
 fn workspace() -> &'static Path {
+    #[cfg(feature = "bazel")]
+    return Path::new(".");
+    #[cfg(not(feature = "bazel"))]
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask workspace")
@@ -67,6 +70,24 @@ fn workspace() -> &'static Path {
 
 impl Distribution {
     fn build(release: bool) -> Result<Self> {
+        // Bazel passes its exact output names, not a directory glob: old
+        // manifests from a different configuration must never enter a release.
+        if let Some(folder) = option_env!("FH_BAZEL_DIST") {
+            let bin = env::current_dir()?.join("bazel-bin").join(folder);
+            let providers = option_env!("FH_BAZEL_MODES")
+                .context("Missing Bazel providers")?
+                .split(',')
+                .map(|id| Provider {
+                    id: id.to_owned(),
+                    manifest: bin.join("code_modes").join(format!("{id}.toml")),
+                    binary: bin.join(format!("freehands_{id}{}", env::consts::EXE_SUFFIX)),
+                })
+                .collect();
+            return Ok(Self {
+                host: bin.join(host_name()),
+                providers,
+            });
+        }
         // Use Cargo's actual artifacts, not target directory guesses or stale
         // binaries left by other branches in a shared cache.
         let mut cargo = Command::new(env!("CARGO"));
@@ -150,7 +171,18 @@ impl Distribution {
                 &bin.join("code_modes").join(format!("{}.toml", p.id)),
             )?;
         }
+        self.resources(bin)?;
         copy(&self.host, &bin.join(host_name()))
+    }
+
+    fn resources(&self, bin: &Path) -> Result<()> {
+        if option_env!("FH_BAZEL_DIST") == Some("cpp_dist") {
+            copy_tree(
+                &self.host.with_file_name("clang_resources"),
+                &bin.join("clang_resources"),
+            )?;
+        }
+        Ok(())
     }
 
     fn verify(&self, bin: &Path) -> Result<()> {
@@ -195,7 +227,23 @@ fn copy(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else {
+            copy(&entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    if option_env!("FH_BAZEL_DIST").is_some() {
+        env::set_current_dir(env::var_os("BUILD_WORKSPACE_DIRECTORY").context("Use bazel run")?)?;
+    }
     match Task::parse() {
         Task::Build { release } => {
             Distribution::build(release)?;

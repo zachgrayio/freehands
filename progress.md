@@ -5,11 +5,13 @@
 - [ ] Production readiness: platform validation, lifecycle and recovery
 - [x] Generic protocol benchmarks across installed providers, temporary fixtures, throughput and latency
 - [x] Bazel build, run and test targets for the Cargo-bootstrapped pipeline generator
-- [ ] Bazel targets for remaining providers, distribution, install and CI utilities
+- [x] Bazel targets for remaining providers, distribution, install and CI utilities
 - [ ] Granular library and test targets; decide Nextest integration
 - [x] Linux Buildkite Bazel primitives and Bazelisk provisioning; preserve Cargo bootstrap
 - [ ] Native Buildkite migration and release packaging
 - [ ] CI rc import and persistent Linux/macOS disk cache where available
 - [ ] Gate uncached platforms and benchmarks; preserve benchmark results
-- [ ] Document setup, builds, tests, install and Cargo fallback
+- [x] Document setup, builds, tests, install and Cargo fallback
 - [ ] Push branch, open PR, verify CI and resolve failures
+
+Draft PR: https://github.com/zachgrayio/freehands/pull/31. Windows: five-provider layout and extracted ZIP handshakes passed. Linux #99: Cargo tests passed; native pkg-config paths rejected by rules_rs. Keep Nextest isolation until Bazel integration suites pass.

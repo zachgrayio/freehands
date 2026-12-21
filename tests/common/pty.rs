@@ -109,7 +109,7 @@ pub(crate) async fn launch_terminal(
         ..Default::default()
     };
     let pair = native_pty_system().openpty(size)?;
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_freehands"));
+    let mut cmd = CommandBuilder::new(crate::host::executable());
     cmd.args(["--auth", "api", "--memory", "self", "tui"]);
     cmd.args(args);
     cmd.cwd(dir);

@@ -3,7 +3,7 @@ use super::*;
 use anyhow::{Context, Result, ensure};
 
 fn provider(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_BIN_EXE_freehands"))
+    std::path::Path::new(crate::host::executable())
         .with_file_name(format!("freehands_{name}{}", std::env::consts::EXE_SUFFIX))
 }
 #[test]
@@ -282,7 +282,7 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
 #[test]
 fn ripgrep_subcommand_owns_flags_and_skips_agent_startup() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut rg = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
+    let mut rg = std::process::Command::new(crate::host::executable());
     rg.current_dir(dir.path())
         .env("FREEHANDS_TOOL", "not-an-agent-tool")
         .env("FREEHANDS_HOME", dir.path().join("unused"))
@@ -304,7 +304,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
     // Force an empty search path *after* shell startup, even on CI with rg installed.
     std::fs::write(dir.path().join("init.bash"), "PATH=$PWD\n")?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let mut child = tokio::process::Command::new(crate::host::executable())
         .args(["--auth", "api", "--tool", "bash", "exec", "search"])
         .env("OPENAI_API_KEY", "test-key")
         .env(
@@ -385,7 +385,7 @@ async fn start_with_path(
     // itself live under a checkout (for example, a tracked home directory).
     git2::Repository::init(dir.path())?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
+    let mut command = tokio::process::Command::new(crate::host::executable());
     if empty_path {
         command
             .env("PATH", dir.path())

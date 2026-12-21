@@ -10,13 +10,24 @@ bazel run //:freehands -- code_mode list
 bazel run //:freehands -- --tool starlark
 ```
 
-The host, Bash and Starlark executables and plugin manifests are staged in
+The host, Bash, Starlark, JavaScript and OCaml executables and plugin manifests are staged in
 `bazel-bin/dist/`. Run the executable directly from your project directory
 for normal workspace discovery; `bazel run` starts inside the runfiles tree.
-Select a bundled mode explicitly if your default is OCaml or JavaScript.
+Install Git, Bash, curl and the [native OCaml prerequisites](../code_modes/ocaml/README.md).
+The first build downloads the locked opam toolchain and a pinned V8 archive.
+The supported V8 targets are Linux x64, macOS arm64 and Windows x64.
 
-This is a development build verified on Windows x86-64. Use `cargo xtask`
-for the full distribution including OCaml, JavaScript and Windows icon resources.
+```sh
+bazel run -c opt //xtask:full -- install
+bazel run -c opt //xtask:full -- install --root /absolute/prefix
+bazel run -c opt //xtask:full -- package
+```
+
+Run from the checkout with the default `bazel-bin` symlink. `install` uses
+`ROOT/bin` (default: Cargo's install location); close running copies on Windows.
+`package` writes a verified archive to the checkout. Use `//xtask:standard` to
+omit C++ and the LLVM source build, or `cargo xtask install` for a Cargo-only
+build without C++. Windows icon resources are still Cargo-only.
 Bazel does not automatically trust the source checkout for `.env` loading.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
@@ -33,7 +44,7 @@ bazel-bin/cpp_dist/freehands --tool cpp
 ```
 
 On Windows use `bazel-bin\cpp_dist\freehands.exe --tool cpp`. This separate
-layout includes Bash, Starlark, the C++ worker and Clang builtin headers.
+layout includes all four standard providers, the C++ worker and Clang builtin headers.
 Keep `clang_resources` beside the worker. The first build compiles LLVM from
 source. The upstream CLI is a separate target (`bazel build
 @llvm-project//clang:clang-repl`); the worker embeds the interpreter directly.
@@ -52,6 +63,7 @@ x86-64, not yet validated on Linux or macOS.
 ## Tests and benchmarks
 
 ```sh
+bazel test //:dist/mcp_integration //:dist/state_integration //xtask:package_test
 bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
 bazel run //tools/ci:gen_ci_pipeline
 cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline

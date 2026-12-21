@@ -1,5 +1,7 @@
 //! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local tools.
 mod edits;
+#[path = "../common/host.rs"]
+mod host;
 mod mcp;
 mod notebook;
 #[path = "../common/pty.rs"]
@@ -43,7 +45,7 @@ impl Peer {
         args: &[&str],
         stderr: Stdio,
     ) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_freehands"))
+        let mut child = Command::new(crate::host::executable())
             .current_dir(root)
             .env("FREEHANDS_HOME", home)
             .args(args)

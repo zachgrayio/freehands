@@ -3,7 +3,7 @@ use super::*;
 use std::{fs, path::Path, process::Command};
 
 fn cli(home: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let out = Command::new(crate::host::executable())
         .env("FREEHANDS_HOME", home)
         .arg("code_mode")
         .args(args)
@@ -263,7 +263,7 @@ fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
     let dir = home.path().join("code_modes/broken");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("plugin.toml"), "invalid !")?;
-    let output = Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let output = Command::new(crate::host::executable())
         .env("FREEHANDS_HOME", home.path())
         .args(["code_mode", "list"])
         .output()?;

@@ -1,5 +1,7 @@
 //! Public state and configuration contracts.
 mod credentials;
+#[path = "../common/host.rs"]
+mod host;
 mod management;
 mod sessions;
 mod workspace;

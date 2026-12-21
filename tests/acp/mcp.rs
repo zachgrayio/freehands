@@ -21,7 +21,7 @@ fn bash_path() -> std::path::PathBuf {
 fn cli() -> String {
     format!(
         "'{}'",
-        env!("CARGO_BIN_EXE_freehands")
+        crate::host::executable()
             .replace(std::path::MAIN_SEPARATOR, "/")
             .replace(char::from(39), r#"'"'"'"#)
     )

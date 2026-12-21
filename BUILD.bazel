@@ -51,11 +51,13 @@ _COPIES = [("dist", mode) for mode in _PROVIDERS] + [
 
 alias(
     name = "freehands",
+    visibility = ["//visibility:public"],
     actual = ":dist/freehands",
 )
 
 alias(
     name = "freehands_cpp_dist",
+    visibility = ["//visibility:public"],
     actual = ":cpp_dist/freehands",
     tags = ["manual"],
 )
@@ -110,3 +112,26 @@ rust_test(
     env_inherit = ["PATH"],
     deps = all_crate_deps(normal_dev = True),
 )
+
+
+[rust_test(
+    name = "dist/" + suite + "_integration",
+    crate_name = suite,
+    crate_root = "tests/mcp.rs" if suite == "mcp" else "tests/" + suite + "/main.rs",
+    srcs = glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
+    compile_data = [
+        "src/agent/request/prompt.txt",
+        "//code_modes/bash:prompt.txt",
+        "//code_modes:examples/python/plugin.toml",
+        "//code_modes:examples/python/worker.py",
+    ] if suite == "protocol" else [],
+    rustc_env = select({
+        "@platforms//os:windows": {"CARGO_BIN_EXE_freehands": "dist/freehands.exe"},
+        "//conditions:default": {"CARGO_BIN_EXE_freehands": "dist/freehands"},
+    }),
+    data = [":freehands"],
+    aliases = aliases(),
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "PYTHON3"],
+    crate_features = crate_data()["crate_features"],
+    deps = [":core"] + all_crate_deps(normal = True, normal_dev = True),
+) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]

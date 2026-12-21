@@ -344,7 +344,7 @@ async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()>
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
     let dir = tempfile::tempdir()?;
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
+    let mut command = tokio::process::Command::new(crate::host::executable());
     command
         .current_dir(dir.path())
         .args([

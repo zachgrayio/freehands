@@ -1,6 +1,8 @@
 //! Each participant is a separate test executable with a production agent, IPC
 //! worker and session. Files in the temporary test root synchronize phases only;
 //! intentions, membership, observations and reservations travel through IPC.
+#[path = "../common/host.rs"]
+mod host;
 mod model;
 mod packages;
 use anyhow::{Context, Result, ensure};

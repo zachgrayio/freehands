@@ -1,4 +1,6 @@
 //! Integration tests for MCP CLI configuration commands.
+#[path = "common/host.rs"]
+mod host;
 use std::process::Command;
 #[test]
 fn user_config_roundtrip_preserves_existing_settings() {
@@ -7,7 +9,7 @@ fn user_config_roundtrip_preserves_existing_settings() {
     std::fs::write(&path, r#"{"context_window":8192}"#)
         .expect("failed to write initial config.json");
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_freehands"))
+        let out = Command::new(crate::host::executable())
             .arg("--home")
             .arg(dir.path())
             .arg("mcp")
