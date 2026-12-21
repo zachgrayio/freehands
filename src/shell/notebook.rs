@@ -196,8 +196,22 @@ impl Worker {
 
     async fn shutdown(&mut self) -> Result<()> {
         // On Unix the request pipe doubles as the supervisor's ownership lease.
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         drop(self.child.stdin().take());
+        // Darwin has no subreaper. Keep stdin open until the supervisor has
+        // stopped the worker and collected direct children, even across wait()
+        // (which normally closes stdin). The lease still covers host death.
+        #[cfg(target_os = "macos")]
+        let _lease = {
+            let lease = self.child.stdin().take();
+            if let Some(pid) = self.child.id() {
+                // SAFETY: our unreaped supervisor owns this PID and handles SIGTERM.
+                unsafe {
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+            }
+            lease
+        };
         #[cfg(windows)]
         {
             self.stopped = self.child.start_kill().is_ok();

@@ -272,13 +272,31 @@ pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
     let n = unsafe {
         libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
     };
-    if n != 1 || pids[0] != leader {
+    let group_only = n == 1 && pids[0] == leader;
+    // A detached child cannot be drained with a group signal. Do not send
+    // Drain: an unsupported request could make the worker exit and orphan it.
+    let mut direct = [0i32; 256];
+    // SAFETY: writable array, byte capacity, no retained pointers.
+    let children = unsafe {
+        libc::proc_listchildpids(
+            leader,
+            direct.as_mut_ptr().cast(),
+            size_of_val(&direct) as i32,
+        )
+    };
+    if children < 0 || children as usize >= direct.len() {
+        return Err(io::Error::other("Cannot verify worker children"));
+    }
+    for &child in &direct[..children as usize] {
+        // SAFETY: only query membership; the supervisor owns teardown.
+        if unsafe { libc::getpgid(child) } != leader {
+            return Err(io::Error::other(
+                "Notebook left a detached subprocess running",
+            ));
+        }
+    }
+    if !group_only {
         return Ok(false);
     }
-    // A direct child may have called setsid and left the original group.
-    // SAFETY: the same writable buffer and byte capacity as above.
-    let children = unsafe {
-        libc::proc_listchildpids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
-    };
     Ok(children == 0)
 }
