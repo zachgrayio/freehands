@@ -1,37 +1,31 @@
 # Peering in a shared checkout
 
-Peering lets independent Freehands sessions coordinate work on overlapping files. Sessions share the files on disk, not a conversation or interpreter. Each session has its own [code mode](collaborative-notebooks.md).
-
-A path reservation prevents two agents from making overlapping **declared** edits at the same time. A second check rejects a proposed edit if another peer changed the path while the model was deciding what to do. The agent can then reread the file and revise its edit. Freehands does not merge patches or prevent undeclared writes by other programs.
+Freehands sessions can work on overlapping tasks in one checkout. Each has its own conversation and [interpreter](collaborative-notebooks.md). Agents reserve paths before editing. If a peer changes a target while the model is planning, Freehands rejects the stale write so the agent can reread the file.
 
 ## Try it
 
-Use a disposable project directory and open two terminals there. Leave `FREEHANDS_HOME` at its default in both, or set it to the same directory. Run `freehands` in the first terminal and `freehands --tool javascript` in the second. Leave both sessions open.
+Open two terminals in the same directory with the same `FREEHANDS_HOME`. Run `freehands` in one and `freehands --tool javascript` in the other. Open **Peers** (`/peers` or `/outbox`) to see both sessions. Use **Tab** to switch panes and select a participant to filter activity. History starts when you connect.
 
-Open **Peers** (`/peers` or `/outbox`) in either session. You should see yourself and one other participant. To check from a third shell in the same directory, run `freehands peer list`. If the other session is missing, check that both sessions started in the same directory, not just somewhere in the same repository.
-
-### Try two changes to one file
-
-Save the [five sample measurements](collaborative-notebooks.md#prepare-the-sample) as `routes.json` in the project directory before starting either task. Send one request to each session:
-
-- **First session:** "In routes.json, add a boolean `cacheable` field set to `true` on the `/search` record. Preserve every other field and record."
-- **Second session:** "In routes.json, add a boolean `streaming` field set to `true` on the `/export` record. Preserve every other field and record."
-
-Both tasks edit `routes.json`. If one agent changes the file while the other is deciding how to edit it, Freehands rejects the second agent's stale proposal to write that path. The agent can then reread the file and try again. If the edits happen in sequence, you may see no conflict at all. Once both finish, check the file: the two affected records should each have their new field, and the five original measurements should be unchanged.
-
-### Read the Peers tab
-
-**Outbox** shows what the other agents plan to do. **Current locks** shows paths reserved right now. **Locks & edits** records recent activity, including releases. A plan is not a lock, and releasing a lock does not by itself prove that the file changed.
-
-For example, in a larger project one agent is caching search results and another is streaming exports. The first has released `search.js`. The second still holds `export.js`, so a third agent could edit `search.js` but would have to wait to edit `export.js`.
+For example, ask one agent to cache search results and the other to stream exports. **Outbox** shows their plans. **Current locks** and **Locks & edits** show that one agent has released `search.js` while the other still holds `export.js`.
 
 ![Peers shows a released reservation on search.js and an active reservation on export.js](images/peers.png)
 
-The inspector is read-only. Use **Tab** to switch panes and select a participant to filter the activity. History begins when you connect. The desktop and [ACP](acp.md) join automatically, like the terminal. A one-shot task must opt in, for example `freehands exec --peer "Review the route changes"`.
+The terminal, desktop and [ACP](acp.md) join automatically. For one-shot tasks, use `freehands exec --peer "Review the changes"`. Run `freehands peer list` from the same directory to check discovery.
 
-Up to 16 sessions coordinate in one resolved working directory through local `iceoryx2` shared memory, without a broker. Separate Freehands homes prevent discovery but do not isolate files. Use a separate worktree when changes must stay independent.
+## Peering benchmark
 
-### What to expect
+In five PeerBench scenarios, pairs with peering enabled used **21.8% less wall time** and cost an estimated **18.0% less** than pairs sharing files alone. Both passed **9 of 10 checks**. Each configuration ran once per scenario, and response reuse differed, so the comparison does not isolate the effect of peering.
+
+| Savings vs unpeered Freehands | All 5 scenarios | Without Click | Click alone |
+|---|---:|---:|---:|
+| Wall time | **21.8%** | 13.7% | 51.7% |
+| Input tokens | **29.2%** | 20.9% | 66.1% |
+| Reasoning tokens | **24.5%** | 15.6% | 61.6% |
+| Estimated cost | **18.0%** | 12.9% | 39.2% |
+
+See the [per-scenario results and limitations](#benchmark-details) or the [separate Codex comparison](benchmarks.md#peerbench).
+
+## What to expect
 
 | Situation | Behavior |
 |---|---|
@@ -41,7 +35,9 @@ Up to 16 sessions coordinate in one resolved working directory through local `ic
 | Another agent has changed the path | Freehands rejects the stale edit before running it. The agent must reconsider the change. |
 | You run a notebook cell | Freehands reserves the whole checkout for the cell, including reads. |
 
-Keep edits narrow and run slow tests separately. Use the [outbox](#outbox-optional-plans) to explain a plan, not to claim ownership. For the measurements and their limitations, see the [peering benchmark](#peering-benchmark).
+Keep edits narrow and run slow tests separately. [Outbox notes](#outbox-optional-plans) communicate intent, not ownership. Peering cannot prevent undeclared writes or edits by other programs.
+
+Up to 16 sessions coordinate through local `iceoryx2` shared memory. Separate Freehands homes prevent discovery but do not isolate files. Use a separate worktree for isolation.
 
 ## Configuration
 
@@ -317,11 +313,9 @@ edits. Wake events tell workers to drain messages. A gap triggers a targeted
 - **[Crash recovery](../src/peer/roster/gate/recovery.rs):** A timeout never frees a claim. Freehands confirms the owner has exited, checks that tracked children have stopped and verifies the workspace before retiring the writer and advancing the epoch. Missing proof keeps writes blocked.
 - **[Worktrees](../src/peer/lifecycle.rs):** Freehands reserves affected checkouts in a stable order and releases partial reservations before retrying. Moving a session switches its peer group.
 
-## Peering benchmark
+## Benchmark details
 
-Does coordination help two agents finish a shared change sooner? In this
-historical PeerBench pilot (V10), two ACP sessions started together in a fresh
-checkout. Each got a different feature to implement and its own OCaml notebook.
+In the PeerBench V10 pilot, two ACP sessions started together in a fresh checkout. Each got a different feature to implement and its own OCaml notebook.
 Both configurations used the same Freehands binary and GPT-6.3-Astra at high
 reasoning effort. **Peered** sessions shared `FREEHANDS_HOME` so they could
 discover each other. **Unpeered** sessions used separate homes but still saw
@@ -347,15 +341,6 @@ tokens from 69,561 to 58,768 (including 27,560 vs. 20,802 reasoning tokens).
 The [README reductions](../README.md#peering-on-vs-off) use the unrounded
 [per-run measurements](../evals/peerbench/peering-v10.csv): subtract the peered
 total from the unpeered total and divide by the unpeered total.
-
-| Savings vs unpeered Freehands | All 5 scenarios | Without Click | Click alone |
-|---|---:|---:|---:|
-| Wall time | **21.8%** | 13.7% | 51.7% |
-| Input tokens | **29.2%** | 20.9% | 66.1% |
-| Reasoning tokens | **24.5%** | 15.6% | 61.6% |
-| Estimated cost | **18.0%** | 12.9% | 39.2% |
-
-[The Codex comparison](benchmarks.md#peerbench) used different trials.
 
 **Why report results without Click?** It accounted for 93.69 of the 186.53
 seconds saved. Both patches passed the official checks, but only the unpeered

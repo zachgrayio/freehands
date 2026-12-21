@@ -1,28 +1,24 @@
 # Pluggable code mode protocol
 
-A **provider** is an executable and a `plugin.toml` manifest. Freehands reads the manifest to build the model's tool schema, then runs the executable as a **worker**. Bundled and third-party providers use the same interface. You can add a language without changing the host or linking its interpreter into Freehands.
+A provider consists of a worker executable and a `plugin.toml` manifest. Freehands builds the model's tool schema from the manifest and runs the worker as a separate process. Bundled and third-party providers use the same protocol.
 
-For switching languages or running cells, see [Collaborative notebooks](collaborative-notebooks.md). For a working implementation, see the [Python worker](../code_modes/examples/python/worker.py) and [manifest](../code_modes/examples/python/plugin.toml).
+To use an installed language, see [Collaborative notebooks](collaborative-notebooks.md).
 
 ## Register a provider
 
-A plugin can execute arbitrary code as your user. Review its manifest, model instructions, executable and dependencies first. Keep them outside model-editable workspaces. A manifest is not a permissions policy. Do not use an untrusted Freehands home.
+**Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
 
-1. Copy [code_modes/examples/python](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8+ (use a TOML literal string for Windows paths).
-2. From the parent of the copied `python/` directory, run the following commands. `list` only reads manifests. **`check` starts the executable**, but does not evaluate a cell.
+Copy the [Python example](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8 or later. From the parent of the copied `python/` directory:
 
-   ```sh
-   freehands code_mode add python ./python
-   freehands code_mode list
-   freehands code_mode check python
-   ```
+```sh
+freehands code_mode add python ./python
+freehands code_mode list           # Reads manifests only
+freehands code_mode check python   # Starts the worker, but does not evaluate a cell
+```
 
-   The list should include `python`. The check should report `persistent`, `bindings` and `diagnostics` as enabled. If the check fails, verify that `command` points to the interpreter itself and that `worker.py` is still beside the original manifest.
+In a separate project, start `freehands --tool python`. Open **Code** and run `x = 21`, then `print(x * 2)` in the next cell. A persistent worker prints `42`.
 
-3. In a separate, disposable project directory, start `freehands --tool python`. Open **Code** (`/code` in the terminal). Run `x = 21` with **Ctrl+Enter**, then run `print(x * 2)` in a second cell. You should see `42`. The second cell can read `x` because the same worker handled both calls. The example worker uses `print` for output, so `x * 2` alone produces no visible result.
-4. Close the test session. Run `freehands code_mode remove python` to delete the managed registration. This does not delete the executable or directory. If selected as your default, change the setting before removing it.
-
-`add` writes a resolved manifest to `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy or run code. To update a manifest, remove the registration, add it again and restart Freehands.
+`add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
 
 For manual installation, place `plugin.toml` and the worker in `$FREEHANDS_HOME/code_modes/NAME/`. Remove that directory yourself to uninstall it. Freehands does not search project directories.
 

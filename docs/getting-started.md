@@ -1,10 +1,12 @@
 # Getting started
 
-Freehands uses the OpenAI Responses API. **Run it only in trusted environments.** Tools, including plugins and human REPL cells, run as your user without a sandbox or confirmation. Declining folder trust skips project instructions and skills; it does not restrict tool access.
+**Run Freehands only in trusted environments.** Tools run as your user without a sandbox or confirmation. Declining folder trust skips project instructions and skills but does not restrict tools.
 
 ## Install
 
-Build from source using the steps below. If you already have a release archive, extract it into a private directory and add that directory to `PATH`. Keep `freehands`, its `freehands_NAME` workers and the `code_modes/` manifests together. Freehands looks beside its own executable, not in the project you open.
+Install the [build prerequisites](#build-from-source), then run `cargo xtask install` from the repository root. For a headless build, use `cargo xtask install --no-default-features` instead. Both install all four code modes.
+
+If you have a release archive, extract it to a private directory and add it to `PATH`. Keep the executable, workers and `code_modes/` directory together.
 
 ### Build from source
 
@@ -14,25 +16,13 @@ Install [Rust through rustup](https://rustup.rs/), Git, Bash, curl, Python 3 and
 - **macOS:** Install the Xcode command line tools.
 - **Windows x64:** Use Git for Windows, the MSVC Rust toolchain, Visual Studio C++ tools and the Windows SDK. See [desktop setup](../gui/README.md) if Python resolves to the Store alias.
 
-From the repository root, run `cargo xtask install` for the terminal, desktop, ACP and all bundled modes. For a headless installation with the same providers, run `cargo xtask install --no-default-features` instead.
-
-`cargo xtask install` verifies the distribution before copying it to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. It replaces matching files. Close running copies first on Windows. Cargo does not track this installation. Plain `cargo install --path .` installs only the host.
-
 ## Sign in
 
-```sh
-freehands code_mode list   # Expect bash, javascript, ocaml and starlark
-freehands login            # Sign in with ChatGPT in your browser
-freehands doctor           # Check credentials and model access
-```
-
-Alternatively, set `OPENAI_API_KEY` in the environment and skip `login`. The default `--auth auto` prefers a compatible saved ChatGPT login. Use `--auth api` or `--auth chatgpt` to require one route. Keep credentials outside the checkout.
+Run `freehands login` to sign in with ChatGPT, or set `OPENAI_API_KEY` outside the checkout. `freehands doctor` checks credentials and model access. If both are configured, Freehands prefers a compatible ChatGPT login. Use `--auth api` or `--auth chatgpt` to require one route.
 
 ## Start a session
 
-Open a terminal in a project you trust and run `freehands`. For a first task, ask: "Which file starts this application? Show me how you found it without changing anything." Open **Code** (`/code`) to review the commands the agent ran. Press **Esc** to return to chat.
-
-Use one of these commands instead if you want a different starting point:
+Run `freehands` in your project directory. Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](collaborative-notebooks.md#share-a-repl).
 
 | Goal | Command |
 |---|---|
@@ -45,23 +35,20 @@ Use one of these commands instead if you want a different starting point:
 
 `exec` saves a session and prints the final answer. `--json` includes the session ID, usage and tool counts. Failures exit nonzero. Use `freehands --help` for CLI commands, `/help` in chat, or see [editor setup](acp.md).
 
-To run two agents in the same directory, see [peering](peering.md#try-it). Interactive sessions join automatically. A one-shot task only joins if you pass `freehands exec --peer`.
+Interactive sessions in the same directory [coordinate edits](peering.md#try-it). To opt in for a one-shot task, use `freehands exec --peer`.
 
 ## Shared context
 
-Freehands keeps a record of your conversation for **Chat** and a separate working transcript for the model. With `--memory self` (the default), the agent can edit the working transcript between requests. For example, you can ask it to keep a failing test and the diagnosis but remove the build log. You can also make that edit yourself.
+In SELF mode (the default), you and the agent can edit the working transcript without changing the chat history. For example, ask the agent to keep a failing test and its diagnosis but remove the build log.
 
 ### Remove one tool result
 
-In the [route latency example](collaborative-notebooks.md#share-a-repl), the agent saved the routes over 100 ms in `slow` and reported their names in chat. To keep the summary but remove the intermediate calculation, select the **agent's** tool call, not a cell you ran yourself.
+1. When the agent is idle, open **Context** (`/context`). Select a tool call or its output.
+2. Press **Delete**, then **y** to remove the pair or **Esc** to cancel.
 
-1. When the agent is idle, open **Context** (`/context` in the terminal). Select the JavaScript call that filtered the routes. In this example it contains `routes.filter(r => r.ms > 100)` and the next item is its output, `["/search", "/export"]`.
-2. Choose **Delete item** or press **Delete**. Freehands asks to remove both the call and its output. Press **Esc** to cancel, or **y** to confirm. Selecting the output instead of the call removes the same pair.
-3. After confirming, check that both items are gone and the assistant's summary remains. Return to **Code** in the same session and run `slow.length`. It still returns `2`: deleting a message does not reset the interpreter.
+In the [latency example](collaborative-notebooks.md#share-a-repl), removing the route filter and its output leaves the summary in chat. Running `slow.length` in **Code** still returns `2`.
 
 ![The Context tab asks for confirmation before removing the route filter and its output together](images/context.png)
-
-### What changes on the next request
 
 ```mermaid
 flowchart LR
@@ -71,9 +58,7 @@ flowchart LR
     J[Session journal] --> C[Chat history]
 ```
 
-The next request uses the edited transcript. Chat history, files, notebook variables and diagnostic logs are unchanged. Deleting an item cannot retract data already sent to the provider. The instruction prefix is read-only.
-
-`/context path` shows where Freehands stores `transcript.json`. With `--memory api`, the server manages history instead and there is no editable local transcript. See [model and compaction settings](models.md).
+Edits affect future requests, not data already sent, files or diagnostic logs. The instruction prefix is read-only. `/context path` shows the local `transcript.json` path. With `--memory api`, the server manages history and there is no editable local transcript.
 
 ## Settings
 
@@ -98,6 +83,8 @@ Enter queues a follow-up. Ctrl+Enter steers the current turn when supported. If 
 SELF uses `store: false`. On the same live WebSocket it can send just new input. Editing earlier history or reconnecting sends full history again. Use `--self-continuation=false` to always send full history without disabling steering. Non-loopback custom providers require `--self-continuation=true` to opt in.
 
 ## Development
+
+`cargo xtask install` verifies the distribution before copying it to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. It replaces matching files. Close running copies first on Windows. Cargo does not track this installation. Plain `cargo install --path .` installs only the host.
 
 Run these commands from the repository root. Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later for the test suite.
 

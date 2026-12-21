@@ -43,27 +43,21 @@ From your project directory, run `freehands` for the terminal or `freehands --gu
 
 ### Collaborative Notebooks
 
-Freehands defaults to [OCaml](docs/images/ocaml.png). To use JavaScript, run `freehands --tool javascript` or switch between turns with `/code javascript`.
+[OCaml](docs/images/ocaml.png) is the default. Switch to JavaScript between turns with `/code javascript`. [Starlark](docs/images/starlark.png) also supports a shared REPL. [Bash](docs/images/bash.png) starts a fresh shell per call.
 
-Open **Code** (`/code`) to inspect the agent's cells. In OCaml, JavaScript and [Starlark](docs/images/starlark.png), you can run your own cells in the same REPL while the agent is idle. [Bash](docs/images/bash.png) shows command history but starts a fresh shell for each call.
-
-In the [latency example](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). To check how far the second route exceeds the 100 ms budget, run `slow[1].ms - 100` in your own cell. It returns `310` without reading the file again.
+In the [JavaScript notebook](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). Open **Code** (`/code`) and run `slow[1].ms - 100` to see how far `/export` exceeded the 100 ms budget: 310 ms.
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
 ### View and Edit Context
 
-In Freehand's model-managed approach, the model decides what to retain, shorten or reorganize between requests. Freehands extends this approach by letting you inspect the same working transcript and make targeted edits in the default memory mode (SELF).
-
-Open **Context** (`/context`) to see what the model will receive next. When the agent is idle, you can remove individual items. For example, you can remove the call that filtered the routes and its output, `["/search", "/export"]`, while keeping the agent's summary. Your chat history and live variables such as `slow` remain intact.
+Freehands extends Freehand's model-managed context with [direct user edits](docs/getting-started.md#shared-context). In **Context** (`/context`), remove the route lookup and its output while keeping the agent's summary. Your chat history and the live `slow` variable remain intact.
 
 ![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
 
 ### Peering
 
-Interactive sessions in the same working directory discover each other when they share `FREEHANDS_HOME`. Each keeps its own conversation and interpreter.
-
-The **Peers** tab (`/peers`) shows plans, reservations and recent edits. Here one agent is caching search results while another changes how exports are streamed.
+Open **Peers** (`/peers`) to follow concurrent edits. One agent has released `search.js` after working on the search cache. Another holds `export.js` while implementing streaming.
 
 ![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 

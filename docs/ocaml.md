@@ -1,10 +1,10 @@
 # OCaml notebook
 
-OCaml is the default [code mode](collaborative-notebooks.md). Start `freehands --tool ocaml` in the Freehands checkout to try the examples. Open **Code** and run each phrase ending in `;;` as a separate cell while the agent is idle. You and the agent share bindings in this session. **Code runs as your user without a sandbox.**
+The default [code mode](collaborative-notebooks.md) lets you and the agent keep data in memory and send only the result to the model. **Code runs as your user without a sandbox.**
 
 ## Keep the data, return the answer
 
-To count tracked Rust files in different parts of this repository, collect the paths and define a helper in one cell:
+Start `freehands --tool ocaml` in the Freehands checkout. In **Code**, run each block as a separate cell while the agent is idle. This module collects tracked Rust files and defines a helper to count them by directory:
 
 ```ocaml
 module Repo = struct
@@ -20,15 +20,7 @@ paths. A second cell can query that list:
 Repo.count "", Repo.count "src/session/", Repo.count "src/agent/";;
 ```
 
-The first count covers the whole checkout. The other two cover just `src/session/` and `src/agent/`.
-
-Bash can also filter output. The difference is that `Repo.files` and `Repo.count`
-remain available for follow-up questions without another Git call or a temporary
-file. The list is a snapshot, so the agent should refresh it if tracked files change.
-
-This can save input tokens by keeping raw data out of subsequent requests.
-Reusing functions can also shorten later calls. For a one-off command, writing
-OCaml may cost more tokens than Bash. The agent chooses how much to combine.
+The three counts cover the whole checkout, `src/session/` and `src/agent/`. Reuse `Repo.count` for other directories without another Git call. Rerun the first cell if the tracked files change.
 
 ## What's in the notebook
 
