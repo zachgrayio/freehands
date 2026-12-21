@@ -12,10 +12,10 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .distribution import installed_binary
-from .pilot_meter import gateway
+from ..distribution import installed_binary
+from ..meter import gateway
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 # Read the shipped checkout (not tests or solutions) and retain only a note.
 READ = (
     'cd /app/sglang && find python/sglang/srt -type f -name "*.py" | LC_ALL=C sort | head -c 24000'
@@ -118,7 +118,7 @@ async def main(task, tool):
                 '-p',
                 str(task),
                 '-a',
-                'evals.harbor_agent:RustAgent',
+                'evals.harbor.agent:RustAgent',
                 '-n',
                 '1',
                 '-r',

@@ -37,19 +37,18 @@ def control(jobs, candidate, agent, steps):
     return dict(result, status='ok' if ok else 'check', scores=scores)
 
 
-def report(jobs, extended=False):
+def report(jobs):
     data = Path(__file__).with_name('selection.json').read_bytes()
     draw = json.loads(data)
     out = {'selection_sha256': hashlib.sha256(data).hexdigest(), 'controls': {}, 'selected': []}
-    if extended:
-        plan = json.loads(Path(__file__).with_name('extension.json').read_text())
-        if (
-            plan['selection_sha256'] != out['selection_sha256']
-            or sum(plan['quotas'].values()) != plan['target']
-        ):
-            raise ValueError('Extension does not match frozen draw')
-        for name, count in plan['quotas'].items():
-            draw['suites'][name]['quota'] = count
+    plan = json.loads(Path(__file__).with_name('quotas.json').read_text())
+    if (
+        plan['selection_sha256'] != out['selection_sha256']
+        or sum(plan['quotas'].values()) != plan['target']
+    ):
+        raise ValueError('Quotas do not match frozen draw')
+    for name, count in plan['quotas'].items():
+        draw['suites'][name]['quota'] = count
     for suite in draw['suites'].values():
         left = suite['quota']
         for candidate in suite['candidates']:
@@ -85,8 +84,7 @@ def report(jobs, extended=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('jobs', type=Path)
-    parser.add_argument('--extended', action='store_true')
     args = parser.parse_args()
-    result = report(args.jobs, args.extended)
+    result = report(args.jobs)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result['ready'] else 1)

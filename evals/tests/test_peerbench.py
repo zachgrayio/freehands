@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 
-from evals.peerbench.solarik_pilot import Participant, client_command, trial
+from evals.peerbench.runner import Participant, client_command, trial
 
 
 class PeerBenchTests(IsolatedAsyncioTestCase):
@@ -21,7 +21,7 @@ class PeerBenchTests(IsolatedAsyncioTestCase):
         base = ['docker', 'exec', '-i', '-w', '/work', 'container']
 
         def launch(mode, ticket):
-            with patch('evals.peerbench.solarik_pilot.subprocess.run'):
+            with patch('evals.peerbench.runner.subprocess.run'):
                 cmd = client_command(mode, base, 8111, ticket, 'fixture', 'javascript')
             self.assertEqual(cmd[:5], base[:5])
             self.assertEqual(cmd[-3:], ['--tool', 'javascript', 'acp'])
@@ -34,10 +34,10 @@ class PeerBenchTests(IsolatedAsyncioTestCase):
 
     async def test_probe_cannot_use_host_login(self):
         args = SimpleNamespace(
-            scenario='streams', mode='codex', ticket_budget=2, paid=False,
+            scenario='surface', mode='codex', ticket_budget=2, paid=False,
             chatgpt_helper=self.root / 'helper',
         )
-        with patch('evals.peerbench.solarik_pilot.check_plan') as check:
+        with patch('evals.peerbench.runner.check_plan') as check:
             with self.assertRaisesRegex(ValueError, 'requires --paid'):
                 await trial(args)
             check.assert_not_called()

@@ -1,4 +1,4 @@
-"""Run one three-agent PeerBench trial. Offline fixture by default; --paid enables live inference."""
+"""Run one shared-checkout PeerBench trial. Offline fixture by default; --paid enables live inference."""
 
 import argparse
 import asyncio
@@ -14,9 +14,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from ..distribution import distribution_files, installed_binary
-from ..pilot_meter import EFFORT, LIMIT, MODEL, Meter, check_plan, spent
-from ..pinned_codex import FILES
+from ..distribution import CODEX_FILES, distribution_files, installed_binary
+from ..meter import EFFORT, LIMIT, MODEL, Meter, check_plan, spent
 from .scenarios import SCENARIOS
 
 HERE = Path(__file__).resolve().parent
@@ -106,17 +105,15 @@ def docker(args, source, mounts):
         '-e',
         'CARGO_BUILD_JOBS=5',
     ]
-    if getattr(args, 'case', None) == 'submit':
-        cmd.extend(['--entrypoint=', '-e', 'npm_config_offline=true', '-e', 'PB_NODE=1'])
     if args.seccomp:
         cmd.append('--security-opt=seccomp=' + str(args.seccomp.resolve(strict=True)))
-    if args.scenario in ('streams', 'cooper'):
+    if args.scenario == 'cooper':
         cmd.extend(['-e', f'PYTHONPATH={WORK}/src', '-e', 'PYTHONDONTWRITEBYTECODE=1'])
     else:
         mounts = [*mounts, (args.rust, '/opt/rust'), (args.registry, '/registry')]
     for path, dest in [
         (source, '/source.tar'),
-        (HERE / 'solarik_box.py', '/box.py'),
+        (HERE / 'container.py', '/box.py'),
         *mounts,
     ]:
         cmd.extend(['-v', f'{path.resolve(strict=True)}:{dest}:ro'])
@@ -312,7 +309,7 @@ async def trial(args, scenario=None):
     await capture(['git', '-C', args.source, 'archive', scenario.revision], source)
     mounts = [(links, '/links')]
     mounts.extend((path, '/usr/local/bin/' + name) for name, path in files.items())
-    for name, digest in FILES.items():
+    for name, digest in CODEX_FILES.items():
         path = args.codex / name
         with path.open('rb') as f:
             if hashlib.file_digest(f, 'sha256').hexdigest() != digest:
@@ -321,8 +318,6 @@ async def trial(args, scenario=None):
     cid = 'peerbench-' + secrets.token_hex(6)
     base = ['docker', 'exec', '-i', '-w', WORK, cid]
     archive = [*base, 'tar', 'cf', '-', '--exclude=.git', '.']
-    if getattr(args, 'case', None) == 'submit':
-        archive.insert(-1, '--exclude=./node_modules')
     async with AsyncExitStack() as stack:
         cmd = docker(args, source, mounts)
         startup = await asyncio.create_subprocess_exec(
@@ -415,11 +410,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['peered', 'isolated', 'codex', 'grade'])
     parser.add_argument('source', type=Path, help='Git clone, or a captured tar for grade')
-    parser.add_argument('--scenario', choices=SCENARIOS, default='dlss')
+    parser.add_argument('--scenario', choices=SCENARIOS, required=True)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--image', required=True)
-    parser.add_argument('--rust', type=Path)
-    parser.add_argument('--registry', type=Path)
+    parser.add_argument('--rust', type=Path, required=True)
+    parser.add_argument('--registry', type=Path, required=True)
     parser.add_argument('--seccomp', type=Path)
     parser.add_argument('--codex', type=Path)
     add_trial_options(parser)
@@ -428,10 +423,8 @@ if __name__ == '__main__':
         parser.error('--chatgpt-helper requires a live --paid trial')
     if os.getuid() == 0:
         parser.error('Run as a non-root user')
-    if args.scenario != 'streams' and not (args.rust and args.registry):
-        parser.error('Rust scenarios require --rust and --registry')
     if args.mode == 'grade':
-        mounts = [(HERE / f, '/' + f) for f in SCENARIOS[args.scenario].checks]
+        mounts = [(HERE / 'graders' / f, '/' + f) for f in SCENARIOS[args.scenario].checks]
         cmd = docker(args, args.source, mounts)
         raise SystemExit(
             subprocess.call([*cmd, args.image, 'python3', '-I', '/box.py', 'grade', args.scenario])

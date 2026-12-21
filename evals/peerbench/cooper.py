@@ -1,4 +1,4 @@
-"""Pinned, high-overlap CooperBench pairs and triples. No model requests without --paid."""
+"""Pinned, high-overlap CooperBench pairs. No model requests without --paid."""
 
 import argparse
 import asyncio
@@ -12,17 +12,11 @@ import cooperbench
 from docker.models.containers import ContainerCollection
 
 from .scenarios import Scenario
-from .solarik_pilot import add_trial_options, capture, docker, trial
+from .runner import add_trial_options, capture, docker, trial
 
 DATASET = '5dc92519f5970f441063af6370fd46c52fc7cb6f'
 # Upstream pool, repository, base revision, feature IDs. Freeze before running.
 CASES = {
-    'submit': (
-        'react_hook_form_task/task153',
-        'react-hook-form/react-hook-form',
-        'cec3267e12aaee01b6a17b657f9297021defdc50',
-        (2, 4, 5),
-    ),
     'groupby': (
         'pallets_jinja_task/task1465',
         'pallets/jinja',
@@ -87,10 +81,7 @@ def load(args):
         f'feature{n}': (repo / 'dataset' / pool / f'feature{n}' / 'feature.md').read_text()
         for n in features
     }
-    brief = BRIEF
-    if len(features) == 3:
-        brief = brief.replace('one other developer', 'two other developers')
-    return Scenario(project, rev, DATASET, brief, tasks, ['git', 'status', '--short'], ())
+    return Scenario(project, rev, DATASET, BRIEF, tasks, ['git', 'status', '--short'], ())
 
 
 async def snapshot_patch(args):
@@ -121,7 +112,7 @@ async def snapshot_patch(args):
     )
 
 
-def evaluate_pair(args, candidate, features):
+def evaluate(args, candidate):
     # CooperBench 0.0.29 exposes no Docker isolation options. In this single-
     # trial CLI only, constrain its Docker launch, not its runner or grading.
     start = ContainerCollection.run
@@ -139,11 +130,11 @@ def evaluate_pair(args, candidate, features):
             nano_cpus=6_000_000_000,
             volumes={str(args.wheels.resolve(strict=True)): {'bind': '/wheels', 'mode': 'ro'}},
             environment={
-                'PIP_NO_INDEX': '1', 'PIP_FIND_LINKS': '/wheels', 'npm_config_offline': 'true',
+                'PIP_NO_INDEX': '1', 'PIP_FIND_LINKS': '/wheels',
             },
         )
 
-    pool = CASES[args.case][0]
+    pool, _, _, features = CASES[args.case]
     name, number = pool.split('/task')
     with patch.object(ContainerCollection, 'run', offline):
         # test_solo is the package's *one-patch* evaluator. All agents
@@ -159,26 +150,10 @@ def evaluate_pair(args, candidate, features):
     if result.get('error'):
         raise RuntimeError(result['error'])
     marker = 'Running Go tests...' if name == 'go_chi_task' else 'Running tests...'
-    if name == 'react_hook_form_task':
-        marker = 'jest --config'
     for key in ('feature1', 'feature2'):
         output = result[key]['test_output']
         if marker not in output:
             raise RuntimeError(f'{key} grader did not reach tests: {output[-500:]}')
-    return result
-
-
-def evaluate(args, candidate):
-    # CooperBench 0.0.29 grades two suites per call. Use the identical shared
-    # patch throughout, and require the repeated suite to agree, not two votes.
-    features = CASES[args.case][3]
-    result = evaluate_pair(args, candidate, features[:2])
-    if len(features) == 3:
-        extra = evaluate_pair(args, candidate, (features[0], features[2]))
-        if result['feature1']['passed'] != extra['feature1']['passed']:
-            raise RuntimeError('Inconsistent repeated suite; regrade the saved patch')
-        result['feature3'] = extra['feature2']
-        result['repeat_feature1'] = extra['feature1']
     return result
 
 

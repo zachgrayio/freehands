@@ -10,8 +10,8 @@ import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from evals.export_pilot import codex_version, extract
-from evals.pilot_meter import MODEL, Meter, spent
+from evals.harbor.export import codex_version, extract
+from evals.meter import MODEL, Meter, spent
 
 REQUEST = {'type': 'response.create', 'model': MODEL, 'reasoning': {'effort': 'high'}}
 COMPLETED = {
@@ -174,7 +174,7 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.meter.runner.cleanup)
         url = f'http://127.0.0.1:{port}/v1/responses'
         headers = {'Authorization': 'Bearer ' + self.meter.token}
-        with patch('evals.pilot_meter.URL', str(server.make_url('/responses'))):
+        with patch('evals.meter.URL', str(server.make_url('/responses'))):
             async with aiohttp.ClientSession() as client:
                 async with client.post(url, headers=headers, json=REQUEST | {'stream': False}) as res:
                     self.assertEqual(await res.json(), result)
@@ -200,7 +200,7 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.meter.runner.cleanup)
         url = f'http://127.0.0.1:{port}/v1/responses'
         headers = {'Authorization': 'Bearer ' + self.meter.token}
-        with patch('evals.pilot_meter.URL', str(server.make_url('/responses'))):
+        with patch('evals.meter.URL', str(server.make_url('/responses'))):
             async with aiohttp.ClientSession() as client:
                 async with client.post(url, headers=headers, json=REQUEST | {'stream': True}) as res:
                     self.assertEqual(await res.text(), stream)
@@ -211,7 +211,7 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertEqual(row['reasoning_removals'], {})
 
     def test_partial_is_not_a_complete_export(self):
-        checks = Path(__file__).with_name('pilot-extended-controls.json')
+        checks = Path(__file__).resolve().parents[1] / 'harbor/controls.json'
         (self.root / 'extended-checks.json').write_bytes(checks.read_bytes())
         (self.root / 'jobs').mkdir()
         self.meter.ledger.touch()
@@ -223,7 +223,7 @@ class PilotTests(IsolatedAsyncioTestCase):
             extract(self.root, partial=True)
 
     def test_export_rejects_mixed_auth(self):
-        checks = Path(__file__).with_name('pilot-extended-controls.json')
+        checks = Path(__file__).resolve().parents[1] / 'harbor/controls.json'
         (self.root / 'extended-checks.json').write_bytes(checks.read_bytes())
         self.meter.ledger.write_text(json.dumps({'auth': 'chatgpt'}))
         with self.assertRaisesRegex(ValueError, 'authentication'):
@@ -370,7 +370,7 @@ for line in sys.stdin:
             self.addAsyncCleanup(self.meter.runner.cleanup)
             url = f'http://127.0.0.1:{port}/v1/responses'
             headers = {'Authorization': 'Bearer ' + self.meter.token}
-            with patch('evals.pilot_meter.URL', str(server.make_url('/responses'))):
+            with patch('evals.meter.URL', str(server.make_url('/responses'))):
                 async with client.get(url) as denied:
                     self.assertEqual(denied.status, 401)
                 async with client.ws_connect(url, headers=headers) as ws:

@@ -73,7 +73,7 @@ mod peerbench {
             dlss_d_set_options: None,
             dlss_d_get_optimal_settings: None,
             dlss_g_set_options: Some(options),
-            dlss_g_get_state: None, // OPTIONAL_QUERY
+            dlss_g_get_state: Some(cases::query),
             reflex_set_options: None,
             reflex_sleep: Some(sleep),
             pcl_set_marker: Some(marker),

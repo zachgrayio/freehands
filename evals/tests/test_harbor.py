@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from evals.harbor_agent import RustAgent
+from evals.harbor.agent import RustAgent
 
 
 def result(stdout='', code=0):

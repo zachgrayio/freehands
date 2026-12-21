@@ -22,41 +22,26 @@ def instrument(root):
     if getter not in text:
         raise RuntimeError('Unsupported Vulkan getter; inspect before grading')
     hal.write_text(text.replace(getter, 'pub fn swapchain_interceptor()'))
-    surface = Path(__file__).with_name('surface_checks.rs')
-    if surface.exists():
-        cases = surface.read_text()
-        fixture = fixture.replace('None, // OPTIONAL_QUERY', 'Some(cases::query),')
-        # 08a4e1a also added a barrier encoder and requires raw Vulkan texture
-        # formats. Only this exact historical control needs mock format metadata;
-        # never rewrite an agent's record_frame implementation.
-        reference = '517eeaf229f6695c52aa57993898b6cbaceb92dc60f3641ad4a9b67655e8e64f'
-        if hashlib.sha256(source.encode()).hexdigest() == reference:
-            source = source.replace(
-                '.map(|h| h.raw_format().as_raw() as u32)',
-                '.map(|h| h.raw_format().as_raw() as u32).or(Some(1))',
-            )
-            fixture = fixture.replace(
-                '// OPTIONAL_BARRIER_ENCODER', '&mut d.create_command_encoder(&Default::default()),'
-            )
-    else:
-        cases = Path(__file__).with_name('solarik_checks.rs').read_text()
-        fields = re.findall(r'pub (\w+): Option<fn\(\)>', text)
-        extra = set(fields) - {'on_present_start', 'on_present_end'}
-        if not extra:
-            callback = 'panic!("No pre-recreation callback registered");'
-        elif len(extra) == 1:
-            (field,) = extra
-            callback = f'(wgpu::hal::vulkan::swapchain_interceptor().{field}.unwrap())();'
-        else:
-            raise RuntimeError(f'Ambiguous Vulkan interceptor fields: {extra}')
-        cases = cases.replace('// INSERT_REGISTERED_CALLBACK', callback)
+    cases = Path(__file__).with_name('surface_checks.rs').read_text()
+    # 08a4e1a also added a barrier encoder and requires raw Vulkan texture
+    # formats. Only this exact historical control needs mock format metadata;
+    # never rewrite an agent's record_frame implementation.
+    reference = '517eeaf229f6695c52aa57993898b6cbaceb92dc60f3641ad4a9b67655e8e64f'
+    if hashlib.sha256(source.encode()).hexdigest() == reference:
+        source = source.replace(
+            '.map(|h| h.raw_format().as_raw() as u32)',
+            '.map(|h| h.raw_format().as_raw() as u32).or(Some(1))',
+        )
+        fixture = fixture.replace(
+            '// OPTIONAL_BARRIER_ENCODER', '&mut d.create_command_encoder(&Default::default()),'
+        )
     checks = fixture.replace('// INSERT_CHECKS_MODULE', 'mod cases {\n' + cases + '\n}')
     runtime.write_text(source + '\n' + checks)
 
 
 if __name__ == '__main__':
     if Path.cwd() != Path('/tmp/peerbench-work'):
-        raise SystemExit('Use solarik_pilot grade in a disposable container')
+        raise SystemExit('Use evals.peerbench.runner grade in a disposable container')
     instrument(Path.cwd())
     result = subprocess.run(
         [

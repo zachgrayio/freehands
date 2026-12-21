@@ -1,4 +1,4 @@
-"""Export sanitized per-trial pilot scores and metered usage from a completed run."""
+"""Export sanitized per-trial scores and metered usage from a completed run."""
 
 import argparse
 import csv

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from harbor.agents.base import AgentCapabilities, BaseAgent
 
-from .distribution import distribution_files, installed_binary
+from ..distribution import distribution_files, installed_binary
 
 
 class RustAgent(BaseAgent):

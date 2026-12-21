@@ -1,4 +1,4 @@
-"""One-use Harbor Responses proxy. The provider credential stays on the host."""
+"""Per-agent Responses proxy. The provider credential stays on the host."""
 
 import asyncio
 import hmac

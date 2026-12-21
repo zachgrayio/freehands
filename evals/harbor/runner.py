@@ -1,4 +1,4 @@
-"""Preflight or run the frozen native Linux comparisons. Invoke with python -m evals.run_pilot."""
+"""Preflight or run the frozen native Linux comparisons. Invoke with python -m evals.harbor.runner."""
 
 import argparse
 import asyncio
@@ -16,13 +16,12 @@ import harbor
 from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
-from .distribution import distribution_files, installed_binary
-from .export_pilot import arms_for, extract
-from .pilot_meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
-from .pinned_codex import FILES
+from ..distribution import CODEX_FILES, distribution_files, installed_binary
+from .export import arms_for, extract
+from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
+REPO = HERE.parents[1]
 HARBOR = Path(sys.executable).with_name('harbor')
 
 
@@ -34,7 +33,7 @@ def digest(path):
 def preflight(args):
     if harbor.__version__ != '0.28.0' or not HARBOR.is_file():
         raise SystemExit('Use the Harbor 0.28.0 virtualenv')
-    checks = json.loads((HERE / 'pilot-extended-controls.json').read_text())
+    checks = json.loads((HERE / 'controls.json').read_text())
     if digest(HERE / 'selection.json') != checks['selection_sha256']:
         raise SystemExit('Frozen selection changed')
     if args.only:
@@ -51,7 +50,7 @@ def preflight(args):
             recorded = checks['controls'][k][control]
             if recorded['status'] != 'ok' or recorded['checksum'] != checksum:
                 raise SystemExit(f'Control or task mismatch: {k}')
-    for name, expected in FILES.items():
+    for name, expected in CODEX_FILES.items():
         if digest(args.codex / name) != expected:
             raise SystemExit(f'Wrong Codex distribution: {name}')
     try:
@@ -102,14 +101,14 @@ async def launch(args, key, bridge, task, arm):
         }
         if arm == 'self':
             env['FREEHANDS_SELF_CONTINUATION'] = '1' if args.self_continuation else '0'
-            agent = ['evals.harbor_agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
+            agent = ['evals.harbor.agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
         elif arm == 'python':
             import freehand
 
             env['PYTHONPATH'] += os.pathsep + str(Path(freehand.__file__).resolve().parents[1])
-            agent = ['evals.pinned_freehand:PinnedFreehand']
+            agent = ['evals.harbor.pinned_freehand:PinnedFreehand']
         else:
-            agent = ['evals.pinned_codex:PinnedCodex']
+            agent = ['evals.harbor.pinned_codex:PinnedCodex']
         cmd = [
             HARBOR,
             'run',
@@ -206,7 +205,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        '--tasks', type=Path, required=True, help='Directory containing pilot ID links'
+        '--tasks', type=Path, required=True, help='Directory containing task ID links'
     )
     parser.add_argument(
         '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'

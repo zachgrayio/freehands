@@ -14,7 +14,7 @@ from pathlib import Path
 
 from websockets.asyncio.server import serve
 
-from ..distribution import installed_binary
+from ...distribution import installed_binary
 from .reference import READ, edit
 from .retry import COMMON, REVISION, TARGET, TASKS
 

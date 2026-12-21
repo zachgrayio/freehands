@@ -12,8 +12,8 @@ from unittest.mock import Mock, patch
 
 from aiohttp import web
 
-from evals.harbor_agent import RustAgent
-from evals.pilot_meter import gateway
+from evals.harbor.agent import RustAgent
+from evals.meter import gateway
 
 
 async def docker(*args):
