@@ -41,6 +41,8 @@ Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge
 build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
 create a draft GitHub release.
 
+[The V8 prefetch wrapper](../tools/ci/v8.sh) caches the target archive under Cargo home before offline builds. When updating the pinned v8 crate, update its version and all three release asset SHA-256 values in the wrapper. The generated Rust binding comes from the locked crate.
+
 Before running the workspace tests, each platform builds a temporary archive with
 `cargo xtask package --check`. It extracts the archive outside Cargo's target
 tree and verifies each provider with `code_mode check` using an empty home.

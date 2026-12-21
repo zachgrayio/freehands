@@ -1,5 +1,7 @@
 # Third-party notices
 
+See [JavaScript provider notices](code_modes/javascript/NOTICES.md) for V8, rusty_v8 and Oxc.
+
 For the optional native GUI see [ZGUI Gallery and Geist notices](gui/README.md#credits-and-licenses).
 
 See [embedded OCaml component notices](code_modes/ocaml/NOTICES.md) for the notebook runtime and libraries.

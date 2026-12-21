@@ -28,6 +28,13 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ("starlark", r#"write("not-run", "test")"#, true),
         ("starlark", "for i in range(4):\n    print(i)", true),
         ("starlark", "x = 'π' + )", false),
+        ("javascript", r#"await write("not-run", "test")"#, true),
+        ("javascript", "const π = )", false),
+        ("javascript", "let π=1; let π=2", false),
+        ("javascript", "import foo from 'foo'", false),
+        ("javascript", "import('absent')", false),
+        ("javascript", "export const bad = 3", false),
+        ("javascript", "#!/bin/node\nprint('bad')", false),
     ] {
         let mut child = Command::new(provider(mode))
             .current_dir(dir.path())
@@ -1228,6 +1235,96 @@ replace_once("haystack", "needle\n" + "π" * 5000 + "hidden-tail", "secret-repla
     assert_eq!(
         std::fs::read_to_string(dir.path().join("example"))?,
         "hello"
+    );
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn javascript_checkpoints_restore_bindings_without_replaying_effects() -> Result<()> {
+    let (_dir, _home, mut child, mut ws) = job_session("javascript").await?;
+    for (i, (action, code, expected)) in [
+        ("eval", "const x = 21, items = []; const twice = n => n * 2; write('f', 'first'); twice(x)", "42"),
+        ("eval", "const x = await Promise.resolve(7); items.push(x); write('f', 'second'); console.log(twice(x))", "14"),
+        ("inspect", "typeof x", "undefined"),
+        ("eval", "const bad = 1; throw Error('reject')", "New bindings were not saved"),
+        ("stack", "", "2 cells"),
+        ("pop", "", "Removed"),
+        ("eval", "print(x, items, read('f'), typeof bad)", "21 [7] second undefined"),
+        ("eval", "const { stdout } = run('git', ['--version']); stdout", "git version"),
+        ("eval", "const π = 3; twice(π)", "6"),
+        ("eval", "x=42", "constant variable"),
+        ("eval", "let n=0; const inc = () => ++n; inc()", "1"),
+        ("eval", "print(inc(),n)", "2 2"),
+        ("pop", "", "Removed"),
+        ("eval", "inc(); Promise.reject(Error('oops')); 0", "Unhandled rejection"),
+        ("eval", "print(n,inc(),n)", "1 2 2"),
+        ("eval", "Promise.reject(Error('handled')).catch(() => 'caught')", "caught"),
+        ("eval", "print(read_lines('f',1,1).trim()); read_many(['f'])", "--- f ---"),
+        ("eval", "parallel([['git','--version']])", "[1: exit 0]"),
+        ("eval", "parallel_capture([['git','--version']])[0][1]", "git version"),
+        ("eval", "const job = spawn('git',['--version']); typeof poll(job)", "boolean"),
+        ("eval", "wait(job).output", "git version"),
+        ("eval", "cancel(spawn('git',['--version'])); 'cancelled'", "cancelled"),
+        ("eval", "print(count_matches('aaa','aa'), replace_once('abc','b','X'))", "1 aXc"),
+        ("eval", "replace_once('πaaa','aa','hidden')", "1:3 and 1:4"),
+        ("eval", "await new Promise(() => {})", "Unresolved promise"),
+        ("eval", "typeof twice", "undefined"),
+        ("eval", "'still running'", "still running"),
+    ].into_iter().enumerate() {
+        let text = call_mode(&mut ws, "javascript", &format!("js{i}"), json!({"action":action, "code":code})).await?;
+        ensure!(text.contains(expected), "{i} {code}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn javascript_ripgrep_fallback_and_pending_continuation_reset() -> Result<()> {
+    let (dir, _home, mut child, mut ws) =
+        start_with_path("javascript", tempfile::tempdir()?, true).await?;
+    let code = r#"write('sample file', 'x\na b$\n')
+const args = ['-nF', 'a b$', 'sample file']
+print(run('rg',args).stdout.trim())
+print(wait(spawn('rg',args)).output.trim())"#;
+    let text = call_mode(
+        &mut ws,
+        "javascript",
+        "rg",
+        json!({"action":"eval","code":code}),
+    )
+    .await?;
+    ensure!(text.matches("2:a b$").count() == 2, "{text}");
+    // The outer cell can settle even though a detached continuation is waiting.
+    let code = "new Promise(r => globalThis.resume = r).then(() => write('late', 'bad')); 1";
+    let text = call_mode(
+        &mut ws,
+        "javascript",
+        "pending",
+        json!({"action":"eval","code":code}),
+    )
+    .await?;
+    ensure!(text.contains("notebook reset"), "{text}");
+    let text = call_mode(
+        &mut ws,
+        "javascript",
+        "fresh",
+        json!({"action":"eval","code":"globalThis.resume?.(); typeof globalThis.resume"}),
+    )
+    .await?;
+    ensure!(
+        text.contains("undefined") && !dir.path().join("late").exists(),
+        "{text}"
     );
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(

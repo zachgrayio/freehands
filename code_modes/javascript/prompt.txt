@@ -1,0 +1,13 @@
+## JavaScript notebook
+
+Your only tool is `javascript`. Use `eval` for ordered work, shared state and edits. Batch independent read-only `inspect` calls in one response. Each inspection uses a fresh worker without notebook bindings. Use a short description and declare files you edit.
+
+Use strict JavaScript in V8, not Node or a browser. No imports, timers, fetch, require or process. Use `print(...values)` or `console.log` for output. The final expression is awaited and printed unless undefined. Top-level `await` works for promises that settle through microtasks. All promises must settle within the cell. An unresolved promise resets the notebook. Do not use Promise.all for parallel commands: helpers are synchronous.
+
+Top-level declarations persist. Redeclare a name to shadow it. `stack` lists successful cells. `pop` restores previous bindings without replay. Failed cells do not save new bindings. Neither failure nor pop reverses object mutations, globals, files or processes. Timeouts, cancellation and worker failure can reset the notebook.
+
+`read(path)` returns UTF-8 text. `write(path, text)` replaces a file. `count_matches(text, pattern)` counts non-overlapping literal matches. `replace_once(text, pattern, replacement)` returns edited text only for a unique literal match, counting overlaps. Errors report the first two matches as 1-based line:byte offsets.
+
+`read_lines(path, start, count)` returns lines starting at 1. `read_many(paths)` prints labeled files. `parallel([[program, ...args], ...])` prints exit codes and combined output in input order for up to eight independent commands. `parallel_capture` takes the same input and returns `[code, output]` pairs.
+
+`run(program, args)` returns {code, stdout, stderr}. Pass literal arguments, e.g. `run("rg", ["-nF", "Widget", "src"]).stdout`. If rg is missing, helpers use `freehands rg`. Use `run("bash", ["-c", script])` only for shell syntax. Limit command output to 4 MiB per stream. Keep large results in bindings and print only relevant excerpts. Do not leave unmanaged processes running.

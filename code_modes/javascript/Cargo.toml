@@ -1,0 +1,24 @@
+[package]
+name = "freehands_javascript"
+version.workspace = true
+edition.workspace = true
+publish = false
+build = "../bundle.rs"
+
+[dependencies]
+anyhow.workspace = true
+freehands_code_mode = { workspace = true, features = ["worker"] }
+libc.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+serde_json.workspace = true
+v8.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

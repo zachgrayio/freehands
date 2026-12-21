@@ -6,10 +6,11 @@ Set `tool` in global settings for new sessions. `parallel_reads` controls indepe
 
 - `ocaml` (default): [OCaml notebook](ocaml_mode.md). Submit one phrase ending in `;;`.
 - `starlark`: persistent [Starlark](https://github.com/facebook/starlark-rust) with frozen checkpoints.
+- `javascript`: persistent V8 notebook with binding checkpoints and top-level `await`.
 - `bash`: a fresh shell per command. Use `inspect` for independent reads (up to four at once by default), and `eval` for writes or ordered commands. The provider does not analyze shell syntax.
 - An installed executable plugin, for example `python` below.
 
-Bash, OCaml and Starlark ship as separate executables alongside Freehands. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
+Bash, JavaScript, OCaml and Starlark ship as separate executables alongside Freehands. Each runs in a separate supervised process, using the same pipes and protocol as an external plugin. There is no plugin daemon. The host owns timeouts, output previews, edit tracking, process monitoring and managed jobs. Filesystem operations and foreground commands can run directly in the worker. **None of these modes is a security sandbox.**
 
 ## Build and distribute
 
@@ -20,6 +21,35 @@ Use `cargo xtask run --release` to build and launch together. Pass Freehands opt
 `cargo xtask package` creates a native release archive and verifies its contents after extraction. `cargo xtask package --check` performs the same checks on a disposable debug archive. Both check the full distribution and each provider in isolation.
 
 Extract a release into a **trusted, private directory** and keep its layout intact. Add that directory to PATH rather than copying just `freehands`. The host discovers `code_modes/NAME.toml` beside itself, not relative to the current project. Of the available bundled providers the highest `priority` wins by default. User registrations require explicit selection. The bundled manifests reference `../freehands_NAME` (`.exe` on Windows).
+
+## Try JavaScript
+
+Run `cargo xtask run -- --tool javascript` or switch with `/code javascript` after building the distribution. To build only the worker, run `cargo build --locked -p freehands_javascript`. The worker links [rusty_v8](https://github.com/denoland/rusty_v8), which downloads a prebuilt native library on supported targets. The host does not link V8. Node.js is not required.
+
+Run these cells separately:
+
+```js
+const { stdout } = run("git", ["ls-files"])
+const files = stdout.trim().split("\n")
+```
+
+```js
+const rust = files.filter(path => path.endsWith(".rs"))
+await Promise.resolve(rust.length)
+```
+
+Use `print` or `console.log` for output. The worker also prints the final expression unless it returns `undefined`. The [JavaScript prompt](../code_modes/javascript/prompt.txt) lists the available helpers. This is strict JavaScript, not Node.js. It has no imports, network API, WebAssembly or timers.
+
+- `read(path)`, `read_lines(path, start, count)` and `write(path, text)` use UTF-8. `read_many(paths)` prints labeled files. Line numbers start at 1. `count_matches` and `replace_once` follow the Starlark literal matching rules below.
+- `run(program, args)` returns `{code, stdout, stderr}`. `parallel([[program, ...args], ...])` prints results in order for up to eight commands. `parallel_capture` returns `[code, output]` pairs with combined stdout and stderr.
+- Helpers are synchronous. To overlap work across cells, use `const job = spawn("cargo", ["check"], 300)` in a cell without edits. `poll(job)` reports completion. `wait(job)` returns `{code, output}`. Collect or `cancel(job)` before the turn ends. See the [managed job instructions](../code_modes/javascript/jobs.txt).
+- Promises must settle through microtasks before the cell ends. Unhandled rejections fail the cell. **Pending promises reset the notebook**, even for detached tasks. This prevents a continuation from a previous cell from running during a later edit.
+
+`eval` saves top-level declarations, including functions and classes. A later declaration can shadow a name. Closures see their original lexical bindings. `stack` lists successful cells. `pop` restores the previous bindings, including reassigned top-level `let` variables, without replay. A normal cell failure also restores these bindings. Neither operation reverses mutations to objects, private closure state, globals, files or processes. `inspect` runs in a fresh worker.
+
+The worker limits cell output and foreground command streams to 4 MiB each, file reads and combined `parallel_capture` output to 16 MiB, and history to 2,048 cells, 4,096 saved declarations and 512 visible names. The V8 heap budget is 256 MiB. Fixed ArrayBuffers share a 128 MiB budget; resizable buffers are limited to 128 MiB each. These are not process-wide memory limits. Heap exhaustion, timeout or cancellation can reset the live worker.
+
+For a checksum-verified build on a release platform, use `bash tools/ci/v8.sh cargo xtask build`. The first run caches the native archive under Cargo home. `cargo fetch` alone does not fetch that archive.
 
 ## Try Starlark
 
@@ -35,7 +65,7 @@ rust_files = [f for f in files if f.endswith(".rs")]
 len(rust_files)
 ```
 
-The [Starlark prompt](../code_modes/starlark/prompt.txt) explains the dialect and command helpers to the model. Bash and the OCaml and Starlark helpers prefer an installed `rg`. If missing, they use the host's `freehands rg` with the original arguments. This works with `run`, `spawn`, and Bash scripts passed with `-c` or `-lc`. No executable is added to PATH. Third-party plugins can use `FREEHANDS_EXE` with `rg` as the first argument.
+The [Starlark prompt](../code_modes/starlark/prompt.txt) explains the dialect and command helpers to the model. Bash and the JavaScript, OCaml and Starlark helpers prefer an installed `rg`. If missing, they use the host's `freehands rg` with the original arguments. This works with `run`, `spawn`, and Bash scripts passed with `-c` or `-lc`. No executable is added to PATH. Third-party plugins can use `FREEHANDS_EXE` with `rg` as the first argument.
 
 The agent and user share the same live interpreter. During a turn the inspector is read-only. History survives a restart; bindings do not. The inspector reads a local snapshot, not the interpreter, on each repaint.
 

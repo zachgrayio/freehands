@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the real provider executables before the offline Nextest harnesses.
 set -euo pipefail
+# Prepare the native archive before entering Cargo's offline phase.
+source tools/ci/v8.sh
 cargo fetch --locked
 if [[ -n ${FREEHANDS_OPAM_ROOT:-} ]]; then export CARGO_NET_OFFLINE=true; fi
 export NEXTEST_HIDE_PROGRESS_BAR=1

@@ -8,6 +8,7 @@ members = [
     "code_modes/bash",
     "code_modes/ocaml",
     "code_modes/starlark",
+    "code_modes/javascript",
 ]
 default-members = ["."]
 exclude = ["tools/ci", "code_modes/examples"]
@@ -45,6 +46,11 @@ itertools = "0.14"
 libc = "0.2"
 memchr = "2"
 notify = "8.2"
+oxc_allocator = "0.163"
+oxc_ast = "0.163"
+oxc_ast_visit = "0.163"
+oxc_parser = "0.163"
+oxc_span = "0.163"
 portable-pty = "0.9"
 process-wrap = { version = "11.1", features = ["tokio1"] }
 ratatui = { version = "0.30", default-features = false }
@@ -74,6 +80,7 @@ tui-markdown = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
+v8 = "=158.1.0"
 vt100 = "0.16.2"
 vte = "0.14"
 webbrowser = "1"

@@ -42,7 +42,7 @@ freehands exec "Run the unit tests and summarize failures"
 freehands exec --json - < task.txt # One task on stdin, one JSON result on stdout
 ```
 
-Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --help` goes directly to ripgrep, without login or agent initialization. Bash mode and the OCaml and Starlark command helpers [use it automatically](docs/ocaml_mode.md#batch-file-discovery) when `rg` is missing.
+Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --help` goes directly to ripgrep, without login or agent initialization. Bash mode and the JavaScript, OCaml and Starlark command helpers [use it automatically](docs/ocaml_mode.md#batch-file-discovery) when `rg` is missing.
 
 `exec` runs **unsandboxed** in the current directory. It uses the normal local tools and saves a fresh session. It runs solo unless you pass `--peer`. By default it prints the final answer; `--json` includes session ID, usage and tool counts. Errors exit nonzero. Use `freehands exec --help` for limits and options.
 
@@ -59,7 +59,7 @@ ChatGPT login defaults to WebSockets for live steering. If the provider rejects 
 
 By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.
 
-Use `/code NAME` between turns to switch this session, or change `tool` in Settings for new sessions. Run `freehands --tool starlark` for a Starlark notebook with frozen checkpoints. Use `freehands code_mode list` to see installed modes. See [code modes and the executable plugin protocol](docs/code_modes.md) for examples and installation.
+Use `/code NAME` between turns to switch this session, or change `tool` in Settings for new sessions. Run `freehands --tool javascript` for a V8 notebook or `freehands --tool starlark` for a Starlark notebook with frozen checkpoints. Use `freehands code_mode list` to see installed modes. See [code modes and the executable plugin protocol](docs/code_modes.md) for examples and installation.
 
 For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
 
@@ -81,7 +81,7 @@ In `/subprocesses`, expand a session or command with **→** and collapse it wit
 
 Drag across text in either pane to copy it on release. In idle record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
 
-In `/code`, **Tab** accepts the first matching live binding, keyword or common function. OCaml and Starlark check syntax locally after a short pause without evaluating or uploading drafts. A plugin can also opt into receiving drafts for syntax checks. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
+In `/code`, **Tab** accepts the first matching live binding, keyword or common function. JavaScript, OCaml and Starlark check syntax locally after a short pause without evaluating or uploading drafts. A plugin can also opt into receiving drafts for syntax checks. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
 
 With the desktop terminal focused, hold **Ctrl** (**Cmd** on macOS) and press `+` or `=` to zoom in, `-` or `/` to zoom out, or `0` to reset. The sidebar and tabs stay the same size.
 

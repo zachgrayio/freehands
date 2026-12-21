@@ -81,7 +81,7 @@ fn job_events(home: &Path) -> Result<Vec<Value>> {
 async fn tree(mode: &str) -> Result<()> {
     let (dir, home, mut child, mut ws) = job_session(match mode {
         "bash" => "bash",
-        "starlark" => "starlark",
+        "starlark" | "javascript" => mode,
         _ => "ocaml",
     })
     .await?;
@@ -101,13 +101,14 @@ async fn tree(mode: &str) -> Result<()> {
         let args = json!({"action":"eval","code":command,"description":"shell process tree"});
         let calls = json!([{"type":"function_call","name":"bash","call_id":"launch","arguments":args.to_string()}]);
         send(&mut ws, done("launch", calls)).await;
-    } else if mode == "starlark" {
+    } else if matches!(mode, "starlark" | "javascript") {
+        let prefix = if mode == "javascript" { "const " } else { "" };
         let code = format!(
-            r#"build = spawn({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
+            r#"{prefix}build = spawn({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
         );
         let text = call_mode(
             &mut ws,
-            "starlark",
+            mode,
             "launch",
             json!({"action":"eval","code":code}),
         )
@@ -159,23 +160,23 @@ async fn tree(mode: &str) -> Result<()> {
             ensure!(unsafe { libc::kill(pid as i32, libc::SIGINT) } == 0);
         }
         _ => {
-            if mode == "starlark" {
+            if matches!(mode, "starlark" | "javascript") {
                 let text = call_mode(
                     &mut ws,
-                    "starlark",
-                    "star_timeout",
+                    mode,
+                    "job_timeout",
                     json!({"action":"eval","timeout_s":1,"code":"wait(build)"}),
                 )
                 .await?;
                 ensure!(text.contains("Timeout; notebook reset"), "{text}");
                 ensure!(
                     lock.try_lock().is_ok(),
-                    "Starlark reset left the tree running"
+                    "{mode} reset left the tree running"
                 );
                 lock.unlock()?;
                 let text = call_mode(
                     &mut ws,
-                    "starlark",
+                    mode,
                     "fresh",
                     json!({"action":"eval","code":"41 + 1"}),
                 )
@@ -244,6 +245,10 @@ async fn tree(mode: &str) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn javascript_timeout_drains_job_tree_before_reuse() -> Result<()> {
+    tree("javascript").await
+}
 #[tokio::test]
 async fn starlark_timeout_drains_job_tree_before_reuse() -> Result<()> {
     tree("starlark").await

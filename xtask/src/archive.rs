@@ -37,6 +37,7 @@ pub fn package(check: bool) -> Result<()> {
     let repo = super::workspace();
     for notice in [
         "THIRD_PARTY_NOTICES.md",
+        "code_modes/javascript/NOTICES.md",
         "code_modes/ocaml/NOTICES.md",
         "code_modes/ocaml/PCRE2-LICENCE.md",
         "gui/README.md",
