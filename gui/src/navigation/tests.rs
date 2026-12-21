@@ -4,6 +4,7 @@ use super::*;
 fn only_local_open_sessions_have_dots_and_count_as_active() {
     let mut group = Workspace {
         path: "project".into(),
+        managed: false,
         sessions: vec![],
     };
     for state in [
@@ -29,6 +30,7 @@ fn only_local_open_sessions_have_dots_and_count_as_active() {
 fn filter_matches_path_or_title_without_losing_selection() {
     let group = Workspace {
         path: "Team/Client".into(),
+        managed: true,
         sessions: (0..8)
             .map(|i| SessionEntry {
                 id: i.to_string(),

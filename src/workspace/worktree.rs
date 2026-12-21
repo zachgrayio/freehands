@@ -151,7 +151,7 @@ impl Layout {
         );
         Ok(slug.to_owned())
     }
-    fn destination(&self, home: &Path, name: &str) -> Result<PathBuf> {
+    fn managed_parent(&self, home: &Path) -> Result<PathBuf> {
         let base = self
             .main
             .file_name()
@@ -169,9 +169,12 @@ impl Layout {
             })
             .collect();
         let hash = format!("{:x}", Sha256::digest(text(&self.main)?));
-        let parent = home
+        Ok(home
             .join("worktrees")
-            .join(format!("{repo}-{}", &hash[..8]));
+            .join(format!("{repo}-{}", &hash[..8])))
+    }
+    fn destination(&self, home: &Path, name: &str) -> Result<PathBuf> {
+        let parent = self.managed_parent(home)?;
         fs::create_dir_all(&parent)?;
         let parent = resolved(&parent)?;
         ensure!(
@@ -349,10 +352,20 @@ pub(crate) async fn merge(main: &Path, linked: &Path) -> Result<String> {
     Ok(format!("Merged {source} into {dest}"))
 }
 
-pub(crate) async fn remove(main: &Path, linked: &Path, delete: bool) -> Result<()> {
+pub(crate) async fn remove(home: &Path, main: &Path, linked: &Path, delete: bool) -> Result<()> {
     ensure!(!dirty(linked)?, "Commit worktree changes first");
     let name = delete.then(|| branch(linked)).transpose()?;
     project_git(main, &["worktree", "remove", "--", text(linked)?]).await?;
+    // Clear only this checkout's decision, before releasing the reservation.
+    let key = text(linked)?;
+    if crate::config(home)?["projects"].get(key).is_some() {
+        crate::configure(home, |v| {
+            if let Some(projects) = v["projects"].as_object_mut() {
+                projects.remove(key);
+            }
+        })
+        .context("Worktree removed, but could not clear its trust decision")?;
+    }
     if let Some(name) = name {
         project_git(main, &["branch", "-d", "--", &name])
             .await
@@ -360,6 +373,9 @@ pub(crate) async fn remove(main: &Path, linked: &Path, delete: bool) -> Result<(
     }
     Ok(())
 }
+
+mod cleanup;
+pub use cleanup::Cleanup;
 
 /// Merge and/or remove one linked checkout under lifecycle reservations.
 pub async fn manage(
@@ -376,6 +392,27 @@ pub async fn manage(
         !delete_checkout || linked != layout.current,
         "Cannot remove current worktree; run from main or use /worktree finish"
     );
+    manage_target(
+        home,
+        &layout,
+        linked,
+        integrate,
+        delete_checkout,
+        delete_branch,
+        None,
+    )
+    .await
+}
+
+async fn manage_target(
+    home: &Path,
+    layout: &Layout,
+    linked: PathBuf,
+    integrate: bool,
+    delete_checkout: bool,
+    delete_branch: bool,
+    expected: Option<&Cleanup>,
+) -> Result<String> {
     let main = &layout.main;
     let mut roots = vec![linked.as_path()];
     if integrate {
@@ -404,7 +441,13 @@ pub async fn manage(
                 notice = format!("{report}: {}", head(main)?);
             }
             if delete_checkout {
-                remove(main, &linked, delete_branch)
+                if let Some(expected) = expected {
+                    ensure!(
+                        Cleanup::inspect(home, &linked)?.as_ref() == Some(expected),
+                        "Worktree, comparison branch or saved sessions changed; kept worktree"
+                    );
+                }
+                remove(home, main, &linked, delete_branch)
                     .await
                     .with_context(|| {
                         format!(
@@ -542,7 +585,7 @@ impl Checkout {
             let rollback = async {
                 lease.exclusive(&self.root, None).await?;
                 ensure!(active(home, &self.root)?.is_empty(), "Worktree in use");
-                lease.track(self.rollback(main)).await
+                lease.track(self.rollback(home, main)).await
             }
             .await;
             if let Err(clean) = rollback {
@@ -608,7 +651,7 @@ impl Checkout {
         ensure!(repo.index()?.write_tree()? == tree.id(), "Index changed");
         Ok(added)
     }
-    async fn rollback(&self, main: &Path) -> Result<()> {
+    async fn rollback(&self, home: &Path, main: &Path) -> Result<()> {
         let added = self.verify()?;
         let mut restore = vec![];
         for p in self.installed.keys() {
@@ -624,7 +667,7 @@ impl Checkout {
             project_git(&self.root, &args).await?;
         }
         // Never force removal: Git rechecks for remaining unrelated edits.
-        remove(main, &self.root, false).await?;
+        remove(home, main, &self.root, false).await?;
         project_git(
             main,
             &[

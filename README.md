@@ -75,7 +75,7 @@ In `/code`, **Tab** accepts the first matching live binding, keyword or common f
 
 With the desktop terminal focused, hold **Ctrl** (**Cmd** on macOS) and press `+` or `=` to zoom in, `-` or `/` to zoom out, or `0` to reset. The sidebar and tabs stay the same size.
 
-In the desktop sidebar, **Filter sessions** matches a workspace path or session title without opening the session. Use **+** beside a workspace to start a session or create a worktree. Right-click a running session to **End session** and keep its history. **Delete session…** asks for confirmation, then ends the session and moves its history to the session trash. It does not delete workspace files.
+In the desktop sidebar, **Filter sessions** matches a workspace path or session title without opening the session. Use **+** beside a workspace to start a session or create a worktree. Right-click a running session to **End session** and keep its history. **Delete session…** asks for confirmation, then ends the session and moves its history to the session trash. Deleting the last session in a managed worktree opens a separate cleanup prompt. Removing the checkout is optional and keeps the branch.
 
 ## Working with other sessions
 
