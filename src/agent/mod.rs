@@ -70,7 +70,17 @@ pub struct Agent<R = shell::Local> {
     /// Harness notes delivered with the next user message, after SELF edits.
     pub notes: Vec<String>,
 }
+/// A provider validated without modifying the current notebook.
+pub struct PreparedCodeMode(shell::ToolMode);
+
 impl Agent {
+    /// Safe to cancel while the provider is starting up.
+    pub async fn prepare_code_mode(&self, mode: shell::ToolMode) -> Result<PreparedCodeMode> {
+        mode.register(&self.settings.home).await?;
+        shell::check_worker(mode).await?;
+        Ok(PreparedCodeMode(mode))
+    }
+
     /// Opt in to live local resource usage. Not part of the tool protocol or journal.
     pub fn watch_process(&mut self) -> tokio::sync::watch::Receiver<Option<shell::Running>> {
         self.runner.watch_process()
@@ -87,7 +97,7 @@ impl Agent {
     /// any live interpreter. Never replay cells into a different language.
     pub async fn switch_code_mode(
         &mut self,
-        mode: shell::ToolMode,
+        PreparedCodeMode(mode): PreparedCodeMode,
         reads: usize,
         context: String,
     ) -> Result<()> {
@@ -95,8 +105,7 @@ impl Agent {
         if mode == old {
             return Ok(());
         }
-        mode.register(&self.settings.home).await?;
-        shell::check_worker(mode).await?;
+
         if let Err(error) = self.runner.notebook.reset().await {
             self.notes.push(reset_note(old));
             return Err(error);

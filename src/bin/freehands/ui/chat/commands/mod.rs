@@ -76,9 +76,19 @@ impl Ui {
                     tool: Some(mode),
                     ..self.code_options
                 };
-                let (_, reads) = self.wait(keys, term, options.resolve(home, None)).await?;
-                let context = workspace::Context::discover_for(home, &m.cwd, self.trusted, mode)?;
-                a.switch_code_mode(mode, reads, context.block).await?;
+                let (home, cwd, trusted) = (home.clone(), m.cwd.clone(), self.trusted);
+                let (prepared, reads, context) = self
+                    .wait(keys, term, async {
+                        let (_, reads) = options.resolve(&home, None).await?;
+                        let prepared = a.prepare_code_mode(mode).await?;
+                        let context = tokio::task::spawn_blocking(move || {
+                            workspace::Context::discover_for(&home, &cwd, trusted, mode)
+                        })
+                        .await??;
+                        Ok((prepared, reads, context))
+                    })
+                    .await?;
+                a.switch_code_mode(prepared, reads, context.block).await?;
                 self.notebook_draft = Default::default();
                 #[cfg(feature = "gui")]
                 term.listen(a).await;

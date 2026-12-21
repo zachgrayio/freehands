@@ -276,6 +276,15 @@ pub fn replay(
     })
 }
 
+/// Only journals predating provider IDs need this compatibility rule.
+pub fn legacy_tool(output: &str) -> ToolMode {
+    let id = match output.lines().next_back() {
+        Some("[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]") => "ocaml",
+        _ => "bash",
+    };
+    id.parse().expect("valid legacy provider ID")
+}
+
 /// Replay with each call's original language, independent of the current tool.
 pub fn replay_with_tools(
     dir: &Path,
@@ -311,7 +320,7 @@ pub fn replay_with_tools(
         }
         ensure!(n <= MAX_LINE, "Journal entry too large");
         if let Ok(row) = serde_json::from_slice::<Line>(&line) {
-            let tool = row.tool.unwrap_or_default();
+            let tool = row.tool.unwrap_or_else(|| legacy_tool(&row.output));
             display(row.role, &row.text, &row.command, &row.output, tool);
         }
     }

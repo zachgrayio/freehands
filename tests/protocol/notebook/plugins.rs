@@ -201,3 +201,58 @@ with open('pid', 'w') as f:
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn switch_cancels_stalled_handshake_before_discarding_current_mode() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let marker = home.path().join("checking");
+    let worker = include_str!("../../../code_modes/examples/python/worker.py").replace(
+        "        send(type=\"ready\"",
+        &format!("        open({}, 'w').close()\n        import time; time.sleep(30)\n        send(type=\"ready\"", serde_json::to_string(&marker)?),
+    );
+    install(home.path(), &worker)?;
+    let (_, mut term) =
+        super::super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "bash"]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("/code python\r");
+    timeout(Duration::from_secs(5), async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    term.type_keys("\x03");
+    timeout(Duration::from_secs(4), term.until("Interrupted")).await?;
+    term.type_keys("/code bash\r");
+    term.until("Already using Bash").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspector_counts_successes_without_optional_depth() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let worker =
+        include_str!("../../../code_modes/examples/python/worker.py").replace("depth=depth, ", "");
+    install(home.path(), &worker)?;
+    let (server, mut term) =
+        super::super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "python"]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("evaluate\r");
+    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    recv(&mut ws).await;
+    term.type_keys("/code\r");
+    term.until("Read only during turn").await;
+    for (id, code) in [("one", "x=1"), ("fail", "1/0"), ("two", "x+=1")] {
+        call_mode(&mut ws, "python", id, json!({"action":"eval","code":code})).await?;
+    }
+    term.until("2 cells").await;
+    send(&mut ws, done("end", say("done"))).await;
+    Ok(())
+}

@@ -68,9 +68,10 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     last,
                     "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]"
                 );
-                let mode = text(&v, "tool")
-                    .parse::<freehands::shell::ToolMode>()
-                    .unwrap_or_default();
+                let mode = v["tool"].as_str().map_or_else(
+                    || freehands::session::journal::legacy_tool(output),
+                    |id| id.parse().unwrap_or_default(),
+                );
                 let code = text(&v, "command");
                 let title = message
                     .split_once(" · exit ")

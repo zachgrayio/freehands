@@ -173,7 +173,7 @@ fn history_tracks_stack_operations_and_restarts() -> anyhow::Result<()> {
         ("2;;", "[cell 0]"),
         ("3;;", "[new notebook 0]"),
     ];
-    let log = rows.map(|(cmd,status)|serde_json::json!({"role":"tool","tool":"ocaml","command":cmd,"text":"test","output":format!("result\n{status}")}).to_string()).join("\n");
+    let log = rows.map(|(cmd,status)|serde_json::json!({"role":"tool","command":cmd,"text":"test","output":format!("result\n{status}")}).to_string()).join("\n");
     std::fs::create_dir_all(&session.dir)?;
     std::fs::write(session.dir.join("journal.jsonl"), log)?;
     let page = data::session(&session.dir, &session.meta, Tab::Notebook, String::new())?;

@@ -696,7 +696,6 @@ impl Notebook {
                     let view = Arc::make_mut(&mut view);
                     view.running = None;
                     view.live = true;
-                    view.depth = depth;
                     view.bindings = bindings;
                     if !matches!(args.action, Some(super::cell::Action::Stack)) {
                         // At most the last evaluation is a failed, unstacked cell.
@@ -709,6 +708,13 @@ impl Notebook {
                             view.cells.truncate(depth);
                         }
                     }
+                    let caps = args.tool().capabilities();
+                    view.depth = if caps.stack || caps.pop {
+                        depth
+                    } else {
+                        // Only the last cell can be an unstacked failure.
+                        view.cells.len() - usize::from(view.cells.last().is_some_and(|c| c.failed))
+                    };
                 }
 
                 slot.worker = Some(worker);

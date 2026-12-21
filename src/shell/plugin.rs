@@ -277,6 +277,9 @@ impl ToolMode {
             .await?;
         Ok(())
     }
+    pub(crate) fn registered(self) -> bool {
+        self.plugin().is_some()
+    }
     fn plugin(self) -> Option<&'static Plugin> {
         BUNDLED
             .iter()

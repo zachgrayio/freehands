@@ -84,19 +84,24 @@ fn worker(mode: shell::ToolMode) -> std::sync::Arc<WorkerTools> {
     };
     static CACHE: LazyLock<Mutex<HashMap<shell::ToolMode, Arc<WorkerTools>>>> =
         LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().expect("Code mode schema cache");
-    cache
-        .entry(mode)
-        .or_insert_with(|| {
-            let advisory = worker_tools(mode);
-            let base = without_editing(advisory.clone());
-            let schema = serde_json::to_value(&base).expect("Worker schema");
-            Arc::new(WorkerTools {
-                advisory,
-                base,
-                schema,
-            })
+    let build = || {
+        let advisory = worker_tools(mode);
+        let base = without_editing(advisory.clone());
+        let schema = serde_json::to_value(&base).expect("Worker schema");
+        Arc::new(WorkerTools {
+            advisory,
+            base,
+            schema,
         })
+    };
+    if !mode.registered() {
+        return build();
+    }
+    CACHE
+        .lock()
+        .expect("Code mode schema cache")
+        .entry(mode)
+        .or_insert_with(build)
         .clone()
 }
 pub(super) fn schema(mode: shell::ToolMode) -> serde_json::Value {
@@ -245,6 +250,11 @@ impl Request {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+    #[test]
+    fn missing_provider_does_not_pin_a_placeholder_schema() {
+        let mode = "not_installed".parse().expect("valid mode");
+        assert!(!std::sync::Arc::ptr_eq(&worker(mode), &worker(mode)));
+    }
     #[test]
     fn workspace_schema_adds_editing_and_descriptions_are_optional() {
         let mode = shell::ToolMode::command_mode();
