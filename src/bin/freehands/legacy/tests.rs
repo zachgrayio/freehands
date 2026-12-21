@@ -2,6 +2,19 @@ use super::{Result, import, snapshot_dir};
 use freehands::session::{self, Mode, Session, undo::Snapshots};
 use std::{fs, path::Path};
 
+#[test]
+fn repeated_import_does_not_wait_for_inherited_descriptor() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("session.lock");
+    fs::write(&path, [])?;
+    let first = super::hold(&path)?;
+    let _duplicate = first.0.try_clone()?;
+    assert!(super::hold(&path).is_err());
+    drop(first);
+    let _again = super::hold(&path)?;
+    Ok(())
+}
+
 async fn saved(home: &Path, dir: &Path) -> Result<Session> {
     let mut s = Session::open(home, dir, Mode::Local, "model".into(), "low".into(), None)?;
     s.meta.title = "Original".into();

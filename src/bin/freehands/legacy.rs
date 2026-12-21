@@ -49,6 +49,7 @@ fn import(old: &Path, home: &Path) -> Result<()> {
         .truncate(false)
         .open(home.join(".import-rust.lock"))?;
     lock.lock()?;
+    let _import = ImportLock(lock);
     if done.try_exists()? {
         return Ok(());
     }
@@ -160,11 +161,20 @@ fn checkout(old: &Path, home: &Path, cwd: &Path, dirs: &[PathBuf]) -> Result<()>
     Ok(())
 }
 
-fn hold(path: &Path) -> Result<fs::File> {
+// Explicit release matters for repeated imports: a concurrent fork can keep
+// the same file description alive after the parent closes its copy.
+struct ImportLock(fs::File);
+impl Drop for ImportLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn hold(path: &Path) -> Result<ImportLock> {
     ensure!(path.symlink_metadata()?.is_file(), "Invalid legacy lock");
     let file = fs::File::options().read(true).write(true).open(path)?;
     file.try_lock()?;
-    Ok(file)
+    Ok(ImportLock(file))
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> Result<()> {

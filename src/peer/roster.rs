@@ -20,11 +20,7 @@ use std::{
 
 pub(super) type Ipc = ipc_threadsafe::Service;
 type Factory = PortFactory<Ipc, u8>;
-#[cfg(not(windows))]
-type Board = Factory;
-#[cfg(windows)]
 mod lifecycle_lock;
-#[cfg(windows)]
 use lifecycle_lock::Board;
 
 #[cfg(test)]
@@ -171,11 +167,9 @@ fn open(node: &Node<Ipc>, name: &ServiceName) -> Result<Board> {
 
 fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Result<Board> {
     let start = Instant::now();
-    #[cfg(windows)]
     let lock = lifecycle_lock::Lifecycle::new(&lifecycle_lock::path(node, name))?;
     let mut open_only = false;
     let factory = loop {
-        #[cfg(windows)]
         let guard = lock.acquire(start)?;
         match node
             .service_builder(name)
@@ -231,17 +225,13 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             Err(BlackboardOpenError::IsMarkedForDestruction) => (),
             Err(e) => return Err(e.into()),
         }
-        #[cfg(windows)]
         drop(guard);
         ensure!(start.elapsed() < JOIN_TIMEOUT, "Roster opening timed out");
         thread::sleep(
             (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
         );
     };
-    #[cfg(windows)]
-    return Ok(Board::new(factory, lock));
-    #[cfg(not(windows))]
-    Ok(factory)
+    Ok(Board::new(factory, lock))
 }
 
 #[cfg(test)]
