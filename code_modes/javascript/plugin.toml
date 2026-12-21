@@ -5,7 +5,7 @@ command = "../freehands_javascript"
 priority = 5
 [editor]
 extension = "js"
-keywords = "const let var function return async await class for of if else try catch throw JSON console.log print read read_lines read_many write run parallel parallel_capture count_matches replace_once spawn wait poll cancel"
+keywords = "const let var function return async await class for of if else try catch throw JSON JSON.parse JSON.stringify prelude console.log print read read_lines read_many write run parallel parallel_capture count_matches replace_once spawn wait poll cancel"
 example = "const x = 21; x * 2"
 [capabilities]
 persistent = true

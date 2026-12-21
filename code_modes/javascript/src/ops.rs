@@ -110,7 +110,8 @@ fn strings(scope: &mut PinScope, value: Local<Value>, bytes: &mut usize) -> Resu
     for i in 0..len {
         let value = argv.get_index(scope, i).context("Missing argument")?;
         let arg = text(scope, value)?;
-        *bytes += arg.len();
+        // Count empty arguments too so arrays cannot bypass the budget.
+        *bytes += arg.len() + size_of::<String>();
         ensure!(*bytes <= TEXT_LIMIT, "Arguments exceed 16 MiB");
         values.push(arg);
     }
@@ -165,7 +166,8 @@ fn invoke<'s>(
             let list = Local::<v8::Array>::try_from(args.get(1))
                 .context("Expected an array of commands")?;
             let n = list.length();
-            ensure!(n <= 8, "Pass up to eight commands");
+            // The shared scheduler runs waves of eight, just like Starlark.
+            ensure!(n <= 16384, "Too many commands");
             let mut bytes = 0;
             let mut commands = Vec::new();
             for i in 0..n {

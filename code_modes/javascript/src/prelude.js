@@ -57,7 +57,8 @@
     try { return visit(value, 0) } catch { return '[Unprintable]' }
   }
   const print = (...values) => native('print', values.map(display).join(' '))
-  Object.assign(globalThis, {
+  // Keep the native prelude available after a cell shadows a helper name.
+  const prelude = Object.freeze({
     print, console: { log: print, error: print, warn: print, info: print, debug: print },
     read: path => native('read', path),
     read_lines: (path, start, count) => native('read_lines', path, start, count),
@@ -73,5 +74,6 @@
     wait: id => native('wait', id),
     cancel: id => native('cancel', id),
   })
+  Object.assign(globalThis, prelude, { prelude })
   return print
 })

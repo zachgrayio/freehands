@@ -180,3 +180,23 @@ fn oversized_backing_store_fails_without_resetting_the_worker() -> Result<()> {
     assert_eq!(cell(&mut b, "bytes[1]")?, "42");
     Ok(())
 }
+
+#[test]
+fn prelude_batches_more_than_eight_commands_in_order() -> Result<()> {
+    let mut b = Notebook::new()?;
+    cell(
+        &mut b,
+        "const parallel_capture = null; const git = ['git', '--version']",
+    )?;
+    let output = cell(
+        &mut b,
+        r#"
+        const commands = Array(9).fill(git)
+        commands[7] = ['freehands-missing-program-test']
+        const results = prelude.parallel_capture(commands)
+        results.map(([code]) => code)
+    "#,
+    )?;
+    assert_eq!(output, "[0,0,0,0,0,0,0,127,0]");
+    Ok(())
+}
