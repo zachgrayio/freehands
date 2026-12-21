@@ -35,6 +35,9 @@ enum Task {
     Install {
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Build without default features and skip the standalone GUI crate.
+        #[arg(long)]
+        no_default_features: bool,
     },
 }
 
@@ -67,6 +70,10 @@ fn workspace() -> &'static Path {
 
 impl Distribution {
     fn build(release: bool) -> Result<Self> {
+        Self::build_with_options(release, false)
+    }
+
+    fn build_with_options(release: bool, no_default_features: bool) -> Result<Self> {
         // Use Cargo's actual artifacts, not target directory guesses or stale
         // binaries left by other branches in a shared cache.
         let mut cargo = Command::new(env!("CARGO"));
@@ -82,6 +89,9 @@ impl Distribution {
                 "--message-format=json-render-diagnostics",
             ])
             .stderr(std::process::Stdio::inherit());
+        if no_default_features {
+            cargo.args(["--no-default-features", "--exclude", "freehands-gui"]);
+        }
         if release {
             cargo.arg("--release");
         }
@@ -213,14 +223,17 @@ fn main() -> Result<()> {
             std::process::exit(command.status()?.code().unwrap_or(1));
         }
         Task::Package { check } => archive::package(check)?,
-        Task::Install { root } => {
+        Task::Install {
+            root,
+            no_default_features,
+        } => {
             let bin = root
                 .or_else(|| env::var_os("CARGO_INSTALL_ROOT").map(PathBuf::from))
                 .or_else(|| env::var_os("CARGO_HOME").map(PathBuf::from))
                 .or_else(|| env::home_dir().map(|p| p.join(".cargo")))
                 .context("Specify --root")?
                 .join("bin");
-            let dist = Distribution::build(true)?;
+            let dist = Distribution::build_with_options(true, no_default_features)?;
             let stage = tempfile::tempdir()?;
             dist.stage(stage.path())?;
             dist.verify(stage.path())?;
