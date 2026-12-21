@@ -179,7 +179,13 @@ async fn socket_close_after_tool_reports_interruption_without_replay() {
             .join("events.jsonl"),
     )
     .expect("session journal");
-    assert!(events.contains("WebSocket closed (code 1012)"));
+    let failure = events
+        .lines()
+        .find(|line| line.contains("api_error"))
+        .expect("API failure");
+    assert!(failure.contains("WebSocket closed (code 1012); phase=waiting request_bytes="));
+    assert!(failure.contains("reused=true idle_ms="));
+    assert!(failure.contains("socket_age_ms="));
     assert!(!events.contains("private-server-text"));
     peer.ask(4, &sid).await;
     let mut ws = accept(&server).await;

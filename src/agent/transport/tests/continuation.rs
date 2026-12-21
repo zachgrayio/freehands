@@ -442,3 +442,37 @@ async fn cancelled_delta_requires_fresh_full_input() -> Result<()> {
     .await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn queued_close_discards_the_socket_before_selecting_a_delta() -> Result<()> {
+    let (_dir, listener, mut agent) = setup(true).await?;
+    let c = Control::new().0;
+    timeout(Duration::from_secs(10), async {
+        let serve = async {
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            recv(&mut ws).await;
+            send(&mut ws, done("first")).await;
+            Ok::<_, anyhow::Error>(ws)
+        };
+        let (mut ws, _) = tokio::try_join!(serve, agent.turn("start", &c))?;
+        ws.close(None).await?;
+        // Wait for the close to reach the client without consuming it or relying on sleeps.
+        let (socket, _) = agent.transport.socket.as_ref().expect("pooled socket");
+        let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = socket.stream.get_ref() else {
+            panic!("expected loopback TCP");
+        };
+        tcp.peek(&mut [0; 2]).await?;
+        let resume = async {
+            let mut fresh = accept_async(listener.accept().await?.0).await?;
+            let body = recv(&mut fresh).await;
+            assert!(body.get("previous_response_id").is_none());
+            assert_eq!(body["input"][2], message("user", "start"));
+            send(&mut fresh, done("next")).await;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(resume, agent.turn("next", &c))?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
+}

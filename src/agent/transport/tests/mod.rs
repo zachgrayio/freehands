@@ -229,9 +229,12 @@ async fn chatgpt_never_falls_back_after_submission() -> Result<()> {
         t.request(&settings, true, "fake", body, &Control::new().0),
     )
     .await?;
-    assert_eq!(
-        result.err().context("expected disconnect")?.to_string(),
-        "WebSocket closed"
+    let error = result.err().context("expected disconnect")?;
+    assert!(error.is::<WebSocketClosed>());
+    assert!(
+        error
+            .to_string()
+            .starts_with("WebSocket closed; phase=waiting")
     );
     assert!(!t.http_fallback && !t.rejected);
     server.await??;
