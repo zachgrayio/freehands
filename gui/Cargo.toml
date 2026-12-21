@@ -9,7 +9,7 @@ anyhow.workspace = true
 crossterm = { workspace = true, features = ["events", "windows", "bracketed-paste"] }
 glyphon.workspace = true
 ratatui.workspace = true
-tokio = { workspace = true, features = ["sync", "macros"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 unicode-width.workspace = true
 zgui-image.workspace = true
 zgui-ui-icons.workspace = true
@@ -18,7 +18,7 @@ zgui-ui.workspace = true
 zgui.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true
