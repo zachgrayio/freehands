@@ -205,7 +205,13 @@ fn drain(child: &mut std::process::Child) -> io::Result<std::process::ExitStatus
             return Err(e);
         }
         // Do not decide the group is empty while the leader can still fork.
+        let start = Instant::now();
+        let mut reported = false;
         while !exited(pid)? {
+            if !reported && start.elapsed() >= Duration::from_secs(2) {
+                eprintln!("Waiting for group leader {pid} to exit after SIGKILL");
+                reported = true;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
         drain_group(pid)?;
@@ -269,7 +275,19 @@ fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
         Ok(())
     })();
     #[cfg(target_os = "macos")]
-    if !exited(child.id() as i32)? {
+    if probe {
+        // A prompt/check probe cannot start managed jobs or evaluate a cell.
+        // Its stdin was just closed. Do not race normal process exit with a
+        // SIGSTOP for the live interpreter's detached-helper census. Give it
+        // a short grace period, then drain its whole group as usual.
+        let start = Instant::now();
+        while !exited(child.id() as i32)? {
+            if start.elapsed() >= Duration::from_millis(100) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    } else if !exited(child.id() as i32)? {
         darwin::stop_helpers(child.id() as i32);
     }
     drain(&mut child)?;

@@ -463,13 +463,23 @@ async fn probe<T>(mode: ToolMode, run: impl AsyncFnOnce(&mut Worker) -> Result<T
             }
         }
     };
+    let diagnostics = || {
+        let text =
+            String::from_utf8_lossy(&tail).replace(|c: char| c.is_control() && c != '\n', " ");
+        format!("Worker stderr: {}", text.trim())
+    };
     match result {
-        Ok(value) => cleanup.map(|()| value),
+        Ok(value) => {
+            if !tail.is_empty() {
+                cleanup.with_context(diagnostics)?;
+            } else {
+                cleanup?;
+            }
+            Ok(value)
+        }
         Err(mut error) => {
             if !tail.is_empty() {
-                let text = String::from_utf8_lossy(&tail)
-                    .replace(|c: char| c.is_control() && c != '\n', " ");
-                error = error.context(format!("Worker stderr: {}", text.trim()));
+                error = error.context(diagnostics());
             }
             if let Err(e) = cleanup {
                 error = error.context(format!("Worker cleanup also failed: {e:#}"));
