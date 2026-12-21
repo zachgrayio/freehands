@@ -1,6 +1,6 @@
 //! Fast path for Bash command checkpoints. Turn creation still uses Git to
 //! initialize the private repository independently of the project index.
-use super::{Context, Path, Result, Snapshots, ensure, fs, git};
+use super::{Context, Path, Result, Snapshots, ensure, git};
 use git2::{Delta, FileMode, Index, Oid, Repository, RepositoryOpenFlags, Signature, Tree};
 
 pub(super) enum Boundary {
@@ -27,7 +27,10 @@ struct Prepared {
 }
 
 impl Snapshots {
-    pub(super) async fn command_tree(&self, phase: Boundary) -> Result<(fs::File, String)> {
+    pub(super) async fn command_tree(
+        &self,
+        phase: Boundary,
+    ) -> Result<(crate::storage::LockGuard, String)> {
         use std::sync::atomic::Ordering::Relaxed;
         ensure!(
             self.timeouts.load(Relaxed) < 2,

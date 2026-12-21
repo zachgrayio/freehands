@@ -12,6 +12,7 @@ rust_binary(
 )
 
 exports_files(["plugin.toml"])
+exports_files(["src/main.rs"], visibility = ["//tools/worker_bench:__pkg__"])
 
 rust_test(
     name = "freehands_starlark_test",

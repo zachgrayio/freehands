@@ -121,9 +121,31 @@ pub(crate) fn try_lock(path: &Path) -> Result<Option<fs::File>> {
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
+// A concurrent fork can hold a duplicate descriptor until exec. Release the
+// advisory lock at the end of the critical section, not at the last close.
+pub(crate) struct LockGuard(pub(crate) fs::File);
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lock_release_does_not_wait_for_duplicate_descriptor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("lock");
+    let guard = LockGuard(lock(&path)?);
+    let _duplicate = guard.0.try_clone()?;
+    assert!(try_lock(&path)?.is_none());
+    drop(guard);
+    assert!(try_lock(&path)?.is_some());
+    Ok(())
+}
+
 /// Atomically update `$FREEHANDS_HOME/config.json` under `config.lock`.
 pub fn configure(home: &Path, update: impl FnOnce(&mut Value)) -> Result<()> {
-    let _guard = lock(&home.join("config.lock"))?;
+    let _guard = LockGuard(lock(&home.join("config.lock"))?);
     let mut data = config(home)?;
     update(&mut data);
     atomic(&home.join("config.json"), &data)

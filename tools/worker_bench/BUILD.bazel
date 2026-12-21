@@ -3,6 +3,7 @@ load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 
 rust_binary(
     name = "helpers",
+    compile_data = ["//code_modes/starlark:src/main.rs"],
     srcs = ["benches/helpers.rs"],
     crate_root = "benches/helpers.rs",
     tags = ["manual"],
