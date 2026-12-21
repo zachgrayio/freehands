@@ -57,12 +57,10 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         // The host agent's BEP directory isn't mounted in the build container.
         set_build_event_binary_file_path: false,
         set_execution_log_compact_file_path: false,
-        allowed_commands: ["bazel", "buildkite-agent", "cargo", "docker", "bash", "tar", "powershell.exe"],
+        allowed_commands: ["bazel", "buildkite-agent", "docker", "bash", "tar", "powershell.exe"],
         env: {
             BUILDKITE_GIT_LFS_ENABLED: "false",
             GIT_LFS_SKIP_SMUDGE: "1",
-            CARGO_INCREMENTAL: "0",
-            CARGO_TERM_COLOR: "always",
             RUST_BACKTRACE: "1"
         },
         default_plugins: [
@@ -75,25 +73,19 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             },
             {
                 "docker#v5.14.0": {
-                    image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r2",
+                    image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3",
                     chown: true,
                     "mount-buildkite-agent": false,
                     // Peer workers isolate their umask with unshare(CLONE_FS).
                     "security-opts": ["seccomp=tools/ci/seccomp.json"],
                     "shm-size": "1g",
-                    environment: ["CRITERION_HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL",
-                                  "CARGO_TERM_COLOR", "RUST_BACKTRACE", "RUSTFLAGS"],
+                    environment: ["CRITERION_HOME", "RUST_BACKTRACE"],
                     volumes: ["/cache/bkcache:/cache/bkcache"]
                 }
             }
         ],
         presets: {
             linux: {
-                env: {
-                    CARGO_HOME: "/cache/bkcache/cargo-home",
-                    CARGO_TARGET_DIR: "/cache/bkcache/target",
-                    RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-                },
                 cache: { name: "freehands-linux", paths: ["target"], size: "100g" },
                 timeout_in_minutes: 90
             }
@@ -134,33 +126,19 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 timeout_in_minutes: 60,
                 commands: [
                     cmd!("buildkite-agent secret get PACKAGES_TOKEN | docker login packages.buildkite.com/zachgray/freehands-ci --username buildkite --password-stdin"),
-                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r2 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r2 --push tools/ci"),
+                    cmd!("docker manifest inspect packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3 >/dev/null 2>&1 || docker buildx build --tag packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3 --push tools/ci"),
                     cmd!("docker logout packages.buildkite.com/zachgray/freehands-ci")
                 ]
             },
             command {
-                key: "lint",
-                label: ":mag: Format and Clippy",
-                preset: "linux",
-                depends_on: ["publish"],
-                if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
-                commands: [
-                    cmd!("cargo fmt --all --check"),
-                    cmd!("cargo fmt --manifest-path tools/ci/Cargo.toml --check"),
-                    cmd!("bash tools/ci/v8.sh cargo clippy --locked --workspace --all-targets -- -D warnings"),
-                    cmd!("cargo clippy --locked --no-default-features --all-targets -- -D warnings"),
-                    cmd!("cargo clippy --locked --manifest-path tools/ci/Cargo.toml --all-targets -- -D warnings")
-                ]
-            },
-            command {
                 key: "bazel-linux",
-                label: ":bazel: Linux host and package tests",
+                label: ":bazel: Linux checks",
                 preset: "linux",
                 depends_on: ["publish"],
                 commands: [
-                    bazel_build { target_patterns: runtime!("//:freehands //tools/ci:gen_ci_pipeline"), config: "ci_linux" },
-                    bazel_test { target_patterns: runtime!("//tools/ci:pipeline_test //gui:gui_test //code_modes/... //xtask:package_test"), config: "ci_linux" },
-                    bazel_run { target_patterns: runtime!("//:freehands"), config: "ci_linux", args: ["code_mode", "check", "starlark"] }
+                    bazel_test { target_patterns: runtime!("//:host_tests //tools/ci:pipeline_test //gui:gui_test //code_modes/... //xtask:package_test"), config: "ci_checks" },
+                    bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
+                    cmd!("bash tools/ci/test.sh")
                 ]
             },
             command {
@@ -176,49 +154,11 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     bazel_run { target_patterns: runtime!("//tools/worker_bench:helpers"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] }
                 ]
             },
-            // Hosted agents commit a volume only when the job exits successfully.
-            // Save both sets of test binaries before running any tests.
-            command {
-                key: "build-tests",
-                label: ":rust: Build Linux tests",
-                preset: "linux",
-                depends_on: ["lint"],
-                if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
-                r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
-                commands: [bazel_build { target_patterns: runtime!("//:host_tests"), config: "ci_linux" }]
-            },
-            command {
-                key: "test",
-                label: ":test_tube: Linux terminal, GUI and peer stress",
-                preset: "linux",
-                depends_on: ["build-tests"],
-                if_changed: { include: "**", exclude: ["**.md", "docs/**"] },
-                r#if: r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#,
-                commands: [
-                    bazel_test { target_patterns: runtime!("//:host_tests"), config: "ci_linux" },
-                    bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
-                    cmd!("bash tools/ci/test.sh")
-                ]
-            },
-            // The branch suite is diff-filtered and excludes tags. A release
-            // always needs real Linux tests, even if its diff against main is empty.
-            command {
-                key: "release-test-linux",
-                label: ":test_tube: Linux release checks",
-                depends_on: ["publish"],
-                preset: "linux",
-                r#if: runtime!(RELEASE_IF),
-                commands: [
-                    bazel_test { target_patterns: runtime!("//:host_tests"), config: "ci_linux" },
-                    bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
-                    cmd!("bash tools/ci/test.sh")
-                ]
-            },
             // Main may be its own diff base. Never use if_changed on artifacts.
             command {
                 key: "package-linux",
                 label: ":package: Linux x86_64",
-                depends_on: ["publish", "release-test-linux"],
+                depends_on: ["bazel-linux"],
                 preset: "linux",
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
                 commands: [bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", compilation_mode: "opt", args: ["package"] }],
@@ -286,7 +226,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 label: ":github: Draft GitHub release",
                 no_default_plugins: true,
                 r#if: runtime!(RELEASE_IF),
-                depends_on: ["lint", "release-test-linux", "package-linux", "check-macos", "check-windows"],
+                depends_on: ["package-linux", "check-macos", "check-windows"],
                 timeout_in_minutes: 15,
                 commands: [cmd!("bash tools/ci/github-release.sh")]
             }
@@ -338,12 +278,22 @@ mod tests {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         let job = step(&yaml, "bazel-linux")?;
         let commands = job["commands"].as_sequence().context("bazel commands")?;
-        for (command, verb) in commands.iter().zip(["build", "test", "run"]) {
-            let command = command.as_str().context("command string")?;
-            assert!(command.starts_with(&format!("bazel {verb} --config=ci_linux ")));
-            assert!(!command.contains("BUILDKITE_BUILD_PATH"));
-        }
         assert_eq!(commands.len(), 3);
+        let test = commands[0].as_str().context("test command")?;
+        assert!(test.starts_with("bazel test --config=ci_checks "));
+        for target in [
+            "//:host_tests",
+            "//tools/ci:pipeline_test",
+            "//gui:gui_test",
+            "//code_modes/...",
+            "//xtask:package_test",
+        ] {
+            assert!(test.split_whitespace().any(|arg| arg == target));
+        }
+        let archive = commands[1].as_str().context("archive check")?;
+        assert!(archive.starts_with("bazel run --config=ci_linux "));
+        assert!(archive.contains("//xtask:standard -- package --check"));
+        assert_eq!(commands[2], "bash tools/ci/test.sh");
         let bench = step(&yaml, "bench-modes")?;
         assert_eq!(bench["if"], r#"build.message =~ /\[bench-modes\]/i"#);
         assert_eq!(bench["env"]["CRITERION_HOME"], "/cache/bkcache/criterion");
@@ -351,20 +301,19 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_and_native_cargo_layout_agree() -> Result<()> {
+    fn cargo_is_confined_to_generator_bootstrap() -> Result<()> {
         let mirror: Value =
             serde_yaml::from_str(include_str!("../../../../.buildkite/pipeline.yml"))?;
         let bootstrap = &mirror["steps"][0];
-        let yaml: Value = serde_yaml::from_str(&generate()?)?;
-        for key in ["CARGO_HOME", "CARGO_TARGET_DIR"] {
-            assert_eq!(bootstrap["env"][key], step(&yaml, "lint")?["env"][key]);
-        }
+        assert!(!generate()?.contains("cargo "));
         assert!(
             include_str!("../../../../.cargo/config.toml").contains(r#"target = "host-tuple""#)
         );
         let entry = format!(
             "{}/x86_64-unknown-linux-gnu/debug/gen_ci_pipeline",
-            yaml["env"]["CARGO_TARGET_DIR"].as_str().unwrap_or_default()
+            bootstrap["env"]["CARGO_TARGET_DIR"]
+                .as_str()
+                .unwrap_or_default()
         );
         assert!(
             bootstrap["command"]
@@ -384,7 +333,7 @@ mod tests {
         let toolchain = include_str!("../../../../rust-toolchain.toml");
         let rust = toolchain.split('"').nth(1).unwrap_or_default();
         assert!(dockerfile.contains(&format!("FROM rust:{rust}-bookworm")));
-        for key in ["lint", "build-tests", "test", "package-linux"] {
+        for key in ["bazel-linux", "bench-modes", "cpp-linux", "package-linux"] {
             let job = step(&yaml, key)?;
             assert_eq!(job["secrets"]["DOCKER_LOGIN_PASSWORD"], "PACKAGES_TOKEN");
             let plugins = &job["plugins"];
@@ -501,8 +450,8 @@ mod tests {
     fn release_requires_version_tag_and_all_platforms() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
         let publish = step(&yaml, "github-release")?;
-        let tests = step(&yaml, "release-test-linux")?;
-        assert_eq!(tests["if"], RELEASE_IF);
+        let tests = step(&yaml, "bazel-linux")?;
+        assert!(tests["if"].is_null());
         assert_eq!(publish["if"], RELEASE_IF);
         assert!(RELEASE_IF.contains("build.tag =~ /^v"));
         assert!(RELEASE_IF.ends_with("$$/"));
@@ -510,52 +459,26 @@ mod tests {
         assert!(publish["cache"].is_null());
         assert!(publish["if_changed"].is_null());
         assert!(tests["if_changed"].is_null());
-        assert_eq!(tests["commands"], step(&yaml, "test")?["commands"]);
         assert_eq!(
-            step(&yaml, "package-linux")?["depends_on"][1],
-            "release-test-linux"
+            step(&yaml, "package-linux")?["depends_on"][0],
+            "bazel-linux"
         );
         assert_eq!(
             publish["depends_on"],
-            serde_yaml::to_value([
-                "lint",
-                "release-test-linux",
-                "package-linux",
-                "check-macos",
-                "check-windows"
-            ])?
+            serde_yaml::to_value(["package-linux", "check-macos", "check-windows"])?
         );
         Ok(())
     }
 
     #[test]
-    fn checks_share_change_filters_but_artifacts_do_not() -> Result<()> {
+    fn linux_checks_run_once_before_optional_packaging() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
-        let lint = step(&yaml, "lint")?;
-        let build = step(&yaml, "build-tests")?;
-        let test = step(&yaml, "test")?;
+        for key in ["lint", "build-tests", "test", "release-test-linux"] {
+            assert!(step(&yaml, key).is_err());
+        }
+        assert_eq!(step(&yaml, "bazel-linux")?["depends_on"][0], "publish");
         let package = step(&yaml, "package-linux")?;
-        assert_eq!(lint["depends_on"][0], "publish");
-        assert_eq!(build["depends_on"][0], "lint");
-        assert_eq!(test["depends_on"][0], "build-tests");
-        assert_eq!(build["if_changed"], test["if_changed"]);
-        assert_eq!(build["if"], test["if"]);
-        assert_eq!(
-            build["command"],
-            "bazel build --config=ci_linux --invocation_id=$$BUILDKITE_JOB_ID //:host_tests"
-        );
-        assert_eq!(
-            test["commands"][0],
-            "bazel test --config=ci_linux //:host_tests"
-        );
-        assert_eq!(test["commands"][2], "bash tools/ci/test.sh");
-        assert_eq!(lint["if_changed"], test["if_changed"]);
-        assert_eq!(lint["if_changed"]["exclude"][0], "**.md");
-        assert_eq!(
-            test["if"],
-            r#"build.branch != "main" && env('BUILDKITE_TAG') == ''"#
-        );
-        assert_eq!(package["depends_on"][0], "publish");
+        assert_eq!(package["depends_on"][0], "bazel-linux");
         assert!(package["if_changed"].is_null());
         assert_eq!(
             package["if"],

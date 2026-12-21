@@ -14,11 +14,7 @@ RUN curl -fsSL --retry 3 https://github.com/bazelbuild/bazelisk/releases/downloa
  && chmod 755 /usr/local/bin/bazel
 ENV BAZELISK_HOME=/cache/bkcache/bazelisk
 
-RUN rustup set auto-self-update disable \
- && rustup component add rustfmt clippy \
- && cargo install --locked cargo-nextest --version 0.9.154
-
-# build.rs owns the private opam switch. Keep it on the same volume as Cargo,
+# Keep the locked opam switch on the same volume as Bazel,
 # not in an image layer or a container's writable overlay.
 RUN mkdir -p /root/.cache && ln -s /cache/bkcache /root/.cache/freehands
 ENV FREEHANDS_CI_CONTAINER=1
