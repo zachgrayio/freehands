@@ -725,35 +725,53 @@ async fn babashka_example_worker() -> Result<()> {
 }
 
 // Runs the nbb example end to end when Node.js and the example's
-// `node_modules` (from `npm install`) are available, or set `NODE`.
+// `node_modules` (from `npm install`) are available. Set `NODE` and
+// `NBB_NODE_MODULES` to override discovery.
 #[tokio::test]
 async fn nbb_example_worker() -> Result<()> {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("code_modes/examples/nbb");
+    let modules = std::env::var_os("NBB_NODE_MODULES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "code_modes/examples/nbb/node_modules".into());
     let Some(node) = std::env::var_os("NODE")
         .map(std::path::PathBuf::from)
         .or_else(|| which::which("node").ok())
-        .filter(|_| example.join("node_modules/nbb").is_dir())
+        .filter(|_| modules.join("nbb").is_dir())
     else {
         eprintln!("Skipping: needs node and `npm install` in code_modes/examples/nbb");
         return Ok(());
     };
     let home = tempfile::tempdir()?;
-    let spec = fs::read_to_string(example.join("plugin.toml"))?;
+    let dir = home.path().join("nbb plugin");
+    fs::create_dir_all(&dir)?;
+    let spec = include_str!("../../../code_modes/examples/nbb/plugin.toml");
     ensure!(spec.contains("\"/usr/local/bin/node\""));
-    fs::create_dir_all(home.path().join("code_modes"))?;
-    let registration = home.path().join("nbb plugin");
-    fs::create_dir_all(&registration)?;
     fs::write(
-        registration.join("plugin.toml"),
-        spec.replace("\"/usr/local/bin/node\"", &serde_json::to_string(&node)?)
-            .replace(
-                "\"{plugin}/worker.mjs\"",
-                &serde_json::to_string(&example.join("worker.mjs"))?,
-            ),
+        dir.join("plugin.toml"),
+        spec.replace("\"/usr/local/bin/node\"", &serde_json::to_string(&node)?),
     )?;
+    for (name, text) in [
+        (
+            "worker.mjs",
+            include_str!("../../../code_modes/examples/nbb/worker.mjs"),
+        ),
+        (
+            "notebook.cljs",
+            include_str!("../../../code_modes/examples/nbb/notebook.cljs"),
+        ),
+        (
+            "prompt.md",
+            include_str!("../../../code_modes/examples/nbb/prompt.md"),
+        ),
+    ] {
+        fs::write(dir.join(name), text)?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(std::path::absolute(&modules)?, dir.join("node_modules"))?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(std::path::absolute(&modules)?, dir.join("node_modules"))?;
     cli(
         home.path(),
-        &["add", "nbb", registration.to_str().context("plugin path")?],
+        &["add", "nbb", dir.to_str().context("plugin path")?],
     )?;
     cli(home.path(), &["check", "nbb"])?;
     let (_dir, _home, mut child, mut ws) = start_session("nbb", home).await?;
