@@ -1,0 +1,7 @@
+{
+  "eval": "(+ 10000 @)",
+  "read": "(.-length (fs/readFileSync \"fixture.txt\" \"utf8\"))",
+  "write": "(fs/writeFileSync \"result.txt\" \"10000-@\")",
+  "count": "(count-matches (str (fs/readFileSync \"fixture.txt\")) \"abc\")",
+  "binding": "(def bench_value @)"
+}

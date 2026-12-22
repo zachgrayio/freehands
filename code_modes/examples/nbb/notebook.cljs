@@ -99,12 +99,14 @@
   (doseq [[sym target] (ns-map cell-ns)
           :when (not (identical? target (get mappings sym)))]
     (ns-unmap cell-ns sym))
-  (doseq [[sym target] mappings
-          :when (and (var? target) (not (identical? target (get (ns-map cell-ns) sym))))]
+  (doseq [:let [current (ns-map cell-ns)]
+          [sym target] mappings
+          :when (and (var? target) (not (identical? target (get current sym))))]
     (if (= cell-ns (:ns (meta target)))
       (intern cell-ns (with-meta sym (meta target)) (get roots target))
       (binding [*ns* cell-ns] (refer (ns-name (:ns (meta target))) :only [sym]))))
-  (doseq [[v value] roots :when (identical? v (get (ns-map cell-ns) (:name (meta v))))]
+  (doseq [:let [current (ns-map cell-ns)]
+          [v value] roots :when (identical? v (get current (:name (meta v))))]
     (alter-var-root v (constantly value)))
   (doseq [a (keys (ns-aliases cell-ns)) :when (not (contains? aliases a))]
     (ns-unalias cell-ns a))

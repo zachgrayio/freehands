@@ -141,7 +141,6 @@ async function execute({ action, code, description, output, env }) {
     for (const k of Object.keys(process.env)) if (!(k in baseline)) delete process.env[k];
     Object.assign(process.env, baseline);
     process.chdir(cwd);
-    fs.fsyncSync(outFd);
     fs.closeSync(outFd);
     outFd = null;
   }

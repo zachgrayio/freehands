@@ -1,0 +1,7 @@
+{
+  "eval": "(+ 10000 @)",
+  "read": "(count (slurp \"fixture.txt\"))",
+  "write": "(spit \"result.txt\" \"10000-@\")",
+  "count": "(count-matches (slurp \"fixture.txt\") \"abc\")",
+  "binding": "(def bench_value @)"
+}

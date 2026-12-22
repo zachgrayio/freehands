@@ -145,12 +145,14 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
   (doseq [[sym target] (ns-map cell-ns)
           :when (not (identical? target (get mappings sym)))]
     (ns-unmap cell-ns sym))
-  (doseq [[sym target] mappings
-          :when (not (identical? target (get (ns-map cell-ns) sym)))]
+  (doseq [:let [current (ns-map cell-ns)]
+          [sym target] mappings
+          :when (not (identical? target (get current sym)))]
     (if (and (var? target) (= cell-ns (:ns (meta target))))
       (intern cell-ns (with-meta sym (meta target)) (get roots target))
       (when (var? target) (refer (ns-name (:ns (meta target))) :only [sym]))))
-  (doseq [[v value] roots :when (identical? v (get (ns-map cell-ns) (:name (meta v))))]
+  (doseq [:let [current (ns-map cell-ns)]
+          [v value] roots :when (identical? v (get current (:name (meta v))))]
     (alter-var-root v (constantly value)))
   (doseq [alias (keys (ns-aliases cell-ns)) :when (not (contains? aliases alias))]
     (ns-unalias cell-ns alias))
