@@ -250,9 +250,13 @@ impl ToolMode {
     }
 
     /// Default session selection. This is not a worker ID.
+    ///
+    /// # Panics
+    /// Only if the ID capacity is reduced below the four bytes required by `auto`.
     pub fn auto() -> Self {
-        Self(ArrayString::from("auto").expect("short ID"))
+        Self(ArrayString::from("auto").expect("auto must fit in a tool ID"))
     }
+
     /// Providers shipped beside this executable, in default auto tab order.
     /// User-installed workers must be explicitly selected, never inferred.
     pub fn bundled() -> impl Iterator<Item = Self> {
