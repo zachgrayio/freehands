@@ -50,6 +50,32 @@ def template_recovery(cell):
     cell('std::cout << word << ":" << both;', 'hello world:worldworld')
 
 
+def bundled_session(cell):
+    # Keep the same process and interpreter throughout. Each iteration must
+    # compile and run a new cell, not loop inside a single JIT function.
+    cell('''#include <span>
+#include <typeinfo>
+#include <vector>
+struct CellError : std::runtime_error { using std::runtime_error::runtime_error; };
+std::vector<int> history;
+int append_value(int n) {
+    history.push_back(n);
+    return std::span<const int>(history).back();
+}
+void fail_cell() { throw CellError("from earlier cell"); }''', '')
+    for n in range(1, 2049):
+        cell(f'printf("value=%d;", append_value({n}));', f'value={n};')
+        if n % 256 == 0:
+            cell('append_value(-1); unknown_value;', 'error:', 1)
+            cell('try { fail_cell(); } catch (const std::exception &e) { '
+                 'if (typeid(e) == typeid(CellError)) puts(dynamic_cast<const CellError &>(e).what()); }',
+                 'from earlier cell')
+            cell('fail_cell();', 'C++ exception', 1)
+            cell('printf("size=%d;", int(history.size()));', f'size={n};')
+    cell('for (int i = 0; i < 2048; ++i) if (history.at(i) != i + 1) fail_cell(); '
+         'puts("history intact");', 'history intact')
+
+
 def failed_cell_recovery(cell):
     # Neither global initializers nor top-level statements from a rejected
     # cell should run with the next valid input. Earlier lazy code must live.
@@ -304,6 +330,8 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
             (dict(op='cancel', id=3), None),
         ])
         cell('fh::spawn({});', 'empty command', 1)
+        if bundled:
+            bundled_session(cell)
         cell('puts("alive");', 'alive')
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])
