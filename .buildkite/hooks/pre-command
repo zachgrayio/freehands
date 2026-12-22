@@ -24,7 +24,9 @@ key=$(buildkite-agent secret get BB_API_KEY)
     set -C
     {
         if [[ $BUILDKITE_STEP_KEY == windows ]]; then
-            echo 'startup --output_user_root=C:/b'
+            # The hosted Windows agent has a small OS disk and a separate checkout drive.
+            checkout=$(cygpath -m "$PWD")
+            printf 'startup --output_user_root=%s/b\n' "${checkout%%/*}"
         fi
         printf 'common:buildbuddy_auth --remote_header=x-buildbuddy-api-key=%s\n' "$key"
         printf 'common:buildbuddy_auth --bes_header=x-buildbuddy-api-key=%s\n' "$key"

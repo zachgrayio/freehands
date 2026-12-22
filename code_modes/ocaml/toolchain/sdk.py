@@ -57,7 +57,7 @@ def main(bootstrap, sdk, headers, *archives):
     if WINDOWS and "FREEHANDS_BASH" not in os.environ:
         git = Path(subprocess.check_output(["git", "--exec-path"], text=True).strip())
         bash = git.parents[2] / "bin/bash.exe"
-    parent = Path("C:/fhci") if WINDOWS else None
+    parent = Path(sdk.resolve().anchor) / "fhci" if WINDOWS else None
     if parent:
         parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
@@ -67,6 +67,9 @@ def main(bootstrap, sdk, headers, *archives):
             # Python uppercases Windows environment keys. Cygwin's msvs-detect
             # uses case-sensitive printenv to locate Visual Studio's vswhere.exe.
             env["ProgramFiles(x86)"] = env.pop("PROGRAMFILES(X86)")
+            scratch = root / "tmp"
+            scratch.mkdir()
+            env.update(TEMP=str(scratch), TMP=str(scratch))
         subprocess.run([bash, bootstrap.as_posix(), "--prepare"], check=True, env=env)
         export(root / ("win" if WINDOWS else "5.3.0"), sdk, headers, archives)
 
