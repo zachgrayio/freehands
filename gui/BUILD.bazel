@@ -7,7 +7,7 @@ rust_library(
     crate_name = "freehands_gui",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
-    compile_data = glob(["assets/**"]) + ["//:icons/capture.rs", "//:icons/mark.rs", "//:icons/freehands.png", "//:icons/sidebar.png"],
+    compile_data = glob(["assets/**"]) + ["//icons:capture.rs", "//icons:mark.rs", "//icons:freehands.png", "//icons:sidebar.png"],
     deps = all_crate_deps(normal = True),
     visibility = ["//src:__subpackages__", "//tests:__pkg__", "//examples:__pkg__"],
 )

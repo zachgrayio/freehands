@@ -24,21 +24,11 @@ rust_binary(
     crate_name = "freehands",
     crate_root = "freehands/main.rs",
     srcs = [":sources"],
-    compile_data = ["//:icons/mark.rs", "//gui:src/model.rs"],
+    compile_data = ["//icons:mark.rs", "//gui:src/model.rs"],
     aliases = aliases(),
     crate_features = [],
     version = "0.1.0",
     deps = ["//src:headless_core", "//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True),
-    visibility = ["//src/bin/full:__pkg__"],
-    tags = ["manual"],
-)
-
-genrule(
-    name = "windows_icon",
-    srcs = ["//:icons/freehands.rc", "//:icons/freehands.ico"],
-    outs = ["freehands.res"],
-    tools = ["@llvm//tools:llvm-rc"],
-    cmd = "$(execpath @llvm//tools:llvm-rc) -no-preprocess -fo $@ $(location //:icons/freehands.rc)",
     visibility = ["//src/bin/full:__pkg__"],
     tags = ["manual"],
 )

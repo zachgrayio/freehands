@@ -41,16 +41,16 @@ def cli(full = False):
         name = "freehands",
         srcs = ["//src/bin:sources"],
         crate_root = "//src/bin:freehands/main.rs",
-        compile_data = ["//:icons/mark.rs", "//gui:src/model.rs"] + select({
-            "@platforms//os:windows": ["//src/bin:windows_icon"],
-            "//conditions:default": [],
-        }),
+        compile_data = ["//icons:mark.rs", "//gui:src/model.rs"],
         crate_features = crate_data()["crate_features"],
         aliases = aliases(),
         data = [":providers"] + ([":clang_headers"] if full else []),
-        deps = ["//src:core"] + all_crate_deps(normal = True),
+        deps = ["//src:core"] + all_crate_deps(normal = True) + select({
+            "@platforms//os:windows": ["//icons:windows_icon"],
+            "//conditions:default": [],
+        }),
         rustc_flags = select({
-            "@platforms//os:windows": ["-Clink-arg=$(execpath //src/bin:windows_icon)", "-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
+            "@platforms//os:windows": ["-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
             "//conditions:default": [],
         }),
         version = "0.1.0",

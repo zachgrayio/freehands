@@ -6,8 +6,6 @@ platform(
 
 exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Cargo.lock"])
 
-exports_files(["icons/capture.rs", "icons/mark.rs", "icons/freehands.png", "icons/sidebar.png", "icons/freehands.ico", "icons/freehands.rc"])
-
 alias(
     name = "freehands",
     actual = "//src/bin:freehands",
