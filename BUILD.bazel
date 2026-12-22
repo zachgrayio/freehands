@@ -10,6 +10,7 @@ exports_files([
     "MODULE.bazel",
     "Cargo.toml",
     "Cargo.lock",
+    "LICENSE",
     "THIRD_PARTY_NOTICES.md",
 ])
 

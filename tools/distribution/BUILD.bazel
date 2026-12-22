@@ -9,6 +9,7 @@ _WORKERS = ["//code_modes/%s:freehands_%s" % (m, m) for m in MODES]
 _MANIFESTS = ["//code_modes/%s:plugin.toml" % m for m in MODES]
 
 _NOTICES = [
+    "//:LICENSE",
     "//:THIRD_PARTY_NOTICES.md",
     "//code_modes/cpp:NOTICES.md",
     "//code_modes/javascript:NOTICES.md",
