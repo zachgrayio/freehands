@@ -676,3 +676,49 @@ async fn interrupted_upgrade_retries_before_the_only_submission() -> Result<()> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Result<()> {
+    for (model, base, rewritten) in [
+        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true),
+        ("m", "http://127.0.0.1:8317/v1", false),
+        ("claude-opus-5-5", BASE, false),
+    ] {
+        for incremental in [false, true] {
+            let (_dir, listener, mut agent) = setup(incremental).await?;
+            agent.settings.base = base.into();
+            agent.session.meta.model = model.into();
+            let role = if rewritten { "user" } else { "developer" };
+            let server = async {
+                let mut ws = accept_async(listener.accept().await?.0).await?;
+                let first = recv(&mut ws).await;
+                send(&mut ws, json!({"type":"response.completed","response":{"id":"one","output":[{"type":"function_call","name":"bash","call_id":"c","arguments":json!({"action":"eval","code":"true","description":"noop"}).to_string()}]}})).await;
+                let second = recv(&mut ws).await;
+                send(&mut ws, done("two")).await;
+                Ok::<_, anyhow::Error>((first, second))
+            };
+            let (control, _events) = Control::new();
+            let ((first, second), ()) = timeout(Duration::from_secs(10), async {
+                tokio::try_join!(server, agent.turn("start", &control))
+            })
+            .await??;
+            let input = second["input"].as_array().context("input")?;
+            let meter = input.last().context("meter")?;
+            assert!(meter.to_string().contains("[harness] turn 1"));
+            assert_eq!(meter["role"], role);
+            assert_eq!(second.get("previous_response_id").is_some(), incremental);
+            if !incremental {
+                let before = first["input"].as_array().context("input")?;
+                assert_eq!(&input[..before.len()], before.as_slice());
+                let instructions =
+                    |items: &[Value]| items.iter().filter(|v| v["role"] == "developer").count();
+                assert_eq!(instructions(input) == instructions(before), rewritten);
+            }
+            // The transcript keeps the original role.
+            assert!(agent.session.items().iter().any(|v| {
+                v["role"] == "developer" && v.to_string().contains("[harness] turn 1")
+            }));
+        }
+    }
+    Ok(())
+}
