@@ -54,10 +54,11 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
         .filter(|a| caps.supports(*a))
         .collect::<Vec<_>>();
     props["action"]["enum"] = serde_json::to_value(actions).expect("Code mode actions");
-    if matches!(
+    let auto = matches!(
         interface,
         Interface::AutoInteractive | Interface::AutoHeadless
-    ) {
+    );
+    if auto {
         props["action"]["enum"]
             .as_array_mut()
             .expect("actions")
@@ -71,7 +72,7 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
     if !mode.terminator().is_empty() {
         source.push_str(&format!(" End with {}.", mode.terminator()));
     }
-    if caps.stack || caps.pop {
+    if auto || caps.stack || caps.pop {
         source.push_str(" Use an empty string for other actions.");
     }
     props["code"]["description"] = source.into();

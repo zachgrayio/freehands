@@ -7,7 +7,7 @@ mod surface;
 
 use super::{
     clean,
-    inspector::{Command, Inspector},
+    inspector::{Archive, Command, Drafts, Inspector, Runtimes},
     shared::theme::Theme,
 };
 use anyhow::{Context, Result};
@@ -66,10 +66,10 @@ type Frame = Option<Arc<Buffer>>;
 type PeerFeed = Option<watch::Receiver<PeerView>>;
 enum Update {
     Opening(Box<Meta>),
-    Session(Box<Meta>, PeerFeed, String, freehands::shell::NotebookView),
+    Session(Box<Meta>, PeerFeed, String, Runtimes, Option<Archive>),
     Done(Tab, bool, Result<String>),
     RenameFailed(anyhow::Error),
-    View(Tab),
+    View(Tab, Option<freehands::shell::ToolMode>),
     Settings,
     Working(bool),
     Theme(Theme),
@@ -78,7 +78,7 @@ enum Update {
 pub(super) enum Request {
     Inspector {
         session: String,
-        mode: freehands::shell::ToolMode,
+        target: Option<freehands::shell::NotebookView>,
         tab: Tab,
         command: Command,
     },
@@ -96,11 +96,9 @@ pub(super) struct Panel {
     theme: watch::Receiver<Theme>,
 }
 struct Worker {
-    draft: ratatui_textarea::TextArea<'static>,
-    other_drafts:
-        std::collections::HashMap<freehands::shell::ToolMode, ratatui_textarea::TextArea<'static>>,
-    evaluating: bool,
-    notebook: freehands::shell::NotebookView,
+    drafts: Drafts,
+    evaluating: Option<freehands::shell::NotebookView>,
+    runtimes: Runtimes,
     trash_on_exit: Option<String>,
     requests: mpsc::Sender<Request>,
     cancel: CancellationToken,

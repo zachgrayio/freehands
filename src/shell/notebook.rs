@@ -1,4 +1,6 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
+mod activity;
+pub use activity::InspectionState;
 mod jobs;
 pub(super) mod login;
 pub(crate) mod pool;
@@ -31,7 +33,11 @@ pub(crate) struct Notebook {
 
 /// Read-only view of this runner, never reconstructed from recorded sessions.
 #[derive(Clone, Default)]
-pub struct NotebookView(Arc<RwLock<Arc<NotebookState>>>, pub(crate) Option<ToolMode>);
+pub struct NotebookView {
+    state: Arc<RwLock<Arc<NotebookState>>>,
+    inspections: Arc<RwLock<Arc<InspectionState>>>,
+    pub(crate) provider: Option<ToolMode>,
+}
 
 /// Current runtime only. Failed evaluations are visible but consume no slot.
 #[derive(Clone, Default)]
@@ -47,6 +53,8 @@ pub struct NotebookState {
     pub running: Option<(String, Instant)>,
     /// The interpreter has successfully replied at least once.
     pub live: bool,
+    /// A previously attached interpreter was lost. Cleared on the next reply.
+    pub reset: bool,
 }
 
 /// A bounded preview, held in memory only while this worker owns the cell.
@@ -68,19 +76,24 @@ pub struct NotebookCell {
     pub failed: bool,
     /// Elapsed time for the worker reply and output preview.
     pub elapsed: Duration,
+    /// Monotonic time for interleaving inspections and live cells in the UI.
+    pub completed_at: Instant,
 }
 impl NotebookView {
     /// Empty view while the GUI waits for the session's actual worker.
     pub fn empty(mode: ToolMode) -> Self {
-        Self(Arc::default(), Some(mode))
+        Self {
+            provider: Some(mode),
+            ..Default::default()
+        }
     }
     /// Identity survives clones and cell updates, but not a change of runtime.
     pub fn same_runtime(&self, other: &Self) -> bool {
-        self.1 == other.1 && Arc::ptr_eq(&self.0, &other.0)
+        self.provider == other.provider && Arc::ptr_eq(&self.state, &other.state)
     }
     /// Language used by this session's notebook.
     pub fn mode(&self) -> ToolMode {
-        self.1
+        self.provider
             .or_else(|| ToolMode::preferred().ok())
             .unwrap_or_default()
     }
@@ -92,7 +105,7 @@ impl NotebookView {
     /// Retain an immutable snapshot across a paint without holding a read
     /// guard or copying binding strings. Writers copy only if a reader overlaps.
     pub fn shared_snapshot(&self) -> Arc<NotebookState> {
-        self.0
+        self.state
             .read()
             .map(|state| Arc::clone(&state))
             .unwrap_or_default()
@@ -121,12 +134,34 @@ struct Worker {
     interpreter: Option<std::os::windows::io::OwnedHandle>,
 }
 
+// Stateless workers do not own their view. Clear the activity indicator even
+// if the submission future is dropped before it returns a status.
+struct CommandActivity<'a> {
+    view: &'a NotebookView,
+    started: Instant,
+}
+impl Drop for CommandActivity<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.view.state.write()
+            && state
+                .running
+                .as_ref()
+                .is_some_and(|(_, since)| *since == self.started)
+        {
+            Arc::make_mut(&mut state).running = None;
+        }
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(view) = &self.view
-            && let Ok(mut view) = view.0.write()
+            && let Ok(mut view) = view.state.write()
         {
-            *view = Arc::default();
+            *view = Arc::new(NotebookState {
+                reset: self.ready,
+                ..Default::default()
+            });
         }
         #[cfg(windows)]
         if !self.stopped {
@@ -778,7 +813,12 @@ impl Notebook {
         // A command provider starts a fresh shell for each eval. Keep its
         // supervisor (not shell state) until finish_turn so redirected jobs
         // can run between calls. Never let work escape a peer reservation.
-        let allow_spawn = (matches!(args.action, Some(super::cell::Action::Eval))
+        // A standalone user command has no enclosing turn to drain background jobs.
+        let user = path
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("user-"));
+        let allow_spawn = ((!user || args.tool().is_notebook())
+            && matches!(args.action, Some(super::cell::Action::Eval))
             && args.editing.is_empty()
             && !super::writers::coordinated())
         .then_some(cancel);
@@ -847,9 +887,13 @@ impl Notebook {
             }
         };
         let started = Instant::now();
-        if notebook && let Ok(mut view) = self.view.0.write() {
+        if !inspect && let Ok(mut view) = self.view.state.write() {
             Arc::make_mut(&mut view).running = Some((title.chars().take(256).collect(), started));
         }
+        let _activity = (!inspect && !notebook).then(|| CommandActivity {
+            view: &self.view,
+            started,
+        });
         let status = {
             let observe = monitor::observe(
                 monitor,
@@ -869,18 +913,9 @@ impl Notebook {
             }
         };
         let (code, label, mut text) = match status {
-            Ok((code, _, _, _)) if !notebook => {
-                if shell {
-                    slot.worker = Some(worker);
-                } else {
-                    // Drain before releasing a parallel slot or peer reservation.
-                    worker.shutdown().await?;
-                }
-                (
-                    code,
-                    if inspect { "inspect" } else { "eval" }.to_owned(),
-                    preview(path, 40_000).await?,
-                )
+            Ok((code, _, _, _)) if inspect => {
+                worker.shutdown().await?;
+                (code, "inspect".to_owned(), preview(path, 40_000).await?)
             }
             Ok((code, depth, bindings, mut table)) => {
                 prepare_table(&mut table, table_file.as_deref()).await;
@@ -888,10 +923,7 @@ impl Notebook {
                 // Build the potentially large preview before taking the view lock.
                 let cell = matches!(args.action, Some(super::cell::Action::Eval)).then(|| {
                     Arc::new(NotebookCell {
-                        // Only Agent::user_notebook allocates outputs/user-*.txt.
-                        user: path
-                            .file_name()
-                            .is_some_and(|s| s.to_string_lossy().starts_with("user-")),
+                        user,
                         title: title.chars().take(256).collect(),
                         code: args.command.chars().take(40_000).collect(),
                         output: text.as_ref().ok().cloned().unwrap_or_default(),
@@ -902,9 +934,29 @@ impl Notebook {
                         table,
                         failed: code != 0,
                         elapsed: started.elapsed(),
+                        completed_at: Instant::now(),
                     })
                 });
-                if let Ok(mut view) = self.view.0.write() {
+                // Stateless providers expose only the latest command preview.
+                // Full command history lives in the journal, not an interpreter stack.
+                if !notebook {
+                    if let Ok(mut view) = self.view.state.write() {
+                        *view = Arc::new(NotebookState {
+                            cells: cell.into_iter().collect(),
+                            ..Default::default()
+                        });
+                    }
+                    if shell {
+                        slot.worker = Some(worker);
+                    } else {
+                        worker.shutdown().await?;
+                    }
+                    use std::fmt::Write;
+                    let mut text = text?;
+                    write!(text, "\n[eval {code}]")?;
+                    return Ok((text, code));
+                }
+                if let Ok(mut view) = self.view.state.write() {
                     // If a paint still owns the previous snapshot, only the
                     // cell pointers survive this update, not the old bindings.
                     if Arc::get_mut(&mut view).is_none() {
@@ -916,6 +968,7 @@ impl Notebook {
                     let view = Arc::make_mut(&mut view);
                     view.running = None;
                     view.live = true;
+                    view.reset = false;
                     view.bindings = bindings;
                     if !matches!(args.action, Some(super::cell::Action::Stack)) {
                         // At most the last evaluation is a failed, unstacked cell.
@@ -968,13 +1021,28 @@ impl Notebook {
     }
 }
 
+#[test]
+fn dropped_command_clears_activity_without_a_reset() {
+    let view = NotebookView::default();
+    let now = Instant::now();
+    Arc::make_mut(&mut view.state.write().expect("view lock")).running = Some(("echo".into(), now));
+    let snapshot = view.shared_snapshot();
+    drop(CommandActivity {
+        view: &view,
+        started: now,
+    });
+    assert!(snapshot.running.is_some());
+    assert!(view.shared_snapshot().running.is_none());
+    assert!(!view.shared_snapshot().reset);
+}
+
 #[cfg(test)]
 #[test]
 fn notebook_paints_share_a_snapshot_until_the_next_write() {
     let view = NotebookView::default();
     let first = view.shared_snapshot();
     assert!(Arc::ptr_eq(&first, &view.shared_snapshot()));
-    Arc::make_mut(&mut view.0.write().expect("notebook view")).depth = 1;
+    Arc::make_mut(&mut view.state.write().expect("notebook view")).depth = 1;
     assert_eq!(first.depth, 0);
     assert_eq!(view.shared_snapshot().depth, 1);
     assert_eq!(view.snapshot().depth, 1);

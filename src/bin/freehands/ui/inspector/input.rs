@@ -40,6 +40,9 @@ impl Inspector {
         if matches!(&event, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Release) {
             return None;
         }
+        if self.language_input(&event) {
+            return None;
+        }
         let live = self.live_notebook && !self.book.history;
         let panes = if live {
             [self.body, self.book.env, self.book.editor]

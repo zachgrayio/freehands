@@ -24,8 +24,9 @@ impl Inspector {
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
         let area = buf.area;
         Block::new().bg(p.base).fg(p.text).render(area, &mut buf);
+        let area = self.draw_languages(&mut buf, p);
         if self.live_notebook && !self.book.history {
-            return self.draw_repl(buf, p);
+            return self.draw_repl(buf, area, p);
         }
         if self.tab == Tab::Processes {
             self.draw_processes(&mut buf, p);

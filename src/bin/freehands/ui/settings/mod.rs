@@ -13,6 +13,7 @@ use anyhow::{Result, ensure};
 use crossterm::event::{
     Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton, MouseEventKind as Mouse,
 };
+use freehands::shell::ToolMode;
 use ratatui::layout::{Position, Rect};
 use ratatui_textarea::{CursorMove, TextArea};
 use schema::{Field, Kind};
@@ -120,6 +121,7 @@ enum Focus {
     Json,
     Entry,
     Choice(usize),
+    Providers(usize),
     Confirm,
 }
 #[derive(Clone, Copy)]
@@ -139,7 +141,8 @@ struct Editor {
     original: Option<Value>,
     data: Value,
     fields: Vec<Field>,
-    plugins: Vec<freehands::shell::ToolMode>,
+    plugins: Vec<ToolMode>,
+    providers: Vec<ToolMode>,
     selected: usize,
     top: usize,
     focus: Focus,
@@ -168,6 +171,7 @@ impl Editor {
             data: json!({}),
             fields: Vec::new(),
             plugins: Vec::new(),
+            providers: Vec::new(),
             selected: 0,
             top: 0,
             focus: Focus::Form,
@@ -189,14 +193,10 @@ impl Editor {
     }
     fn rebuild(&mut self) {
         self.fields = schema::fields(&self.data);
-        if let Some(field) = self.fields.iter_mut().find(|f| f.path == ["tool"])
-            && !self.plugins.is_empty()
-        {
+        if let Some(field) = self.fields.iter_mut().find(|f| f.path == ["tool"]) {
             field.kind = Kind::Choice(
-                self.plugins
-                    .iter()
-                    .map(|m| Value::from(m.name()))
-                    .chain([Value::from("auto")])
+                std::iter::once(Value::from("auto"))
+                    .chain(self.plugins.iter().map(|m| Value::from(m.name())))
                     .collect(),
             );
         }
@@ -204,6 +204,22 @@ impl Editor {
         self.invalid = schema::validate(&self.data, &self.plugins)
             .err()
             .map(|e| clean(&format!("{e:#}")));
+    }
+    fn configured_providers(&self) -> Vec<ToolMode> {
+        if self.data["auto_providers"].is_null() {
+            return ToolMode::bundled().collect();
+        }
+        let mut modes = Vec::new();
+        if let Some(ids) = self.data["auto_providers"].as_array() {
+            for id in ids {
+                if let Some(&mode) = self.plugins.iter().find(|m| id == m.name())
+                    && !modes.contains(&mode)
+                {
+                    modes.push(mode);
+                }
+            }
+        }
+        modes
     }
     fn dirty(&self) -> bool {
         self.original
@@ -218,9 +234,19 @@ impl Editor {
     }
     fn edit(&mut self) {
         let field = &self.fields[self.selected];
-        let current = field.value(&self.data);
+        let current = field
+            .value(&self.data)
+            .filter(|v| !v.is_null())
+            .or_else(|| field.spec.get("default"));
         match &field.kind {
             Kind::Group => self.select(1),
+            Kind::Providers if self.plugins.is_empty() => {
+                self.message = "No installed code providers".into();
+            }
+            Kind::Providers => {
+                self.providers = self.configured_providers();
+                self.focus = Focus::Providers(0);
+            }
             Kind::Choice(items) => {
                 self.focus = Focus::Choice(
                     items
@@ -271,6 +297,18 @@ impl Editor {
             if let Some(obj) = target.as_object_mut() {
                 obj.remove(key);
             }
+        } else if matches!(field.kind, Kind::Providers) {
+            ensure!(
+                !self.providers.is_empty(),
+                "Select at least one code provider"
+            );
+            // Opening the picker must not pin a dynamic bundled default.
+            if !target[key].is_null() || self.providers != ToolMode::bundled().collect::<Vec<_>>() {
+                target[key] = json!(self.providers);
+            } else {
+                self.focus = Focus::Form;
+                return Ok(());
+            }
         } else if let (Kind::Choice(items), Focus::Choice(i)) = (&field.kind, &self.focus) {
             target[key] = items[*i].clone();
         } else if matches!(field.kind, Kind::Map) {
@@ -303,7 +341,7 @@ impl Editor {
     }
     fn apply(&mut self) -> Result<()> {
         match self.focus {
-            Focus::Entry => self.change(false)?,
+            Focus::Entry | Focus::Providers(_) => self.change(false)?,
             // Merely opening a dropdown (especially workspace trust) is not
             // a decision. Only Enter or a click on an option commits it.
             Focus::Choice(_) => self.focus = Focus::Form,
@@ -364,7 +402,10 @@ impl Editor {
             }
             return Ok(Action::None);
         }
-        if matches!(hit, Some(Hit::Reset)) && self.focus != Focus::Json {
+        if (matches!(hit, Some(Hit::Reset))
+            || (matches!(self.focus, Focus::Providers(_)) && key == Some(Key::Delete)))
+            && self.focus != Focus::Json
+        {
             self.change(true)?;
             return Ok(Action::None);
         }
@@ -424,6 +465,31 @@ impl Editor {
                 Some(Key::End) => self.selected = self.fields.len() - 1,
                 _ => self.select(delta),
             },
+            Focus::Providers(i) => {
+                if key == Some(Key::Enter) || matches!(hit, Some(Hit::Apply)) {
+                    self.apply()?;
+                } else if key == Some(Key::Char(' ')) || matches!(hit, Some(Hit::Option(_))) {
+                    let n = match hit {
+                        Some(Hit::Option(n)) => n,
+                        _ => i,
+                    };
+                    self.focus = Focus::Providers(n);
+                    let mode = self.plugins[n];
+                    if self.providers.contains(&mode) {
+                        ensure!(
+                            self.providers.len() > 1,
+                            "Keep at least one provider enabled"
+                        );
+                        self.providers.retain(|m| *m != mode);
+                    } else {
+                        self.providers.push(mode);
+                    }
+                } else {
+                    self.focus = Focus::Providers(
+                        i.saturating_add_signed(delta).min(self.plugins.len() - 1),
+                    );
+                }
+            }
             Focus::Choice(i) => {
                 if let Some(Hit::Option(n)) = hit {
                     self.focus = Focus::Choice(n);

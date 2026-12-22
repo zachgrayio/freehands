@@ -78,7 +78,7 @@ impl Cell {
         let cell: Self = serde_json::from_str(json)?;
         let CellAction::Worker(action) = cell.action else {
             ensure!(
-                auto && cell.code.is_empty() && cell.editing.is_empty(),
+                auto && cell.code.trim().is_empty() && cell.editing.is_empty(),
                 "Help requires auto mode and accepts neither code nor edits"
             );
             return Ok(None);

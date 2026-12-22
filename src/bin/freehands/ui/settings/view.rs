@@ -146,6 +146,26 @@ impl Menu {
                     .extend([(apply, Hit::Apply), (cancel, Hit::Cancel)]);
                 "Enter apply · Esc cancel"
             }
+            Focus::Providers(_) => {
+                let [desc, buttons] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(help);
+                Line::raw("Auto providers · Only enable workers you trust. Delete restores bundled defaults.")
+                    .fg(p.muted).render(desc, buf);
+                let [apply, cancel, count] = Layout::horizontal([
+                    Constraint::Length(9),
+                    Constraint::Length(9),
+                    Constraint::Fill(1),
+                ])
+                .areas(buttons);
+                " [Apply]".fg(p.good).render(apply, buf);
+                " [Cancel]".fg(p.muted).render(cancel, buf);
+                Line::raw(format!("  {} enabled", page.providers.len()))
+                    .fg(p.accent)
+                    .render(count, buf);
+                page.hits
+                    .extend([(apply, Hit::Apply), (cancel, Hit::Cancel)]);
+                "↑↓ move · Space toggle · Enter apply · Esc cancel · Ctrl+S save"
+            }
             Focus::Confirm => {
                 "Discard unsaved changes?"
                     .bold()
@@ -201,6 +221,13 @@ impl Editor {
             let current = f.value(&self.data);
             let label = match f.kind {
                 Kind::Map => "+ Add".to_owned(),
+                Kind::Providers => {
+                    if current.is_none_or(serde_json::Value::is_null) {
+                        "Bundled ▾".into()
+                    } else {
+                        format!("{} enabled ▾", self.configured_providers().len())
+                    }
+                }
                 Kind::Group => "".to_owned(),
                 _ => {
                     let mut value = match current {
@@ -243,6 +270,41 @@ impl Editor {
                 .right_aligned()
                 .fg(color)
                 .render(value, buf);
+        }
+        if let Focus::Providers(index) = self.focus {
+            let n = self.plugins.len().min(height);
+            let start = area.y + (self.selected - self.top + 1).min(height - n) as u16;
+            let width = area.width;
+            let top = (index + 1).saturating_sub(n);
+            for (i, mode) in self.plugins.iter().enumerate().skip(top).take(n) {
+                let row = Rect::new(area.right() - width, start + (i - top) as u16, width, 1);
+                self.hits.push((row, Hit::Option(i)));
+                Clear.render(row, buf);
+                let order = self.providers.iter().position(|m| m == mode);
+                let enabled = order.is_some();
+                let style = if i == index {
+                    Style::new().bg(p.accent).fg(p.base).bold()
+                } else {
+                    Style::new()
+                        .bg(p.panel)
+                        .fg(if enabled { p.good } else { p.text })
+                };
+                buf.set_style(row, style);
+                let check = if enabled { "[x]" } else { "[ ]" };
+                let origin = if super::ToolMode::bundled().any(|m| m == *mode) {
+                    ""
+                } else {
+                    " · custom"
+                };
+                let label = format!("   {check} {}{origin}", mode.name());
+                let room = label.width() + 10 < usize::from(width);
+                Line::raw(label).render(row, buf);
+                if room && let Some(n) = order {
+                    Line::raw(format!("Tab {}  ", n + 1))
+                        .right_aligned()
+                        .render(row, buf);
+                }
+            }
         }
         if let Focus::Choice(index) = self.focus
             && let Kind::Choice(items) = &self.fields[self.selected].kind

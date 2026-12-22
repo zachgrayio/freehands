@@ -5,6 +5,7 @@ mod data;
 mod editor;
 mod input;
 mod notebook;
+pub(super) use notebook::{Archive, Drafts, Runtimes};
 mod processes;
 mod render;
 mod row;
@@ -93,6 +94,7 @@ pub(super) struct Inspector {
     body: Rect,
     action: Rect,
     book: notebook::Book,
+    tabs: notebook::Languages,
     confirm: bool,
     pub(super) live_notebook: bool,
     field: TextArea<'static>,
@@ -106,17 +108,17 @@ pub(super) struct Inspector {
     notice_area: Rect,
 }
 impl Inspector {
-    // Keep the editor, not a second copy of the session journal, when
-    // navigating away. A pending evaluation cannot erase a newer draft.
-    pub fn leave_notebook(&mut self) -> TextArea<'static> {
-        std::mem::take(&mut self.field)
-    }
     pub fn enter_notebook(&mut self, field: TextArea<'static>, pending: bool) {
         self.field = field;
         self.pending = pending;
         self.field.set_wrap_mode(WrapMode::WordOrGlyph);
         self.field.set_placeholder_text(format!(
-            "Evaluate a cell · {}",
+            "{} · {}",
+            if self.book.runtime.mode().is_notebook() {
+                "Evaluate a cell"
+            } else {
+                "Run command"
+            },
             self.book.runtime.mode().label()
         ));
     }
@@ -164,13 +166,21 @@ impl Inspector {
         let meta = meta.filter(|_| tab != Tab::Processes).cloned();
         let prefix = (tab == Tab::Context).then(prefix).unwrap_or_default();
         // One loader at a time. Move its cache into the job and back with the page.
+        let language =
+            (tab == Tab::Notebook && !self.tabs.views.is_empty()).then(|| self.book.runtime.mode());
         let processes = std::mem::take(&mut self.page.processes);
         self.loading.spawn_blocking(move || {
             if tab == Tab::Processes {
                 return data::processes(&home, processes);
             }
             let m = meta.ok_or_else(|| anyhow::anyhow!("No session selected"))?;
-            data::session(&home.join("sessions").join(&m.id), &m, tab, prefix)
+            data::session(
+                &home.join("sessions").join(&m.id),
+                &m,
+                tab,
+                prefix,
+                language,
+            )
         });
     }
     pub async fn loaded(&mut self) {

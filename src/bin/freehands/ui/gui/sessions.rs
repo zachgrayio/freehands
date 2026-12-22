@@ -79,10 +79,9 @@ impl Desktop {
         self.workers.insert(
             id,
             Worker {
-                draft: Default::default(),
-                other_drafts: Default::default(),
-                evaluating: false,
-                notebook: freehands::shell::NotebookView::empty(self.settings.tool),
+                drafts: Default::default(),
+                evaluating: None,
+                runtimes: Default::default(),
                 trash_on_exit: None,
                 requests,
                 cancel,
@@ -329,16 +328,25 @@ impl Desktop {
             Update::Settings if self.selected == Some(id) => {
                 self.preferences.open(&self.settings.home)
             }
-            Update::View(tab) if self.selected == Some(id) => self.view(tab),
+            Update::View(tab, language) if self.selected == Some(id) => {
+                if tab == Tab::Notebook && language.is_some() {
+                    worker.drafts.selected = language;
+                }
+                self.view(tab);
+            }
             Update::RenameFailed(e) => self.error = clean(&format!("Cannot rename session: {e:#}")),
             Update::Done(tab, eval, result) => {
+                let visible = self.selected == Some(id) && self.inspector.tab == tab;
                 if tab == Tab::Notebook {
-                    worker.evaluating = false;
-                    if eval && result.is_ok() {
-                        worker.draft = Default::default();
+                    if let Some(target) = worker.evaluating.take() {
+                        if visible {
+                            self.inspector.complete_code(&target, result, eval);
+                            self.reload();
+                        } else if eval && result.is_ok() {
+                            worker.drafts.clear(target.mode());
+                        }
                     }
-                }
-                if self.selected == Some(id) && self.inspector.tab == tab {
+                } else if visible {
                     self.inspector.complete(result, eval);
                     self.reload();
                 }
@@ -349,43 +357,28 @@ impl Desktop {
                     worker.state = AgentState::Starting;
                 }
             }
-            Update::Session(meta, feed, prefix, notebook) => {
+            Update::Session(meta, feed, prefix, runtimes, archive) => {
                 if worker.state == AgentState::Starting {
                     worker.state = AgentState::Idle;
                 }
-                let changed = worker.notebook.mode() != notebook.mode();
-                let replaced = worker
-                    .session
-                    .as_ref()
-                    .is_some_and(|prev| prev.id != meta.id || prev.code_mode != meta.code_mode);
-                let switched = changed || replaced;
-                if switched {
-                    if self.selected == Some(id) && self.inspector.tab == Tab::Notebook {
-                        worker.draft = self.inspector.leave_notebook();
-                    }
-                    if replaced {
-                        worker.other_drafts.clear();
-                        worker.draft = Default::default();
-                    } else {
-                        worker
-                            .other_drafts
-                            .insert(worker.notebook.mode(), std::mem::take(&mut worker.draft));
-                        worker.draft = worker
-                            .other_drafts
-                            .remove(&notebook.mode())
-                            .unwrap_or_default();
-                    }
-                    worker.evaluating = false;
+                // Session refreshes can change the agent's selected provider. The
+                // displayed tab remains local until the underlying slots change.
+                let replaced = !runtimes.includes(&worker.runtimes.selected);
+                if replaced {
+                    worker.drafts = Default::default();
+                    worker.evaluating = None;
                 }
-                worker.notebook = notebook;
+                if let Some(archive) = archive {
+                    worker.drafts.archive = archive;
+                }
+                worker.runtimes = runtimes;
                 worker.prefix = prefix;
                 self.external.remove(&meta.id);
                 worker.opening = None;
                 worker.session = Some(meta);
                 worker.feed = feed;
                 if self.selected == Some(id) && self.inspector.tab != Tab::Processes {
-                    if switched {
-                        // The previous draft has already been transferred above.
+                    if replaced && self.inspector.tab == Tab::Notebook {
                         self.inspector.open(Tab::Chat, false);
                         self.display.tab(Tab::Chat);
                     } else {
@@ -394,6 +387,9 @@ impl Desktop {
                 }
             }
             Update::Working(working) if worker.keys.is_some() => {
+                if self.selected == Some(id) && self.inspector.tab == Tab::Notebook {
+                    self.inspector.view_only = working && worker.evaluating.is_none();
+                }
                 worker.state = if working {
                     AgentState::Working
                 } else {

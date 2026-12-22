@@ -1,8 +1,11 @@
 //! The live worksheet is a read-only projection of the interpreter plus a
-//! separate composer. Saved journal rows are only used by History.
+//! separate composer. Inspection and saved previews are never live bindings.
 mod grid;
 mod panes;
 mod render;
+mod tabs;
+pub(super) use tabs::Languages;
+pub(in crate::ui) use tabs::{Archive, Drafts, Runtimes};
 
 use super::{Arc, Command, Inspector, Intent, Syntax, clean, editor};
 use crossterm::event::{Event, KeyCode as Key, KeyModifiers, MouseButton, MouseEventKind as Mouse};
@@ -41,6 +44,7 @@ pub(super) struct Book {
     visible_code: std::collections::HashMap<usize, (Arc<freehands::shell::NotebookCell>, Syntax)>,
     folded: HashSet<usize>,
     last: usize,
+    last_inspection: usize,
     pub(super) offset: usize,
     limit: usize,
 }

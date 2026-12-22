@@ -72,14 +72,17 @@ Use `/settings` or merge fields into `$FREEHANDS_HOME/config.json` (normally `~/
 ```json
 {
   "theme": "midnight",
-  "tool": "ocaml",
+  "tool": "auto",
+  "auto_providers": ["ocaml", "javascript", "sql", "bash"],
   "parallel_reads": 4,
   "advertise_editing": true,
   "peer_claim_wait_ms": 5000
 }
 ```
 
-In the settings editor, save with Ctrl+S. Theme changes apply immediately; restart to load other defaults. A resumed session can have its own [code mode](collaborative-notebooks.md). See [peering](peering.md) before changing edit declarations.
+New sessions default to `auto`. `tool` selects one mode. `auto_providers` is an ordered list of provider IDs, not a single choice. Omit it to use all available bundled providers. Custom providers are opt-in.
+
+In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Space. **Enter** applies the list; **Esc** cancels it. **Delete** restores the bundled default. Save with **Ctrl+S**. The selection applies when you open a session or switch into auto mode. Theme changes apply immediately; restart to load other defaults. A resumed session can have its own [code mode](collaborative-notebooks.md). See [peering](peering.md) before changing edit declarations.
 
 ## Steering and request reuse
 

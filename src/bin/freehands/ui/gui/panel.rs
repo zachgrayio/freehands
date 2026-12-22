@@ -35,19 +35,23 @@ impl Panel {
         self.send(Update::Opening(Box::new(meta.clone()))).await;
     }
     pub async fn listen(&self, agent: &Agent) {
+        self.listen_with_archive(agent, None).await;
+    }
+    pub async fn listen_with_archive(&self, agent: &Agent, archive: Option<super::Archive>) {
         self.send(Update::Session(
             Box::new(agent.session.meta.clone()),
             agent.peer_view(),
             agent.context_prefix(),
-            agent.notebook_view(),
+            super::Runtimes::new(agent),
+            archive,
         ))
         .await;
     }
     pub async fn settings(&self) {
         self.send(Update::Settings).await;
     }
-    pub async fn show(&self, tab: Tab) {
-        self.send(Update::View(tab)).await;
+    pub async fn show(&self, tab: Tab, language: Option<freehands::shell::ToolMode>) {
+        self.send(Update::View(tab, language)).await;
     }
     pub async fn working(&self, busy: bool) {
         self.send(Update::Working(busy)).await;
@@ -90,14 +94,16 @@ impl Panel {
             }
             Request::Inspector {
                 session,
-                mode,
+                target,
                 tab,
                 command,
             } => (
                 tab,
                 command,
                 check(&session).and_then(|()| {
-                    ensure!(a.notebook_view().mode() == mode, "Code mode changed");
+                    if let Some(view) = target {
+                        a.select_view(&view)?;
+                    }
                     Ok(())
                 }),
             ),

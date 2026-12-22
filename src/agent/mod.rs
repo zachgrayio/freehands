@@ -93,31 +93,46 @@ impl Agent {
         self.runner.watch_process()
     }
 
-    /// Persistent providers available to the auto-mode notebook picker.
+    /// All enabled auto-mode Code tabs, including stateless commands.
     pub fn auto_notebooks(&self) -> impl Iterator<Item = shell::ToolMode> + '_ {
-        self.settings
-            .auto_tools
-            .iter()
-            .copied()
-            .filter(|m| m.is_notebook())
+        self.settings.auto_tools.iter().copied()
     }
     /// Select the user REPL without changing the tools available to the model.
     pub fn select_notebook(&mut self, mode: shell::ToolMode) -> Result<()> {
         ensure!(
-            self.settings.tool.is_auto()
-                && self.settings.providers().contains(&mode)
-                && mode.is_notebook(),
-            "Choose a persistent provider enabled in auto mode"
+            self.settings.tool.is_auto() && self.settings.providers().contains(&mode),
+            "Choose a provider enabled in auto mode"
         );
         self.selected_notebook = Some(mode);
         Ok(())
     }
+    fn provider_view(&self, mode: shell::ToolMode) -> shell::NotebookView {
+        let mut view = self.runner.slot(mode).view.clone();
+        view.provider = Some(mode);
+        view
+    }
     /// Observe only this session's selected live local notebook worker.
     pub fn notebook_view(&self) -> shell::NotebookView {
-        let mode = self.selected_notebook.unwrap_or(self.settings.tool);
-        let mut view = self.runner.slot(mode).view.clone();
-        view.1 = Some(mode);
-        view
+        self.provider_view(self.selected_notebook.unwrap_or(self.settings.tool))
+    }
+    /// Read-only handles in configured tab order. No interpreter is started.
+    pub fn auto_views(&self) -> Vec<shell::NotebookView> {
+        self.auto_notebooks()
+            .map(|m| self.provider_view(m))
+            .collect()
+    }
+    /// Reject delayed UI commands referring to a replaced session or runtime.
+    pub fn select_view(&mut self, view: &shell::NotebookView) -> Result<()> {
+        let mode = view.mode();
+        ensure!(
+            self.settings.providers().contains(&mode)
+                && self.provider_view(mode).same_runtime(view),
+            "Code mode changed"
+        );
+        if self.settings.tool.is_auto() {
+            self.select_notebook(mode)?;
+        }
+        Ok(())
     }
 
     /// Change an idle interactive session's provider. Validate before stopping
@@ -133,14 +148,20 @@ impl Agent {
             return Ok(());
         }
 
-        if let Err(error) = self.runner.reset().await {
-            self.notes.push(reset_note(old));
-            return Err(error);
+        if let Err(error) = async {
+            self.runner.reset().await?;
+            self.session.set_code_mode(mode).await
         }
-        if let Err(error) = self.session.set_code_mode(mode).await {
-            if old.is_notebook() || old.is_auto() {
-                self.notes.push(reset_note(old));
-            }
+        .await
+        {
+            self.notes.extend(
+                self.settings
+                    .providers()
+                    .iter()
+                    .copied()
+                    .filter(|m| m.is_notebook())
+                    .map(reset_note),
+            );
             return Err(error);
         }
         self.settings.tool = mode;
@@ -151,7 +172,8 @@ impl Agent {
             .auto_tools
             .iter()
             .copied()
-            .find(|m| m.is_notebook());
+            .find(|m| m.is_notebook())
+            .or_else(|| self.settings.auto_tools.first().copied());
         self.runner = shell::Local::new(reads);
         shell::Runner::configure_auto(&mut self.runner, &self.settings.auto_tools);
         self.context = context;
@@ -192,7 +214,11 @@ impl Agent {
         use shell::Runner;
         let mode = self.notebook_view().mode();
         ensure!(
-            !self.needs_join && mode.is_notebook(),
+            !self.needs_join
+                && (mode.is_notebook()
+                    || (self.settings.tool.is_auto()
+                        && phrase.is_some()
+                        && self.settings.providers().contains(&mode))),
             "Open a notebook session to run a cell"
         );
         let code = phrase.unwrap_or("pop");
@@ -237,7 +263,11 @@ impl Agent {
         } else {
             Ok(())
         };
-        self.notes.push(format!("[harness] The user ran a {} cell. Notebook bindings or workspace files may have changed.", mode.name()));
+        self.notes.push(if mode.is_notebook() {
+            format!("[harness] The user ran a {} cell. Notebook bindings or workspace files may have changed.", mode.name())
+        } else {
+            format!("[harness] The user ran a {} command. Workspace files may have changed.", mode.name())
+        });
         tracking.finish(&self.session).await;
         let (output, exit_code) = result?;
         self.session
@@ -284,7 +314,8 @@ impl<R: shell::Runner> Agent<R> {
                 .providers()
                 .iter()
                 .copied()
-                .find(|m| m.is_notebook());
+                .find(|m| m.is_notebook())
+                .or_else(|| settings.providers().first().copied());
         }
         if session.meta.calls > 0 {
             notes.extend(

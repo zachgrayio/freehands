@@ -178,8 +178,17 @@ fn journal_syntax_uses_legacy_trailers_only_without_an_explicit_mode() -> anyhow
 {"role":"tool","command":"echo","output":"[cell 0]","tool":"bash","edits":{}}
 "#,
     )?;
+    let history = data::session(
+        &session.dir,
+        &session.meta,
+        Tab::Notebook,
+        String::new(),
+        Some("ocaml".parse().expect("mode")),
+    )?;
+    assert_eq!(history.rows.len(), 1);
+    assert!(history.rows[0].body.contains("1;;"));
     for tab in [Tab::Edits, Tab::Trace] {
-        let page = data::session(&session.dir, &session.meta, tab, String::new())?;
+        let page = data::session(&session.dir, &session.meta, tab, String::new(), None)?;
         let langs: Vec<_> = page
             .rows
             .iter()
@@ -212,7 +221,13 @@ fn history_tracks_stack_operations_and_restarts() -> anyhow::Result<()> {
     let log = rows.map(|(cmd,status)|serde_json::json!({"role":"tool","command":cmd,"text":"test","output":format!("result\n{status}")}).to_string()).join("\n");
     std::fs::create_dir_all(&session.dir)?;
     std::fs::write(session.dir.join("journal.jsonl"), log)?;
-    let page = data::session(&session.dir, &session.meta, Tab::Notebook, String::new())?;
+    let page = data::session(
+        &session.dir,
+        &session.meta,
+        Tab::Notebook,
+        String::new(),
+        None,
+    )?;
     let expected = [
         "R1  [1]",
         "R1  Stack",
@@ -393,7 +408,7 @@ async fn saved_inspectors_group_by_session_and_link_to_turns() -> anyhow::Result
         Default::default(),
     )
     .await?;
-    let page = data::session(&s.dir, &s.meta, Tab::Edits, String::new())?;
+    let page = data::session(&s.dir, &s.meta, Tab::Edits, String::new(), None)?;
     assert!(matches!(page.rows[0].link, Link::Turn(2)));
     assert!(page.rows[0].label.contains("src/main.rs"));
     s.log(
@@ -416,7 +431,7 @@ async fn saved_inspectors_group_by_session_and_link_to_turns() -> anyhow::Result
     assert_eq!(background.label, "OCaml job 1 · cargo");
     assert_eq!(background.cpu, Some(3.5));
     assert_eq!(
-        data::session(&s.dir, &s.meta, Tab::Trace, String::new())?
+        data::session(&s.dir, &s.meta, Tab::Trace, String::new(), None)?
             .rows
             .len(),
         7

@@ -12,10 +12,26 @@ use std::{path::PathBuf, time::Instant};
 
 enum Dispatch {
     Run(shell::Args),
-    Help(String),
+    Help(shell::ToolMode),
+}
+
+enum Pending {
+    Run(Job),
+    Help(Help),
+    Invalid(String, String),
+}
+
+struct Help {
+    id: String,
+    mode: shell::ToolMode,
+    path: PathBuf,
+    allow_jobs: bool,
 }
 
 struct Job {
+    // Host-only calls follow the preceding result in the journal. They do
+    // not claim the workspace, consume a read slot, or split an inspect wave.
+    following: Vec<Help>,
     id: String,
     args: shell::Args,
     path: PathBuf,
@@ -48,10 +64,7 @@ impl<R: shell::Runner> Agent<R> {
         } else {
             shell::Cell::decode(json, mode, self.settings.tool.is_auto()).map(|args| match args {
                 Some(args) => Dispatch::Run(args),
-                None => Dispatch::Help(
-                    mode.instructions(self.peer.is_none())
-                        .replace("Your only tool is", "This provider is"),
-                ),
+                None => Dispatch::Help(mode),
             })
         }
         .map_err(|e| format!("Invalid {name} arguments: {e}"))
@@ -72,30 +85,51 @@ impl<R: shell::Runner> Agent<R> {
                 Call::Stored(v) => v,
             };
             let id = v["call_id"].as_str().context("Missing call_id")?.to_owned();
-            pending.push(match self.arguments(v) {
-                Err(text) => Err((id, text, true)),
-                Ok(Dispatch::Help(text)) => Err((id, text, false)),
-                Ok(Dispatch::Run(args)) => Ok(Job {
+            let path = self
+                .session
+                .dir
+                .join(format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls));
+            let item = match self.arguments(v) {
+                Err(text) => Pending::Invalid(id, text),
+                Ok(Dispatch::Help(mode)) => {
+                    let help = Help {
+                        id,
+                        mode,
+                        path,
+                        allow_jobs: self.peer.is_none(),
+                    };
+                    if let Some(Pending::Run(job)) = pending.last_mut() {
+                        job.following.push(help);
+                        continue;
+                    }
+                    Pending::Help(help)
+                }
+                Ok(Dispatch::Run(args)) => Pending::Run(Job {
+                    following: vec![],
                     read: limit > 1
                         && args.editing.is_empty()
                         && matches!(args.action, Some(shell::cell::Action::Inspect)),
-                    path: self
-                        .session
-                        .dir
-                        .join(format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)),
+                    path,
                     id,
                     args,
                 }),
-            });
+            };
+            pending.push(item);
         }
+        let help_only =
+            !pending.is_empty() && pending.iter().all(|item| matches!(item, Pending::Help(_)));
         let mut demand = std::collections::HashMap::new();
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let first = match next {
-                Ok(job) => job,
-                Err((id, text, invalid)) => {
-                    if invalid && self.peer.is_some() {
+                Pending::Run(job) => job,
+                Pending::Help(help) => {
+                    tool_chars += help.record(&mut self.session, c).await?;
+                    continue;
+                }
+                Pending::Invalid(id, text) => {
+                    if self.peer.is_some() {
                         self.session
                             .log(
                                 "peer_admission",
@@ -113,7 +147,9 @@ impl<R: shell::Runner> Agent<R> {
             };
             let mut wave = vec![first];
             if wave[0].read {
-                while let Some(Ok(job)) = pending.next_if(|j| j.as_ref().is_ok_and(|j| j.read)) {
+                while let Some(Pending::Run(job)) =
+                    pending.next_if(|j| matches!(j, Pending::Run(job) if job.read))
+                {
                     wave.push(job);
                 }
             }
@@ -173,6 +209,9 @@ impl<R: shell::Runner> Agent<R> {
                         tool_chars += text.chars().count() * wave.len();
                         for job in wave {
                             self.session.push(tool_output(&job.id, &text));
+                            for help in job.following {
+                                tool_chars += help.record(&mut self.session, c).await?;
+                            }
                         }
                         p.phase(&self.session, "running", None).await?;
                         continue;
@@ -200,7 +239,11 @@ impl<R: shell::Runner> Agent<R> {
                 && declared.is_empty()
                 && guard.as_ref().is_none_or(|g| !g.reserved())
             {
-                for result in done.iter().take(limit) {
+                for result in done
+                    .iter()
+                    .filter(|r| r.job.args.tool().prewarm_inspect())
+                    .take(limit)
+                {
                     *demand.entry(result.job.args.tool()).or_insert(0) += 1;
                 }
             }
@@ -257,6 +300,10 @@ impl<R: shell::Runner> Agent<R> {
             }
         }
         self.session.save().await?;
+        // Host-only help neither consumes nor invalidates the last read prediction.
+        if help_only {
+            return Ok(());
+        }
         // Release idle providers before competing for the shared startup budget.
         for active in [false, true] {
             for &mode in self.settings.providers() {
@@ -275,6 +322,47 @@ impl<R: shell::Runner> Agent<R> {
             }
         }
         Ok(())
+    }
+}
+
+impl Help {
+    async fn record(self, s: &mut Session, c: &Control) -> Result<usize> {
+        let title = format!("{} provider help", self.mode.label());
+        let command = format!("help {}", self.mode.name());
+        let out = self
+            .mode
+            .instructions(self.allow_jobs)
+            .replace("Your only tool is", "This provider is");
+        tokio::fs::write(&self.path, &out).await?;
+        if c.has_display() {
+            c.emit(Event::Tool {
+                id: self.id.clone(),
+                title: title.clone(),
+                tool: self.mode,
+                command: command.clone(),
+                resources: tokio::sync::watch::channel((None, None)).1,
+            })
+            .await;
+            c.emit(Event::ToolResult {
+                id: self.id.clone(),
+                summary: title.clone(),
+                output: out.clone(),
+            })
+            .await;
+        }
+        s.log_event(LogEvent::ToolCall {
+            command: command.clone(),
+            exit_code: 0,
+            output_file: self.path,
+            duration_s: 0.0,
+        })
+        .await?;
+        let (_, out) = s
+            .record_tool(title, self.mode, command, 0, out, None)
+            .await?;
+        let chars = out.chars().count();
+        s.push(tool_output(&self.id, out));
+        Ok(chars)
     }
 }
 
@@ -379,6 +467,9 @@ async fn record(
             tool_chars += out.chars().count();
         }
         s.push(tool_output(&job.id, out));
+        for help in job.following {
+            tool_chars += help.record(s, c).await?;
+        }
     }
     Ok(tool_chars)
 }

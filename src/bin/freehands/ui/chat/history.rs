@@ -105,7 +105,12 @@ fn samples<'a>(
     .fuse()
 }
 
-pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> Result<()> {
+pub(super) fn replay(
+    feed: &mut Feed,
+    dir: &Path,
+    stop: &CancellationToken,
+) -> Result<crate::ui::inspector::Archive> {
+    let mut archive = crate::ui::inspector::Archive::default();
     let mut samples = samples(dir, stop).peekable();
     journal::replay_with_tools(dir, stop, |role, text, command, output, tool| match role {
         Role::Assistant => feed.markdown(text),
@@ -115,6 +120,7 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
                 .next_if(|(saved, _)| saved == command)
                 .map(|(_, value)| value)
                 .unwrap_or_default();
+            archive.record(tool, command, output);
             feed.replay_tool(text, command, tool, output, sample);
         }
         Role::Other(name) if name == "git_update" => {
@@ -159,5 +165,5 @@ pub(super) fn replay(feed: &mut Feed, dir: &Path, stop: &CancellationToken) -> R
         _ => (),
     })?;
     feed.finish_tasks();
-    Ok(())
+    Ok(archive)
 }

@@ -48,7 +48,10 @@ fn generated_controls_cover_missing_nested_fields_and_dynamic_keys() {
             .find(|f| f.path.join(".") == name)
             .expect("generated field")
     };
-    assert!(matches!(&field("tool").kind, Kind::Text));
+    assert_eq!(field("tool").spec["default"], "auto");
+    assert!(matches!(field("auto_providers").kind, Kind::Providers));
+    assert_eq!(field("auto_providers").spec["minItems"], 1);
+    assert_eq!(field("auto_providers").spec["uniqueItems"], true);
     assert!(matches!(field("openai_model").kind, Kind::Text));
     assert!(matches!(field("compaction.enabled").kind, Kind::Choice(_)));
     assert!(matches!(field("projects.C:/work").kind, Kind::Choice(_)));
@@ -180,6 +183,10 @@ async fn code_defaults_apply_to_new_sessions_only() -> Result<()> {
     use crate::preferences::CodeOptions;
     let dir = tempfile::tempdir()?;
     let home = dir.path();
+    assert_eq!(
+        CodeOptions::default().resolve(home, None).await?,
+        (ToolMode::auto(), 4)
+    );
     let bash = "bash".parse().expect("mode");
     assert_eq!(
         CodeOptions::default().resolve(home, Some(bash)).await?,
@@ -198,5 +205,59 @@ async fn code_defaults_apply_to_new_sessions_only() -> Result<()> {
     assert_eq!((default.name(), reads), ("starlark", 7));
     let saved = "bash".parse().expect("mode");
     assert_eq!(options.resolve(home, Some(saved)).await?, (saved, 7));
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut menu = open(dir.path()).await;
+    menu.page
+        .as_mut()
+        .expect("menu")
+        .plugins
+        .push("custom".parse().expect("provider"));
+    click(&mut menu, "auto_providers");
+    let screen = render(&mut menu, 108, 34);
+    assert!(
+        screen.contains("[x] bash") && screen.contains("[ ] custom"),
+        "{screen}"
+    );
+    click(&mut menu, "[ ] custom");
+    press(&mut menu, Key::Esc);
+    click(&mut menu, "auto_providers");
+    press(&mut menu, Key::Enter);
+    assert_eq!(menu.page.as_ref().expect("menu").data, json!({}));
+    click(&mut menu, "auto_providers");
+    click(&mut menu, "[x] bash");
+    click(&mut menu, "Apply");
+    ctrl(&mut menu, 's');
+    assert!(menu.changed().await.is_some());
+    let expected: Vec<_> = ToolMode::bundled().filter(|m| m.name() != "bash").collect();
+    assert_eq!(
+        freehands::config(dir.path())?["auto_providers"],
+        json!(expected)
+    );
+    click(&mut menu, "auto_providers");
+    press(&mut menu, Key::Delete);
+    assert_eq!(menu.page.as_ref().expect("menu").data, json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn keyboard_does_not_allow_an_empty_auto_list() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let initial = json!({"auto_providers":["bash"]});
+    freehands::atomic(&dir.path().join("config.json"), &initial)?;
+    let mut menu = open(dir.path()).await;
+    click(&mut menu, "auto_providers");
+    click(&mut menu, "[x] bash");
+    assert!(render(&mut menu, 108, 34).contains("Keep at least one provider"));
+    press(&mut menu, Key::Down);
+    press(&mut menu, Key::Char(' '));
+    press(&mut menu, Key::Enter);
+    let value = &menu.page.as_ref().expect("menu").data["auto_providers"];
+    assert_eq!(value[0], "bash");
+    assert_eq!(value.as_array().expect("list").len(), 2);
     Ok(())
 }

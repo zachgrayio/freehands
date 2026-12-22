@@ -960,6 +960,48 @@ async fn starlark_inspector_sees_model_bindings_and_unlocks() -> anyhow::Result<
 }
 
 #[tokio::test]
+async fn default_auto_view_shows_inspections_without_replacing_live_bindings() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"auto_providers":["starlark","bash"]}"#,
+    )?;
+    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("use both providers\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "starlark");
+    assert_eq!(first["tools"][1]["name"], "bash");
+    term.type_keys("/code\r");
+    term.until("Read only during turn").await;
+    let live = json!([
+        {"type":"function_call","name":"starlark","call_id":"a","arguments":json!({"action":"eval","code":"live_var = 42"}).to_string()}
+    ]);
+    send(&mut ws, done("live", live)).await;
+    recv(&mut ws).await;
+    term.until("int = 42").await;
+    let calls = json!([
+        {"type":"function_call","name":"starlark","call_id":"b","arguments":json!({"action":"inspect","code":"6 * 9"}).to_string()},
+        {"type":"function_call","name":"bash","call_id":"c","arguments":json!({"action":"inspect","code":"echo $((1200+34))"}).to_string()}
+    ]);
+    send(&mut ws, done("mixed", calls)).await;
+    recv(&mut ws).await;
+    term.until("Inspect · isolated").await;
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Run cell").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code view bash\r");
+    term.until("1234").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_view_preserves_drafts_without_restricting_tools() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;

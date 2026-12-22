@@ -842,7 +842,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
 }
 
 #[tokio::test]
-async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
+async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
     let sample = dir.path().join("sample");
@@ -852,7 +852,8 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     std::fs::write(sample.join("b"), "first\nRetry one\nBackoff two")?;
     std::fs::write(sample.join(".gitignore"), "c\n")?;
     std::fs::write(sample.join("c"), "Retry ignored")?;
-    let (server, mut term) = pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    let (server, mut term) =
+        pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;

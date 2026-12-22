@@ -62,6 +62,10 @@ pub(in crate::ui) async fn inspect(
             Some(Intent::Send(command)) => {
                 let eval = matches!(command, Command::Eval(_));
                 let jump = matches!(command, Command::Jump(_));
+                let target = browser.live_notebook.then(|| browser.runtime().clone());
+                if let Some(view) = &target {
+                    a.select_view(view)?;
+                }
                 browser.pending = true;
                 draw(browser, term)?;
                 let cancel = tokio_util::sync::CancellationToken::new();
@@ -75,6 +79,9 @@ pub(in crate::ui) async fn inspect(
                         event = next_event(keys) => match event.transpose()? {
                             None => { cancel.cancel(); run.await.ok(); return Ok(Exit::Quit); }
                             Some(Event::Key(k)) if k.code == Key::Esc => cancel.cancel(),
+                            Some(event) if browser.live_notebook && browser.language_input(&event) => {
+                                draw(browser, term)?;
+                            }
                             Some(Event::Resize(..)) => draw(browser, term)?,
                             _ => (),
                         }
@@ -83,7 +90,11 @@ pub(in crate::ui) async fn inspect(
                 if jump {
                     return Ok(Exit::Jump);
                 }
-                browser.complete(result, eval);
+                if let Some(view) = target {
+                    browser.complete_code(&view, result, eval);
+                } else {
+                    browser.complete(result, eval);
+                }
                 refresh = true;
             }
             None => (),

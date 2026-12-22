@@ -13,11 +13,12 @@ pub fn check_wait(wait: u64) -> Result<()> {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct Launch {
-    /// Default code mode for new sessions. Use /code NAME to override it in one session.
+    /// Code mode for new sessions. Auto lets the agent choose per call.
+    #[schemars(extend("default" = "auto"))]
     pub tool: Option<ToolMode>,
-    /// Trusted provider IDs for auto. When omitted, use bundled providers only.
-    #[serde(rename = "auto_providers")]
-    pub _auto_providers: Option<Vec<ToolMode>>,
+    /// Auto tabs in order. Reset for bundled providers only. Enable only trusted workers.
+    #[schemars(extend("minItems" = 1, "uniqueItems" = true))]
+    pub auto_providers: Option<Vec<ToolMode>>,
     /// Concurrent independent reads. Automatic: 4 with inspect support, otherwise 1.
     #[schemars(range(min = 1))]
     pub parallel_reads: Option<std::num::NonZeroUsize>,
@@ -50,7 +51,7 @@ impl CodeOptions {
         let mode = match self.tool.or(session) {
             Some(mode) => mode,
             None => serde_json::from_value::<Option<ToolMode>>(cfg["tool"].clone())?
-                .map_or_else(ToolMode::preferred, Ok)?,
+                .unwrap_or_else(ToolMode::auto),
         };
         let reads = match self.reads {
             Some(n) => Some(n),

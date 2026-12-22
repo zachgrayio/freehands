@@ -1,9 +1,9 @@
 //! Read-only views for the interval in which the turn task owns the Agent.
 use super::{Input, Terminal, Ui, host::Tab, prompt::Slash};
-use crate::ui::inspector::{Inspector, Intent};
+use crate::ui::inspector::{Inspector, Intent, Runtimes};
 use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
-use freehands::{agent::Agent, peer::PeerView, session::Meta, shell::NotebookView};
+use freehands::{agent::Agent, peer::PeerView, session::Meta};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -15,7 +15,7 @@ pub(super) struct Views {
     meta: Meta,
     prefix: String,
     peers: Option<watch::Receiver<PeerView>>,
-    notebook: NotebookView,
+    notebook: Runtimes,
     browser: Option<Box<Inspector>>,
     refresh: Option<Instant>,
 }
@@ -27,7 +27,7 @@ impl Views {
             meta: a.session.meta.clone(),
             prefix: a.context_prefix(),
             peers: a.peer_view(),
-            notebook: a.notebook_view(),
+            notebook: Runtimes::new(a),
             browser: None,
             refresh: None,
         }
@@ -129,7 +129,7 @@ impl Views {
         };
         ui.interaction.selection.clipboard = std::mem::take(&mut browser.interaction.clipboard);
         if browser.live_notebook {
-            ui.notebook_draft = browser.leave_notebook();
+            ui.drafts = browser.leave_notebook();
         }
         self.browser = None;
         action

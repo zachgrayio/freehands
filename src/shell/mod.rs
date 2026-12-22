@@ -11,7 +11,9 @@ mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;
 pub use notebook::pool::InspectionStats;
-pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
+pub use notebook::{
+    InspectionState, NotebookCell, NotebookState, NotebookView, check_draft, check_worker,
+};
 
 mod plugin;
 pub use plugin::ToolMode;
@@ -71,7 +73,7 @@ pub trait Runner: Sync {
     fn configure_auto(&mut self, _providers: &[ToolMode]) {}
     /// Reset notification for one provider, not the entire session.
     fn take_provider_reset(&self, _mode: ToolMode) -> bool {
-        self.take_notebook_reset()
+        false
     }
     /// Maximum number of simultaneous read commands. Serial unless explicitly enabled.
     fn max_concurrency(&self) -> usize {
@@ -233,16 +235,22 @@ impl Local {
     async fn cleanup(&mut self, reset: bool) -> Result<()> {
         // Drain every runtime even if another fails to shut down.
         let slots = std::iter::once(&mut self.notebook).chain(self.auto.iter_mut().map(|(_, n)| n));
-        futures_util::future::join_all(slots.map(|slot| async move {
+        let results = futures_util::future::join_all(slots.map(|slot| async move {
             if reset {
                 slot.reset().await
             } else {
                 slot.finish_turn().await
             }
         }))
-        .await
-        .into_iter()
-        .collect()
+        .await;
+        let mut errors = results.into_iter().filter_map(Result::err);
+        let Some(mut error) = errors.next() else {
+            return Ok(());
+        };
+        for other in errors {
+            error = error.context(format!("Additional shutdown error: {other:#}"));
+        }
+        Err(error)
     }
     /// Create a local runner with the specified independent read concurrency.
     pub fn new(max_parallel_reads: usize) -> Self {
@@ -287,9 +295,16 @@ impl Local {
         let secs = args.timeout_s.unwrap_or(120);
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
         ensure!(!cancel.is_cancelled(), "Interrupted");
-        self.slot(args.tool())
+        let slot = self.slot(args.tool());
+        let inspection = matches!(args.action, Some(cell::Action::Inspect))
+            .then(|| slot.view.begin_inspection());
+        let result = slot
             .run(self.monitor.as_ref(), args, cwd, dir, path, cancel, env)
-            .await
+            .await;
+        if let Some(inspection) = inspection {
+            inspection.finish(args, &result);
+        }
+        result
     }
 }
 

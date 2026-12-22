@@ -249,14 +249,24 @@ impl ToolMode {
         self.name() == "auto"
     }
 
+    /// Default session selection. This is not a worker ID.
+    pub fn auto() -> Self {
+        Self(ArrayString::from("auto").expect("short ID"))
+    }
+    /// Providers shipped beside this executable, in default auto tab order.
+    /// User-installed workers must be explicitly selected, never inferred.
+    pub fn bundled() -> impl Iterator<Item = Self> {
+        BUNDLED.iter().map(|(mode, _)| *mode)
+    }
+
     /// Resolve the trusted set once per session. Only an explicit entry can
     /// authorize a user installation. Never fall back when a list is empty.
     pub(crate) async fn auto_providers(home: &Path) -> Result<Vec<Self>> {
         let cfg = crate::config(home)?;
-        let mut candidates = match cfg.get("auto_providers") {
+        let mut candidates = match cfg.get("auto_providers").filter(|v| !v.is_null()) {
             Some(value) => serde_json::from_value::<Vec<Self>>(value.clone())
                 .context("Expected auto_providers to be an array of provider IDs")?,
-            None => BUNDLED.iter().map(|(mode, _)| *mode).collect(),
+            None => Self::bundled().collect(),
         };
         let mut seen = std::collections::HashSet::new();
         candidates.retain(|m| !m.is_auto() && seen.insert(*m));
@@ -353,6 +363,10 @@ impl ToolMode {
     }
     /// Negotiate a prompt once per provider, even when multiple sessions open together.
     pub async fn register(self, home: &Path) -> Result<()> {
+        ensure!(
+            !self.is_auto(),
+            "auto is a reserved selection, not a provider"
+        );
         if !BUNDLED.iter().any(|(id, _)| *id == self) {
             let (root, plugins) = USER.get_or_init(|| (home.to_owned(), discover(home)));
             ensure!(

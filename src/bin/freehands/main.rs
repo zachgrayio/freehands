@@ -90,7 +90,7 @@ struct Options {
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
     self_continuation: Option<bool>,
-    /// Choose a code mode (see code_mode list), or auto for per-call selection.
+    /// Choose a code mode (see code_mode list). Default: auto, per-call selection.
     #[arg(
         long = "tool",
         env = "FREEHANDS_TOOL",
@@ -272,6 +272,9 @@ async fn start() -> Result<()> {
             if let Some(fields) = cfg.as_object_mut() {
                 if o.agent_tool.is_some() {
                     fields.remove("tool");
+                    if o.agent_tool.is_some_and(|m| !m.is_auto()) {
+                        fields.remove("auto_providers");
+                    }
                 }
                 if o.parallel_reads.is_some() {
                     fields.remove("parallel_reads");
@@ -291,7 +294,7 @@ async fn start() -> Result<()> {
                 s.tool = o
                     .agent_tool
                     .or(cfg.tool)
-                    .map_or_else(freehands::shell::ToolMode::preferred, Ok)?;
+                    .unwrap_or_else(freehands::shell::ToolMode::auto);
                 if s.tool.is_auto() {
                     s.prepare_auto().await?;
                 } else {

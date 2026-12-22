@@ -168,6 +168,89 @@ impl Runner for Probe {
 }
 
 #[tokio::test]
+async fn help_does_not_split_reads_or_consume_prewarm_slots() -> Result<()> {
+    struct Mixed {
+        probe: Probe,
+        demand: Vec<(String, usize)>,
+    }
+    impl Runner for Mixed {
+        fn max_concurrency(&self) -> usize {
+            2
+        }
+        async fn execute(
+            &self,
+            args: &shell::Args,
+            cwd: &Path,
+            session: &Path,
+            path: &Path,
+            cancel: &CancellationToken,
+        ) -> Result<(String, i32)> {
+            self.probe.execute(args, cwd, session, path, cancel).await
+        }
+        async fn prepare_inspections(
+            &mut self,
+            mode: shell::ToolMode,
+            _: &Path,
+            _: &Path,
+            count: usize,
+            _: &CancellationToken,
+        ) {
+            self.demand.push((mode.name().into(), count));
+        }
+    }
+    let (_dir, mut agent) = setup(Mixed {
+        probe: Probe(tokio::sync::Notify::new()),
+        demand: Default::default(),
+    })?;
+    agent.settings.tool = "auto".parse().expect("auto");
+    agent.settings.auto_tools = ["bash", "javascript"]
+        .map(|id| id.parse().expect("mode"))
+        .to_vec();
+    let calls = [
+        ("bash", "inspect", "echo slow"),
+        ("javascript", "help", " "),
+        ("bash", "inspect", "echo second"),
+        ("javascript", "inspect", "echo third"),
+        ("bash", "help", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, action, code))| {
+        let arguments = json!({"action": action, "code": code});
+        Call::Stored(
+            json!({"name": name, "arguments": arguments.to_string(), "call_id": i.to_string()}),
+        )
+    })
+    .collect();
+    let (control, mut events) = Control::new();
+    agent.execute_tools(calls, &control, None).await?;
+    assert_eq!(
+        agent.runner.demand,
+        [("bash".to_string(), 0), ("javascript".to_string(), 1)]
+    );
+    let mut count = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, Event::ToolResult { .. }) {
+            count += 1;
+        }
+    }
+    assert_eq!(count, 5);
+    for i in 0..5 {
+        assert_eq!(agent.session.items()[i]["call_id"], i.to_string());
+    }
+    for file in ["journal.jsonl", "events.jsonl"] {
+        let log = std::fs::read_to_string(agent.session.dir.join(file))?;
+        assert!(log.contains("help javascript") && log.contains("help bash"));
+    }
+    agent.runner.demand.clear();
+    let help =
+        Call::Stored(json!({"name":"bash", "arguments":r#"{"action":"help"}"#, "call_id":"help"}));
+    agent.execute_tools(vec![help], &control, None).await?;
+    assert!(agent.runner.demand.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn bounded_waves_keep_barriers_and_checkpoint_unexpected_changes() -> Result<()> {
     let (_dir, mut agent) = setup(Probe(tokio::sync::Notify::new()))?;
     let commands = [
@@ -797,8 +880,17 @@ async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Resul
     );
     assert_eq!(agent.session.meta.code_mode, Some(mode("auto")));
     assert!(agent.select_notebook(mode("sql")).is_err());
+    let views = agent.auto_views();
+    assert_eq!(
+        views
+            .iter()
+            .map(shell::NotebookView::mode)
+            .collect::<Vec<_>>(),
+        agent.settings.providers()
+    );
+    assert!(views.iter().all(|view| !view.shared_snapshot().live));
     let js = agent.notebook_view();
-    assert!(!js.snapshot().live);
+    assert!(js.same_runtime(&views[0]));
     let (control, mut events) = Control::new();
     let calls = [
         ("bash", "inspect", "echo shell"),
@@ -866,9 +958,24 @@ async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Resul
             .contains("73")
     );
     assert_eq!(js.snapshot().depth, 2);
+    agent.select_view(&views[2])?;
+    assert_eq!(
+        agent
+            .user_cell("echo from_user", CancellationToken::new())
+            .await?,
+        0
+    );
+    let command = views[2].shared_snapshot();
+    assert!(!command.live && command.bindings.is_empty() && command.depth == 0);
+    assert!(command.cells[0].user && command.cells[0].output.contains("from_user"));
+    assert!(agent.pop_cell(CancellationToken::new()).await.is_err());
+    assert_eq!(agent.session.meta.code_mode, Some(mode("auto")));
+    assert_eq!(agent.settings.providers().len(), 3);
+    assert_eq!(js.shared_snapshot().depth, 2);
     let single = agent.prepare_code_mode(mode("bash")).await?;
     agent.switch_code_mode(single, 2, String::new()).await?;
     assert!(!js.snapshot().live && !star.snapshot().live);
+    assert!(agent.select_view(&views[2]).is_err());
     assert_eq!(agent.settings.providers(), &[mode("bash")]);
     Ok(())
 }

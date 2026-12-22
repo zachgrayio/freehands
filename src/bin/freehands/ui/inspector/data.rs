@@ -45,7 +45,13 @@ fn records(dir: &Path, file: &str, mut visit: impl FnMut(Value)) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<Page> {
+pub(super) fn session(
+    dir: &Path,
+    m: &Meta,
+    tab: Tab,
+    prefix: String,
+    language: Option<freehands::shell::ToolMode>,
+) -> Result<Page> {
     if tab == Tab::Context {
         return context(dir, m, prefix);
     }
@@ -75,12 +81,16 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]"
                 );
                 let mode = journal_mode(&v);
+                if language.is_some_and(|selected| selected != mode) {
+                    return;
+                }
                 let code = text(&v, "command");
                 let title = message
                     .split_once(" · exit ")
                     .map_or(message, |(title, _)| title);
                 let language = crate::ui::shared::syntax::extension(mode);
-                if !mode.is_notebook()
+                if title.ends_with(" provider help")
+                    || !mode.is_notebook()
                     || last.starts_with("[eval ")
                     || last.starts_with("[inspect ")
                 {

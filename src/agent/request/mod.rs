@@ -44,12 +44,17 @@ impl<R: shell::Runner> Agent<R> {
                 } else {
                     "stateless"
                 };
-                let _ = writeln!(
-                    prompt,
-                    "{} ({state}): {}",
-                    mode.name(),
-                    mode.editor().example
-                );
+                let example = mode.editor().example.trim();
+                if example.is_empty() {
+                    let _ = writeln!(prompt, "{} ({state})", mode.name());
+                } else {
+                    let _ = writeln!(
+                        prompt,
+                        "{} ({state}): {}",
+                        mode.name(),
+                        example.lines().collect::<Vec<_>>().join("\\n")
+                    );
+                }
             }
             prompt.into()
         } else if self.command_only() {
@@ -148,7 +153,15 @@ impl<R: shell::Runner> Agent<R> {
         // only when the next full request can carry a developer message.
         if eligible {
             for &provider in self.settings.providers() {
-                if provider.is_notebook() && self.runner.take_provider_reset(provider) {
+                if !provider.is_notebook() {
+                    continue;
+                }
+                let reset = if self.settings.tool.is_auto() {
+                    self.runner.take_provider_reset(provider)
+                } else {
+                    self.runner.take_notebook_reset()
+                };
+                if reset {
                     if mode == Mode::Api {
                         self.notes.push(super::reset_note(provider));
                     }

@@ -17,7 +17,7 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
-Freehands extends the single-tool approach to other programming languages through code modes. With [auto mode](docs/collaborative-notebooks.md#auto-mode) (`freehands --tool auto`), the agent can choose a language per call and keep several notebooks live. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
+Freehands extends the single-tool approach to other programming languages through code modes. With [auto mode](docs/collaborative-notebooks.md#auto-mode) (the default), the agent can choose a language per call and keep several notebooks live. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
 ## Novel Contributions
 
@@ -52,7 +52,7 @@ From your project directory, run `freehands` for the terminal or `freehands --gu
 
 ### Collaborative Notebooks
 
-You and the agent share a live notebook in [OCaml](docs/images/ocaml.png) (the default), JavaScript, [Starlark](docs/images/starlark.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md). Open **Code** to inspect the agent's work or run your own cells between turns. [Bash](docs/images/bash.png) starts a fresh shell per call.
+You and the agent share a live notebook in [OCaml](docs/images/ocaml.png), JavaScript, [Starlark](docs/images/starlark.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md). Open **Code** to inspect the agent's work or run your own cells between turns. [Bash](docs/images/bash.png) starts a fresh shell per call.
 
 Switch to SQL with `/code sql` to query CSV, JSON or Parquet files. You can reuse a view the agent created, run several queries in one cell and export the last result as CSV.
 

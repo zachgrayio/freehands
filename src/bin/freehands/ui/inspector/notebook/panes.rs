@@ -1,7 +1,8 @@
 //! Environment filtering and visible worksheet cell rendering.
 use super::{Book, Syntax, clean, grid};
 use crate::ui::shared::theme::Palette;
-use freehands::shell::NotebookState;
+use freehands::shell::{InspectionState, NotebookState};
+use itertools::Itertools;
 use ratatui::{
     prelude::*,
     widgets::{Block, Paragraph, Wrap},
@@ -9,7 +10,14 @@ use ratatui::{
 use std::sync::Arc;
 
 impl Book {
-    pub(super) fn environment(&mut self, state: &NotebookState, p: Palette, buf: &mut Buffer) {
+    pub(super) fn environment(
+        &mut self,
+        state: &NotebookState,
+        inspected: bool,
+        saved: bool,
+        p: Palette,
+        buf: &mut Buffer,
+    ) {
         let border = Block::new()
             .borders(ratatui::widgets::Borders::LEFT)
             .border_style(p.edge);
@@ -61,7 +69,11 @@ impl Book {
         }
         if lines.is_empty() {
             lines.push(
-                Line::raw(if query.is_empty() {
+                Line::raw(if query.is_empty() && !state.live && inspected {
+                    "Inspections run in fresh workers. Run a cell to keep bindings."
+                } else if query.is_empty() && !state.live && saved {
+                    "Saved results only. Bindings do not survive a restart."
+                } else if query.is_empty() {
                     "No bindings yet"
                 } else {
                     "No matches"
@@ -81,6 +93,8 @@ impl Book {
     pub(super) fn worksheet(
         &mut self,
         state: &NotebookState,
+        reads: &InspectionState,
+        saved: Option<&super::tabs::Saved>,
         area: Rect,
         p: Palette,
         buf: &mut Buffer,
@@ -97,13 +111,60 @@ impl Book {
                     .get(i)
                     .is_some_and(|cell| Arc::ptr_eq(cell, &v.cell))
             });
-            self.folded.retain(|&i| i < state.depth);
-            self.last = state.cells.len();
         }
-        if state.cells.is_empty() && state.running.is_none() {
+        // Inspection keys count down from usize::MAX, so a parallel read never
+        // moves a live cell's fold, table page or grid job to a different index.
+        let first = reads.total - reads.recent.len();
+        if self.last != state.cells.len() || self.last_inspection != reads.total {
+            self.folded
+                .retain(|&i| i < state.cells.len() || (first..reads.total).contains(&!i));
+            self.last = state.cells.len();
+            self.last_inspection = reads.total;
+        }
+        if state.cells.is_empty()
+            && reads.total == 0
+            && state.running.is_none()
+            && reads.running == 0
+        {
             self.visible_code.clear();
             self.limit = 0;
             self.offset = 0;
+            if let Some(saved) = saved {
+                Paragraph::new(
+                    vec![
+                        Line::raw(format!(
+                            "Saved preview · {} call{} · F6 full history",
+                            saved.count,
+                            if saved.count == 1 { "" } else { "s" }
+                        ))
+                        .fg(p.accent)
+                        .bold(),
+                        Line::raw("Previous session · not re-executed").fg(p.muted),
+                        Line::default(),
+                    ]
+                    .into_iter()
+                    .chain(
+                        clean(&saved.code)
+                            .lines()
+                            .map(|line| Line::raw(line.to_owned())),
+                    )
+                    .chain([Line::default()])
+                    .chain(
+                        clean(&saved.output)
+                            .lines()
+                            .map(|line| Line::raw(line.to_owned()).fg(p.muted)),
+                    )
+                    .collect::<Vec<_>>(),
+                )
+                .wrap(Wrap { trim: false })
+                .render(area, buf);
+                return;
+            }
+            if !self.runtime.mode().is_notebook() {
+                Paragraph::new("Run a command below. Each command starts fresh.\nF6 opens saved commands and output.")
+                    .fg(p.muted).wrap(Wrap { trim: false }).render(area, buf);
+                return;
+            }
             Paragraph::new(vec![
                 Line::raw("No live cells yet").bold(),
                 Line::default(),
@@ -124,20 +185,45 @@ impl Book {
         // Work backwards from the tail. Do not rewrap the entire session on
         // every keystroke when the viewport contains only the last few cells.
         let mut height = 0usize;
-        let visible_rows =
-            usize::from(area.height).saturating_sub(usize::from(state.running.is_some()));
-        for (i, cell) in state.cells.iter().enumerate().rev() {
+        let visible_rows = usize::from(area.height)
+            .saturating_sub(usize::from(state.running.is_some() || reads.running > 0));
+        let inspections = reads
+            .recent
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, cell)| (!(first + i), cell));
+        let timeline = state
+            .cells
+            .iter()
+            .enumerate()
+            .rev()
+            .merge_by(inspections, |(_, a), (_, b)| {
+                a.completed_at >= b.completed_at
+            });
+        for (i, cell) in timeline {
             if height > self.offset + visible_rows + visible_rows.max(3) {
                 break;
             }
             let closed = self.folded.contains(&i);
-            let tag = if cell.failed {
+            let tag = if i >= state.cells.len() {
+                if cell.failed {
+                    "Inspect · error"
+                } else {
+                    "Inspect · isolated"
+                }
+                .into()
+            } else if cell.failed {
                 "Error".into()
+            } else if !self.runtime.mode().is_notebook() {
+                "Latest command".into()
             } else {
                 format!("[{}]", i + 1)
             };
             let who = if cell.user {
                 "You".into()
+            } else if cell.title.is_empty() {
+                "Agent".into()
             } else {
                 format!("Agent · {}", clean(&cell.title))
             };
@@ -251,7 +337,15 @@ impl Book {
                 text.scroll(((first - top - 1) as u16, 0)).render(rect, buf);
             }
         }
-        if let Some((title, since)) = &state.running {
+        if reads.running > 0 {
+            Line::raw(format!(
+                "Inspecting · {} active · isolated workers",
+                reads.running
+            ))
+            .fg(p.accent)
+            .bg(p.base)
+            .render(Rect::new(area.x, area.bottom() - 1, area.width, 1), buf);
+        } else if let Some((title, since)) = &state.running {
             let spin = ["|", "/", "-", "\\"][(since.elapsed().as_millis() / 200 % 4) as usize];
             Line::raw(format!(
                 "{spin} Running · {:.1}s  {}",

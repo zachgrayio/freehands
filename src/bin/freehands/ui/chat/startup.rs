@@ -192,15 +192,17 @@ impl Ui {
         let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
-        let mut feed = self
+        let (mut feed, archive) = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut feed = Feed::default();
                     feed.banner(model, &cwd.display().to_string(), trusted);
-                    if resume {
-                        super::history::replay(&mut feed, &dir, &stop)?;
-                    }
-                    Ok(feed)
+                    let archive = if resume {
+                        super::history::replay(&mut feed, &dir, &stop)?
+                    } else {
+                        Default::default()
+                    };
+                    Ok((feed, archive))
                 })
                 .await?
             })
@@ -220,10 +222,14 @@ impl Ui {
             )
         }
         self.attach_peers(a);
+        self.drafts = Default::default();
+        self.drafts.archive = archive;
         #[cfg(feature = "gui")]
-        term.listen(a).await;
-        self.notebook_draft = Default::default();
-        self.other_drafts.clear();
+        if let Terminal::Native { panel, .. } = term {
+            panel
+                .listen_with_archive(a, Some(std::mem::take(&mut self.drafts.archive)))
+                .await;
+        }
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

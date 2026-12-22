@@ -51,6 +51,25 @@ pub(super) fn validate(value: &Value, plugins: &[freehands::shell::ToolMode]) ->
             mode.name()
         );
     }
+    if let Some(providers) = cfg.launch.auto_providers {
+        ensure!(
+            !providers.is_empty(),
+            "auto_providers must include at least one provider"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for mode in providers {
+            ensure!(
+                seen.insert(mode),
+                "Duplicate auto_providers entry: {}",
+                mode.name()
+            );
+            ensure!(
+                !mode.is_auto() && plugins.contains(&mode),
+                "Invalid auto_providers entry: {}",
+                mode.name()
+            );
+        }
+    }
     if let Some(wait) = cfg.launch.peer_claim_wait_ms {
         preferences::check_wait(wait)?;
     }
@@ -73,11 +92,29 @@ pub(super) fn validate(value: &Value, plugins: &[freehands::shell::ToolMode]) ->
     Ok(cfg.theme.unwrap_or_default())
 }
 
+#[test]
+fn validate_auto_providers() {
+    use serde_json::json;
+    let plugins = ["bash".parse().expect("mode")];
+    for ids in [
+        json!([]),
+        json!(["bash", "bash"]),
+        json!(["auto"]),
+        json!(["bash", "unknown"]),
+    ] {
+        assert!(validate(&json!({"auto_providers":ids}), &plugins).is_err());
+    }
+    for ids in [Value::Null, json!(["bash"])] {
+        assert!(validate(&json!({"auto_providers":ids}), &plugins).is_ok());
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Kind {
     Group,
     Map,
     Choice(Vec<Value>),
+    Providers,
     Text,
     Integer,
     Number,
@@ -157,7 +194,11 @@ pub(super) fn fields(data: &Value) -> Vec<Field> {
         let mut add = |key: &String, child: &'static Value| {
             let mut path = path.to_vec();
             path.push(key.clone());
-            let kind = kind(child);
+            let kind = if path == ["auto_providers"] {
+                Kind::Providers
+            } else {
+                kind(child)
+            };
             let nested = matches!(kind, Kind::Group | Kind::Map);
             let required = spec["required"]
                 .as_array()
