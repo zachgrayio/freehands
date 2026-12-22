@@ -95,7 +95,7 @@ SELF uses `store: false`. On the same live WebSocket it can send just new input.
 Use [Bazel](../bazel/README.md#tests-and-benchmarks) from the repository root. The test targets build the workers they need.
 
 ```sh
-bazel test -c opt //:host_tests //gui:gui_test //code_modes/...  # Windows: substitute //:host_tests_windows
+bazel test -c opt //:host_tests //gui:gui_test //code_modes/...
 bazel run -c opt //:package -- --check
 bazel run -c opt //:package
 ```

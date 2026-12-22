@@ -63,7 +63,7 @@ the worker as usual. The worker never retries a cell with another linker.
 ## Tests and benchmarks
 
 ```sh
-bazel test //:host_tests //:package_test  # Windows: use //:host_tests_windows
+bazel test //:host_tests //:package_test
 bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
 bazel run //tools/ci:gen_ci_pipeline
 cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
@@ -95,5 +95,6 @@ See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the
 fixture format and worker performance results on Windows and Linux.
 
 Bazel caches Rust test binaries per target via `rust_test` (libtest).
-The Windows suite runs the core IPC fixtures in independent processes.
+On Windows, `bazel test //...` and `//:host_tests` use the short-path launchers
+and run the core IPC fixtures in independent processes.
 CI runs the peer stress repetitions uncached on Unix.

@@ -1,6 +1,7 @@
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
@@ -191,8 +192,15 @@ rust_test(
     crate = ":package_tool",
 )
 
+# Wildcard test discovery runs before select() resolution. On a Windows host,
+# run the short-path, process-isolated launchers instead of the raw binaries.
+# The raw binaries are still built as runfiles and for the cross-built archive.
+_WINDOWS_HOST = "@platforms//os:windows" in HOST_CONSTRAINTS
+_RAW_TEST_TAGS = ["manual"] if _WINDOWS_HOST else []
+
 rust_test(
     name = "dist/core_test",
+    tags = _RAW_TEST_TAGS,
     crate = ":core",
     data = [":freehands"],
     env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
@@ -202,6 +210,7 @@ rust_test(
 
 [rust_test(
     name = "dist/" + suite + "_integration",
+    tags = _RAW_TEST_TAGS,
     crate_name = suite,
     crate_root = "tests/mcp.rs" if suite == "mcp" else "tests/" + suite + "/main.rs",
     srcs = ["//bazel:runfiles.rs"] + glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
@@ -223,6 +232,7 @@ rust_test(
 
 rust_test(
     name = "dist/cli_test",
+    tags = _RAW_TEST_TAGS,
     crate = ":dist/freehands",
     data = [":freehands"],
     env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
@@ -240,12 +250,17 @@ _HOST_TESTS = ["dist/core_test", "dist/cli_test"] + ["dist/" + suite + "_integra
     data = [":" + target, ":freehands"],
     deps = ["@rules_python//python/runfiles"],
     env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"],
-    tags = ["manual"],
+    # These real editor/PTY fixtures have startup deadlines. Don't race
+    # their child processes against the 16-agent stress run or core suite.
+    tags = ["manual"] if not _WINDOWS_HOST else {
+        "dist/acp_integration": ["exclusive"],
+        "dist/protocol_integration": ["exclusive"],
+    }.get(target, []),
 ) for target in _HOST_TESTS]
 
 test_suite(
     name = "host_tests",
-    tests = [":" + target for target in _HOST_TESTS],
+    tests = [":" + target + ("_windows" if _WINDOWS_HOST else "") for target in _HOST_TESTS],
 )
 
 test_suite(

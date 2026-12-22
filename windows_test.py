@@ -41,6 +41,10 @@ def short_temp():
 
 with short_temp() as root:
     env = dict(os.environ, TMP=root, TEMP=root)
+    # Bazel runs multiple host suites together. Each case can start its own
+    # git, terminal and worker processes; don't give each suite every core.
+    workers = min(8, os.cpu_count() or 1)
+    env.setdefault("RUST_TEST_THREADS", str(workers))
     if Path(exe).stem != "core_test" or sys.argv[2:]:
         sys.exit(subprocess.run([exe, *sys.argv[2:]], env=env).returncode)
 
@@ -64,7 +68,7 @@ with short_temp() as root:
                 sys.stdout.buffer.write(result.stdout)
         return result.returncode
 
-    with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         failures = sum(code != 0 for code in pool.map(run, cases))
     print(f"{len(cases)} cases, {failures} failed")
     sys.exit(bool(failures))
