@@ -1,4 +1,4 @@
-"""Offline checks for Harbor's SQL-only DABstep path."""
+"""Offline checks for Harbor's DABstep path."""
 
 import hashlib
 import json
@@ -22,6 +22,14 @@ class DABstepTests(IsolatedAsyncioTestCase):
         self.assertEqual((args.tool, args.codex, args.only), ('sql', None, ['1']))
         run.assert_not_called()
 
+    def test_include_python_does_not_require_codex(self):
+        with patch.object(sys, 'argv', ['runner', '--dabstep', '--tasks', '/tasks', '--include-python']), \
+                patch.object(runner, 'preflight', return_value=({}, 'bridge')) as preflight, patch('os.umask'):
+            runner.main()
+        (args,) = preflight.call_args.args
+        self.assertTrue(args.include_python)
+        self.assertIsNone(args.codex)
+
     def test_pinned_split_and_selection(self):
         index = {'1': dict(checksum='a', difficulty='easy'), '178': dict(checksum='b', difficulty='hard')}
         pin = hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()
@@ -41,6 +49,9 @@ class DABstepTests(IsolatedAsyncioTestCase):
             self.assertEqual(export.arms_for(checks), ('self',))
             paired = dict(checks, codex_version='0.178.0')
             self.assertEqual(export.arms_for(paired), ('self', 'codex'))
+            python = {'python_freehand_version': '0.1.6'}
+            self.assertEqual(export.arms_for({**checks, **python}), ('self', 'python'))
+            self.assertEqual(export.arms_for({**paired, **python}), ('self', 'codex', 'python'))
             self.assertEqual(export.task_names(checks)['178'], 'adyen/178')
             self.assertTrue(export.valid_checksum(checks, '178', 'b'))
             self.assertFalse(export.valid_checksum(checks, '178', 'a'))

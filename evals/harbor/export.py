@@ -20,9 +20,8 @@ ARMS = ('self', 'codex')
 
 
 def arms_for(checks):
-    if 'dabstep' in checks:
-        return ARMS if 'codex_version' in checks else ('self',)
-    return (*ARMS, 'python') if 'python_freehand_version' in checks else ARMS
+    arms = ('self',) if 'dabstep' in checks and 'codex_version' not in checks else ARMS
+    return (*arms, 'python') if 'python_freehand_version' in checks else arms
 
 
 def seconds(stage):

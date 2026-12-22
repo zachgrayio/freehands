@@ -40,7 +40,7 @@ def prepare(root, only, *, fetch, harbor):
     return dict(dataset=DATASET, dabstep=index, selected=sorted(set(only or index), key=int))
 
 
-class _CheckData:
+class DABstepData:
     async def setup(self, environment):
         # The stock Dockerfile fetches from a mutable URL with curl -sL (no --fail).
         result = await environment.exec('cd /app/data && export LC_ALL=C && sha256sum * | sha256sum')
@@ -49,9 +49,9 @@ class _CheckData:
         await super().setup(environment)
 
 
-class DABstepAgent(_CheckData, RustAgent):
+class DABstepAgent(DABstepData, RustAgent):
     pass
 
 
-class DABstepCodex(_CheckData, PinnedCodex):
+class DABstepCodex(DABstepData, PinnedCodex):
     pass

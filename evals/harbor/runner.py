@@ -131,7 +131,8 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
             import freehand
 
             env['PYTHONPATH'] += os.pathsep + str(Path(freehand.__file__).resolve().parents[1])
-            agent = ['evals.harbor.pinned_freehand:PinnedFreehand']
+            adapter = 'DABstepFreehand' if is_dabstep else 'PinnedFreehand'
+            agent = [f'evals.harbor.pinned_freehand:{adapter}']
             if args.chatgpt_helper:
                 agent += ['--ak', 'stream=true', '--ak', 'prompt_cache_key=true']
         else:
@@ -257,8 +258,6 @@ def main():
         '--budget', type=float, help='Estimated USD stop threshold for the whole run'
     )
     args = parser.parse_args()
-    if args.dabstep and args.include_python:
-        parser.error('--include-python is not supported on DABstep')
     if not args.dabstep and (args.fetch or not args.codex):
         parser.error('Paired runs require --codex; --fetch is only for --dabstep')
     args.tool = args.tool or ('sql' if args.dabstep else 'ocaml')
