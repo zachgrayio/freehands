@@ -133,6 +133,9 @@ impl Ui {
                 summary,
                 output,
             } => {
+                // A command can also initialize a repository, or run on a
+                // filesystem without notifications. Retry once per batch.
+                self.refresh_workspace |= self.branch.is_none();
                 self.feed.finish_tool(&id, &summary, &output);
                 self.feed.tool_phase();
             }
@@ -186,6 +189,7 @@ impl Ui {
         // Keep sampling enabled; each tool row receives its own readings.
         let _samples = a.watch_process();
         let mut views = super::live::Views::new(&a);
+        let cwd = a.session.meta.cwd.clone();
         let _guard = control.cancel.clone().drop_guard();
         // Never carry an idle quit confirmation into a new turn.
         self.prompt.quit_until = None;
@@ -215,6 +219,11 @@ impl Ui {
                     ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.feed.git_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
+                    ()=super::branch::BranchWatch::changed(&mut self.branch)=>{
+                        self.show_workspace(&cwd);
+                        next=tokio::time::Instant::now();
+                        scheduled=true;
+                    }
                     r = &mut job => break r??,
                     Some(event) = events.recv(), if !scheduled => {
                         // Leave subsequent deltas in the bounded channel for
@@ -227,6 +236,9 @@ impl Ui {
                     _ = tokio::time::sleep_until(next) => {
                         let now = tokio::time::Instant::now();
                         self.batch(&mut events);
+                        if std::mem::take(&mut self.refresh_workspace) {
+                            self.show_workspace(&cwd);
+                        }
                         earliest = now + STREAM;
                         scheduled = !events.is_empty();
                         next = if scheduled {

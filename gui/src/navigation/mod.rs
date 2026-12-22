@@ -78,6 +78,7 @@ pub enum Action {
     Rename(String, String),
     NewIn(PathBuf),
     Resume(String),
+    Fork(String),
     Theme(&'static str),
 }
 

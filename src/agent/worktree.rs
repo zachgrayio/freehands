@@ -14,9 +14,23 @@ use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 impl Agent {
-    async fn handoff(&mut self, from: &Snapshots, target: &Path) -> Result<Snapshots> {
+    async fn handoff(
+        &mut self,
+        from: &Snapshots,
+        target: &Path,
+        returning_from: Option<&str>,
+    ) -> Result<Snapshots> {
         self.runner.reset().await?;
         let old = self.session.meta.clone();
+        // After removal discovery can no longer derive an empty chat's title
+        // from its linked branch. Preserve that label at the commit point.
+        if let Some(branch) = returning_from
+            && old.title.is_empty()
+            && old.calls == 0
+            && !self.session.dir.join("journal.jsonl").exists()
+        {
+            self.session.meta.title = branch.to_owned();
+        }
         self.session.meta.cwd = target.into();
         let result = async {
             let new = from.seed(&self.session).await?;
@@ -80,7 +94,7 @@ impl Agent {
                 let to = Snapshots::new(&self.session);
                 self.session.meta.cwd = original;
                 plan.write(&from, &to?, &mut checkout)?;
-                self.handoff(&from, &dest).await
+                self.handoff(&from, &dest, None).await
             }
             .await;
             let to = match checkout.resolve(&home, &layout.main, &target, staged).await {
@@ -146,7 +160,7 @@ impl Agent {
             let mut report = worktree::merge(main, old).await?;
             changed.push(main.as_path());
             notice = format!("{report}: {}", worktree::head(main)?);
-            self.handoff(&from, main).await.with_context(|| {
+            self.handoff(&from, main, Some(&branch)).await.with_context(|| {
                 format!("{report}, but session remains at {}", old.display())
             })?;
             report.push_str(&format!(" and moved session back to {}", main.display()));

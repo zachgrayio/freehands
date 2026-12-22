@@ -317,7 +317,7 @@ impl<R: shell::Runner> Agent<R> {
                 .find(|m| m.is_notebook())
                 .or_else(|| settings.providers().first().copied());
         }
-        if session.meta.calls > 0 {
+        if session.meta.calls > 0 || session.meta.forked_from.is_some() {
             notes.extend(
                 settings
                     .providers()
@@ -451,6 +451,7 @@ impl<R: shell::Runner> Agent<R> {
         c: &Control,
     ) -> Result<Outcome> {
         ensure!(!self.needs_join, "Reopen the session before running a turn");
+        let _boundary = self.session.fork_boundary().await?;
         if let Some(p) = &mut self.peer {
             p.phase(&self.session, "running", Some("")).await?;
         }

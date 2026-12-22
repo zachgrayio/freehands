@@ -88,7 +88,11 @@ impl<R: shell::Runner> Agent<R> {
             let path = self
                 .session
                 .dir
-                .join(format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls));
+                .join(if self.session.meta.forked_from.is_some() {
+                    format!("outputs/tool-{}.txt", uuid::Uuid::new_v4())
+                } else {
+                    format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)
+                });
             let item = match self.arguments(v) {
                 Err(text) => Pending::Invalid(id, text),
                 Ok(Dispatch::Help(mode)) => {

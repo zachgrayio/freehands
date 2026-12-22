@@ -356,6 +356,11 @@ pub(crate) async fn remove(home: &Path, main: &Path, linked: &Path, delete: bool
     ensure!(!dirty(linked)?, "Commit worktree changes first");
     let name = delete.then(|| branch(linked)).transpose()?;
     project_git(main, &["worktree", "remove", "--", text(linked)?]).await?;
+    ensure!(
+        !linked.try_exists()?,
+        "Git left files at {}. Check for open files before cleaning up. The branch was kept.",
+        linked.display()
+    );
     // Clear only this checkout's decision, before releasing the reservation.
     let key = text(linked)?;
     if crate::config(home)?["projects"].get(key).is_some() {

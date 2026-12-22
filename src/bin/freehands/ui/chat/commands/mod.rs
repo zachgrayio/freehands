@@ -209,9 +209,18 @@ impl Ui {
                 .await??;
                 self.feed.line(format!("Saved {}", saved.display()));
             }
+            Slash::Fork => {
+                ensure!(arg.is_empty(), "Use /fork without arguments");
+                let id = m.id.clone();
+                if !a.session.dir.join("session.json").try_exists()? {
+                    a.session.save().await?;
+                }
+                self.switch_session(a, cmd, &id, keys, term).await?;
+            }
             Slash::Resume if arg.is_empty() => {
                 if let Some(id) =
-                    super::browser::pick(home, &m.cwd, Some(&m.id), self.theme, keys, term).await?
+                    super::browser::pick(home, &m.cwd, Some(&m.id), false, self.theme, keys, term)
+                        .await?
                 {
                     self.switch_session(a, cmd, &id, keys, term).await?;
                 }
@@ -228,6 +237,8 @@ impl Ui {
                 }
                 a.session.edits().await?;
                 a.session.save().await?;
+                #[cfg(feature = "gui")]
+                term.listen(a).await;
                 self.feed.line(format!("Set {name} to {arg}"));
             }
             Slash::Trust if arg.is_empty() => self.feed.line(format!(

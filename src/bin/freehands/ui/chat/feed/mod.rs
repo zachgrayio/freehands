@@ -115,6 +115,17 @@ impl Feed {
             )
         }
     }
+    pub(super) fn relocate(&mut self, path: &std::path::Path) {
+        if let Some(row) = self
+            .lines
+            .iter_mut()
+            .find(|r| matches!(r.kind, Kind::Banner(2)))
+        {
+            row.line = clean(&path.display().to_string()).into();
+            // Cached wrapped lines refer to the old banner, not the new path.
+            self.viewport = Viewport::default();
+        }
+    }
     pub(super) fn resumed(&mut self, model: super::ModelLabel, calls: u64, percent: u64) {
         self.push(Kind::Body, "");
         self.push(

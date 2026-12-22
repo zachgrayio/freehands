@@ -21,7 +21,10 @@ pub(in crate::ui) async fn drive(
         .and_then(|s| Theme::from_str(s, true).ok())
         .unwrap_or_default();
     let prefix = match options.resume {
-        Some(None) => super::browser::pick(home, &cwd, None, theme, &mut keys, &mut term).await?,
+        Some(None) => {
+            super::browser::pick(home, &cwd, None, options.fork, theme, &mut keys, &mut term)
+                .await?
+        }
         Some(id) => id,
         None if options.latest => freehands::session::browse(home, Some(&cwd))?
             .into_iter()
@@ -29,9 +32,13 @@ pub(in crate::ui) async fn drive(
             .map(|m| m.id),
         None => None,
     };
+    if options.fork && prefix.is_none() {
+        return Ok(None);
+    }
     let resume = prefix.is_some();
     let root = home.clone();
     let mut session = tokio::task::spawn_blocking(move || match prefix {
+        Some(id) if options.fork => Session::fork(&root, &id),
         Some(id) => crate::sessions::resume(&root, &id),
         None => Session::open(&root, &cwd, options.memory, model, effort, None),
     })
@@ -55,7 +62,9 @@ pub(in crate::ui) async fn drive(
     // A new checkout can wait at the trust prompt before the agent exists.
     // Publish its identity now, without enabling actions or saving extra state.
     #[cfg(feature = "gui")]
-    if !resume && let Terminal::Native { panel, .. } = &term {
+    if (!resume || options.fork)
+        && let Terminal::Native { panel, .. } = &term
+    {
         panel.opening(&session.meta).await;
     }
     let Some((trusted, ctx)) = project(
@@ -99,7 +108,9 @@ pub(in crate::ui) async fn drive(
         }
         return Err(e);
     }
-    ui.run(agent, &mut keys, &mut term).await.map(Some)
+    ui.run(agent, &mut keys, &mut term, options.initial_prompt)
+        .await
+        .map(Some)
 }
 
 pub(super) async fn project(
@@ -163,7 +174,12 @@ impl Ui {
         self.folder =
             super::feed::clean(&cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy());
         self.project = super::feed::clean(&cwd.display().to_string());
-        if let Ok(layout) = workspace::worktree::Layout::discover(cwd) {
+        let layout = workspace::worktree::Layout::discover(cwd).ok();
+        super::branch::BranchWatch::follow(
+            &mut self.branch,
+            layout.as_ref().map(|l| l.current.as_path()),
+        );
+        if let Some(layout) = layout {
             let kind = if layout.current == layout.main {
                 ""
             } else {
@@ -215,6 +231,13 @@ impl Ui {
         }
         if resume {
             let m = &s.meta;
+            if let Some(parent) = &m.forked_from {
+                feed.line(format!(
+                    "Forked from {:.8} → {:.8} · started in the same workspace",
+                    crate::sessions::single(parent),
+                    m.id
+                ));
+            }
             feed.resumed(
                 super::ModelLabel::new(&m.model, &m.effort),
                 m.calls,

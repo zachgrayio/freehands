@@ -25,13 +25,15 @@ impl Ui {
         } else {
             m.mode
         };
-        let resume = matches!(cmd, Slash::Resume);
+        let fork = matches!(cmd, Slash::Fork);
+        let resume = fork || matches!(cmd, Slash::Resume);
         let (root, dir, model, effort) =
             (home.clone(), cwd.clone(), m.model.clone(), m.effort.clone());
         let prefix = resume.then(|| arg.to_owned());
         let next = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || match prefix {
+                    Some(id) if fork => Session::fork(&root, &id),
                     Some(id) => crate::sessions::resume(&root, &id),
                     None => Session::open(&root, &dir, mode, model, effort, None),
                 })
