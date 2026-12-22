@@ -35,13 +35,15 @@ pub fn package(check: bool) -> Result<()> {
     let stage = work.path().join("stage");
     dist.stage(&stage)?;
     let repo = env::current_dir()?;
-    for notice in [
+    let notices = [
+        "code_modes/sql/NOTICES.md",
         "THIRD_PARTY_NOTICES.md",
         "code_modes/javascript/NOTICES.md",
         "code_modes/ocaml/NOTICES.md",
         "code_modes/ocaml/PCRE2-LICENCE.md",
         "gui/README.md",
-    ] {
+    ];
+    for notice in notices {
         copy(&repo.join(notice), &stage.join(notice))?;
     }
     let mut pack = tar()?;
@@ -70,6 +72,12 @@ pub fn package(check: bool) -> Result<()> {
             .success(),
         "Extracting {name}"
     );
+    for notice in notices {
+        ensure!(
+            unpacked.join(notice).is_file(),
+            "Missing archived notice: {notice}"
+        );
+    }
     dist.verify(&unpacked)?;
     // A provider must also work without any sibling registrations or binaries.
     for p in &dist.providers {

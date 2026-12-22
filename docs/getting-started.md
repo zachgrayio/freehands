@@ -10,7 +10,7 @@
 
 ### Build from source
 
-Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam or Node.js separately. The first build prepares a [private OCaml switch](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build prepares a [private OCaml switch](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
 
 - **Linux:** Install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`. See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies.
 - **macOS:** Install the Xcode command line tools.
@@ -32,6 +32,7 @@ Run `freehands` in your project directory. Try asking, "Where does this applicat
 | Continue the latest session in this directory | `freehands -c` |
 | Browse saved sessions | `freehands --resume` |
 | Start with JavaScript instead of OCaml | `freehands --tool javascript` |
+| Analyze local data with [SQL (DuckDB)](../code_modes/sql/README.md) | `freehands --tool sql` |
 | Run one task and exit | `freehands exec "Run the tests"` |
 | Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
 

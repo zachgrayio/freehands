@@ -52,9 +52,9 @@ From your project directory, run `freehands` for the terminal or `freehands --gu
 
 ### Collaborative Notebooks
 
-In each code mode, all code is executed in persistent notebooks. This notebook allows agents to build up helper functions during a session, and includes a set of built in common functions. These notebooks are available to the user to view and edit and invoke as well.
+You and the agent share a live notebook in [OCaml](docs/images/ocaml.png) (the default), JavaScript, [Starlark](docs/images/starlark.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md). Open **Code** to inspect the agent's work or run your own cells between turns. [Bash](docs/images/bash.png) starts a fresh shell per call.
 
-[OCaml](docs/images/ocaml.png) is the default code mode. Switch to JavaScript between turns with `/code javascript`. [Starlark](docs/images/starlark.png) also supports a shared REPL. [Bash](docs/images/bash.png) starts a fresh shell per call.
+Switch to SQL with `/code sql` to query CSV, JSON or Parquet files. You can reuse a view the agent created, run several queries in one cell and export the last result as CSV.
 
 Example: in the [JavaScript notebook](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). Open **Code** (`/code`) and run `slow[1].ms - 100` to see how far `/export` exceeded the 100 ms budget: 310 ms.
 
@@ -74,11 +74,11 @@ Open **Peers** (`/peers`) to follow concurrent edits. One agent has released `se
 
 ## Benchmarks
 
-We used GPT-6.3-Astra at high reasoning effort for all trials. Each configuration ran once per task or scenario, so the results do not measure run-to-run variation. Times exclude setup and grading. Costs are estimates based on API pricing, not subscription charges.
+We used GPT-6.3-Astra at high reasoning effort for all trials. We report one run per configuration and task or scenario, so the results do not measure run-to-run variation. Times exclude setup and grading. Costs are estimates based on API pricing, not subscription charges.
 
 ### Code modes vs Codex
 
-We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks. C++ was measured separately on a [newer build](docs/benchmarks.md#single-agent-tasks).
+We tested five coding modes and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks. C++ was measured separately on a [newer build](docs/benchmarks.md#single-agent-tasks).
 
 - **Pass and failure rates** use all 16 attempts per configuration. A timeout or provider refusal counts as an incomplete attempt, not a grading failure.
 - **Time, model calls, input tokens and cost** are totals for the 14 tasks every configuration finished, including runs that failed grading.
@@ -131,6 +131,33 @@ On the 10 tasks all six configurations passed, total times ranged from 1,316 to 
 
 </details>
 
+### SQL data analysis: DABstep
+
+We compared three agents on nine [DABstep](docs/benchmarks.md#dabstep) questions about payment volumes and fees.
+
+| Agent | Pass rate | Total time | Model calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Codex | 8/9 (88.9%) | 306.5 s | 53 | 761,628 | $1.27 |
+| Freehand (Python) | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | **$0.95** |
+| Freehands SQL | 8/9 (88.9%) | **250.0 s** | **46** | 236,683 | $0.97 |
+
+<details>
+<summary>Results by problem (seconds; F = failed grading)</summary>
+
+| Benchmark | Problem | Codex | Freehand (Python) | Freehands SQL |
+|---|---|---:|---:|---:|
+| DABstep | 8: Most common shopper interaction | 22.6 | 18.3 | **14.7** |
+| DABstep | 21: Highest mean transaction value by merchant | 20.8 | 21.5 | **17.6** |
+| DABstep | 38: Transaction share of the top two merchants | 22.1 | 21.8 | **14.1** |
+| DABstep | 178: Mean transaction value by IP country | 30.1 | 29.0 | **17.4** |
+| DABstep | 1472: Fee IDs by account type and ACI | 26.0 F | 28.4 F | 25.2 F |
+| DABstep | 1513: Cheapest card scheme for EUR 1,000 | 22.2 | 18.1 | **13.7** |
+| DABstep | 1702: Applicable fee IDs on day 200 | 48.0 | 35.4 | **32.6** |
+| DABstep | 1819: September fee total | 43.8 | **41.2** | 65.3 |
+| DABstep | 2528: Annual fee change after reclassification | 70.9 | 51.7 | **49.4** |
+
+</details>
+
 ### Peering on vs off
 
 Two agents implemented different features in one checkout across five scenarios. With peering off they still saw each other's changes on disk, but shared no plans or reservations. Time is the sum of the five scenario durations, each ending at the last handoff. Tokens and estimated costs include both agents. Bold marks lower totals within each pair.
@@ -156,8 +183,6 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 | JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
 | C++ | 9/10 (90%) | 1565.15 s | 304 | 10.61M | $12.06 |
 | Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
-
-[Session guide](docs/getting-started.md) | [Notebooks](docs/collaborative-notebooks.md) | [Provider protocol](docs/code-mode-protocol.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
 
 ## Known Issues
 

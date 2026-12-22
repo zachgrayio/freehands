@@ -44,16 +44,28 @@ impl fmt::Write for Preview {
     }
 }
 
-struct Database(Connection);
+struct Database {
+    connection: Connection,
+    last_catalog: Vec<Binding>,
+}
 impl Database {
-    fn open() -> Result<Self> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(
-            "SET threads=4; SET memory_limit='512MB'; SET enable_progress_bar=false;
+    fn open(check_only: bool) -> Result<Self> {
+        // Configure the pool before opening, including for disposable draft parsers.
+        // Never spill into DuckDB's default workspace-relative .tmp, even on kill.
+        let config = duckdb::Config::default()
+            .threads(if check_only { 1 } else { 4 })?
+            .max_memory("512MB")?
+            .with("temp_directory", "")?;
+        let connection = Connection::open_in_memory_with_flags(config)?;
+        connection.execute_batch(
+            "SET enable_progress_bar=false;
             SET autoinstall_known_extensions=false; SET autoload_known_extensions=false;
             SET lock_configuration=true;",
         )?;
-        Ok(Self(db))
+        Ok(Self {
+            connection,
+            last_catalog: Vec::new(),
+        })
     }
 
     #[cfg(test)]
@@ -66,15 +78,67 @@ impl Database {
         self.run(code, live, None)
     }
 
+    // Stock duckdb-rs runs earlier statements itself and exposes only the last one.
+    #[cfg(not(duckdb_batch))]
     fn run(
         &self,
         code: &str,
         live: bool,
         cache: Option<&str>,
     ) -> Result<(String, Option<wire::TablePreview>)> {
-        // DuckDB parses the batch, executes prior statements, and returns the last.
-        let mut stmt = self.0.prepare(code)?;
-        let batches = stmt.stream_arrow([])?;
+        let mut stmt = self.connection.prepare(code)?;
+        Self::render(stmt.stream_arrow([])?, live, cache)
+    }
+
+    #[cfg(duckdb_batch)]
+    fn run(
+        &self,
+        code: &str,
+        live: bool,
+        cache: Option<&str>,
+    ) -> Result<(String, Option<wire::TablePreview>)> {
+        let statements = self.connection.prepare_batch(code)?;
+        let count = statements.len();
+        let mut earlier = Preview::default();
+        let mut last = None;
+        let mut table = None;
+        for (index, statement) in statements.enumerate() {
+            let n = index + 1;
+            let context = || format!("statement {n}");
+            let mut stmt = statement.with_context(context)?;
+            let batches = stmt.stream_arrow([]).with_context(context)?;
+            // Keep a final acknowledgement only if there were no result sets.
+            if !batches.is_query_result() && (n < count || last.is_some()) {
+                for batch in batches {
+                    batch.with_context(context)?;
+                }
+                continue;
+            }
+            if let Some((prev, text)) = last.take() {
+                write!(earlier, "[statement {prev}]\n{text}")?;
+            }
+            let (text, grid) = Self::render(batches, live, cache).with_context(context)?;
+            last = Some((n, text));
+            table = grid;
+        }
+        let (n, text) = last.context("empty SQL batch")?;
+        if earlier.text.is_empty() {
+            return Ok((text, table));
+        }
+        // Reserve room for the final result even if an earlier query filled the preview.
+        let label = format!("[statement {n}]\n");
+        let limit = (MAX_BYTES / 2).max(MAX_BYTES.saturating_sub(label.len() + text.len()));
+        let mut combined = bounded(earlier.text, earlier.truncated, limit);
+        combined.push_str(&label);
+        combined.push_str(&text);
+        Ok((bounded(combined, false, MAX_BYTES), table))
+    }
+
+    fn render(
+        batches: duckdb::ArrowStream<'_>,
+        live: bool,
+        cache: Option<&str>,
+    ) -> Result<(String, Option<wire::TablePreview>)> {
         let schema = batches.get_schema();
         let width = schema.fields().len();
         let mut out = Preview::default();
@@ -97,7 +161,9 @@ impl Database {
                 grid.numeric.push(field.data_type().is_numeric());
             }
         }
-        out.write_char('\n')?;
+        if width != 0 {
+            out.write_char('\n')?;
+        }
         // A private, bounded sidecar belongs to the live cell, not to the transcript.
         let mut cache = cache
             .filter(|_| table.is_some())
@@ -193,10 +259,10 @@ impl Database {
                 {
                     for (max_width, value) in grid.widths.iter_mut().zip(&row) {
                         let text = value.as_deref().unwrap_or("NULL");
-                        let width = if text.contains(['\t', '\n', '\r']) {
-                            text.replace('\t', "⇥")
+                        let width = if text.chars().any(char::is_control) {
+                            wire::clean(text)
+                                .replace('\t', "⇥")
                                 .replace('\n', "↵")
-                                .replace('\r', "")
                                 .width()
                         } else {
                             text.width()
@@ -230,14 +296,14 @@ impl Database {
                 table = None;
             }
         }
-        Ok((bounded(out.text, out.truncated), table))
+        Ok((bounded(out.text, out.truncated, MAX_BYTES), table))
     }
 
     fn diagnostics(&self, code: &str) -> Result<Vec<wire::Diagnostic>> {
         // Never prepare the draft: duckdb-rs executes preceding statements in a batch.
         // This fixed query only parses its parameter. Serialization itself is SELECT-only.
         let json: String =
-            self.0
+            self.connection
                 .query_row("SELECT json_serialize_sql(?)::VARCHAR", [code], |row| {
                     row.get(0)
                 })?;
@@ -253,6 +319,7 @@ impl Database {
         let end = code.ceil_char_boundary(start.saturating_add(length.max(1)).min(code.len()));
         let message = result["error_message"]
             .as_str()
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or("SQL syntax error");
         Ok(vec![wire::Diagnostic {
             start,
@@ -261,9 +328,18 @@ impl Database {
         }])
     }
 
+    // An aborted transaction can reject the metadata query itself. Distinguish
+    // that from a successful empty catalog (e.g. DROP of the last table).
+    fn bindings(&mut self) -> Vec<Binding> {
+        if let Ok(snapshot) = self.catalog() {
+            self.last_catalog = snapshot;
+        }
+        self.last_catalog.clone()
+    }
+
     fn catalog(&self) -> Result<Vec<Binding>> {
-        let mut stmt = self.0.prepare(
-            "SELECT 'Values', left(t.table_name, 120), left(t.table_type || ' · ' || t.table_schema ||
+        let mut stmt = self.connection.prepare(
+            "SELECT 'Values', left(t.table_name, 120), left(t.table_type || ' · ' || t.table_catalog || '.' || t.table_schema ||
                 coalesce(' · ' || c.fields, ''), 300)
              FROM information_schema.tables t LEFT JOIN (
                 SELECT table_catalog, table_schema, table_name,
@@ -275,17 +351,18 @@ impl Database {
              FROM duckdb_variables()
              UNION ALL SELECT 'Functions', left(function_name, 120), function_type
              FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro','table_macro')
-             ORDER BY 1, 2 LIMIT 100",
+             ORDER BY 1 DESC, 2 LIMIT 100",
         )?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 }
 
-fn bounded(mut s: String, truncated: bool) -> String {
-    if truncated || s.len() > MAX_BYTES {
-        s.truncate(s.floor_char_boundary(MAX_BYTES - 32));
-        s.push_str("\n[preview truncated]\n");
+fn bounded(mut s: String, truncated: bool, limit: usize) -> String {
+    const MARKER: &str = "\n[preview truncated]\n";
+    if truncated || s.len() > limit {
+        s.truncate(s.floor_char_boundary(limit - MARKER.len()));
+        s.push_str(MARKER);
     }
     s
 }
@@ -317,14 +394,18 @@ fn main() -> Result<()> {
             } if live.is_none() => Worker::Prompt {
                 protocol: wire::VERSION,
                 name: "sql".into(),
-                instructions: include_str!("prompt.txt").trim().into(),
+                instructions: include_str!("prompt.txt").trim().replace("{results}", if cfg!(duckdb_batch) {
+                    "Batch related queries with semicolons. Each result is previewed (50 rows each, 64 KiB per cell)."
+                } else {
+                    "Only the last statement's result is previewed (50 rows, 64 KiB)."
+                }),
                 jobs: String::new(),
             },
             Host::Initialize {
                 protocol: wire::VERSION,
-                ..
+                check_only,
             } if live.is_none() => {
-                live = Some(Database::open()?);
+                live = Some(Database::open(check_only)?);
                 Worker::Ready {
                     protocol: wire::VERSION,
                     pid: None,
@@ -355,11 +436,11 @@ fn main() -> Result<()> {
                             }
                             (0, s, table)
                         }
-                        Err(e) => (1, bounded(format!("{e:#}\n"), false), None),
+                        Err(e) => (1, bounded(format!("{e:#}\n"), false, MAX_BYTES), None),
                     };
                 fs::write(output.as_ref(), text)?;
                 let bindings = if action == Action::Eval {
-                    db.catalog().unwrap_or_default()
+                    db.bindings()
                 } else {
                     vec![]
                 };

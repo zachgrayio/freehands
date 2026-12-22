@@ -186,6 +186,7 @@ crate.annotation(
 
 [crate.annotation(crate = name, patches = ["//bazel:" + patch + ".patch"], patch_args = ["-p1"]) for name, patch in [
     ("cc", "cc"),
+    ("duckdb", "duckdb_batch"),
     ("libgit2-sys", "libgit2"),
     ("aws-lc-sys", "aws"),
     ("objc-sys", "objc_sys"),

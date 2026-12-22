@@ -2,6 +2,7 @@ name = "sql"
 label = "SQL (DuckDB)"
 protocol = 1
 command = "../freehands_sql"
+table_cache = true
 description = "Execute DuckDB SQL. Eval retains tables and views. Inspect uses an independent empty database."
 [editor]
 extension = "sql"

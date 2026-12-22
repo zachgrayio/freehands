@@ -60,6 +60,8 @@ struct Plugin {
     startup_timeout_s: Option<u64>,
     #[serde(default)]
     prewarm_inspect: bool,
+    #[serde(default)]
+    table_cache: bool,
     label: Option<String>,
     description: Option<String>,
     command_description: Option<String>,
@@ -429,6 +431,10 @@ impl ToolMode {
     pub fn prewarm_inspect(self) -> bool {
         self.plugin()
             .is_some_and(|p| p.prewarm_inspect && p.capabilities.inspect)
+    }
+    pub(super) fn table_cache(self) -> bool {
+        self.plugin()
+            .is_some_and(|p| p.table_cache && p.capabilities.persistent)
     }
     pub(super) fn startup_timeout(self) -> std::time::Duration {
         let seconds = self

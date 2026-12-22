@@ -4,6 +4,8 @@ use std::{env, fs, path::PathBuf};
 
 pub(crate) fn stage() {
     println!("cargo:rerun-if-changed=plugin.toml");
+    // Only Bazel supplies the patched DuckDB batch API.
+    println!("cargo:rustc-check-cfg=cfg(duckdb_batch)");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let profile = out
         .ancestors()

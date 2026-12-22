@@ -259,3 +259,23 @@ fn interrupted_header_is_not_eof() -> Result<()> {
     assert!(receive(&b"\0"[..], &mut buf).is_err());
     Ok(())
 }
+
+// Parse complete blocks, not individual deltas: an escape can span frames.
+pub fn clean(raw: &str) -> String {
+    struct Plain(String);
+    impl vte::Perform for Plain {
+        fn print(&mut self, ch: char) {
+            if !ch.is_control() {
+                self.0.push(ch)
+            }
+        }
+        fn execute(&mut self, byte: u8) {
+            if matches!(byte, 10 | 9) {
+                self.0.push(byte as char)
+            }
+        }
+    }
+    let mut text = Plain(String::with_capacity(raw.len()));
+    vte::Parser::new().advance(&mut text, raw.as_bytes());
+    text.0
+}

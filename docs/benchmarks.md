@@ -1,8 +1,8 @@
 # Code modes vs Codex
 
-We compared five Freehands code modes with Codex CLI 0.178.0 on [single-agent tasks](#single-agent-tasks) and [shared-checkout scenarios](#peerbench). The separate [peering on/off experiment](peering.md#peering-benchmark) compares two Freehands configurations, not Freehands with Codex.
+We compared five Freehands code modes with Codex CLI 0.178.0 on [single-agent tasks](#single-agent-tasks) and [shared-checkout scenarios](#peerbench). For [DABstep](#dabstep), we compared Freehands SQL with Python Freehand and Codex. The separate [peering on/off experiment](peering.md#peering-benchmark) compares two Freehands configurations, not Freehands with Codex.
 
-Both comparisons used GPT-6.3-Astra at high reasoning effort with ChatGPT authentication. Each configuration ran once per problem. Concurrent groups shared a host. These results describe the selected tasks and schedules; they do not estimate run-to-run variation.
+These comparisons used GPT-6.3-Astra at high reasoning effort with ChatGPT authentication. We report one trial per configuration and problem. Concurrent groups shared a host. These results describe the selected tasks and schedules; they do not estimate run-to-run variation.
 
 - **Time** excludes setup and grading. Totals use unrounded measurements.
 - **Input** includes cached tokens. **Output** includes reasoning tokens; do not add them again.
@@ -114,3 +114,17 @@ These rows compare the default mode and the later C++ run with the same Codex ba
 | C++ | 2 fully solved | 975.23 s | 720.20 s | +35.4% | -15.0% | -2.3% |
 
 This compares clients, not the effect of enabling peering. For that question see the [same-build peered vs unpeered pairs](peering.md#peering-benchmark).
+
+## DABstep
+
+We selected three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) to cover lookups, grouped aggregates and fee calculations. This is a pilot, not a score on the full 450-question split. The [Harbor runner](../evals/README.md#dabstep-with-sql) checked the same seven input files for each agent and graded `answer.txt` with the original verifier.
+
+| Agent | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Codex CLI 0.178.0 | 8/9 (88.9%) | 306.5 s | 53 | 761,628 | 7,904 | **104** | $1.274 |
+| Freehand (Python) 0.1.6 | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | 6,690 | 236 | **$0.947** |
+| Freehands SQL | 8/9 (88.9%) | **250.0 s** | **46** | 236,683 | **5,428** | 361 | $0.971 |
+
+The [27 trials](../evals/results/dabstep.csv) ran serially. We reused Codex results for questions 8, 38, 1472, 1702 and 2528 from the initial pilot. We used those five questions to refine the SQL prompt and worker, then reran all five with the final [DuckDB notebook](../code_modes/sql/README.md) (`e274e18`, Bazel `-c opt`) and Python Freehand. All three agents ran on the four additional questions. The SQL time for 1819 includes an API timeout and retry.
+
+All three agents missed 1472. They returned the same 40 explicit fee matches. Treating empty lists as unrestricted criteria reproduces the reference set of 429 IDs. The supplied manual specifies this behavior for nulls but does not mention empty lists.

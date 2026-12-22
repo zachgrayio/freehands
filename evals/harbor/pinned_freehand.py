@@ -8,6 +8,8 @@ import freehand
 from freehand.integrations import harbor as upstream
 from harbor.agents.base import AgentCapabilities
 
+from .dabstep import DABstepData
+
 VERSION = '0.1.6'
 if freehand.__version__ != VERSION:
     raise RuntimeError(f'Install freehand-ai=={VERSION} for the Python control')
@@ -54,3 +56,7 @@ class PinnedFreehand(upstream.FreehandAgent):
         await super().run(instruction, _MeteredEnvironment(environment), context)
         if (context.metadata or {}).get('status') != 'done':
             raise RuntimeError('Python Freehand did not finish; check the harness log')
+
+
+class DABstepFreehand(DABstepData, PinnedFreehand):
+    pass
