@@ -1,4 +1,4 @@
-"""Compile the in-JIT COFF runtime with the same STL as the Windows cells."""
+"""Build the native COFF runtime with MSVC STL, independently of MinGW cells."""
 
 def _runtime_platform_impl(_settings, _attr):
     return {"//command_line_option:platforms": "//code_modes/cpp:runtime_platform"}
