@@ -328,3 +328,15 @@ fn narrow_fork_divider_keeps_model_before_zero_call_count() {
         "{text}"
     );
 }
+
+#[test]
+fn worktree_handoff_replaces_the_cached_checkout_banner() {
+    let mut ui = sample();
+    assert!(snapshot(&mut ui, 100, 33).contains("~/projects/freehands"));
+    ui.show_workspace(std::path::Path::new("/other/checkout"));
+    ui.feed.relocate(std::path::Path::new("/other/checkout"));
+    let screen = snapshot(&mut ui, 100, 33);
+    assert!(screen.contains("/other/checkout"));
+    assert!(!screen.contains("~/projects/freehands"));
+    assert!(screen.contains("List files"));
+}

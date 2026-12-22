@@ -728,17 +728,21 @@ async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Resul
         .expect("named branch")
         .0;
     assert!(wt.ends_with("feat-named"));
+    let session = freehands::session::list(home.path(), &wt)?.remove(0);
     assert!(!wt.join("local.txt").exists());
     assert_eq!(fs::read(repo.join("local.txt"))?, b"leave here");
     fs::remove_file(repo.join("local.txt"))?;
     term.type_keys("/worktree\r\x1b[A\r");
-    term.until("checkout · keep branch").await;
+    term.until("Merge feat/named into trunk?").await;
     term.type_keys("\r"); // Default is Cancel, never destructive.
     assert!(wt.is_dir());
-    term.type_keys("/worktree\r\x1b[A\r\x1b[B\r");
+    term.type_keys("/worktree\r\x1b[A\r\x1b[A\r");
     term.until("Merged").await;
     assert!(!wt.exists());
     git(repo, &["rev-parse", "--verify", "refs/heads/feat/named"])?;
+    let returned = freehands::session::resolve(home.path(), &session.id)?;
+    assert_eq!(returned.cwd, layout.main);
+    assert_eq!(returned.title, "KeptHere");
     term.type_keys("/quit\r");
     Ok(())
 }
@@ -876,6 +880,37 @@ async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Resu
     term.until("Removed").await;
     assert!(!wt.exists());
     git(repo, &["rev-parse", "--verify", "refs/heads/feature"])?;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_confirmation_rejects_branch_switch_and_dirty_checkout() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    init_worktree_repo(root)?;
+    let wt = freehands::workspace::worktree::add(home.path(), root, Some("trial"), None).await?;
+    fs::write(wt.join("proof"), "keep")?;
+    git(&wt, &["add", "proof"])?;
+    git(&wt, &["commit", "-qm", "proof"])?;
+    let (_server, mut term) = launch(root, home.path()).await?;
+    term.type_keys("/worktree\r");
+    term.until("Create and move").await;
+    term.type_keys("\t\t\r");
+    term.until("Merge which worktree?").await;
+    term.type_keys("\r");
+    term.until("Merge trial into trunk?").await;
+    git(root, &["checkout", "-qb", "other"])?;
+    term.type_keys("\t\r");
+    term.until("destination branch changed").await;
+    assert!(!root.join("proof").exists());
+    term.type_keys("/worktree\r\x1b[A\r\r");
+    term.until("keep branch").await;
+    fs::write(wt.join("untracked"), "keep too")?;
+    term.type_keys("\t\r");
+    term.until("Could not complete removal").await;
+    assert_eq!(fs::read(wt.join("untracked"))?, b"keep too");
     term.type_keys("/quit\r");
     Ok(())
 }
@@ -1153,4 +1188,84 @@ async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Re
     resumed.until("StillIndependent").await;
     resumed.type_keys("/quit\r");
     wait_for_exit(&mut resumed).await
+}
+
+#[tokio::test]
+async fn worktree_empty_session_returns_with_its_branch_title() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    init_worktree_repo(repo.path())?;
+    let layout = freehands::workspace::worktree::Layout::discover(repo.path())?;
+    let (_server, mut term) = launch(&layout.main, home.path()).await?;
+    term.type_keys("/worktree trial\r");
+    term.until("Moved workspace").await;
+    term.type_keys("/worktree finish\r");
+    term.until("Merged trial into trunk").await;
+    let rows = freehands::session::browse(home.path(), Some(&layout.main))?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "trial");
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_cleanup_in_terminal_checks_scope_cancel_and_trust() -> anyhow::Result<()> {
+    use freehands::{session, workspace};
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let temp = tempfile::tempdir()?;
+    init_worktree_repo(temp.path())?;
+    let dir = workspace::worktree::Layout::discover(temp.path())?.main;
+    let child = dir.join("nested");
+    fs::create_dir(&child)?;
+    fs::write(dir.join("note"), "safe")?;
+    workspace::set_trust(home, &dir, true)?;
+    let seed = |cwd: &Path, name: &str| -> anyhow::Result<()> {
+        let mut s = Session::open(home, cwd, Mode::Local, "custom".into(), "low".into(), None)?;
+        s.rename(name)
+    };
+    seed(&dir, "WorkspaceOne")?;
+    seed(&dir, "NotFilteredIn")?;
+    seed(&child, "NestedChat")?;
+    let (_server, mut term) = launch(root.path(), home).await?;
+    term.type_keys("/resume\r");
+    term.until("Ctrl+W").await;
+    term.type_keys("\x01WorkspaceOne");
+    term.until("WorkspaceOne").await;
+    term.type_keys("\x17");
+    term.until("2 sessions").await;
+    // Switch scope twice so we know the closed modal consumed Enter.
+    term.type_keys("\r\x01");
+    term.until("this folder · 0").await;
+    term.type_keys("\x01");
+    term.until("every folder · 1").await;
+    assert_eq!(session::list(home, &dir)?.len(), 2);
+    term.type_keys("\x17\t\r");
+    term.until("Sessions moved").await;
+    assert!(session::list(home, &dir)?.is_empty());
+    assert_eq!(session::list(home, &child)?.len(), 1);
+    assert_eq!(workspace::trust(home, &dir)?, Some(true));
+    assert_eq!(fs::read(dir.join("note"))?, b"safe");
+    seed(&dir, "WorkspaceTwo")?;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/resume\r\x01WorkspaceTwo\x06");
+    term.until("Delete folder?").await;
+    term.type_keys("\r\x01");
+    term.until("this folder · 0").await;
+    term.type_keys("\x01");
+    term.until("every folder · 1").await;
+    assert!(dir.is_dir());
+    term.type_keys("\x06\t\r");
+    term.until("Folder deleted").await;
+    assert!(!dir.exists());
+    assert_eq!(workspace::trust(home, &dir)?, None);
+    assert!(session::list(home, &child)?.is_empty());
+    assert_eq!(fs::read_dir(home.join("trash"))?.count(), 4);
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/quit\r");
+    Ok(())
 }

@@ -50,6 +50,16 @@ The fork starts with the saved conversation, context, tool outputs, model and co
 
 **Both sessions edit the same files.** Forking does not create a Git worktree. Deleting the original session does not delete the fork.
 
+## Worktrees and workspace cleanup
+
+Use `/worktree` to move this chat to a new Git checkout or start a separate chat there. Commit changes before merging. Check the destination shown in the picker: it is the branch currently checked out in the primary checkout, not necessarily `main`.
+
+- **Merge and keep checkout** leaves the chat where it is.
+- **Merge and return** moves the chat to the primary checkout, then removes the linked checkout, including ignored files. Both branches remain.
+- **Remove another checkout without merging** keeps its branch and commits. It does not merge them.
+
+Right-click a workspace in the GUI or select one of its sessions in the terminal's `/resume` browser (Ctrl+A shows all folders). **Delete sessions** (Ctrl+W) trashes all sessions in that folder, even those hidden by a filter. It keeps files, trust and sessions in subfolders. **Delete folder** (Ctrl+F) permanently deletes the directory and its contents, clears trust and trashes sessions in that folder and its subfolders. Review the full path before confirming. Launch Freehands outside the folder you want to delete.
+
 ## Shared context
 
 In SELF mode (the default), you and the agent can edit the working transcript without changing the chat history. For example, ask the agent to keep a failing test and its diagnosis but remove the build log.

@@ -23,6 +23,21 @@ pub(super) struct Dialog {
     pressed: Option<usize>,
 }
 impl Dialog {
+    pub(super) fn workspace(summary: &str, folder: bool) -> Self {
+        Self {
+            title: if folder {
+                " Delete folder? "
+            } else {
+                " Delete sessions? "
+            },
+            detail: clean(summary),
+            paths: String::new(),
+            note: "Tab selects Yes · Enter confirms · Esc cancels",
+            yes: false,
+            buttons: Default::default(),
+            pressed: None,
+        }
+    }
     pub(super) fn trash(id: &str, name: &str) -> Self {
         Self {
             title: " Delete session? ",
@@ -85,13 +100,17 @@ impl Dialog {
         let screen = f.area();
         let w = screen.width.min(62);
 
-        let text = Paragraph::new(vec![
-            Line::from(self.detail.as_str().fg(p.text)),
-            Line::from(self.paths.as_str().fg(p.warn).bold()),
-            Line::default(),
-            Line::from(self.note.fg(p.muted)),
-        ])
-        .wrap(Wrap { trim: false });
+        let mut lines: Vec<_> = self
+            .detail
+            .lines()
+            .map(|s| Line::from(s.fg(p.text)))
+            .collect();
+        if !self.paths.is_empty() {
+            lines.push(Line::from(self.paths.as_str().fg(p.warn).bold()));
+        }
+        lines.push(Line::default());
+        lines.push(Line::from(self.note.fg(p.muted)));
+        let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         let h = text.line_count(w.saturating_sub(4)).saturating_add(5);
         self.buttons = [Rect::default(); 2];
         if w < 26 || h > screen.height as usize {

@@ -150,22 +150,23 @@ impl Deletion {
     pub fn summary(&self) -> String {
         let path = self.root.display();
         let count = self.rows.len();
+        let sessions = if count == 1 {
+            "1 session".to_owned()
+        } else {
+            format!("{count} sessions")
+        };
         if let Some(folder) = &self.folder {
-            let git = if folder.linked.is_some() {
-                " Git will keep the branch and commits."
+            let files = if folder.linked.is_some() {
+                "Permanently remove the checkout and ignored files. Git keeps the branch and commits."
             } else {
-                " This includes any local Git history inside the folder."
+                "Permanently delete all files and subfolders, including ignored files, uncommitted changes and any local Git history."
             };
             format!(
-                "{path}
-
-This permanently deletes all files and subfolders, including ignored files and uncommitted changes.{git} This cannot be undone. Freehands will clear trust for this folder and its subfolders and move {count} session(s) to session trash."
+                "{path}\n\n{files} This cannot be undone. Freehands clears trust for this folder and its subfolders and moves {sessions} to session trash."
             )
         } else {
             format!(
-                "{path}
-
-End and move all {count} session(s) in this folder to session trash, including hidden sessions? Files, trust settings and sessions in subfolders will be kept."
+                "{path}\n\nEnd and move {sessions} in this folder to session trash, including hidden sessions? Files, trust and sessions in subfolders will be kept."
             )
         }
     }
