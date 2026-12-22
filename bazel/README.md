@@ -102,7 +102,7 @@ Without this flag the worker builds from source. `[bench-modes]`
 requests Criterion, with reports under `/cache/bkcache/criterion`.
 
 See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the
-worker comparison, fixture format and Windows results.
+fixture format and worker performance results on Windows and Linux.
 
 Bazel caches Rust test binaries per target via `rust_test` (libtest).
 The Windows suite runs the core IPC fixtures in independent processes.

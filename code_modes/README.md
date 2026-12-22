@@ -96,3 +96,37 @@ Startup measures launch through `ready`. Rows marked `including startup` start b
 | Inspect (including startup), 4 clients | 104.12 | 7.18 | 219.99 | 25.19 | 283.60 |
 
 Each eval trial starts with one initialized worker and sends 32 changing arithmetic expressions. Each inspection trial sends eight expressions total, with one disposable worker per request. The inspection timer includes worker startup and retirement. Both timers include reading and checking each result from a distinct output file. Any failed request stops the run.
+
+### Linux
+
+Linux x86-64, Intel Core i9-12900H, Bazel `-c opt`, C++ with JITLink. Measured at `800bc13` using the same protocol and workloads as the Windows results above.
+
+#### Latency
+
+Criterion point estimates in **milliseconds per operation** (10 samples, 54 cases). NA indicates an unsupported operation or missing fixture.
+
+| Operation | Bash | C++ | JavaScript | OCaml | Starlark |
+|---|---:|---:|---:|---:|---:|
+| Eval | 27.355 | 2.277 | 0.062 | 7.123 | 0.032 |
+| Inspect (after startup) | 27.025 | 2.260 | 1.858 | 0.595 | 0.146 |
+| Define binding | NA | NA | 0.075 | 7.898 | 0.018 |
+| Stack | NA | NA | 0.128 | 13.297 | 0.113 |
+| Pop | NA | NA | 0.027 | 6.090 | 0.027 |
+| Draft check | NA | NA | 5.610 | 0.101 | 0.055 |
+| Read 64 KiB | 28.473 | 37.444 | 0.095 | 5.940 | 0.046 |
+| Write small file | 28.003 | 36.244 | 0.059 | 7.272 | 0.028 |
+| Read 64 KiB and count | NA | 40.370 | 0.217 | 12.098 | 0.148 |
+| Startup | 0.490 | 237.799 | 6.321 | 138.027 | 3.109 |
+| Prompt (including launch) | 0.499 | 2.121 | 0.753 | 44.796 | 3.141 |
+| Inspect (including startup) | 28.711 | 242.849 | 8.228 | 138.100 | 3.207 |
+| Draft check (including startup) | NA | NA | 6.349 | 44.477 | 3.189 |
+
+#### Batch throughput
+
+**Verified replies per second**, median of five closed-loop trials. Each trial includes 32 evaluations or eight inspections total.
+
+| Workload | Bash | C++ | JavaScript | OCaml | Starlark |
+|---|---:|---:|---:|---:|---:|
+| Eval, 1 client | 36.92 | 675.54 | 10783.97 | 2161.64 | 42005.56 |
+| Inspect (including startup), 1 client | 36.03 | 4.09 | 115.94 | 7.17 | 292.88 |
+| Inspect (including startup), 4 clients | 133.02 | 15.86 | 436.45 | 26.89 | 1086.75 |
