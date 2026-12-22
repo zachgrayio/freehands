@@ -19,7 +19,7 @@ flowchart LR
 
 ## Add a provider
 
-1. Start from the [Python example](examples/python/README.md) or the fuller [Babashka (Clojure) example](examples/babashka/README.md), which also implements inspection, stack and pop, or use the [Rust wire types](protocol/src/lib.rs). A third-party worker needs neither a host change nor a specific implementation language.
+1. Start from the [Python example](examples/python/README.md) or the fuller [Babashka (Clojure)](examples/babashka/README.md) and [nbb (ClojureScript)](examples/nbb/README.md) examples, which also implement inspection, stack and pop, or use the [Rust wire types](protocol/src/lib.rs). A third-party worker needs neither a host change nor a specific implementation language.
 2. Declare only supported capabilities in `plugin.toml`. Implement `prompt`, `initialize` and `execute` with `eval` first. The worker must confirm the manifest on startup. Keep stdout for protocol frames and flush program output to the supplied file before replying.
 3. Follow the [protocol v1 reference](../docs/code-mode-protocol.md) for registration, wire examples, limits and optional operations. **Workers are not sandboxed.** Test in a disposable project. `freehands code_mode check NAME` checks startup, not evaluation; run a real cell and test error recovery too.
 

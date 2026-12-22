@@ -723,3 +723,78 @@ async fn babashka_example_worker() -> Result<()> {
     );
     Ok(())
 }
+
+// Runs the nbb example end to end when Node.js and the example's
+// `node_modules` (from `npm install`) are available, or set `NODE`.
+#[tokio::test]
+async fn nbb_example_worker() -> Result<()> {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("code_modes/examples/nbb");
+    let Some(node) = std::env::var_os("NODE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| which::which("node").ok())
+        .filter(|_| example.join("node_modules/nbb").is_dir())
+    else {
+        eprintln!("Skipping: needs node and `npm install` in code_modes/examples/nbb");
+        return Ok(());
+    };
+    let home = tempfile::tempdir()?;
+    let spec = fs::read_to_string(example.join("plugin.toml"))?;
+    ensure!(spec.contains("\"/usr/local/bin/node\""));
+    fs::create_dir_all(home.path().join("code_modes"))?;
+    let registration = home.path().join("nbb plugin");
+    fs::create_dir_all(&registration)?;
+    fs::write(
+        registration.join("plugin.toml"),
+        spec.replace("\"/usr/local/bin/node\"", &serde_json::to_string(&node)?)
+            .replace(
+                "\"{plugin}/worker.mjs\"",
+                &serde_json::to_string(&example.join("worker.mjs"))?,
+            ),
+    )?;
+    cli(
+        home.path(),
+        &["add", "nbb", registration.to_str().context("plugin path")?],
+    )?;
+    cli(home.path(), &["check", "nbb"])?;
+    let (_dir, _home, mut child, mut ws) = start_session("nbb", home).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "(def x 21) (defn twice [n] (* 2 n))",
+            "new notebook",
+        ),
+        ("eval", "(twice x)", "42"),
+        ("eval", "(def x 99) (throw (ex-info \"boom\" {}))", "boom"),
+        ("eval", "(println (twice x))", "42"),
+        ("inspect", "(prn (resolve 'x))", "nil"),
+        ("eval", "(js/Promise.resolve (+ x 1))", "22"),
+        (
+            "eval",
+            "(:out (run \"node\" \"-e\" \"console.log(6*7)\"))",
+            "42",
+        ),
+        ("eval", "(def y 1) y", "1"),
+        ("stack", "", "6 cells"),
+        ("pop", "", "Restored 5 cells"),
+        ("eval", "(prn (resolve 'y))", "nil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "nbb",
+            &format!("nbb{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{action} {code}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}

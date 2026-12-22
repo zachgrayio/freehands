@@ -20,7 +20,7 @@ freehands code_mode check python   # Starts the worker, but does not evaluate a 
 
 In a separate project, start `freehands --tool python`. Open **Code** and run `x = 21`, then `print(x * 2)` in the next cell. A persistent worker prints `42`.
 
-For Clojure, the [Babashka example](../code_modes/examples/babashka/README.md) installs the same way. It also implements `inspect`, `stack` and `pop`.
+For Clojure, the [Babashka](../code_modes/examples/babashka/README.md) and [nbb (ClojureScript)](../code_modes/examples/nbb/README.md) examples install the same way. They also implement `inspect`, `stack` and `pop`.
 
 `add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
 
