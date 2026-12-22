@@ -66,15 +66,67 @@ impl Database {
         self.run(code, live, None)
     }
 
+    // Stock duckdb-rs runs earlier statements itself and exposes only the last one.
+    #[cfg(not(duckdb_batch))]
     fn run(
         &self,
         code: &str,
         live: bool,
         cache: Option<&str>,
     ) -> Result<(String, Option<wire::TablePreview>)> {
-        // DuckDB parses the batch, executes prior statements, and returns the last.
         let mut stmt = self.0.prepare(code)?;
-        let batches = stmt.stream_arrow([])?;
+        Self::render(stmt.stream_arrow([])?, live, cache)
+    }
+
+    #[cfg(duckdb_batch)]
+    fn run(
+        &self,
+        code: &str,
+        live: bool,
+        cache: Option<&str>,
+    ) -> Result<(String, Option<wire::TablePreview>)> {
+        let statements = self.0.prepare_batch(code)?;
+        let count = statements.len();
+        let mut earlier = Preview::default();
+        let mut last = None;
+        let mut table = None;
+        for (index, statement) in statements.enumerate() {
+            let n = index + 1;
+            let context = || format!("statement {n}");
+            let mut stmt = statement.with_context(context)?;
+            let batches = stmt.stream_arrow([]).with_context(context)?;
+            // Keep a final acknowledgement only if there were no result sets.
+            if !batches.is_query_result() && (n < count || last.is_some()) {
+                for batch in batches {
+                    batch.with_context(context)?;
+                }
+                continue;
+            }
+            if let Some((prev, text)) = last.take() {
+                write!(earlier, "[statement {prev}]\n{text}")?;
+            }
+            let (text, grid) = Self::render(batches, live, cache).with_context(context)?;
+            last = Some((n, text));
+            table = grid;
+        }
+        let (n, text) = last.context("empty SQL batch")?;
+        if earlier.text.is_empty() {
+            return Ok((text, table));
+        }
+        // Reserve room for the final result even if an earlier query filled the preview.
+        let label = format!("[statement {n}]\n");
+        let limit = (MAX_BYTES / 2).max(MAX_BYTES.saturating_sub(label.len() + text.len()));
+        let mut combined = bounded(earlier.text, earlier.truncated, limit);
+        combined.push_str(&label);
+        combined.push_str(&text);
+        Ok((bounded(combined, false, MAX_BYTES), table))
+    }
+
+    fn render(
+        batches: duckdb::ArrowStream<'_>,
+        live: bool,
+        cache: Option<&str>,
+    ) -> Result<(String, Option<wire::TablePreview>)> {
         let schema = batches.get_schema();
         let width = schema.fields().len();
         let mut out = Preview::default();
@@ -230,7 +282,7 @@ impl Database {
                 table = None;
             }
         }
-        Ok((bounded(out.text, out.truncated), table))
+        Ok((bounded(out.text, out.truncated, MAX_BYTES), table))
     }
 
     fn diagnostics(&self, code: &str) -> Result<Vec<wire::Diagnostic>> {
@@ -282,10 +334,11 @@ impl Database {
     }
 }
 
-fn bounded(mut s: String, truncated: bool) -> String {
-    if truncated || s.len() > MAX_BYTES {
-        s.truncate(s.floor_char_boundary(MAX_BYTES - 32));
-        s.push_str("\n[preview truncated]\n");
+fn bounded(mut s: String, truncated: bool, limit: usize) -> String {
+    const MARKER: &str = "\n[preview truncated]\n";
+    if truncated || s.len() > limit {
+        s.truncate(s.floor_char_boundary(limit - MARKER.len()));
+        s.push_str(MARKER);
     }
     s
 }
@@ -317,7 +370,11 @@ fn main() -> Result<()> {
             } if live.is_none() => Worker::Prompt {
                 protocol: wire::VERSION,
                 name: "sql".into(),
-                instructions: include_str!("prompt.txt").trim().into(),
+                instructions: include_str!("prompt.txt").trim().replace("{results}", if cfg!(duckdb_batch) {
+                    "Batch related queries with semicolons. Each result is previewed (50 rows each, 64 KiB per cell)."
+                } else {
+                    "Only the last statement's result is previewed (50 rows, 64 KiB)."
+                }),
                 jobs: String::new(),
             },
             Host::Initialize {
@@ -355,7 +412,7 @@ fn main() -> Result<()> {
                             }
                             (0, s, table)
                         }
-                        Err(e) => (1, bounded(format!("{e:#}\n"), false), None),
+                        Err(e) => (1, bounded(format!("{e:#}\n"), false, MAX_BYTES), None),
                     };
                 fs::write(output.as_ref(), text)?;
                 let bindings = if action == Action::Eval {

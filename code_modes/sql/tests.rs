@@ -134,3 +134,69 @@ fn widths_include_late_batches_and_wide_characters() -> Result<()> {
     assert_eq!(table.rows.len(), 50);
     Ok(())
 }
+
+#[cfg(duckdb_batch)]
+#[test]
+fn batch_previews_queries_and_keeps_last_grid() -> Result<()> {
+    let db = Database::open()?;
+    let cache = tempfile::NamedTempFile::new()?;
+    let (text, grid) = db.run(
+        "CREATE TEMP TABLE t(x INT); INSERT INTO t VALUES (42); \
+         SELECT 'a;b' AS note; /* ; */ SELECT sum(x) AS total FROM t; SET VARIABLE y=1;",
+        true,
+        cache.path().to_str(),
+    )?;
+    assert_eq!(text, "[statement 3]\nnote\na;b\n[statement 4]\ntotal\n42\n");
+    assert_eq!(grid.context("last grid")?.columns, ["total"]);
+    assert_eq!(fs::read_to_string(cache.path())?.trim(), r#"["42"]"#);
+    Ok(())
+}
+
+#[cfg(duckdb_batch)]
+#[test]
+fn returning_and_empty_results_are_not_acknowledgements() -> Result<()> {
+    let db = Database::open()?;
+    let text = db.preview(
+        "CREATE TABLE t(x INT); INSERT INTO t VALUES (7) RETURNING x; \
+         SELECT x FROM t WHERE false; SELECT count(*) AS n FROM t;",
+    )?;
+    assert_eq!(
+        text,
+        "[statement 2]\nx\n7\n[statement 3]\nx\n(0 rows)\n[statement 4]\nn\n1\n"
+    );
+    Ok(())
+}
+
+#[cfg(duckdb_batch)]
+#[test]
+fn batch_preview_budget_reserves_space_for_last_result() -> Result<()> {
+    let db = Database::open()?;
+    let cache = tempfile::NamedTempFile::new()?;
+    let (text, grid) = db.run(
+        "SELECT repeat('界', 30000) AS large; SELECT i FROM range(10003) t(i) ORDER BY i;",
+        true,
+        cache.path().to_str(),
+    )?;
+    assert!(text.len() <= MAX_BYTES);
+    assert!(text.contains("[preview truncated]\n[statement 2]\ni\n0\n"));
+    let grid = grid.context("last grid")?;
+    assert!(grid.is_valid());
+    assert_eq!(grid.cached_rows, 10003);
+    assert_eq!(fs::read_to_string(cache.path())?.lines().count(), 10003);
+    Ok(())
+}
+
+#[cfg(duckdb_batch)]
+#[test]
+fn batch_stops_at_first_execution_error_and_recovers() -> Result<()> {
+    let db = Database::open()?;
+    db.preview("CREATE TABLE t(x INT)")?;
+    let err = db.preview(
+        "INSERT INTO t VALUES (1); SELECT i FROM range(10000) t(i) WHERE if(i=9999,error('late'),true); INSERT INTO t VALUES (2)",
+    ).expect_err("late result error");
+    assert!(format!("{err:#}").contains("statement 2: "));
+    assert!(format!("{err:#}").contains("late"));
+    assert!(db.preview("INSERT INTO t VALUES (3); SELECT )").is_err());
+    assert_eq!(db.preview("FROM t")?, "x\n1\n");
+    Ok(())
+}
