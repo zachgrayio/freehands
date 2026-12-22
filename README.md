@@ -70,7 +70,11 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Collaborative Notebooks
 
-Share live notebooks in [OCaml](docs/images/ocaml.png), JavaScript, [Starlark](docs/images/starlark.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md), or run fresh commands in [Bash](docs/images/bash.png). Open **Code** (`/code`) to follow the agent or run cells between turns using its live variables and views.
+In [Auto mode](docs/collaborative-notebooks.md#auto-mode), the agent picks the best code mode per call within a single chat—combining Bash, [OCaml](docs/images/ocaml.png), JavaScript, [Starlark](docs/images/starlark.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md) with syntax-highlighted source and live resource meters right in the transcript.
+
+![Midnight theme: one Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes inline](docs/images/auto.png)
+
+Open **Code** (`/code`) to follow the agent's live notebooks or run your own cells between turns using its variables and views.
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 

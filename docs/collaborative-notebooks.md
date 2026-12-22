@@ -63,6 +63,8 @@ Run `freehands code_mode list` to see installed modes. To add one, see the [prov
 
 New sessions default to **auto**. Enter `/code auto` between turns to switch back from a single provider. The agent chooses a provider for each operation, not for the repository language. It can reuse one notebook or call several providers in one response. For example, it can inspect files with Bash while running a JavaScript inspection, build a table in SQL, edit a file with OCaml and query the same SQL table later. All providers see the same workspace files. Bindings, jobs and interpreter resets belong to individual providers.
 
+![Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes in one session](images/auto.png)
+
 `freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 
 - `/code` opens **Code**. Click a language tab, scroll over the tab strip, press **Alt+1** through **Alt+9**, or cycle with **Ctrl+PageUp** / **Ctrl+PageDown**. `/code view NAME` opens an enabled provider directly, even during a turn (read-only). Switching tabs does not start an interpreter, change the agent's tools, or clear another draft. With one provider the strip is hidden.
