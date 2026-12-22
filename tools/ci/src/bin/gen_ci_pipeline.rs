@@ -13,13 +13,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
+fn commands(platform: &str, mode: &str, tagged: bool, message: &str) -> Vec<String> {
     let config = format!("--config=ci_{platform}");
-    let mode = if optimized {
-        "--compilation_mode=opt"
-    } else {
-        "--compilation_mode=fastbuild"
-    };
     // Multiple invocations per job. BuildBuddy owns the BEP, not the host agent.
     macro_rules! ci {
         ($verb:ident ! { $($fields:tt)* }) => {
@@ -47,7 +42,7 @@ fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
             target_patterns: runtime!("//tests:peer_stress")
         }));
     }
-    steps.push(if optimized {
+    steps.push(if tagged {
         ci!(bazel_run! { target_patterns: runtime!("//tools/distribution:package") })
     } else {
         ci!(bazel_run! { target_patterns: runtime!("//tools/distribution:package"), args: ["--check"] })
@@ -67,12 +62,17 @@ fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
 }
 
 fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
-    // A build uses one graph throughout. Only main and release tags produce archives.
-    let optimized = branch == "main" || !tag.is_empty();
+    // Main verifies the optimized package without retaining it in Buildkite.
+    let tagged = !tag.is_empty();
+    let mode = if branch == "main" || tagged {
+        "--compilation_mode=opt"
+    } else {
+        "--compilation_mode=fastbuild"
+    };
     let archive =
-        |path: &str| -> Vec<String> { optimized.then(|| path.to_owned()).into_iter().collect() };
+        |path: &str| -> Vec<String> { tagged.then(|| path.to_owned()).into_iter().collect() };
     let mut linux_artifacts = archive("freehands-linux-x86_64.tar.gz");
-    if message.contains("[bench-modes]") {
+    if (branch != "main" || tagged) && message.contains("[bench-modes]") {
         linux_artifacts.push("criterion/**/*".into());
     }
     let pipeline = pipeline! {
@@ -99,21 +99,21 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
                         volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
                     } }
                 ],
-                commands: runtime!(commands("linux", optimized, message)),
+                commands: runtime!(commands("linux", mode, tagged, message)),
                 artifact_paths: runtime!(linux_artifacts)
             },
             command {
                 key: "macos", label: "macOS", agents: { queue: "macos-medium" },
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
-                commands: runtime!(commands("macos", optimized, message)),
+                commands: runtime!(commands("macos", mode, tagged, message)),
                 artifact_paths: runtime!(archive("freehands-macos-arm64.tar.gz"))
             },
             command {
                 key: "windows", label: "Windows", agents: { queue: "windows-medium" },
                 timeout_in_minutes: 120,
                 commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
-                           ..commands("windows", optimized, message)],
+                           ..commands("windows", mode, tagged, message)],
                 artifact_paths: runtime!(archive("freehands-windows-x64.zip"))
             },
             command {
@@ -139,6 +139,8 @@ mod tests {
             ("pr", "", ""),
             ("pr", "", "[bench-modes]"),
             ("main", "", ""),
+            ("main", "", "[bench-modes]"),
+            ("main", "v1.2.3", ""),
             ("release", "v1.2.3", "[bench-modes]"),
         ] {
             let yaml: Value = serde_yaml::from_str(&generate(branch, tag, message)?)?;
@@ -147,8 +149,19 @@ mod tests {
             for (step, os) in steps.iter().zip(["linux", "macos", "windows"]) {
                 assert_eq!(step["key"], os);
                 assert!(step["depends_on"].is_null());
-                if branch == "pr" && message.is_empty() {
-                    assert!(step["artifact_paths"].is_null());
+                if tag.is_empty() && (branch == "main" || message.is_empty()) {
+                    assert!(
+                        step["artifact_paths"].is_null(),
+                        "unexpected upload on {branch}: {os}"
+                    );
+                } else if !tag.is_empty() {
+                    let paths: Vec<String> =
+                        serde_yaml::from_value(step["artifact_paths"].clone())?;
+                    assert!(paths.iter().any(|path| path.ends_with(if os == "windows" {
+                        ".zip"
+                    } else {
+                        ".tar.gz"
+                    })));
                 }
                 let commands: Vec<String> = serde_yaml::from_value(step["commands"].clone())?;
                 let stress = commands
@@ -165,13 +178,11 @@ mod tests {
                     .peekable();
                 let test = bazel.peek().expect("native test");
                 assert!(test.starts_with("bazel test ") && test.contains("//..."));
-                assert!(commands.iter().any(|cmd| cmd.ends_with(
-                    if branch != "main" && tag.is_empty() {
-                        "//tools/distribution:package -- --check"
-                    } else {
-                        "//tools/distribution:package"
-                    }
-                )));
+                assert!(commands.iter().any(|cmd| cmd.ends_with(if tag.is_empty() {
+                    "//tools/distribution:package -- --check"
+                } else {
+                    "//tools/distribution:package"
+                })));
                 for cmd in bazel {
                     for config in ["--config=ci".to_owned(), format!("--config=ci_{os}")] {
                         assert_eq!(

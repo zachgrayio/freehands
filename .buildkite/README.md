@@ -54,8 +54,10 @@ storage. No job needs another job's build outputs to run its tests.
 
 Each build uses one profile on all platforms. Pull requests use `fastbuild`
 for tests and package verification, including optional checks. Pushes to `main`
-and release tags use `opt` throughout and produce archives. C++ smoke tests run on all platforms.
-`[bench-modes]` publishes Linux Criterion reports as artifacts.
+and tags use `opt` throughout. Only tagged builds upload package archives.
+Untagged `main` builds verify the packages locally and upload no artifacts.
+C++ smoke tests run on all platforms. `[bench-modes]` runs Linux Criterion
+benchmarks and publishes reports except on untagged `main` builds.
 
 ## GitHub releases
 
