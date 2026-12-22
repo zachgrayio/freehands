@@ -21,7 +21,7 @@ rust_test(
 
 exports_files([
     "src/model.rs",
-    "README.md",
+    "NOTICES.md",
     "assets/Apache-2.0.txt",
     "assets/OFL-IBMPlexMono.txt",
     "assets/OFL-JetBrainsMono.txt",

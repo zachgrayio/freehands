@@ -16,7 +16,7 @@ _NOTICES = [
     "//code_modes/ocaml:NOTICES.md",
     "//code_modes/ocaml:PCRE2-LICENCE.md",
     "//code_modes/sql:NOTICES.md",
-    "//gui:README.md",
+    "//gui:NOTICES.md",
     "//gui:assets/Apache-2.0.txt",
     "//gui:assets/OFL-IBMPlexMono.txt",
     "//gui:assets/OFL-JetBrainsMono.txt",
