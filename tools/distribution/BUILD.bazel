@@ -10,10 +10,6 @@ load("//code_modes:providers.bzl", "MODES")
     crate_root = "main.rs",
     compile_data = ["//code_modes/cpp:licenses.json"],
     data = ["//src/bin:freehands"],
-    rustc_flags = select({
-        "//:bundled_cpp_enabled": ["--cfg=bundled_cpp"],
-        "//conditions:default": [],
-    }),
     rustc_env = {
         "FH_PROFILE": "$(COMPILATION_MODE)",
         "FH_BAZEL_MODES": ",".join(MODES),

@@ -82,6 +82,22 @@ class ExecTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.context.cost_usd)
         self.assertEqual(self.context.metadata['transcript_edits'], 1)
 
+    def stage_cpp_resources(self):
+        resources = self.worker.parent / 'clang_resources'
+        headers = resources / 'include'
+        headers.mkdir(parents=True)
+        (headers / 'stddef.h').write_text('header')
+        sdk = resources / 'sysroot/include'
+        sdk.mkdir(parents=True)
+        (sdk / 'vector').write_text('header')
+        licenses = resources / 'licenses'
+        licenses.mkdir()
+        inventory = Path(__file__).resolve().parents[2] / 'code_modes/cpp/licenses.json'
+        groups = json.loads(inventory.read_text())
+        for name in groups['common'] + groups['linux']:
+            (licenses / name).write_text(name)
+        return headers, licenses
+
     async def test_auto_installs_and_checks_each_real_provider(self):
         modes = ('bash', 'ocaml', 'javascript', 'starlark', 'cpp', 'sql')
         agent = RustAgent(**self.options, tool='auto')
@@ -95,12 +111,10 @@ class ExecTests(IsolatedAsyncioTestCase):
             worker = self.worker.with_name(f'freehands_{mode}')
             worker.write_bytes(mode.encode())
             worker.chmod(0o755)
-        headers = self.worker.parent / 'clang_resources/include'
-        headers.mkdir(parents=True)
-        (headers / 'stddef.h').write_text('header')
+        self.stage_cpp_resources()
         self.env.exec.side_effect = [result(), result('freehands 0.1.0'), *(result() for _ in modes)]
         await agent.setup(self.env)
-        self.assertEqual(len(self.files), 2 + 2 * len(modes))
+        self.assertEqual(len(self.files), 4 + 2 * len(modes))
         self.assertNotIn(b'never-upload', self.files.values())
         checks = self.env.exec.call_args_list[2:]
         self.assertCountEqual([call.args[0].split('code_mode check ')[1] for call in checks], modes)
@@ -115,26 +129,19 @@ class ExecTests(IsolatedAsyncioTestCase):
         agent = RustAgent(**self.options, tool='cpp')
         with self.assertRaisesRegex(ValueError, 'Clang headers'):
             await agent.setup(self.env)
-        headers = binary.parent / 'clang_resources/include'
-        headers.mkdir(parents=True)
-        (headers / 'stddef.h').write_text('header')
+        headers, licenses = self.stage_cpp_resources()
         link = headers / 'unexpected'
         link.symlink_to(binary.parent / 'other-private-file')
         with self.assertRaisesRegex(ValueError, 'Clang resource'):
             await agent.setup(self.env)
         self.assertFalse(self.files)
         link.unlink()
-        licenses = headers.parent / 'licenses'
-        licenses.mkdir()
-        inventory = Path(__file__).resolve().parents[2] / 'code_modes/cpp/licenses.json'
-        for name in json.loads(inventory.read_text())['common']:
-            (licenses / name).write_text(name)
         original = digest(headers)
         (headers / 'stddef.h').write_text('changed')
         self.assertNotEqual(original, digest(headers))
         self.env.exec.side_effect = [result(), result('terminal 0.1.0'), result()]
         await agent.setup(self.env)
-        self.assertEqual(len(self.files), 5)
+        self.assertEqual(len(self.files), 6)
         contents = []
         for data in self.files.values():
             if len(data) > 1024:
@@ -142,6 +149,7 @@ class ExecTests(IsolatedAsyncioTestCase):
                     contents.extend(tar.getnames())
         self.assertCountEqual(contents, [
             'clang_resources/include', 'clang_resources/include/stddef.h',
+            'clang_resources/sysroot/include', 'clang_resources/sysroot/include/vector',
             'clang_resources/licenses',
             *(f'clang_resources/licenses/{entry.name}' for entry in licenses.iterdir()),
         ])

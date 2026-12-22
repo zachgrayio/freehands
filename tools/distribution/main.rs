@@ -100,7 +100,7 @@ impl Distribution {
     }
 
     fn verify(&self, bin: &Path) -> Result<()> {
-        verify_cpp_notices(bin, cfg!(bundled_cpp))?;
+        verify_cpp_notices(bin)?;
         for p in &self.providers {
             p.check(bin)?;
         }
@@ -109,19 +109,15 @@ impl Distribution {
 }
 
 // Check the installed layout, not just the list of files Bazel intended to copy.
-fn verify_cpp_notices(bin: &Path, bundled: bool) -> Result<()> {
+fn verify_cpp_notices(bin: &Path) -> Result<()> {
     let resources = bin.join("clang_resources");
     ensure!(
-        resources.join("sysroot").is_dir() == bundled,
-        "C++ sysroot does not match the build setting"
+        resources.join("sysroot/include/c++/v1/vector").is_file(),
+        "Missing bundled C++ sysroot"
     );
     let licenses: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("../../code_modes/cpp/licenses.json"))?;
-    let mut groups = vec!["common"];
-    if bundled {
-        groups.push(env::consts::OS);
-    }
-    for group in groups {
+    for group in ["common", env::consts::OS] {
         let names = licenses
             .get(group)
             .with_context(|| format!("Missing C++ license list: {group}"))?;

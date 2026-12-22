@@ -20,9 +20,6 @@
 #else
 #include <fcntl.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <dlfcn.h>
-#endif
 #endif
 
 #include "output.h"
@@ -253,57 +250,22 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
 }
 
 Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
-#if defined(__linux__) && !defined(FH_BUNDLED_SYSROOT)
-  // The worker links Hermetic LLVM's libc++, but the native Linux headers
-  // used by interactive cells come from GCC. Keep their matching ABI loaded
-  // for the lifetime of the JIT, including static destructors at shutdown.
-  if (!dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL))
-    return createStringError("Loading the system C++ runtime: %s", dlerror());
-#endif
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
   clang::IncrementalCompilerBuilder builder;
   std::vector<const char *> args = {
       "-std=c++20", "-fno-color-diagnostics", "-fexceptions", "-fcxx-exceptions",
-#ifdef FH_BUNDLED_SYSROOT
       "-nostdinc",
 #ifdef _WIN32
       "--target=x86_64-w64-windows-gnu", "-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0",
 #endif
-#elif defined(_WIN32)
-      // Instantiate templates in their original cell. The incremental parser
-      // also crashes on MSVC's deprecated CRT annotations (e.g. getenv).
-      "-fno-delayed-template-parsing", "-D_DLL", "-D_MT",
-      "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_DEPRECATE",
-#endif
   };
-#if defined(__APPLE__) && !defined(FH_BUNDLED_SYSROOT)
-  // The embedded driver is not launched via xcrun, so it has no implicit
-  // sysroot for libc++ or the Darwin system headers. Respect explicit SDKs.
-  std::string sdk;
-  if (const char *root = std::getenv("SDKROOT")) sdk = root;
-  if (sdk.empty() || sdk == "/") {
-    if (FILE *probe = popen("/usr/bin/xcrun --sdk macosx --show-sdk-path", "r")) {
-      char path[4096];
-      if (fgets(path, sizeof(path), probe)) sdk = StringRef(path).trim().str();
-      if (pclose(probe)) sdk.clear();
-    }
-  }
-  if (sdk.empty() || sdk == "/" || !sys::fs::is_directory(sdk))
-    return createStringError("C++ requires a macOS SDK; install Xcode Command Line Tools or set SDKROOT");
-  args.push_back("-isysroot");
-  args.push_back(sdk.c_str());
-#endif
   static int anchor;
   SmallString<256> resources(sys::fs::getMainExecutable(argv0, &anchor));
   sys::path::remove_filename(resources);
   sys::path::append(resources, "clang_resources");
-  if (sys::fs::is_directory(resources)) {
-    args.push_back("-resource-dir");
-    args.push_back(resources.c_str());
-  }
-#ifdef FH_BUNDLED_SYSROOT
+  args.insert(args.end(), {"-resource-dir", resources.c_str()});
   auto root = resources.str().str() + "/sysroot";
   std::vector<std::string> includes = {
       root + "/include/c++/v1", resources.str().str() + "/include"};
@@ -316,7 +278,8 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
     if (!file) return createStringError("Invalid C++ runtime path");
     libcxx = LoadLibraryExW(file->c_str(), nullptr,
                           LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!libcxx) return createStringError("Cannot load bundled %s", library);
+    if (!libcxx) return createStringError("Cannot load bundled %s (Win32 error %lu)",
+                                          library, GetLastError());
   }
 #elif defined(__APPLE__)
   includes.push_back(root + "/include/any-macos-any");
@@ -331,17 +294,12 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
       return createStringError("Missing C++ include directory: %s", dir.c_str());
     args.insert(args.end(), {"-isystem", dir.c_str()});
   }
-#endif
   builder.SetCompilerArgs(args);
   auto compiler = builder.CreateCpp();
   if (!compiler)
     return compiler.takeError();
 #ifdef _WIN32
-#ifdef FH_BUNDLED_SYSROOT
   auto executor = windowsExecutor(libcxx);
-#else
-  auto executor = windowsExecutor();
-#endif
   if (!executor) return executor.takeError();
   auto interp = clang::Interpreter::create(std::move(*compiler), std::move(*executor));
 #else

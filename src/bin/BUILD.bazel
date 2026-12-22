@@ -47,8 +47,7 @@ copy_to_directory(
     tags = ["manual"],
 )
 
-# Keep the license tree separate from header search paths. The default build
-# needs LLVM notices, but must not download a Zig or LLVM-MinGW SDK.
+# Keep the license tree separate from header search paths.
 copy_to_directory(
     name = "cpp_sdk_licenses",
     srcs = select({
@@ -89,23 +88,17 @@ copy_to_directory(
         "@cpp_llvm_notices//:libcxx.txt",
         "@cpp_llvm_notices//:libcxxabi.txt",
         "@cpp_llvm_notices//:libunwind.txt",
-    ] + select({
-        "//:bundled_cpp_enabled": [":cpp_sdk_licenses"],
-        "//conditions:default": [],
-    }),
+        ":cpp_sdk_licenses",
+    ],
     root_paths = ["code_modes/cpp", "src/bin/sdk_licenses"],
     include_external_repositories = ["**"],
     out = "licenses",
     tags = ["manual"],
 )
 
-# One tree artifact so disabling the flag cannot leave a stale SDK next to the worker.
 copy_to_directory(
     name = "clang_headers",
-    srcs = [":cpp_licenses", "@llvm-project//clang:builtin_headers_files"] + select({
-        "//:bundled_cpp_enabled": [":cpp_sysroot"],
-        "//conditions:default": [],
-    }),
+    srcs = [":cpp_licenses", ":cpp_sysroot", "@llvm-project//clang:builtin_headers_files"],
     include_external_repositories = ["**"],
     replace_prefixes = {"clang/lib/Headers": "include"},
     out = "clang_resources",

@@ -8,7 +8,7 @@ from evals.distribution import distribution_files
 
 
 class DistributionTests(TestCase):
-    def test_cpp_optional_sysroot(self):
+    def test_cpp_requires_sysroot_and_notices(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             binary = root / 'freehands'
@@ -20,6 +20,10 @@ class DistributionTests(TestCase):
             (resources / 'include').mkdir(parents=True)
             (resources / 'include/stddef.h').touch()
             key = 'clang_resources/sysroot/include'
+            with self.assertRaisesRegex(ValueError, 'Clang resource'):
+                distribution_files(binary, 'cpp')
+            sdk = root / key
+            sdk.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError, 'notices'):
                 distribution_files(binary, 'cpp')
             licenses = resources / 'licenses'
@@ -28,11 +32,6 @@ class DistributionTests(TestCase):
             groups = json.loads(inventory.read_text())
             for name in groups['common']:
                 (licenses / name).write_text(name)
-            files = distribution_files(binary, 'cpp')
-            self.assertNotIn(key, files)
-            self.assertEqual(files['clang_resources/licenses'], licenses)
-            sdk = root / key
-            sdk.mkdir(parents=True)
             private = sdk.parent / 'private'
             private.write_text('private')
             with self.assertRaisesRegex(ValueError, 'notices'):
@@ -52,6 +51,7 @@ class DistributionTests(TestCase):
             (licenses / 'Zig.txt').write_text('Zig')
             files = distribution_files(binary, 'cpp')
             self.assertEqual(files[key], sdk)
+            self.assertEqual(files['clang_resources/licenses'], licenses)
             self.assertNotIn(sdk.parent / 'private', files.values())
             (sdk / 'vector').symlink_to(sdk.parent / 'private')
             with self.assertRaisesRegex(ValueError, 'Clang resource'):

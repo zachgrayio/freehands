@@ -118,19 +118,17 @@ inventory = pathlib.Path(runfiles.Rlocation(sys.argv[2], source_repo=''))
 licenses = json.loads(inventory.read_text(encoding='utf-8'))
 manifest = pathlib.Path(runfiles.Rlocation(sys.argv[3], source_repo=''))
 startup_timeout = tomllib.loads(manifest.read_text(encoding='utf-8'))['startup_timeout_s']
-bundled = '--bundled' in sys.argv[4:]
 platform = {'linux': 'linux', 'darwin': 'macos', 'win32': 'windows'}[sys.platform]
 resources = worker.parent / 'clang_resources'
-assert (resources / 'sysroot').is_dir() == bundled
-for name in licenses['common'] + (licenses[platform] if bundled else []):
+assert (resources / 'sysroot/include/c++/v1/vector').is_file()
+for name in licenses['common'] + licenses[platform]:
     notice = resources / 'licenses' / name
     assert notice.is_file() and notice.stat().st_size, f'Missing or empty C++ notice: {notice}'
 
-if bundled:
-    # A developer SDK must not be needed on the target machine.
-    for key in ('INCLUDE', 'LIB', 'CPATH', 'CPLUS_INCLUDE_PATH', 'VCINSTALLDIR', 'WindowsSdkDir'):
-        os.environ.pop(key, None)
-    os.environ['SDKROOT'] = str(worker.parent / 'missing-sdk')
+# A developer SDK must not be needed on the target machine.
+for key in ('INCLUDE', 'LIB', 'CPATH', 'CPLUS_INCLUDE_PATH', 'VCINSTALLDIR', 'WindowsSdkDir'):
+    os.environ.pop(key, None)
+os.environ['SDKROOT'] = str(worker.parent / 'missing-sdk')
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -217,8 +215,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert send(type='initialize', protocol=1)['type'] == 'ready'
         template_recovery(cell)
         failed_cell_recovery(cell)
-        if bundled:
-            cell('''#ifndef _LIBCPP_VERSION
+        cell('''#ifndef _LIBCPP_VERSION
 #error bundled cells require libc++
 #endif
 #if defined(_WIN32) && !defined(__MINGW32__)
@@ -227,20 +224,19 @@ with tempfile.TemporaryDirectory() as tmp:
 #include <thread>
 int joined = 0;
 std::thread child([] { joined = 42; }); child.join(); std::cout << joined;''', '42')
-            cell('''#include <filesystem>
+        cell('''#include <filesystem>
 try { (void)std::filesystem::file_size("missing"); }
 catch (const std::filesystem::filesystem_error &) { puts("caught from runtime"); }''',
-                 'caught from runtime')
-            cell('try { throw 1; } catch (double) { puts("wrong catch"); }', 'C++ exception', 1)
-            cell('std::cout << joined;', '42')
-        if sys.platform == 'win32' or bundled:
-            listing = cell('''#include <filesystem>
+             'caught from runtime')
+        cell('try { throw 1; } catch (double) { puts("wrong catch"); }', 'C++ exception', 1)
+        cell('std::cout << joined;', '42')
+        listing = cell('''#include <filesystem>
 #include <set>
 std::set<std::string> entries;
 for (auto &e : std::filesystem::directory_iterator("."))
     entries.insert(e.path().filename().string() + (e.is_directory() ? "/" : ""));
 for (auto &s : entries) puts(s.c_str());''', 'folder/')
-            assert listing.splitlines() == ['file.txt', 'folder/'], listing
+        assert listing.splitlines() == ['file.txt', 'folder/'], listing
         cell('int x = 21;', '')
         cell('x * 2', '42')
         # Printing a scalar can defer a temporary's destructor until Clang
@@ -350,8 +346,7 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
             (dict(op='cancel', id=3), None),
         ])
         cell('fh::spawn({});', 'empty command', 1)
-        if bundled:
-            bundled_session(cell)
+        bundled_session(cell)
         cell('puts("alive");', 'alive')
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])

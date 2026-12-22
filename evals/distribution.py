@@ -71,19 +71,15 @@ def provider_files(binary, tool):
             raise ValueError(f'Expected an installed executable: {path}')
     files = {'freehands': binary, f'code_modes/{manifest.name}': manifest, worker.name: worker}
     if tool == 'cpp':
-        # Linux evals need builtin headers and, for --//:bundled_cpp, the
-        # staged sysroot headers. Never upload arbitrary siblings or links.
+        # Stage only the builtin headers, sysroot headers and notices.
         resources = binary.parent / 'clang_resources'
         headers = resources / 'include'
         if resources.is_symlink() or not (headers / 'stddef.h').is_file():
             raise ValueError(f'Missing bundled Clang headers: {headers}')
-        trees = [headers]
         sdk = resources / 'sysroot'
         if sdk.is_symlink():
             raise ValueError(f'Unexpected Clang resource: {sdk}')
-        if sdk.is_dir():
-            trees.append(sdk / 'include')
-        for tree in trees:
+        for tree in (headers, sdk / 'include'):
             if tree.is_symlink() or not tree.is_dir():
                 raise ValueError(f'Unexpected Clang resource: {tree}')
             for entry in tree.rglob('*'):
@@ -95,7 +91,7 @@ def provider_files(binary, tool):
         licenses = resources / 'licenses'
         inventory = Path(__file__).resolve().parents[1] / 'code_modes/cpp/licenses.json'
         groups = json.loads(inventory.read_text(encoding='utf-8'))
-        required = set(groups['common'] + (groups['linux'] if sdk.is_dir() else []))
+        required = set(groups['common'] + groups['linux'])
         if licenses.is_symlink() or not licenses.is_dir():
             raise ValueError(f'Missing C++ notices: {licenses}')
         if {entry.name for entry in licenses.iterdir()} != required:

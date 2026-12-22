@@ -5,8 +5,8 @@ Keep `clang_resources/licenses` with the notebook. The directory includes
 this notice and the license texts for this build. The header files under
 `clang_resources/include` and `clang_resources/sysroot/include` are distributed
 as source. Keep their copyright, permission and warranty notices intact.
-Individual files may have different terms. Only the optional bundled SDK
-includes `sysroot`; it contains the headers for **one** target platform.
+Individual files may have different terms. The bundled `sysroot` contains
+headers for **one** target platform.
 
 ## Clang, LLVM and runtimes
 

@@ -59,11 +59,6 @@ fn commands(platform: &str, mode: &str, tagged: bool, message: &str) -> Vec<Stri
             }));
         }
     }
-    // Run last so the experimental SDK never enters the default package.
-    steps.push(ci!(bazel_test! {
-        flags: ["--//:bundled_cpp"],
-        target_patterns: runtime!("//code_modes/cpp:smoke")
-    }));
     steps
 }
 
@@ -212,17 +207,6 @@ mod tests {
                     })));
                 }
                 let commands: Vec<String> = serde_yaml::from_value(step["commands"].clone())?;
-                let bundled = commands.last().expect("bundled SDK test");
-                assert!(bundled.starts_with("bazel test "));
-                assert!(bundled.ends_with("//code_modes/cpp:smoke"));
-                assert!(bundled.contains("--//:bundled_cpp "));
-                assert_eq!(
-                    commands
-                        .iter()
-                        .filter(|c| c.contains("--//:bundled_cpp"))
-                        .count(),
-                    1
-                );
                 let stress = commands
                     .iter()
                     .find(|cmd| cmd.ends_with("//tests:peer_stress"));
