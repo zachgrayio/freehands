@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run on the host before Docker mounts the checkout. Only Bazel jobs need the key.
 case ${BUILDKITE_STEP_KEY:-} in
-    linux|windows) ;;
+    checks|linux|windows) ;;
     macos)
         # PATH is part of the SDK and test action keys. Keep it stable across jobs.
         bin=$HOME/.cache/freehands-ci/bin

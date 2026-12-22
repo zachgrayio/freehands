@@ -1,8 +1,9 @@
 # Buildkite CI
 
-[The Rust generator](../tools/ci/src/bin/gen_ci_pipeline.rs) defines three independent
-jobs: Linux, macOS and Windows. Each runs the same `rust-buildkite` Bazel macros
-with native settings. There are no cross-builds or intermediate artifact transfers.
+[The Rust generator](../tools/ci/src/bin/gen_ci_pipeline.rs) runs a Linux Rust
+checks job first. Linux, macOS and Windows jobs run in parallel only after it
+passes. The generator uses `rust-buildkite` Bazel macros throughout. There are
+no cross-builds or intermediate artifact transfers.
 
 ## Pipeline setup
 
@@ -26,8 +27,8 @@ cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 
 Use trusted builds only. Restrict secrets by pipeline and job policy:
 
-- `BB_API_KEY`: BuildBuddy cache read/write and build events for the three
-  test steps. The [hook](hooks/pre-command) writes an owner-only ignored rc
+- `BB_API_KEY`: BuildBuddy cache read/write and build events for the checks
+  and native test steps. The [hook](hooks/pre-command) writes an owner-only ignored rc
   file before Docker mounts the checkout and removes it after the command.
 - `PACKAGES_TOKEN`: read access to the Linux toolchain image. To update it,
   build and push [the Dockerfile](../tools/ci/Dockerfile) for Linux x86-64
@@ -39,8 +40,12 @@ Use trusted builds only. Restrict secrets by pipeline and job policy:
 
 ## Tests and caches
 
-`bazel test --config=ci_<platform> --config=ci //...` runs on each platform. Linux adds
-Clippy and formatting checks, including the manual Rust helper targets.
+`Rust checks` runs `bazel build --config=ci_checks --config=ci //...` plus the
+manual Rust helpers on `linux-small`. It requests only the Clippy and rustfmt
+output groups, so the first error stops the build before any platform tests start.
+Run `bazel build --config=checks //...` locally for the standard targets.
+
+`bazel test --config=ci_<platform> --config=ci //...` runs on each platform.
 Unix jobs also repeat peer stress at 16/12/16 peers without reusing results.
 Windows uses Git Bash and runs host tests through short-temp-path wrappers.
 See [native prerequisites](../docs/getting-started.md#build-from-source).

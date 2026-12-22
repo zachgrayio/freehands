@@ -1,7 +1,8 @@
 # Opt in explicitly; never put hosted-agent paths into local builds.
 common:ci --color=yes --curses=no --show_progress_rate_limit=30
 # CI always uses BuildBuddy. A missing secret hook must not silently turn caching off.
-build:ci --keep_going --config=buildbuddy_auth
+build:ci --config=buildbuddy_auth
+test:ci --keep_going
 build:ci --bes_results_url=https://freehands.buildbuddy.io/invocation/
 build:ci --bes_backend=grpcs://freehands.buildbuddy.io
 common:ci --remote_cache=grpcs://freehands.buildbuddy.io
@@ -9,13 +10,13 @@ common:ci --remote_accept_cached --remote_upload_local_results
 common:ci --remote_download_toplevel --remote_timeout=10m
 
 # The generator pairs --config=ci with one native platform config.
-build:ci_linux --config=checks
+build:ci_checks --config=ci_linux --config=checks
 build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
 build:ci_macos --repository_cache=/Users/Shared/freehands-repos
 build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
 
-# Check first-party crates as part of the same build graph as the tests.
+# Request only lint outputs. Do not build the default binaries or run tests here.
 build:checks --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect
-build:checks --output_groups=+clippy_checks,+rustfmt_checks
+build:checks --output_groups=clippy_checks,rustfmt_checks
 build:checks --@rules_rust//rust/settings:clippy.toml=//:clippy.toml --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
 build:checks --@rules_rust//rust/settings:clippy_flags=-Dwarnings,-Wclippy::wildcard_imports,-Wclippy::enum_glob_use,-Wclippy::ptr_arg,-Wclippy::borrowed_box,-Wclippy::ref_option,-Wclippy::unwrap_used,-Wclippy::unnecessary_unwrap,-Wclippy::missing_assert_message,-Wclippy::missing_panics_doc,-Wclippy::undocumented_unsafe_blocks,-Wclippy::missing_safety_doc,-Wclippy::new_without_default,-Wclippy::derivable_impls,-Wclippy::wrong_self_convention,-Wclippy::needless_for_each,-Wclippy::string_add,-Wclippy::disallowed_methods

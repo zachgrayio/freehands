@@ -29,13 +29,14 @@ fn commands(platform: &str, mode: &str, tagged: bool, message: &str) -> Vec<Stri
         };
     }
 
-    // Check the manual Rust helpers in the same Linux Clippy and rustfmt graph.
-    let targets = if platform == "linux" {
-        "//... //src/bin:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers"
-    } else {
-        "//..."
-    };
-    let mut steps = vec![ci!(bazel_test! { target_patterns: runtime!(targets) })];
+    if platform == "checks" {
+        // Wildcards skip manual targets. Include the Rust helpers but not their runtime data.
+        let targets = "//... //src:headless_core //src/bin:terminal //code_modes/cpp:prelude \
+                       //examples:pilot_plan //tools/distribution:package //tools/worker_bench:protocol \
+                       //tools/worker_bench:inspectors //tools/worker_bench:helpers";
+        return vec![ci!(bazel_build! { target_patterns: runtime!(targets) })];
+    }
+    let mut steps = vec![ci!(bazel_test! { target_patterns: runtime!("//...") })];
     if platform != "windows" {
         steps.push(ci!(bazel_test! {
             flags: ["--nocache_test_results", "--test_arg=--ignored", "--test_arg=--exact", "--test_arg=capacity_rollover"],
@@ -79,45 +80,53 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
         agents: { queue: "linux-medium" },
         allowed_commands: ["bash", "powershell.exe", "bazel"],
         env: { RUST_BACKTRACE: "1", GIT_LFS_SKIP_SMUDGE: "1" },
+        default_plugins: [
+            { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
+            { "docker-login#v3.1.0": {
+                server: "packages.buildkite.com/zachgray/freehands-ci",
+                username: "buildkite", "password-env": "DOCKER_LOGIN_PASSWORD"
+            } },
+            { "docker#v5.14.0": {
+                image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3",
+                chown: true, "mount-buildkite-agent": false,
+                "security-opts": ["seccomp=tools/ci/seccomp.json"], "shm-size": "1g",
+                environment: ["CRITERION_HOME", "RUST_BACKTRACE"],
+                volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
+            } }
+        ],
         steps: [
             command {
-                key: "linux", label: "Linux",
+                key: "checks", label: "Rust checks", agents: { queue: "linux-small" },
+                timeout_in_minutes: 45,
+                cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
+                commands: runtime!(commands("checks", mode, tagged, message))
+            },
+            command {
+                key: "linux", label: "Linux", depends_on: ["checks"],
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
                 env: { CRITERION_HOME: "/workdir/criterion" },
-                plugins: [
-                    { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
-                    { "docker-login#v3.1.0": {
-                        server: "packages.buildkite.com/zachgray/freehands-ci",
-                        username: "buildkite", "password-env": "DOCKER_LOGIN_PASSWORD"
-                    } },
-                    { "docker#v5.14.0": {
-                        image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3",
-                        chown: true, "mount-buildkite-agent": false,
-                        "security-opts": ["seccomp=tools/ci/seccomp.json"], "shm-size": "1g",
-                        environment: ["CRITERION_HOME", "RUST_BACKTRACE"],
-                        volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
-                    } }
-                ],
                 commands: runtime!(commands("linux", mode, tagged, message)),
                 artifact_paths: runtime!(linux_artifacts)
             },
             command {
-                key: "macos", label: "macOS", agents: { queue: "macos-medium" },
+                key: "macos", label: "macOS", depends_on: ["checks"],
+                no_default_plugins: true, agents: { queue: "macos-medium" },
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
                 commands: runtime!(commands("macos", mode, tagged, message)),
                 artifact_paths: runtime!(archive("freehands-macos-arm64.tar.gz"))
             },
             command {
-                key: "windows", label: "Windows", agents: { queue: "windows-medium" },
+                key: "windows", label: "Windows", depends_on: ["checks"],
+                no_default_plugins: true, agents: { queue: "windows-medium" },
                 timeout_in_minutes: 120,
                 commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
                            ..commands("windows", mode, tagged, message)],
                 artifact_paths: runtime!(archive("freehands-windows-x64.zip"))
             },
             command {
-                key: "release", label: "Draft release",
+                key: "release", label: "Draft release", no_default_plugins: true,
                 depends_on: ["linux", "macos", "windows"],
                 r#if: r#"build.tag =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/"#,
                 timeout_in_minutes: 15,
@@ -145,10 +154,32 @@ mod tests {
         ] {
             let yaml: Value = serde_yaml::from_str(&generate(branch, tag, message)?)?;
             let steps = yaml["steps"].as_sequence().expect("steps");
-            assert_eq!(steps.len(), 4);
-            for (step, os) in steps.iter().zip(["linux", "macos", "windows"]) {
+            assert_eq!(steps.len(), 5);
+            let checks = &steps[0];
+            assert_eq!(checks["key"], "checks");
+            assert_eq!(checks["agents"]["queue"], "linux-small");
+            assert!(checks["depends_on"].is_null());
+            assert!(checks["artifact_paths"].is_null());
+            assert!(checks["plugins"].is_sequence());
+            assert_eq!(checks["plugins"], steps[1]["plugins"]);
+            assert!(steps[2..].iter().all(|step| step["plugins"].is_null()));
+            let gate: Vec<String> = serde_yaml::from_value(checks["commands"].clone())?;
+            assert_eq!(gate.len(), 1);
+            assert!(gate[0].starts_with("bazel build ") && gate[0].contains("//..."));
+            let mode = if branch == "main" || !tag.is_empty() {
+                "opt"
+            } else {
+                "fastbuild"
+            };
+            assert!(gate[0].contains(&format!("--compilation_mode={mode}")));
+            assert!(gate[0].contains("--config=ci_checks "));
+            assert!(gate[0].contains("--config=ci "));
+            for (step, os) in steps[1..].iter().zip(["linux", "macos", "windows"]) {
                 assert_eq!(step["key"], os);
-                assert!(step["depends_on"].is_null());
+                assert_eq!(
+                    step["depends_on"].as_sequence().expect("depends_on"),
+                    &[Value::from("checks")]
+                );
                 if tag.is_empty() && (branch == "main" || message.is_empty()) {
                     assert!(
                         step["artifact_paths"].is_null(),
@@ -195,15 +226,7 @@ mod tests {
                         .split_whitespace()
                         .filter_map(|arg| arg.strip_prefix("--compilation_mode="))
                         .collect();
-                    assert_eq!(
-                        modes,
-                        [if branch == "main" || !tag.is_empty() {
-                            "opt"
-                        } else {
-                            "fastbuild"
-                        }],
-                        "{cmd}"
-                    );
+                    assert_eq!(modes, [mode], "{cmd}");
                     assert!(!cmd.contains("BUILDKITE_JOB_ID"));
                 }
             }

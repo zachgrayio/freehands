@@ -64,7 +64,7 @@ the worker as usual. The worker never retries a cell with another linker.
 ```sh
 bazel test //...
 bazel test //src:core_test //src/bin:cli_test //tests:protocol
-bazel test --config=checks //...  # Include Clippy and rustfmt
+bazel build --config=checks //...  # Clippy and rustfmt only
 bazel run -c opt //tools/worker_bench:helpers -- --bench
 ```
 
