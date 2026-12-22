@@ -414,7 +414,7 @@ impl Desktop {
                     worker.evaluating = None;
                 }
                 if let Some(drafts) = drafts {
-                    worker.drafts = drafts;
+                    worker.drafts = *drafts;
                 }
                 worker.runtimes = runtimes;
                 worker.prefix = prefix;

@@ -1,0 +1,72 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("//bazel:host_test.bzl", "host_test")
+load("//code_modes:providers.bzl", "MODES", "providers")
+
+_SOURCES = glob(["freehands/**/*.rs"])
+_INCLUDES = ["//icons:mark.rs", "//gui:src/model.rs"]
+
+providers(
+    name = "providers",
+    workers = ["//code_modes/%s:freehands_%s" % (m, m) for m in MODES],
+    manifests = ["//code_modes/%s:plugin.toml" % m for m in MODES],
+    visibility = ["//evals:__pkg__", "//code_modes/cpp:__pkg__"],
+)
+
+copy_file(
+    name = "llvm_license",
+    src = "@llvm-project//llvm:LICENSE.TXT",
+    out = "LLVM-LICENSE.txt",
+    visibility = ["//evals:__pkg__"],
+)
+
+copy_to_directory(
+    name = "clang_headers",
+    srcs = ["@llvm-project//clang:builtin_headers_files"],
+    include_external_repositories = ["**"],
+    root_paths = ["clang/lib/Headers"],
+    out = "clang_resources/include",
+    visibility = ["//code_modes/cpp:__pkg__", "//evals:__pkg__"],
+)
+
+rust_binary(
+    name = "freehands",
+    srcs = _SOURCES,
+    crate_root = "freehands/main.rs",
+    compile_data = _INCLUDES,
+    crate_features = crate_data()["crate_features"],
+    aliases = aliases(),
+    data = [":providers", ":clang_headers", ":llvm_license"],
+    deps = ["//src:core"] + all_crate_deps(normal = True) + select({
+        "@platforms//os:windows": ["//icons:windows_icon"],
+        "//conditions:default": [],
+    }),
+    rustc_flags = select({
+        "@platforms//os:windows": ["-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
+        "//conditions:default": [],
+    }),
+    version = "0.1.0",
+    visibility = ["//visibility:public"],
+)
+
+host_test(
+    name = "cli_test",
+    crate = ":freehands",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_binary(
+    name = "terminal",
+    crate_name = "freehands",
+    crate_root = "freehands/main.rs",
+    srcs = _SOURCES,
+    compile_data = _INCLUDES,
+    aliases = aliases(),
+    crate_features = [],
+    version = "0.1.0",
+    deps = ["//src:headless_core", "//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True),
+    visibility = ["//evals:__pkg__"],
+    tags = ["manual"],
+)

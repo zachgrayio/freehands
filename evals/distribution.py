@@ -10,7 +10,7 @@ CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript', 'cpp')
 # Auto is an explicit matrix arm, not another executable or a published default.
 MATRIX_TOOLS = (*CODE_MODES, 'auto')
 AUTO_PROVIDERS = (*CODE_MODES, 'sql')
-BAZEL_BINARY = Path(__file__).resolve().parents[1] / 'bazel-bin/dist/freehands_headless'
+BAZEL_BINARY = Path(__file__).resolve().parents[1] / 'bazel-bin/src/bin/terminal'
 
 # @openai/codex 0.178.0, Linux x86-64
 CODEX_FILES = {

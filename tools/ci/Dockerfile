@@ -1,4 +1,4 @@
-# Bump the image revision in gen_ci_pipeline.rs whenever this file changes.
+# Publish a fresh image tag and update gen_ci_pipeline.rs when this changes.
 FROM rust:1.100.1-bookworm
 
 # Native Rust/Stylo, windowing, linker and OCaml bootstrap prerequisites.
@@ -14,7 +14,6 @@ RUN curl -fsSL --retry 3 https://github.com/bazelbuild/bazelisk/releases/downloa
  && chmod 755 /usr/local/bin/bazel
 ENV BAZELISK_HOME=/cache/bkcache/bazelisk
 
-# Keep the locked opam switch on the same volume as Bazel,
-# not in an image layer or a container's writable overlay.
+# Only the nested Bazel repository cache is mounted. The opam switch is job-local.
 RUN mkdir -p /root/.cache && ln -s /cache/bkcache /root/.cache/freehands
 ENV FREEHANDS_CI_CONTAINER=1

@@ -55,7 +55,7 @@ bazel run -c opt //tools/worker_bench:protocol -- --bench
 bazel run -c opt //tools/worker_bench:protocol -- --throughput
 ```
 
-See [Bazel setup](../bazel/README.md) for prerequisites. Replace `--bench` with `--test` for a correctness pass. The [Criterion runner](../tools/worker_bench/benches/protocol.rs) reads `code_modes/NAME/benchmarks.json` and looks for `freehands_NAME` in `bazel-bin/dist`. To override that directory, set `FREEHANDS_BENCH_DIRS` to a list of absolute directories separated by `;` on Windows or `:` on Unix. First match wins. Missing executables are skipped.
+See [Bazel setup](../bazel/README.md) for prerequisites. Replace `--bench` with `--test` for a correctness pass. The [Criterion runner](../tools/worker_bench/benches/protocol.rs) reads `code_modes/NAME/benchmarks.json` and looks for `freehands_NAME` in `bazel-bin/src/bin`. To override that directory, set `FREEHANDS_BENCH_DIRS` to a list of absolute directories separated by `;` on Windows or `:` on Unix. First match wins. Missing executables are skipped.
 
 To benchmark another provider, adapt [Starlark's fixture](starlark/benchmarks.json). `@` becomes the iteration number. `eval` must output the numeric result of `10000 + @`. Optional `read` reports the byte length of `fixture.txt`, `count` reports the number of `abc` matches, and `write` saves `10000-@` as text in `result.txt`. Each provider runs in a temporary directory.
 

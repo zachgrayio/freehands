@@ -43,7 +43,7 @@ impl Panel {
             agent.peer_view(),
             agent.context_prefix(),
             super::Runtimes::new(agent),
-            drafts,
+            drafts.map(Box::new),
         ))
         .await;
     }

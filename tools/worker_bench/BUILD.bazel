@@ -23,5 +23,5 @@ rust_binary(
     srcs = ["benches/inspectors.rs"],
     crate_root = "benches/inspectors.rs",
     tags = ["manual"],
-    deps = ["//:core"] + all_crate_deps(normal_dev = True, cargo_only = True),
+    deps = ["//src:core"] + all_crate_deps(normal_dev = True, cargo_only = True),
 )

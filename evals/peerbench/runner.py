@@ -216,7 +216,7 @@ p=Path(os.environ['CODEX_HOME']);p.mkdir(parents=True,exist_ok=True)
 
 
 def add_trial_options(parser):
-    parser.add_argument('--binary', type=Path, help='Headless host from bazel build -c opt //:evals')
+    parser.add_argument('--binary', type=Path, help='Headless host from bazel build -c opt //evals')
     parser.add_argument('--tool', default='ocaml', help='Bundled Freehands code mode (default: ocaml)')
     parser.add_argument(
         '--ticket-budget', type=float, default=2.0,

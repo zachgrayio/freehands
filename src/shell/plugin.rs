@@ -88,33 +88,15 @@ static USER: OnceLock<(PathBuf, Vec<(ToolMode, Plugin)>)> = OnceLock::new();
 
 // Only the distribution beside the running executable participates in automatic
 // selection. User-installed programs always require an explicit selection.
-// Nextest launches test harnesses from Cargo's intermediate build tree. Only
-// those harnesses need the profile's real CLI for worker supervision and rg.
 pub(super) fn host_executable() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    // Unix workers re-exec the CLI as their supervisor. A Bazel libtest
-    // harness lives beside the CLI but cannot accept --internal-probe.
-    #[cfg(unix)]
-    if std::env::var_os("TEST_SRCDIR").is_some()
-        && exe
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with("_test") || name.ends_with("_integration"))
-        && exe.parent().is_some_and(|dir| dir.ends_with("dist"))
-        && exe.with_file_name("freehands").is_file()
+    // Bazel test harnesses are not CLIs. Use their declared host runfile
+    // for bundled provider discovery and the Unix --internal-probe supervisor.
+    if let Some(root) = std::env::var_os("TEST_SRCDIR")
+        && let Some(host) = std::env::var_os("FREEHANDS_TEST_HOST")
     {
-        return Ok(exe.with_file_name("freehands"));
+        return Ok(PathBuf::from(root).join("_main").join(host));
     }
-    if std::env::var_os("NEXTEST").is_some()
-        && exe.parent().is_some_and(|dir| dir.ends_with("out"))
-        && let Some(profile) = exe
-            .ancestors()
-            .find(|dir| dir.ends_with("build"))
-            .and_then(Path::parent)
-    {
-        return Ok(profile.join(format!("freehands{}", std::env::consts::EXE_SUFFIX)));
-    }
-    Ok(exe)
+    Ok(std::env::current_exe()?)
 }
 fn binary_dir() -> Result<PathBuf> {
     let mut dir = host_executable()?;

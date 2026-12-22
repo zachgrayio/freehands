@@ -1,29 +1,105 @@
 load("@opam_host//:env.bzl", "OPAM_ENV")
-load("//bazel:opam.bzl", "ocaml_worker")
-load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
-
-filegroup(
-    name = "toolchain_inputs",
-    srcs = glob(["toolchain/*"]),
-    visibility = ["//visibility:public"],
-)
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("//bazel:opam.bzl", "ocaml_bytecode", "ocaml_sdk")
 
 exports_files(["plugin.toml"])
 
-rust_binary(
-    name = "bootstrap",
-    visibility = ["//:__pkg__"],
-    crate_root = "build.rs",
-    srcs = ["build.rs", "//code_modes:bundle.rs"],
-    rustc_env = {"CARGO_PKG_NAME": "freehands_ocaml"},
+[py_binary(
+    name = tool,
+    srcs = ["toolchain/" + tool + ".py"],
+    tags = ["manual"],
+) for tool in ["sdk", "bytecode"]]
+
+# Bytecode runtime and the C stubs for the locked OCaml packages.
+_LIBS = [
+    "base_internalhash_types_stubs",
+    "base_stubs",
+    "ocaml_intrinsics_kernel_stubs",
+    "posixat_stubs",
+    "shexp_bigstring_io_stubs",
+    "shexp_bigstring_stubs",
+    "spawn_stubs",
+    "threads",
+    "unixbyt",
+    "camlrun",
+]
+
+ocaml_sdk(
+    name = "compiler",
+    builder = ":sdk",
+    bootstrap = "toolchain/bootstrap.sh",
+    lock = ["toolchain/freehands.opam", "toolchain/freehands.opam.locked", "toolchain/windows.patch"],
+    environment = OPAM_ENV,
+    archives = select({
+        "@platforms//os:windows": ["lib" + lib + ".lib" for lib in _LIBS] + ["flexdll_msvc64.obj"],
+        "//conditions:default": ["lib" + lib + ".a" for lib in _LIBS],
+    }),
+    tags = ["manual"],
 )
 
-# opam manages a locked, persistent native compiler switch outside the sandbox.
-ocaml_worker(
+filegroup(
+    name = "runtime",
+    srcs = [":compiler"],
+    output_group = "runtime",
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "headers",
+    srcs = [":compiler"],
+    output_group = "headers",
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "ocaml_runtime",
+    srcs = [":runtime"],
+    hdrs = [":headers"],
+    # The Unix compiler can enable compressed marshaling. Link Bazel's zstd,
+    # not the system library that opam detected when building libcamlrun.
+    deps = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@zstd//:zstd"],
+    }),
+    includes = ["runtime"],
+    tags = ["manual"],
+)
+
+ocaml_bytecode(
+    name = "notebook",
+    compiler = ":bytecode",
+    sdk = ":compiler",
+    srcs = [
+        "src/notebook.ml",
+        "src/pack.ml",
+        "src/prelude.ml",
+        "prompt.txt",
+        "jobs.txt",
+        "//code_modes/protocol:rg.bash",
+    ],
+    tags = ["manual"],
+)
+
+cc_binary(
     name = "freehands_ocaml",
-    srcs = glob(["src/*.ml", "src/*.c", "*.txt"]) + [":toolchain_inputs", "//code_modes/protocol:rg.bash"],
-    suffix = select({"@platforms//os:windows": ".exe", "//conditions:default": ""}),
-    bootstrap = ":bootstrap",
-    environment = OPAM_ENV,
+    srcs = [":notebook", "src/redirect.c", "src/startup.c"],
+    deps = [":ocaml_runtime"],
+    linkopts = select({
+        "@platforms//os:windows": [
+            "/STACK:8388608",
+            "advapi32.lib",
+            "ole32.lib",
+            "shell32.lib",
+            "shlwapi.lib",
+            "synchronization.lib",
+            "uuid.lib",
+            "version.lib",
+            "ws2_32.lib",
+        ],
+        "@platforms//os:linux": ["-lm", "-lpthread", "-ldl"],
+        "//conditions:default": ["-lm", "-lpthread"],
+    }),
     visibility = ["//visibility:public"],
 )

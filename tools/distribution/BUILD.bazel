@@ -1,0 +1,24 @@
+load("@crates//freehands:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("//code_modes:providers.bzl", "MODES")
+
+[rust_binary(
+    name = task,
+    args = [task],
+    srcs = ["main.rs", "archive.rs", "//bazel:runfiles.rs"],
+    crate_root = "main.rs",
+    data = ["//src/bin:freehands"],
+    rustc_env = {
+        "FH_PROFILE": "$(COMPILATION_MODE)",
+        "FH_BAZEL_MODES": ",".join(MODES),
+        "FH_HOST": "$(rootpath //src/bin:freehands)",
+    },
+    tags = ["manual"],
+    deps = all_crate_deps(normal = True, cargo_only = True),
+) for task in ["install", "package"]]
+
+rust_test(
+    name = "package_test",
+    crate = ":package",
+)

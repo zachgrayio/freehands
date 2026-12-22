@@ -66,7 +66,7 @@ type Frame = Option<Arc<Buffer>>;
 type PeerFeed = Option<watch::Receiver<PeerView>>;
 enum Update {
     Opening(Box<Meta>),
-    Session(Box<Meta>, PeerFeed, String, Runtimes, Option<Drafts>),
+    Session(Box<Meta>, PeerFeed, String, Runtimes, Option<Box<Drafts>>),
     Done(Tab, bool, Result<String>),
     RenameFailed(anyhow::Error),
     View(Tab, Option<freehands::shell::ToolMode>),

@@ -63,7 +63,7 @@ impl Distribution {
             !release || env!("FH_PROFILE") == "opt",
             "Use bazel run -c opt for release packaging or installation"
         );
-        let host = runfile(&format!("dist/{}", host_name()))?;
+        let host = runfile(env!("FH_HOST"))?;
         let bin = host.parent().context("Bazel distribution directory")?;
         // Ignore stale files in the output directory.
         let providers = env!("FH_BAZEL_MODES")

@@ -26,11 +26,18 @@ rust_static_library(
     tags = ["manual"],
 )
 
+filegroup(
+    name = "smoke_worker",
+    srcs = ["//src/bin:providers"],
+    output_group = "cpp",
+)
+
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(location //:staged_cpp)"],
-    data = ["//:staged_cpp", "//:clang_headers"],
+    args = ["$(rlocationpath :smoke_worker)"],
+    deps = ["@rules_python//python/runfiles"],
+    data = [":smoke_worker", "//src/bin:clang_headers"],
 )
 
 exports_files(["plugin.toml"])

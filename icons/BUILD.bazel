@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["capture.rs", "mark.rs", "freehands.png", "sidebar.png"])
+
+genrule(
+    name = "resource",
+    srcs = ["freehands.rc", "freehands.ico"],
+    outs = ["freehands.res"],
+    tools = ["@llvm//tools:llvm-rc"],
+    cmd = "$(execpath @llvm//tools:llvm-rc) -no-preprocess -fo $@ $(location freehands.rc)",
+    tags = ["manual"],
+)
+
+# A .res is a linker input, not generated Rust source or compile_data.
+cc_library(
+    name = "windows_icon",
+    additional_linker_inputs = [":freehands.res"],
+    linkopts = ["$(location :freehands.res)"],
+    visibility = ["//src/bin:__subpackages__"],
+    tags = ["manual"],
+)

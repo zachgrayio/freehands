@@ -31,16 +31,16 @@ Freehands extends the single-tool approach to other programming languages throug
 **Building from source requires Bazel.** Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
 
 ```sh
-bazel run -c opt //:install
+bazel run -c opt //tools/distribution:install
 ```
 
 Every build includes the terminal, desktop, Bash, C++, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md). The first build compiles LLVM and DuckDB from source. Bazel caches those actions for later builds.
 
 | Goal | Command |
 |---|---|
-| Build without installing | `bazel build -c opt //:freehands` |
-| Run in the current directory (optimized by default) | `bazel run //:freehands` |
-| Run the desktop | `bazel run -c opt //:freehands -- --gui` |
+| Build without installing | `bazel build //:freehands` |
+| Run in the current directory | `bazel run //:freehands` |
+| Run the desktop | `bazel run //:freehands -- --gui` |
 
 After installation, add `~/.cargo/bin` to `PATH` if needed and run `freehands login`. Check the installed providers with `freehands code_mode list`.
 

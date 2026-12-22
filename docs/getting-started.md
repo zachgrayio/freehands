@@ -6,17 +6,17 @@
 
 **Release archive:** Extract the entire archive to a private directory and add it to `PATH`. Keep the executable, workers and `code_modes/` directory together. No build tools are required to install the archive.
 
-**Source checkout:** Install the prerequisites below, then run `bazel run -c opt //:install`.
+**Source checkout:** Install the prerequisites below, then run `bazel run -c opt //tools/distribution:install`.
 
 ### Build from source
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build prepares a [private OCaml switch](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
 
-- **Linux:** Install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`. See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies.
+- **Linux x86-64:** Install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`. See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies.
 - **macOS:** Install the Xcode command line tools.
 - **Windows x64:** Use Git for Windows, Visual Studio C++ tools and the Windows SDK. Review the [SDK and runtime license settings](../bazel/README.md) before building. Close installed copies of Freehands before reinstalling.
 
-The installer verifies all six providers before copying files to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. The directory name does not mean Cargo is required. For example, `bazel run -c opt //:install -- --root /absolute/prefix` installs to `/absolute/prefix/bin`. An install replaces matching files but does not remove previously installed extra providers.
+The installer verifies all six providers before copying files to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. The directory name does not mean Cargo is required. For example, `bazel run -c opt //tools/distribution:install -- --root /absolute/prefix` installs to `/absolute/prefix/bin`. An install replaces matching files but does not remove previously installed extra providers.
 
 ## Sign in
 
@@ -121,9 +121,8 @@ SELF uses `store: false`. On the same live WebSocket it can send just new input.
 Use [Bazel](../bazel/README.md#tests-and-benchmarks) from the repository root. The test targets build the workers they need.
 
 ```sh
-bazel test -c opt //:host_tests //gui:gui_test //code_modes/...
-bazel run -c opt //:package -- --check
-bazel run -c opt //:package
+bazel test //...
+bazel run //tools/distribution:package -- --check
 ```
 
-Both packaging commands extract the archive and verify each provider with and without its siblings. `--check` discards the archive.
+`--check` extracts the archive, verifies each provider with and without its siblings, then discards the archive. To keep a release archive, use `bazel run -c opt //tools/distribution:package`.

@@ -11,7 +11,7 @@ rust_binary(
     edition = "2024",
     compile_data = ["prompt.txt"],
     rustc_flags = _BATCH_FLAGS,
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + ["@duckdb//:duckdb"],
 )
 

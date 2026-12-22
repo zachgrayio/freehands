@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Private native toolchain for build.rs. Never change the user's opam switch.
+# Private native toolchain for Bazel and Cargo. Never change the user's opam switch.
 set -euo pipefail
 unset MSYSTEM OPAMSWITCH OPAM_SWITCH_PREFIX
 export OPAMYES=1 OPAMNOENVNOTICE=1 OPAMASSUMEDEPEXTS=1
@@ -90,4 +90,6 @@ if [[ ! -x $opam || ! -f $stamp || $(cat "$stamp") != "$key" ]]; then
     (prepare) >&2
     echo "$key" > "$stamp"
 fi
+# Bazel exports a standalone SDK; only Cargo re-enters its build script.
+if [[ ${1:-} == --prepare ]]; then exit 0; fi
 exec "$opam" exec --switch="$switch" -- "$FREEHANDS_BUILD_SCRIPT" --compile-notebook

@@ -99,4 +99,4 @@ Client settings stay in memory and are literal, without `${NAME}` expansion. Pre
 
 ## Run the ACP integration tests
 
-Run `bazel test -c opt //:dist/acp_integration` (append `_windows` on Windows). The suite starts the real CLI with temporary homes and loopback model and MCP fixtures. These offline tests do not exercise a live IDE or account.
+Run `bazel test //tests:acp` (append `_windows` on Windows). The suite starts the real CLI with temporary homes and loopback model and MCP fixtures. These offline tests do not exercise a live IDE or account.

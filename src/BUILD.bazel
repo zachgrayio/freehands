@@ -1,0 +1,28 @@
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("//bazel:host_test.bzl", "host_test")
+
+filegroup(
+    name = "request_templates",
+    srcs = glob(["agent/request/*.txt"]),
+    visibility = ["//tests:__pkg__"],
+)
+
+[rust_library(
+    name = name,
+    crate_name = "freehands",
+    srcs = glob(["**/*.rs"]),
+    compile_data = [":request_templates", "session/models.json"],
+    crate_features = [] if headless else crate_data()["crate_features"],
+    aliases = aliases(),
+    deps = (["//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True)) if headless else all_crate_deps(normal = True),
+    tags = ["manual"] if headless else [],
+    version = "0.1.0",
+    visibility = ["//src/bin:__subpackages__", "//tests:__pkg__", "//examples:__pkg__", "//tools/worker_bench:__pkg__"],
+) for name, headless in [("core", False), ("headless_core", True)]]
+
+host_test(
+    name = "core_test",
+    crate = ":core",
+    deps = all_crate_deps(normal_dev = True),
+)

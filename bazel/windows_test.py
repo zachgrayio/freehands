@@ -6,12 +6,11 @@ import sys
 from contextlib import contextmanager
 import secrets
 import shutil
-# Bazel uses a runfiles manifest. The portable test archive has real paths.
-if Path(sys.argv[1]).is_absolute():
-    exe = sys.argv[1]
-else:
-    from python.runfiles import runfiles
-    exe = runfiles.Create().Rlocation(sys.argv[1], source_repo="")
+from python.runfiles import runfiles
+
+files = runfiles.Create()
+exe = files.Rlocation(sys.argv[1], source_repo="")
+host = files.Rlocation(sys.argv[2], source_repo="")
 
 if not exe or not Path(exe).is_file():
     sys.exit(f'Missing test executable: {sys.argv[1]}')
@@ -20,7 +19,9 @@ if not exe or not Path(exe).is_file():
 # below the 46-byte socket prefix budget even with that extra component.
 @contextmanager
 def short_temp():
-    parent = Path(Path.home().anchor) / "fh"
+    # Iceoryx2 Directory::create reconstructs absolute paths from C:\ on
+    # Windows. Keep only test fixtures here, not Bazel's output tree or SDK.
+    parent = Path("C:/fh")
     try:
         parent.mkdir(exist_ok=True)
     except PermissionError:
@@ -40,16 +41,12 @@ def short_temp():
 
 
 with short_temp() as root:
-    env = dict(os.environ, TMP=root, TEMP=root)
-    # Bazel runs multiple host suites together. Each case can start its own
-    # git, terminal and worker processes; don't give each suite every core.
-    workers = min(8, os.cpu_count() or 1)
-    env.setdefault("RUST_TEST_THREADS", str(workers))
-    if Path(exe).stem != "core_test" or sys.argv[2:]:
-        sys.exit(subprocess.run([exe, *sys.argv[2:]], env=env).returncode)
+    env = dict(os.environ, TMP=root, TEMP=root, FREEHANDS_TEST_HOST=host)
+    if Path(exe).stem != "core_test" or sys.argv[3:]:
+        sys.exit(subprocess.run([exe, *sys.argv[3:]], env=env).returncode)
 
     # iceoryx tracks nodes per process. Isolate the crash/roster fixtures
-    # as Nextest does without reducing parallelism across independent cases.
+    # without reducing parallelism across independent cases.
     from concurrent.futures import ThreadPoolExecutor
 
     listing = subprocess.check_output([exe, "--list", "--format=terse"], text=True, env=env)
@@ -68,7 +65,7 @@ with short_temp() as root:
                 sys.stdout.buffer.write(result.stdout)
         return result.returncode
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
         failures = sum(code != 0 for code in pool.map(run, cases))
     print(f"{len(cases)} cases, {failures} failed")
     sys.exit(bool(failures))

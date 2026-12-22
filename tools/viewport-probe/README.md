@@ -2,10 +2,10 @@
 
 ## Current renderer
 
-From the repository root, run the [integrated renderer test](../../src/bin/freehands/ui/chat/feed/render/tests.rs) with Nextest:
+From the repository root, run the [integrated renderer test](../../src/bin/freehands/ui/chat/feed/render/tests.rs) with Bazel (on Windows, use `//src/bin:cli_test_windows`):
 
 ```sh
-cargo nt --release --bin freehands --run-ignored only --success-output immediate viewport_speed
+bazel test -c opt //src/bin:cli_test --test_arg=--ignored --test_arg=viewport_speed --test_arg=--nocapture --test_output=all
 ```
 
 ## Historical comparison
