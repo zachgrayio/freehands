@@ -4,7 +4,7 @@
 
 ## Install
 
-**Release archive:** Extract the entire archive to a private directory and add it to `PATH`. Keep the executable, workers and `code_modes/` directory together. No build tools are required to install the archive.
+**Release archive:** Download the archive for your platform from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract the entire archive to a private directory, and add it to `PATH`. Keep the executable, workers, `code_modes/` and `clang_resources/` directories together. No build tools or external language runtimes are required.
 
 **Source checkout:** Install the prerequisites below, then run `bazel run -c opt //tools/distribution:install`.
 
@@ -24,7 +24,9 @@ Run `freehands login` to sign in with ChatGPT, or set `OPENAI_API_KEY` outside t
 
 ## Start a session
 
-Run `freehands` in your project directory. Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](collaborative-notebooks.md#share-a-repl).
+Run `freehands` in your project directory for the terminal UI (one session per process in your existing terminal), or `freehands --gui` for the [native desktop app](../gui/README.md) (a GPU-rendered window hosting multiple concurrent sessions and workspaces without launching a terminal). Both frontends share the same agent loop, notebooks, context editor and peering.
+
+Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](collaborative-notebooks.md#share-a-repl).
 
 | Goal | Command |
 |---|---|

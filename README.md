@@ -28,28 +28,45 @@ Freehands extends the single-tool approach across multiple programming languages
 
 ## Getting started
 
-**Building from source requires Bazel.** Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
+### 1. Download a release
+
+Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, and `clang_resources/`.
+
+Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
+
+### 2. Sign in and launch
+
+```sh
+freehands login              # ChatGPT OAuth (or set OPENAI_API_KEY)
+freehands                    # Launch the TUI in the current project directory
+freehands --gui              # Launch the native desktop GUI instead
+```
+
+Check installed providers with `freehands code_mode list` or verify auth with `freehands doctor`.
+
+- **TUI (`freehands`):** Runs directly inside your terminal emulator, one session per process—ideal for terminal workflows, multiplexers and SSH.
+- **Desktop GUI (`freehands --gui`):** Opens a native GPU-rendered window (no terminal spawned) with a workspace chooser and sidebar that hosts multiple concurrent sessions inside one process ([desktop guide](gui/README.md)). Both frontends share the same agent loop, notebooks, context editor and peering.
+- **ACP editors (`freehands acp`):** Connect JetBrains AI Chat or other [Agent Client Protocol editors](docs/acp.md).
+
+**Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
+
+### Build from source
+
+Building from source uses Bazel. Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
 
 ```sh
 bazel run -c opt //tools/distribution:install
 ```
 
-Every build includes the terminal, desktop and all six bundled code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md)). The first build compiles LLVM and DuckDB from source and caches them for later builds.
-
-| Goal | Command |
-|---|---|
-| Install to a custom location | `bazel run -c opt //tools/distribution:install -- --root DIR` |
-| Build without installing | `bazel build //:freehands` |
-| Run in the current directory | `bazel run //:freehands` |
-| Run the desktop | `bazel run //:freehands -- --gui` |
-
-On Linux and macOS, the installer places the bundle in `~/.local/lib/freehands` and links `~/.local/bin/freehands`. On Windows, it installs directly into `%LOCALAPPDATA%\Programs\Freehands`. Add `~/.local/bin` (Linux/macOS) or `%LOCALAPPDATA%\Programs\Freehands` (Windows) to `PATH` if needed, then run `freehands login`. Check installed providers with `freehands code_mode list`.
-
-From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
-
-**Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
+The first build compiles LLVM and DuckDB from source and caches them. By default this installs to `~/.local` on Linux/macOS (linking `~/.local/bin/freehands`) or `%LOCALAPPDATA%\Programs\Freehands` on Windows; pass `-- --root DIR` for a custom location. For development without installing, run `bazel build //:freehands`, `bazel run //:freehands`, or `bazel run //:freehands -- --gui`.
 
 ## Working with Freehands
+
+### Peering
+
+Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—live plans, active path reservations and completed peer edits.
+
+![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 
 ### Collaborative Notebooks
 
@@ -57,17 +74,15 @@ Share live notebooks in [OCaml](docs/images/ocaml.png), JavaScript, [Starlark](d
 
 ![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
+### Pluggable Code Mode Protocol
+
+Each bundled language runs as an isolated worker executable talking framed JSON over pipes. Add your own runtime without touching the host—start from the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+
 ### View and Edit Context
 
 In **Context** (`/context`), remove noisy tool calls and outputs from the model's working transcript while preserving chat history and live notebook state ([details](docs/getting-started.md#shared-context)).
 
 ![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
-
-### Peering
-
-Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—live plans, active path reservations and completed peer edits.
-
-![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 
 ## Benchmarks
 
