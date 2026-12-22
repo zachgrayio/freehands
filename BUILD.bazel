@@ -60,10 +60,17 @@ config_setting(
     flag_values = {":use_prebuilt_cpp": "true"},
 )
 
+config_setting(
+    name = "prebuilt_linux_cpp",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    flag_values = {":use_prebuilt_cpp": "true"},
+)
+
 alias(
     name = "cpp_worker",
     actual = select({
         ":prebuilt_cpp": "@windows_cpp//:freehands_cpp.exe",
+        ":prebuilt_linux_cpp": ":freehands_cpp",
         "//conditions:default": "//code_modes/cpp:freehands_cpp",
     }),
     tags = ["manual"],

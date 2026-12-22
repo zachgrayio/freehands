@@ -2,6 +2,7 @@
 use anyhow::{Context, Result};
 use rust_buildkite::pipeline;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 fn main() -> Result<()> {
@@ -57,7 +58,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         // The host agent's BEP directory isn't mounted in the build container.
         set_build_event_binary_file_path: false,
         set_execution_log_compact_file_path: false,
-        allowed_commands: ["bazel", "buildkite-agent", "docker", "bash", "cp", "tar", "powershell.exe"],
+        allowed_commands: ["bazel", "buildkite-agent", "docker", "bash", "cp", "chmod", "tar", "powershell.exe"],
         env: {
             BUILDKITE_GIT_LFS_ENABLED: "false",
             GIT_LFS_SKIP_SMUDGE: "1",
@@ -165,14 +166,28 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
             },
             command {
+                key: "build-cpp-linux",
+                label: ":bazel: Build Linux Clang provider and seed LLVM cache",
+                cache: { name: "freehands-linux-llvm", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
+                timeout_in_minutes: 120,
+                depends_on: ["publish"],
+                r#if: r#"build.message =~ /\[(cpp|all-platforms|warm-llvm)\]/i"#,
+                commands: [
+                    bazel_build { target_patterns: runtime!("//code_modes/cpp:freehands_cpp"), config: "ci_linux" },
+                    cmd!("cp bazel-bin/code_modes/cpp/freehands_cpp freehands_cpp")
+                ],
+                artifact_paths: ["freehands_cpp"]
+            },
+            command {
                 key: "cpp-linux",
                 label: ":bazel: Clang interpreter",
                 preset: "linux",
-                depends_on: ["bazel-linux"],
+                depends_on: ["bazel-linux", "build-cpp-linux"],
                 r#if: r#"build.message =~ /\[(cpp|all-platforms)\]/i"#,
                 commands: [
-                    bazel_test { target_patterns: runtime!("//code_modes/cpp:smoke"), config: "ci_linux" },
-                    bazel_run { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux", args: ["code_mode", "check", "cpp"] }
+                    cmd!("chmod +x freehands_cpp"),
+                    bazel_test { target_patterns: runtime!("//code_modes/cpp:smoke"), config: "ci_linux_prebuilt" },
+                    bazel_run { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux_prebuilt", args: ["code_mode", "check", "cpp"] }
                 ]
             },
             // The container's bazel-bin symlink doesn't resolve on the agent.
@@ -271,6 +286,20 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
     for step in steps {
         if !step["plugins"][0]["docker-login#v3.1.0"].is_null() {
             step["secrets"]["DOCKER_LOGIN_PASSWORD"] = "PACKAGES_TOKEN".into();
+            // An explicit plugins list in the DSL replaces both Docker plugins.
+            // Download on the agent before Docker mounts the checkout.
+            if step["key"] == "cpp-linux" {
+                step["plugins"]
+                    .as_sequence_mut()
+                    .context("Linux plugins")?
+                    .push(serde_yaml::to_value(BTreeMap::from([(
+                        "artifacts#v1.9.4",
+                        BTreeMap::from([
+                            ("download", "freehands_cpp"),
+                            ("step", "build-cpp-linux"),
+                        ]),
+                    )]))?);
+            }
         }
     }
     Ok(serde_yaml::to_string(&yaml)?)
@@ -397,6 +426,7 @@ mod tests {
         for key in [
             "bazel-linux",
             "bench-modes",
+            "build-cpp-linux",
             "cpp-linux",
             "cpp-windows",
             "package-linux",
@@ -420,12 +450,35 @@ mod tests {
             );
             let cache = if key == "cpp-windows" {
                 "freehands-windows-cross"
+            } else if key == "build-cpp-linux" {
+                "freehands-linux-llvm"
             } else {
                 "freehands-linux"
             };
             assert_eq!(job["cache"]["name"], cache);
             assert_eq!(job["cache"]["paths"][0], "/tmp/freehands-bazel-cache");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn linux_llvm_cache_survives_test_failures() -> Result<()> {
+        let yaml: Value = serde_yaml::from_str(&generate()?)?;
+        let build = step(&yaml, "build-cpp-linux")?;
+        let test = step(&yaml, "cpp-linux")?;
+        assert_ne!(build["cache"]["name"], test["cache"]["name"]);
+        assert_eq!(build["depends_on"][0], "publish");
+        assert_eq!(test["depends_on"][1], build["key"]);
+        assert_eq!(
+            test["plugins"][2]["artifacts#v1.9.4"]["download"],
+            build["artifact_paths"][0]
+        );
+        assert!(
+            test["commands"][1]
+                .as_str()
+                .context("test")?
+                .contains("--config=ci_linux_prebuilt")
+        );
         Ok(())
     }
 
