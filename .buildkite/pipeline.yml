@@ -2,6 +2,10 @@
 steps:
   - label: Generate pipeline
     agents: { queue: linux-medium }
+    cache:
+      name: freehands-generator
+      paths: [/tmp/freehands-generator]
+      size: 20g
     command: |
       set -e
       cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline > /tmp/ci.yml
@@ -11,8 +15,12 @@ steps:
           image: rust:1.97.1-bookworm
           mount-buildkite-agent: true
           chown: true
+          volumes:
+            - /tmp/freehands-generator:/cache/generator
           environment:
             - RUSTUP_TOOLCHAIN=1.97.1
+            - CARGO_HOME=/cache/generator/cargo
+            - CARGO_TARGET_DIR=/cache/generator/target
             - BUILDKITE_BRANCH
             - BUILDKITE_MESSAGE
             - BUILDKITE_TAG

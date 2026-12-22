@@ -12,6 +12,11 @@ Cargo binary in a vanilla Rust image and uploads its stdout into the current bui
 Forward `BUILDKITE_BRANCH`, `BUILDKITE_TAG` and `BUILDKITE_MESSAGE` to the container
 so the generator can select packaging and optional checks.
 
+The generator's `freehands-generator` volume is mounted at `/cache/generator`
+inside Docker. Cargo reuses registry and Git downloads (`CARGO_HOME`) and
+compiled dependencies (`CARGO_TARGET_DIR`) there. The generator still runs on
+every build; its YAML is never cached.
+
 To test and inspect the generator locally:
 
 ```sh
@@ -43,8 +48,8 @@ See [native prerequisites](../docs/getting-started.md#build-from-source).
 Every Bazel command selects `ci` explicitly. It enables remote reads, uploads and
 build events, and requires the hook's `buildbuddy_auth` config. Missing headers
 fail the job instead of silently leaving the cache disabled. BuildBuddy caches the
-OCaml SDK separately from bytecode compilation and linking. Linux and macOS
-mount only `--repository_cache` on hosted volumes. Windows uses job-local
+OCaml SDK separately from bytecode compilation and linking. The Linux and macOS
+Bazel jobs mount only `--repository_cache` on hosted volumes. Windows uses job-local
 storage. No job needs another job's build outputs to run its tests.
 
 Each build uses one profile on all platforms. Pull requests use `fastbuild`
