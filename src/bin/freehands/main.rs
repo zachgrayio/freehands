@@ -160,7 +160,13 @@ fn main() -> Result<std::process::ExitCode> {
         .as_deref()
         .and_then(|s| s.to_str())
     {
-        Some("rg") => return Ok(ripgrep::run(std::env::args_os().skip(2))),
+        Some("rg") => {
+            // Exported workspaces often have .gitignore but no .git. Keep user
+            // flags last so --require-git and --no-ignore can override this.
+            let args = std::iter::once(std::ffi::OsString::from("--no-require-git"))
+                .chain(std::env::args_os().skip(2));
+            return Ok(ripgrep::run(args));
+        }
         #[cfg(unix)]
         Some("--internal-worker") => supervisor::worker(false)?,
         #[cfg(unix)]
@@ -174,6 +180,10 @@ fn main() -> Result<std::process::ExitCode> {
 
 async fn start() -> Result<()> {
     let cli = Cli::parse();
+    // Include startup diagnostics (such as legacy import warnings) and
+    // shutdown work, without redirecting CLI or protocol commands.
+    #[cfg(feature = "gui")]
+    let _gui_output = cli.options.gui.then(ui::capture::start).transpose()?;
     legacy::on_start(&cli)?;
     let mut o = cli.options;
     if o.gui {

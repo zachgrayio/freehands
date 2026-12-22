@@ -44,6 +44,7 @@ pub(super) async fn run(
         std::io::stdin().read_to_string(&mut prompt)?;
     }
     ensure!(!prompt.trim().is_empty(), "Expected a nonempty task");
+    settings.headless = true;
     settings.max_turns = Some(args.max_turns);
     let home = &settings.home;
     let project = Project::new(&cwd, &freehands::config(home)?);

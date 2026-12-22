@@ -52,6 +52,10 @@ impl Ui {
                 None => Line::from(QUIT_HINT.fg(p.warn).bold()),
             };
         }
+        let warnings = !quitting && self.warnings.available();
+        if warnings {
+            left.push_span("  F5 warnings".fg(p.warn).bold());
+        }
         let cost = if self.footer.is_empty() {
             String::new()
         } else {
@@ -81,7 +85,9 @@ impl Ui {
             self.project_row(f, project, p);
             return;
         }
-        if left.width() > room && !self.feed.is_scrolled() {
+        if left.width() > room && warnings {
+            left = Line::from("F5 warnings".fg(p.warn).bold());
+        } else if left.width() > room && !self.feed.is_scrolled() {
             left = Line::from(self.model.name.as_str().fg(p.muted));
         }
         let column = |x: usize, len: usize| {

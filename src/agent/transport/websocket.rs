@@ -14,8 +14,10 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
-// Conservative reuse window, not a claim about provider timeout policy.
-pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(60);
+// Keep the route warm during local work. After a longer gap, require proof
+// of life before committing to a connection-local continuation.
+pub(super) const PROBE_AFTER: Duration = Duration::from_secs(25);
+const PONG_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Default)]
 struct StreamProgress {
@@ -29,6 +31,49 @@ pub(super) struct Socket {
 }
 
 impl Socket {
+    // Only control frames are legal here. A probe never creates a model
+    // response. Ignore stale pongs, including one from an interrupted probe.
+    async fn probe(&mut self) -> bool {
+        let nonce = uuid::Uuid::new_v4().into_bytes();
+        let probe = async {
+            self.stream
+                .send(Message::Ping(nonce.to_vec().into()))
+                .await
+                .ok()?;
+            for _ in 0..8 {
+                match self.stream.next().await?.ok()? {
+                    Message::Pong(data) if data.as_ref() == nonce => return Some(()),
+                    Message::Pong(_) => (),
+                    Message::Ping(_) => self.stream.flush().await.ok()?,
+                    _ => return None,
+                }
+            }
+            None
+        };
+        matches!(timeout(PONG_TIMEOUT, probe).await, Ok(Some(()))) && self.idle_ready()
+    }
+
+    // Poll only alongside tool execution, never an active response or steer.
+    // Returning means the socket is unusable, not that the tool failed.
+    async fn maintain(&mut self, mut last: Instant) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(last + PROBE_AFTER) => {
+                    if !self.probe().await {
+                        return;
+                    }
+                    last = Instant::now();
+                }
+                frame = self.stream.next() => match frame {
+                    // tungstenite flushes an automatic pong on the next read.
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) if self.idle_ready() => (),
+                    _ => return,
+                }
+            }
+        }
+    }
+
     // No request is outstanding. A queued close, read error or unsolicited
     // application frame makes this socket unsuitable for the next response.
     // Poll without waiting, and bound work even under a flood of control frames.
@@ -45,9 +90,28 @@ impl Socket {
 }
 
 impl Transport {
+    pub(in crate::agent) async fn during_tools<F: Future>(&mut self, work: F) -> F::Output {
+        tokio::pin!(work);
+        if !self.pending()
+            && let Some((socket, last)) = &mut self.socket
+        {
+            tokio::select! {
+                biased;
+                result = &mut work => return result,
+                _ = socket.maintain(*last) => self.socket = None,
+            }
+        }
+        work.await
+    }
+
     // A pooled WebSocket authenticates once, unlike an HTTP connection.
     // Never send the next session or bearer on the previous route's socket.
-    pub(super) fn bind_socket(&mut self, url: &str, session: &str, token: &str) -> Result<()> {
+    pub(super) async fn bind_socket(
+        &mut self,
+        url: &str,
+        session: &str,
+        token: &str,
+    ) -> Result<()> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         for field in [url, session, token] {
@@ -63,8 +127,13 @@ impl Transport {
         }
         // Check before selecting a connection-local continuation. A pending
         // steer owns its incoming frames and must never take this path.
-        if !self.pending() && self.socket.as_mut().is_some_and(|(ws, _)| !ws.idle_ready()) {
-            self.socket = None;
+        if !self.pending()
+            && let Some((mut ws, last)) = self.socket.take()
+            && self.completed.len() < 1024
+            && ws.idle_ready()
+            && (last.elapsed() < PROBE_AFTER || ws.probe().await)
+        {
+            self.socket = Some((ws, last));
         }
         Ok(())
     }
@@ -75,17 +144,13 @@ impl Transport {
         token: &str,
     ) -> Result<(Socket, Option<Duration>)> {
         use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
-        // A long command can outlive an idle socket. Replace it *before* sending
-        // anything, never replay an ambiguous request. A pending steer, however,
-        // is bound to its parent on this exact connection.
-        let reusable = self.socket.take().filter(|(_, last)| {
-            self.pending() || (last.elapsed() < IDLE_LIMIT && self.completed.len() < 1024)
-        });
-        if let Some((ws, last)) = reusable {
+        // bind_socket validated the route before input selection. A pending
+        // steer bypasses validation and must use its original connection.
+        if let Some((ws, last)) = self.socket.take() {
             return Ok((ws, Some(last.elapsed())));
         }
         ensure!(!self.pending(), "Lost pending steer connection");
-        // The idle deadline can pass after selecting the delta. Nothing was sent.
+        // Never send a connection-local parent on a different socket.
         if self.incremental {
             self.cache_miss = true;
             bail!("Continuation socket expired before submission");

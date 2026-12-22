@@ -116,6 +116,15 @@ fn short_root() -> Result<std::path::PathBuf> {
 }
 
 fn configured_node(home: &FsPath, name: &str, wake: bool) -> Result<Node<Ipc>> {
+    let cfg = node_config(home, wake)?;
+    Ok(NodeBuilder::new()
+        .name(&NodeName::new(name)?)
+        .config(&cfg)
+        .signal_handling_mode(SignalHandlingMode::Disabled)
+        .create::<Ipc>()?)
+}
+
+pub(super) fn node_config(home: &FsPath, wake: bool) -> Result<Config> {
     let root = home.join("peers/iox2");
     std::fs::create_dir_all(&root)?;
     let root = root.to_str().context("IPC home is not UTF-8")?;
@@ -157,11 +166,7 @@ fn configured_node(home: &FsPath, name: &str, wake: bool) -> Result<Node<Ipc>> {
     cfg.global.node.cleanup_dead_nodes_on_creation = short;
     cfg.global.node.cleanup_dead_nodes_on_destruction = short;
     cfg.global.service.cleanup_dead_nodes_on_open = short;
-    Ok(NodeBuilder::new()
-        .name(&NodeName::new(name)?)
-        .config(&cfg)
-        .signal_handling_mode(SignalHandlingMode::Disabled)
-        .create::<Ipc>()?)
+    Ok(cfg)
 }
 
 #[cfg(test)]

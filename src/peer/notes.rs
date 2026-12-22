@@ -160,7 +160,7 @@ pub(super) fn digest(
         }
         out.push_str(
             "Shared checkout. Work independently; preserve concurrent changes. Peers already \
-             see tool descriptions, reservations and recent edits. Optional plan: \
+             see reservations and recent edits. Optional plan: \
              $FREEHANDS_SESSION/outbox.md (1 KiB; no prompts or secrets). Don't negotiate file \
              ownership. Make narrow edits against current contents. When possible, check \
              expected text in the write call instead of a separate re-read. Run slow checks separately. \
@@ -219,7 +219,7 @@ mod tests {
         );
         assert!(note.contains("never the outbox"));
         assert!(note.contains("Optional plan: $FREEHANDS_SESSION/outbox.md"));
-        assert!(note.contains("tool descriptions, reservations and recent edits"));
+        assert!(note.contains("reservations and recent edits"));
         assert!(note.contains("freehands peer context <id>"));
         assert!(note.contains("freehands peer say --to <id>"));
         assert!(!digest(&live, &solo, false, true).contains("Declare writes in editing"));

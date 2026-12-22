@@ -1,4 +1,5 @@
 //! Frontend selection. Both hosts run the same chat and inspector code.
+pub(super) mod capture;
 mod chat;
 mod events;
 #[cfg(feature = "gui")]

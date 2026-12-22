@@ -11,5 +11,8 @@ freehands_code_mode.workspace = true
 serde_json.workspace = true
 which.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

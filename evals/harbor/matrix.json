@@ -1,0 +1,98 @@
+[
+  {
+    "id": "v20",
+    "task": "swe-bench/sympy__sympy-14248",
+    "ref": "sha256:4da663fea1752e4b78992499f8ca62cc7c6611022ec8016ec057dbbfa06dd606",
+    "checksum": "07d532389951523b197ad539a6cc9f0b4c9c9adac4ae2e2751b7ac121d7d48ca"
+  },
+  {
+    "id": "v21",
+    "task": "swe-bench/pylint-dev__pylint-4551",
+    "ref": "sha256:4315af9c212681dca962a5cebb12636dc258de58f3e98246cfa15c1a1399a80b",
+    "checksum": "bebd2799299d26a23a4268b77303172cad0460bd9ace69a3531951678056f030"
+  },
+  {
+    "id": "v16",
+    "task": "swe-bench/scikit-learn__scikit-learn-14629",
+    "ref": "sha256:9dd46e544b95652c51077436c68e9b53012f97db94ba59e3e7bc092178fb738a",
+    "checksum": "3203f561332bdb4311dab3be69262365af175d2510c1a408e28c4a5381d59e4c"
+  },
+  {
+    "id": "v24",
+    "task": "swe-bench/astropy__astropy-14096",
+    "ref": "sha256:f7ae035be67b4c2b4df7ceb7de52cd5d0527772e25ea863de25a9f45aa2b2d7f",
+    "checksum": "1510ab65a6f66340df9353dd17468e48560ca9251a572c782485b1447670ca0d"
+  },
+  {
+    "id": "v56",
+    "task": "swe-bench/psf__requests-6028",
+    "ref": "sha256:700c19626aecbb9d0d0a18f186ac4383035594abe11a306e17b7b2e3a70f0cf1",
+    "checksum": "1be502d1a1bd7f780980864f6c0f569329f024e4ec3c8e82bf530c22d0d7a863"
+  },
+  {
+    "id": "v92",
+    "task": "swe-bench/matplotlib__matplotlib-22871",
+    "ref": "sha256:99961335354d7e42ef874ac64347244400977773ecd91f7275a54ac987758696",
+    "checksum": "05dadfddd3375b7712489a9a6296b7ab28dcc0a22fb4376c02b92854797f09c8"
+  },
+  {
+    "id": "v22",
+    "task": "swe-bench/pallets__flask-5014",
+    "ref": "sha256:ec1cbb94086b650e100135585abf431332c601fd9a2fde86ad63aca305940c3c",
+    "checksum": "2d398eea154ccce5bd1beb4feba8d57773aba87f2804418fd652eaba389a9032"
+  },
+  {
+    "id": "v11",
+    "task": "swe-bench/sphinx-doc__sphinx-9281",
+    "ref": "sha256:83999b353a0b3cbeaa0e269721db7cecb080486028e6295ca2bd25918ed7deaa",
+    "checksum": "c4d3accdeada1a66106d3c053726ba002dfde12f7fcfe9fced16b246ca410e64"
+  },
+  {
+    "id": "r41",
+    "task": "abundant/rust-bakery__nom-747",
+    "ref": "sha256:cd6b10fce3220cd5ec9cd4da088eda82f57605a785e665bfd05e38339a86fa62",
+    "checksum": "60f18c44914b7e3de8918d141e052c4fbb78dccc21206f619a32445b3e600bcc"
+  },
+  {
+    "id": "r58",
+    "task": "abundant/rayon-rs__rayon-304",
+    "ref": "sha256:5918ab999bb14dda488740959670c3a8c689f6f4c03c283b1b84ce9c8fb27ed7",
+    "checksum": "088b066dbeda6c3f8c11eae35e09265df28761dc083e0df9a224e46a3059e3bc"
+  },
+  {
+    "id": "r47",
+    "task": "abundant/dtolnay__thiserror-399",
+    "ref": "sha256:6228fcf56deabf0797021d52dee3c87bbe7aa6d7a600087cb98e80ba35b49eae",
+    "checksum": "36f40f74cc6401dc1f848aaa2c9ac85e1e0ac1f80328b7ed604569d4cdfc28b8"
+  },
+  {
+    "id": "r30",
+    "task": "abundant/tauri-apps__tauri-13661",
+    "ref": "sha256:431efe7a06163b9e0959d1d396b89baa7aaa56d561a8281d5afd9f05d3d46370",
+    "checksum": "99481882a6c9ea1cc55420305f9345a4355d247b897d1668b021d4307f5485e3"
+  },
+  {
+    "id": "r12",
+    "task": "abundant/rustls__rustls-2274",
+    "ref": "sha256:e719bfe0e10da5239026bbc1f8489f472ca5eb4f0e95bfee556802c54eeec7bf",
+    "checksum": "8cfe2ebce785c071e8aef1bd5a13e94ae7f52c4f936656523c26086edbb21581"
+  },
+  {
+    "id": "r51",
+    "task": "abundant/tree-sitter__tree-sitter-5276",
+    "ref": "sha256:870d884e2825cb03a692b9728de8b383951558443d9ac74a54d0c361c08e1605",
+    "checksum": "65f56221bd1e7c57fcf576000eb547ef7db6c03d6a4af1ad5d4f5cd4ba0a854a"
+  },
+  {
+    "id": "r61",
+    "task": "abundant/rust-lang__mdbook-2553",
+    "ref": "sha256:843f0f67cf75dcce9488c598a792e8d073c5932fe95bed7bef562d79253b87fc",
+    "checksum": "ee7d92dcb7f343f984f30586c902b22a249fd4d15c5765dbc22ee85e7e3ea790"
+  },
+  {
+    "id": "r101",
+    "task": "abundant/rust-lang__cargo-16585",
+    "ref": "sha256:50139f24832ce368a7a56b2e0cb8c95a8709ae84960f013aece750831f1959aa",
+    "checksum": "677def23bb766d448676d8a68bee52edcc2e00cba38b01d2abab08fcf49bc18e"
+  }
+]

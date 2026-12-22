@@ -7,9 +7,17 @@ use crate::{
     shell,
 };
 use anyhow::{Result, bail};
+use body::Interface;
 pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
+    fn interface(&self) -> Interface {
+        if self.settings.headless {
+            Interface::Headless
+        } else {
+            Interface::Interactive
+        }
+    }
     fn notebook_instructions(&self) -> &'static str {
         self.settings.tool.instructions(self.peer.is_none())
     }
@@ -27,7 +35,7 @@ impl<R: shell::Runner> Agent<R> {
             &self.session.meta.model,
             &self.local_instructions(),
             self.runner.instructions(),
-            &body::schema(self.settings.tool),
+            &body::schema(self.settings.tool, self.interface()),
         )
     }
     fn workspace_body(&self, c: &Control, tail: &str) -> Request {
@@ -57,6 +65,7 @@ impl<R: shell::Runner> Agent<R> {
             context,
             self.context_window(),
             self.settings.tool,
+            self.interface(),
         )
     }
     pub(super) async fn credentials(

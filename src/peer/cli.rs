@@ -56,12 +56,14 @@ fn select(members: &[Member], prefix: &str) -> Result<Member> {
 #[cfg(feature = "gui")]
 pub fn live_sessions(home: &FsPath) -> Result<std::collections::HashSet<String>> {
     let mut live = std::collections::HashSet::new();
-    if !home.join("peers/iox2").is_dir() {
+    if !home.join("peers/iox2/nodes").is_dir() {
         return Ok(live);
     }
     let home = undo::resolved(home)?;
-    let node = named_node(&home, &format!("fh-gui/{}", std::process::id()))?;
-    Node::<Ipc>::list(node.config(), |n| {
+    // Listing needs only the namespace. Creating and dropping an observer on
+    // every poll deletes monitor files under other concurrent Windows scans.
+    let config = super::roster::node_config(&home, false)?;
+    Node::<Ipc>::list(&config, |n| {
         if let NodeState::Alive(a) = n
             && let Some(details) = a.details()
             && let Some(name) = details.name().as_str().strip_prefix("fh/")
@@ -278,4 +280,21 @@ fn patches(
             })?;
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+#[cfg(all(test, feature = "gui"))]
+#[test]
+fn gui_discovery_observes_without_registering_a_node() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = undo::resolved(dir.path())?;
+    let root = home.join("peers/iox2");
+    std::fs::create_dir_all(&root)?;
+    assert!(live_sessions(&home)?.is_empty());
+    assert!(root.read_dir()?.next().is_none());
+    let id = Uuid::new_v4().to_string();
+    let owner = named_node(&home, &format!("fh/0123456789abcdef/{id}"))?;
+    assert_eq!(live_sessions(&home)?, std::collections::HashSet::from([id]));
+    drop(owner);
+    assert!(live_sessions(&home)?.is_empty());
+    Ok(())
 }

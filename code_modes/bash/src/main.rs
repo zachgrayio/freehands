@@ -1,4 +1,4 @@
-//! One supervised worker per command. Keep protocol pipes private to the worker.
+//! One fresh shell per command. Keep protocol pipes private to the worker.
 mod launcher;
 use anyhow::{Context, Result, bail, ensure};
 use freehands_code_mode::{self as wire, Action, Capabilities, Host, Worker};
@@ -42,6 +42,11 @@ fn execute(
     file: &File,
     env: Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)>,
 ) -> Result<i32> {
+    // On Linux this worker is a subreaper. Collect completed background
+    // children between calls; the supervisor drains live jobs on shutdown.
+    #[cfg(target_os = "linux")]
+    // SAFETY: no foreground command is in flight and no status is read.
+    while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
     let exe = match std::env::var_os("FREEHANDS_BASH").filter(|p| !p.is_empty()) {
         Some(path) => launcher::Bash::literal(path.into()),
         None => launcher::Bash::discover()?,
