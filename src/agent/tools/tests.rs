@@ -915,6 +915,34 @@ async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Resul
         }
     }
     assert_eq!(started, [mode("bash"), mode("javascript")]);
+    let log = std::fs::read_to_string(agent.session.dir.join("events.jsonl"))?;
+    let events = log
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let routes: Vec<_> = events
+        .iter()
+        .filter(|v| v["kind"] == "tool_call")
+        .map(|v| {
+            let data = &v["data"];
+            (
+                data["provider"].as_str().unwrap(),
+                data["action"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("bash", "inspect"),
+            ("javascript", "inspect"),
+            ("javascript", "eval"),
+            ("starlark", "eval"),
+            ("javascript", "help"),
+            ("starlark", "eval"),
+            ("javascript", "eval"),
+        ]
+    );
     for (i, expected) in [
         "shell",
         "42",

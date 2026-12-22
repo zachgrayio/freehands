@@ -272,6 +272,8 @@ impl Agent {
         let (output, exit_code) = result?;
         self.session
             .log_event(LogEvent::ToolCall {
+                provider: mode,
+                action: shell::CellAction::Worker(args.action.unwrap_or(shell::cell::Action::Eval)),
                 command: code.into(),
                 exit_code,
                 output_file: path,

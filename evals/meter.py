@@ -14,11 +14,31 @@ import aiohttp
 import zstandard
 from aiohttp import WSMsgType, web
 
+from .distribution import AUTO_PROVIDERS
+
 MODEL = 'gpt-6.3-astra'
 EFFORT = 'high'
 URL = 'https://api.openai.com/v1/responses'
 LIMIT = 32 << 20
 OUTPUT_CAP = 32_768
+
+
+def auto_routes(output):
+    routes = []
+    for item in output:
+        if not isinstance(item, dict) or item.get('type') != 'function_call':
+            continue
+        try:
+            args = json.loads(item.get('arguments'))
+        except (TypeError, ValueError):
+            args = None
+        action = args.get('action') if isinstance(args, dict) else None
+        provider = item.get('name')
+        routes.append({
+            'provider': provider if provider in AUTO_PROVIDERS else 'unknown',
+            'action': action if action in ('eval', 'inspect', 'help', 'stack', 'pop') else 'invalid',
+        })
+    return routes
 
 
 def gateway():
@@ -234,7 +254,12 @@ class Meter:
             )
         ):
             raise web.HTTPBadRequest(text='Unexpected model, effort, tier, retention or tools')
-        if self.expected_tool is not None and not any(
+        if self.expected_tool == 'auto':
+            tools = obj.get('tools', [])
+            names = [t.get('name') for t in tools if t['type'] == 'function']
+            if len(tools) != len(AUTO_PROVIDERS) or not all(p in names for p in AUTO_PROVIDERS):
+                raise web.HTTPBadRequest(text='Expected all bundled auto providers')
+        elif self.expected_tool is not None and not any(
             t.get('type') == 'function' and t.get('name') == self.expected_tool
             for t in obj.get('tools', [])
         ):
@@ -299,6 +324,9 @@ class Meter:
         ) / 1e6
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
         row.update(self.diagnostics)
+        if self.expected_tool == 'auto':
+            # Keep ordered routing decisions, never the model's code or descriptions.
+            row['routes'] = auto_routes(response.get('output') or [])
         row['output_cap'] = self.output_cap if self.plan_helper is None else None
         if self.plan_helper is not None:
             row.update(

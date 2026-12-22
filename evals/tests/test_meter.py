@@ -56,6 +56,26 @@ class PilotTests(IsolatedAsyncioTestCase):
         meter.prepare(REQUEST | {'tools': [{'type': 'function', 'name': 'javascript'}]})
         self.assertTrue(meter.pending.exists())
 
+    def test_auto_requires_exact_provider_set_and_records_only_routes(self):
+        meter = Meter(self.root, 'v0-self', 'fake-key', 1, expected_tool='auto')
+        names = ['sql', 'javascript', 'bash', 'starlark', 'ocaml', 'cpp']
+        tools = [{'type': 'function', 'name': name} for name in names]
+        for bad in ([], tools[:-1], tools + tools[:1], tools[:-1] + tools[:1],
+                    [{'type': 'function', 'name': 'auto'}], tools + [{'type': 'local_shell'}]):
+            with self.subTest(tools=bad), self.assertRaises(web.HTTPBadRequest):
+                meter.prepare(REQUEST | {'tools': bad})
+        self.assertFalse(meter.pending.exists())
+        meter.prepare(REQUEST | {'tools': tools})
+        output = [dict(type='function_call', name=name, arguments=json.dumps(dict(action=action, code='private')))
+                  for name, action in [('bash', 'inspect'), ('sql', 'help'), ('sql', 'eval')]]
+        output.append(dict(type='function_call', name='private', arguments='{'))
+        meter.account(COMPLETED | {'response': COMPLETED['response'] | {'output': output}})
+        self.assertNotIn('private', meter.ledger.read_text())
+        self.assertEqual(json.loads(meter.ledger.read_text())['routes'], [
+            dict(provider='bash', action='inspect'), dict(provider='sql', action='help'),
+            dict(provider='sql', action='eval'), dict(provider='unknown', action='invalid'),
+        ])
+
     def test_high_only_and_unresolved_usage(self):
         for changes in (
             {'reasoning': {'effort': 'medium'}},

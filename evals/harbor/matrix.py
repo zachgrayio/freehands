@@ -12,7 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from ..distribution import CODE_MODES, installed_binary, matrix_modes
+from ..distribution import MATRIX_TOOLS, installed_binary, matrix_modes
 from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 from . import runner
 
@@ -93,7 +93,7 @@ async def run(args, tasks, configs, bridge):
 
     async def attempt(task, mode, index):
         tid = task['id']
-        arm = 'self' if mode in CODE_MODES else mode
+        arm = 'self' if mode in MATRIX_TOOLS else mode
         path = root / f'{tid}-{mode}'
         path.mkdir()
         active.append(path)
@@ -144,7 +144,7 @@ def main():
     python = p.add_mutually_exclusive_group()
     python.add_argument('--include-python', action='store_true', help='Add Python Freehand to the matrix')
     python.add_argument('--python-only', action='store_true', help='Run only Python Freehand on the same tasks')
-    p.add_argument('--tool', choices=CODE_MODES, help='Select one Freehands mode instead of all modes and Codex')
+    p.add_argument('--tool', choices=MATRIX_TOOLS, help='Select one Freehands mode instead of all modes and Codex')
     p.add_argument('--binary', type=Path, default=installed_binary())
     p.add_argument('--chatgpt-helper', type=Path)
     p.add_argument('--run', type=Path, help='Enable live execution in a new private directory')

@@ -25,7 +25,9 @@ In the OCaml pilot on five PeerBench scenarios, pairs with peering enabled used 
 
 In the later C++ run, both configurations also passed 9 of 10 checks. Peering reduced reasoning tokens by **27.0%** but increased total time by 7.7% and estimated cost by 1.7%.
 
-See [per-scenario results for OCaml and C++](#benchmark-details) or the [separate Codex comparison](benchmarks.md#peerbench).
+With Auto, peering reduced total time by **29.0%** and increased estimated cost by 5.5%, with both configurations passing 9 of 10 checks.
+
+See [per-scenario results for OCaml, C++ and Auto](#benchmark-details) or the [separate Codex comparison](benchmarks.md#peerbench).
 
 ## What to expect
 
@@ -375,3 +377,18 @@ We repeated the five pairs with two independent C++ notebooks per group, using t
 | **Total** | **9/10** | **1262.53 s** | **1359.18 s** | **$5.697** | **$5.796** |
 
 The first three pairs finished sooner with peering, but Click and Chi methods more than offset those savings. The peered groups used 146 calls versus 153, and 3,279,255 input tokens versus 2,959,829. No peered request reused a previous response ID; 143 unpeered requests did. Compare within each experiment, not across the OCaml and C++ schedules.
+
+### Auto: synchronized exec
+
+Auto used the same launcher, ticket thresholds and ChatGPT login as C++, with six providers available to each agent. The peered Chi methods run also appears in the [code-mode comparison](benchmarks.md#peerbench).
+
+| Scenario | Checks passed | Unpeered time | Peered time | Unpeered cost | Peered cost |
+|---|---:|---:|---:|---:|---:|
+| Jinja 1465 - groupby | 2/2 | 95.48 s | 96.24 s | $0.405 | $0.421 |
+| Chi 27 - patterns | 2/2 | 106.87 s | 104.29 s | $0.541 | $0.690 |
+| Jinja 1559 - translation | 2/2 | 369.20 s | 307.00 s | $1.451 | $1.232 |
+| Click 2800 - cleanup | 2/2 | 266.18 s | 132.43 s | $1.150 | $0.726 |
+| Chi 56 - methods | 1/2 | 699.58 s | 451.19 s | $1.930 | $2.712 |
+| **Total** | **9/10** | **1537.31 s** | **1091.15 s** | **$5.478** | **$5.782** |
+
+Chi methods accounted for 248.39 of the 446.16 seconds saved. The peered groups used 141 model calls versus 130 unpeered. No peered request reused a previous response ID; 120 unpeered requests did.

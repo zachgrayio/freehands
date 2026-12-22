@@ -10,7 +10,7 @@ Each agent receives a different ticket. All agents edit one working tree, and th
 
 The runner uses `freehands exec --json --sync` for both Freehands arms. Each process prints `{"ready":true}` after setup and, if peered, workspace registration. Once all are ready, the runner sends each ticket as one JSON string line on stdin. It records the normal JSON result (or `{"failed":true}` on a turn error) and closes stdin only after the last handoff. This keeps early finishers visible to their peers. Ordinary `exec --json` needs no handshake.
 
-The original Freehands runs used ACP. The C++ runs use synchronized `exec`. Compare new runs using the same launcher on both sides. See the [peering comparison](../../docs/peering.md#benchmark-details) and [code modes vs Codex](../../docs/benchmarks.md#peerbench) for results. Use the [scripted smoke test](#scripted-smoke-test) to check stale writes without Docker or model access.
+The original Freehands runs used ACP. C++ and Auto used synchronized `exec`. Compare new runs using the same launcher on both sides. See the [peering comparison](../../docs/peering.md#benchmark-details) and [code modes vs Codex](../../docs/benchmarks.md#peerbench) for results. Use the [scripted smoke test](#scripted-smoke-test) to check stale writes without Docker or model access.
 
 ## Docker trials
 
@@ -47,17 +47,18 @@ python -m evals.peerbench.matrix peering "${common[@]}" --output "$root/pairs-pr
 python -m evals.peerbench.matrix code-modes "${common[@]}" "${rust_inputs[@]}" --output "$root/modes-probe"
 ```
 
-Use `--only methods` to restrict either preset to Chi methods. For **live trials**, choose a new `--output` and add `--paid`. Live runs grade each group and write `results.csv`. If a batch fails, check the individual logs before continuing.
+Use `--tool auto` to give each Freehands agent all six providers (requires the C++ headers above). Use `--only methods` to restrict either preset to Chi methods. For **live trials**, choose a new `--output` and add `--paid`. Live runs grade each group and write `results.csv`. If a batch fails, check the individual logs before continuing.
 
 The OCaml pairs used the API route ($2 per ticket, 8,192 output tokens per response or 2,048 for groupby). The code-mode comparison used `--chatgpt-helper "$helper"` ($8 per ticket). These are per-agent thresholds, not a shared spending cap.
 
-To reproduce the **C++ subset** without running Chi methods twice, use these three plans. They are offline probes unless you add `--paid --chatgpt-helper "$helper"` to each. Both Chi methods arms use the same $8 threshold. The peered result also supplies the Chi row in the code-mode comparison.
+To reproduce the **C++ or Auto subset** without running Chi methods twice, use these three plans. Set `mode=auto` for Auto. They are offline probes unless you add `--paid --chatgpt-helper "$helper"` to each. Both Chi methods arms use the same $8 threshold. The peered result also supplies the Chi row in the code-mode comparison.
 
 ```bash
-cpp=(python -m evals.peerbench.matrix)
-"${cpp[@]}" peering --tool cpp "${common[@]}" --only groupby patterns translation cleanup --output "$root/cpp-pairs"
-"${cpp[@]}" peering --tool cpp "${common[@]}" --only methods --ticket-budget 8 --output "$root/cpp-methods"
-"${cpp[@]}" code-modes --tool cpp "${common[@]}" "${rust_inputs[@]}" --only surface middleware --output "$root/cpp-rust"
+mode=cpp
+pb=(python -m evals.peerbench.matrix)
+"${pb[@]}" peering --tool "$mode" "${common[@]}" --only groupby patterns translation cleanup --output "$root/$mode-pairs"
+"${pb[@]}" peering --tool "$mode" "${common[@]}" --only methods --ticket-budget 8 --output "$root/$mode-methods"
+"${pb[@]}" code-modes --tool "$mode" "${common[@]}" "${rust_inputs[@]}" --only surface middleware --output "$root/$mode-rust"
 ```
 
 ## CooperBench pairs

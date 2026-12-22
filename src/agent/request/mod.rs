@@ -34,26 +34,17 @@ impl<R: shell::Runner> Agent<R> {
     }
     fn notebook_instructions(&self) -> std::borrow::Cow<'static, str> {
         if self.settings.tool.is_auto() {
-            use std::fmt::Write;
-            let mut prompt = String::from(
-                "Choose a provider per call. All providers share workspace files, not bindings. Use eval for edits or state. Batch independent read-only inspect calls across languages; they use fresh workers. Use freehands rg if rg is missing. Do not leave unmanaged processes running. For full language instructions, call that provider with action=help and empty code.\n",
-            );
-            for mode in self.settings.providers() {
-                let state = if mode.is_notebook() {
-                    "persistent"
-                } else {
-                    "stateless"
-                };
-                let example = mode.editor().example.trim();
-                if example.is_empty() {
-                    let _ = writeln!(prompt, "{} ({state})", mode.name());
-                } else {
-                    let _ = writeln!(
-                        prompt,
-                        "{} ({state}): {}",
-                        mode.name(),
-                        example.lines().collect::<Vec<_>>().join("\\n")
-                    );
+            let mut prompt = String::from(include_str!("auto.txt").trim_end());
+            if self.peer.is_none() {
+                let jobs = self
+                    .settings
+                    .providers()
+                    .iter()
+                    .filter(|mode| mode.capabilities().managed_jobs)
+                    .map(|mode| mode.name())
+                    .collect::<Vec<_>>();
+                if !jobs.is_empty() {
+                    prompt.push_str(&format!("\nOverlap slow builds or tests with independent work using managed jobs in {}. Use spawn in an eval without edits; collect or cancel in the same notebook and turn. See help for syntax.", jobs.join(", ")));
                 }
             }
             prompt.into()

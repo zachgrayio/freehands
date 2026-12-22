@@ -1,6 +1,7 @@
 name = "bash"
 label = "Bash"
 protocol = 1
+auto_description = "Fresh shell for commands, pipelines, Git, searches and project tests. Shell state does not persist. Example: rg -nF RetryPolicy src tests"
 command = "../freehands_bash"
 priority = 10
 description = "Run Bash in a fresh shell. Use inspect for independent read-only commands, eval for edits and sequential work. Use `rg` for ripgrep (falls back to `freehands rg`). Returns combined stdout and stderr and the exit code."

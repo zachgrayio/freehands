@@ -66,8 +66,12 @@ pub enum LogEvent {
         /// Whether server-side compaction occurred on this response.
         server_compacted: bool,
     },
-    /// Completed shell tool invocation telemetry.
+    /// Completed tool invocation telemetry.
     ToolCall {
+        /// Executing provider, never the host selection `auto`.
+        provider: crate::shell::ToolMode,
+        /// Requested worker action or host-only help.
+        action: crate::shell::CellAction,
         /// Command executed.
         command: String,
         /// Process exit code (or synthetic timeout/error code).

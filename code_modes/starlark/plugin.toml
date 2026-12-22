@@ -1,6 +1,7 @@
 name = "starlark"
 label = "Starlark"
 protocol = 1
+auto_description = "Persistent Python-like notebook for straightforward edits, loops, lists and dictionaries. No imports; saved bindings are frozen. Example: read_many(['src/lib.rs', 'Cargo.toml'])"
 prewarm_inspect = true
 command = "../freehands_starlark"
 priority = 20

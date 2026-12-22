@@ -30,10 +30,14 @@ impl Command {
     }
 }
 
-#[derive(Deserialize)]
+/// Model-facing action, including help handled by the host.
+#[non_exhaustive]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-enum CellAction {
+pub enum CellAction {
+    /// Read provider instructions without starting a worker.
     Help,
+    /// Execute a supported worker action.
     #[serde(untagged)]
     Worker(Action),
 }

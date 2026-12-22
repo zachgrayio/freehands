@@ -6,7 +6,7 @@ use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
-pub use cell::Cell;
+pub use cell::{Cell, CellAction};
 mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;

@@ -64,6 +64,7 @@ struct Plugin {
     table_cache: bool,
     label: Option<String>,
     description: Option<String>,
+    auto_description: Option<String>,
     command_description: Option<String>,
     #[serde(default)]
     turn_scoped: bool,
@@ -206,6 +207,13 @@ impl Plugin {
                 && plugin.editor.keywords.len() <= 16384
                 && plugin.editor.example.len() <= 1024,
             "Oversized editor metadata"
+        );
+        ensure!(
+            plugin
+                .auto_description
+                .as_ref()
+                .is_none_or(|s| !s.trim().is_empty() && s.len() <= 1024),
+            "Invalid auto tool description"
         );
         let c = plugin.capabilities;
         if let Some(description) = &plugin.command_description {
@@ -473,8 +481,12 @@ impl ToolMode {
     pub(crate) fn command_description(self) -> Option<&'static str> {
         self.plugin()?.command_description.as_deref()
     }
-    pub(crate) fn description(self) -> Option<&'static str> {
-        self.plugin()?.description.as_deref()
+    pub(crate) fn description(self, auto: bool) -> Option<&'static str> {
+        let plugin = self.plugin()?;
+        if auto && let Some(description) = plugin.auto_description.as_deref() {
+            return Some(description);
+        }
+        plugin.description.as_deref()
     }
     pub(crate) fn terminator(self) -> &'static str {
         self.plugin().map_or("", |p| &p.terminator)

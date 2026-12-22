@@ -1,6 +1,7 @@
 name = "cpp"
 label = "C++"
 protocol = 1
+auto_description = "Persistent Clang C++20 notebook for native computation and algorithm experiments. Use top-level statements and fh:: helpers, e.g. fh::parallel({{\"git\",\"status\"},{\"ls\"}});"
 prewarm_inspect = true
 startup_timeout_s = 45
 command = "../freehands_cpp"

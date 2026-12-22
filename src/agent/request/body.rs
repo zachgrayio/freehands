@@ -83,31 +83,35 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
             "Timeout in seconds. Default: 120. A timeout resets the notebook."
         }.into();
     }
-    let description = mode.description().map(str::to_owned).unwrap_or_else(|| {
-        let mut description = format!(
-            "Evaluate {} code {}.",
-            mode.label(),
-            if caps.persistent {
-                "in the persistent notebook"
-            } else {
-                "in a fresh worker"
+    let description = mode
+        .description(auto)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let mut description = format!(
+                "Evaluate {} code {}.",
+                mode.label(),
+                if caps.persistent {
+                    "in the persistent notebook"
+                } else {
+                    "in a fresh worker"
+                }
+            );
+            description.push_str(
+                " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
+            );
+            if caps.inspect {
+                description.push_str(
+                    " Use inspect for independent read-only evaluations in fresh workers.",
+                );
             }
-        );
-        description.push_str(
-            " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
-        );
-        if caps.inspect {
+            if caps.stack {
+                description.push_str(" Use stack to list cells.");
+            }
+            if caps.pop {
+                description.push_str(" Use pop to restore previous bindings.");
+            }
             description
-                .push_str(" Use inspect for independent read-only evaluations in fresh workers.");
-        }
-        if caps.stack {
-            description.push_str(" Use stack to list cells.");
-        }
-        if caps.pop {
-            description.push_str(" Use pop to restore previous bindings.");
-        }
-        description
-    });
+        });
     [Tool::Function(FunctionTool {
         name: mode.name().into(),
         description: Some(description),

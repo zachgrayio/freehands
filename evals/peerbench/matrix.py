@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ..distribution import CODE_MODES, installed_binary, matrix_modes
+from ..distribution import CODE_MODES, MATRIX_TOOLS, installed_binary, matrix_modes
 from .scenarios import SCENARIOS
 
 PAIRS = ('groupby', 'patterns', 'translation', 'cleanup', 'methods')
@@ -122,7 +122,7 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('preset', choices=('peering', 'code-modes'))
-    p.add_argument('--tool', choices=CODE_MODES,
+    p.add_argument('--tool', choices=MATRIX_TOOLS,
                    help='Single Freehands mode (default: OCaml for peering, all modes and Codex otherwise)')
     p.add_argument('--ticket-budget', type=float,
                    help='Estimated USD threshold per agent (default: 2 for peering, 8 otherwise)')

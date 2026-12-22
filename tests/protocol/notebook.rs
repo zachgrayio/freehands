@@ -655,6 +655,15 @@ async fn start_exec_in(
         assert!(
             prefix.contains("Choose a provider per call") && !prefix.contains("Your only tool")
         );
+        assert!(prefix.contains("parallel_capture") && !prefix.contains("21 * 2"));
+        assert!(prefix.contains("start with SQL when available"));
+        assert!(prefix.contains("managed jobs in ocaml."));
+        for (i, example) in ["read_csv", "parallel [[", "rg -nF"].iter().enumerate() {
+            let description = first["tools"][i]["description"]
+                .as_str()
+                .context("description")?;
+            assert!(description.contains(*example), "{description}");
+        }
     } else {
         ensure!(first["tools"][0]["name"] == tool);
     }

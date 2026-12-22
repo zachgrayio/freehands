@@ -355,6 +355,8 @@ impl Help {
             .await;
         }
         s.log_event(LogEvent::ToolCall {
+            provider: self.mode,
+            action: shell::CellAction::Help,
             command: command.clone(),
             exit_code: 0,
             output_file: self.path,
@@ -458,6 +460,8 @@ async fn record(
                 .await;
         }
         s.log_event(LogEvent::ToolCall {
+            provider: job.args.tool(),
+            action: shell::CellAction::Worker(job.args.action.unwrap_or(shell::cell::Action::Eval)),
             command: job.args.command.clone(),
             exit_code: code,
             output_file: job.path,
