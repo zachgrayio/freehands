@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import hashlib
 import json
 import math
 import os
@@ -14,7 +13,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from ..distribution import CODEX_FILES, distribution_files, installed_binary
+from ..distribution import CODEX_FILES, digest, distribution_files, installed_binary
 from ..meter import EFFORT, LIMIT, MODEL, OUTPUT_CAP, Meter, check_plan, spent
 from .execution import synchronized
 from .scenarios import SCENARIOS
@@ -217,7 +216,7 @@ p=Path(os.environ['CODEX_HOME']);p.mkdir(parents=True,exist_ok=True)
 
 
 def add_trial_options(parser):
-    parser.add_argument('--binary', type=Path, help='Host executable from cargo xtask install')
+    parser.add_argument('--binary', type=Path, help='Headless host from bazel build -c opt //:evals')
     parser.add_argument('--tool', default='ocaml', help='Bundled Freehands code mode (default: ocaml)')
     parser.add_argument(
         '--ticket-budget', type=float, default=2.0,
@@ -262,13 +261,9 @@ async def trial(args, scenario=None):
         'codex': '0.178.0',
     }
     if helper:
-        with helper.open('rb') as f:
-            metadata['helper_sha256'] = hashlib.file_digest(f, 'sha256').hexdigest()
+        metadata['helper_sha256'] = digest(helper)
     if files:
-        hashes = {}
-        for name, path in files.items():
-            with path.open('rb') as f:
-                hashes[name] = hashlib.file_digest(f, 'sha256').hexdigest()
+        hashes = {name: digest(path) for name, path in files.items()}
         metadata['freehands_sha256'] = hashes.pop('freehands')
         metadata['provider_sha256'] = hashes
     (out / 'run.json').write_text(json.dumps(metadata, indent=2))
@@ -278,11 +273,10 @@ async def trial(args, scenario=None):
     await capture(['git', '-C', args.source, 'archive', scenario.revision], source)
     mounts = [(links, '/links')]
     mounts.extend((path, '/usr/local/bin/' + name) for name, path in files.items())
-    for name, digest in CODEX_FILES.items():
+    for name, expected in CODEX_FILES.items():
         path = args.codex / name
-        with path.open('rb') as f:
-            if hashlib.file_digest(f, 'sha256').hexdigest() != digest:
-                raise ValueError(f'Wrong Codex distribution: {name}')
+        if digest(path) != expected:
+            raise ValueError(f'Wrong Codex distribution: {name}')
         mounts.append((path, '/usr/local/bin/' + path.name))
     cid = 'peerbench-' + secrets.token_hex(6)
     base = ['docker', 'exec', '-i', '-w', WORK, cid]

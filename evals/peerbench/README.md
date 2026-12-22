@@ -10,11 +10,11 @@ Each agent receives a different ticket. All agents edit one working tree, and th
 
 The runner uses `freehands exec --json --sync` for both Freehands arms. Each process prints `{"ready":true}` after setup and, if peered, workspace registration. Once all are ready, the runner sends each ticket as one JSON string line on stdin. It records the normal JSON result (or `{"failed":true}` on a turn error) and closes stdin only after the last handoff. This keeps early finishers visible to their peers. Ordinary `exec --json` needs no handshake.
 
-The published Freehands runs used ACP, not `exec`. Compare new runs using the same launcher on both sides. See the [peering comparison](../../docs/peering.md#benchmark-details) and [code modes vs Codex](../../docs/benchmarks.md#peerbench) for results. Use the [scripted smoke test](#scripted-smoke-test) to check stale writes without Docker or model access.
+The original Freehands runs used ACP. The C++ runs use synchronized `exec`. Compare new runs using the same launcher on both sides. See the [peering comparison](../../docs/peering.md#benchmark-details) and [code modes vs Codex](../../docs/benchmarks.md#peerbench) for results. Use the [scripted smoke test](#scripted-smoke-test) to check stale writes without Docker or model access.
 
 ## Docker trials
 
-Follow the [shared setup](../README.md#setup) for the installed CLI and `CODEX_VENDOR`. Run as a non-root user with local Docker. Set `IMAGE` to a trusted, preloaded agent image with Bash, Python 3.10+, Git, GNU tar, runtime libraries and the offline dependencies for your case. Do not include secrets, solutions or grader tests. Each group gets six CPUs and 12 GiB of memory.
+Follow the [shared setup](../README.md#setup) for the installed CLI and `CODEX_VENDOR`. Run as a non-root user with local Docker. Set `IMAGE` to a trusted, preloaded agent image with Bash, Python 3.10+, Git, GNU tar, runtime libraries and the offline dependencies for your case. For C++, include standard library development headers (e.g. `g++`); the harness mounts the bundled Clang headers read-only. Do not include secrets, solutions or grader tests. Each group gets six CPUs and 12 GiB of memory.
 
 ```bash
 # Keep output private and paths short for Unix sockets.
@@ -33,7 +33,7 @@ The [matrix launcher](matrix.py) lists the groups without running them:
 
 ```bash
 python -m evals.peerbench.matrix peering    # 5 cases x peered and isolated OCaml
-python -m evals.peerbench.matrix code-modes # 3 cases x four peered modes and Codex
+python -m evals.peerbench.matrix code-modes # 3 cases x five peered modes and Codex
 ```
 
 Prepare the [CooperBench inputs](#cooperbench-pairs) below. For `code-modes`, also clone `bevy_solarik` and `reqwest` under `$root` and prepare [both Rust registries](#three-agent-rust-scenarios). The following commands run **offline probes**. Add `--seccomp` to `common` if needed.
@@ -47,7 +47,18 @@ python -m evals.peerbench.matrix peering "${common[@]}" --output "$root/pairs-pr
 python -m evals.peerbench.matrix code-modes "${common[@]}" "${rust_inputs[@]}" --output "$root/modes-probe"
 ```
 
-Use `--only methods` to restrict either preset to Chi. For **live trials**, choose a new `--output` and add `--paid`. The peering comparison used the API route ($2 per ticket, 8,192 output tokens per response or 2,048 for groupby). The code-mode comparison used `--chatgpt-helper "$helper"` ($8 per ticket). These are per-agent thresholds, not a shared spending cap. Live runs grade each group and write `results.csv`. If a batch fails, check the individual logs before continuing.
+Use `--only methods` to restrict either preset to Chi methods. For **live trials**, choose a new `--output` and add `--paid`. Live runs grade each group and write `results.csv`. If a batch fails, check the individual logs before continuing.
+
+The OCaml pairs used the API route ($2 per ticket, 8,192 output tokens per response or 2,048 for groupby). The code-mode comparison used `--chatgpt-helper "$helper"` ($8 per ticket). These are per-agent thresholds, not a shared spending cap.
+
+To reproduce the **C++ subset** without running Chi methods twice, use these three plans. They are offline probes unless you add `--paid --chatgpt-helper "$helper"` to each. Both Chi methods arms use the same $8 threshold. The peered result also supplies the Chi row in the code-mode comparison.
+
+```bash
+cpp=(python -m evals.peerbench.matrix)
+"${cpp[@]}" peering --tool cpp "${common[@]}" --only groupby patterns translation cleanup --output "$root/cpp-pairs"
+"${cpp[@]}" peering --tool cpp "${common[@]}" --only methods --ticket-budget 8 --output "$root/cpp-methods"
+"${cpp[@]}" code-modes --tool cpp "${common[@]}" "${rust_inputs[@]}" --only surface middleware --output "$root/cpp-rust"
+```
 
 ## CooperBench pairs
 

@@ -13,7 +13,7 @@ from aiohttp import web
 
 from evals.distribution import CODE_MODES
 from evals.harbor import matrix
-from evals.peerbench.matrix import commands, groups
+from evals.peerbench.matrix import commands, groups, summary
 
 
 class MatrixTests(IsolatedAsyncioTestCase):
@@ -28,10 +28,59 @@ class MatrixTests(IsolatedAsyncioTestCase):
             [(t['task'].split('/')[1], mode) for t in tasks for mode in (*CODE_MODES, 'codex')],
             [(r['task'], r['arm']) for r in rows('harbor-code-modes')],
         )
-        self.assertCountEqual(groups('code-modes'), [(r['case'], r['arm']) for r in rows('peerbench-code-modes')])
-        self.assertCountEqual(groups('peering'), [
-            (r['case'], 'isolated' if r['mode'] == 'unpeered' else r['mode']) for r in rows('peering')
-        ])
+        modes = rows('peerbench-code-modes')
+        self.assertCountEqual(groups('code-modes'), [(r['case'], r['arm']) for r in modes])
+        pairs = rows('peering')
+        self.assertCountEqual(
+            [(case, tool, mode) for case, mode in groups('peering') for tool in ('ocaml', 'cpp')],
+            [(r['case'], r['tool'], 'isolated' if r['mode'] == 'unpeered' else r['mode']) for r in pairs],
+        )
+
+        # Both comparisons use the same peered C++ Chi methods trial.
+        chi, = [r for r in modes if (r['case'], r['arm']) == ('methods', 'cpp')]
+        pair, = [r for r in pairs if (r['case'], r['tool'], r['mode']) == ('methods', 'cpp', 'peered')]
+        self.assertEqual(pair['score'], f"{chi['passed']}/{chi['checks']}")
+        self.assertEqual(pair['reasoning'], chi['reasoning_tokens'])
+        for key in ('seconds', 'calls', 'input', 'output', 'usd'):
+            self.assertEqual(pair[key], chi[key])
+
+    def test_single_tool_skips_other_modes_and_codex(self):
+        args = SimpleNamespace(only=['v22'], fetch=False, python_only=False, include_python=False,
+                               binary=Path('cli'), tool='cpp')
+        with patch.object(matrix.runner, 'preflight', return_value=({}, 'bridge')) as preflight:
+            _, configs, _ = matrix.plans(args)
+        self.assertEqual(list(configs), ['cpp'])
+        self.assertEqual(preflight.call_count, 1)
+        self.assertEqual(preflight.call_args.args[0].tool, 'cpp')
+        self.assertEqual(groups('code-modes', ['methods'], ('cpp',)), [('methods', 'cpp')])
+
+    def test_peering_uses_same_selected_worker_for_both_arms(self):
+        args = SimpleNamespace(preset='peering', binary='cli', codex='vendor', sources=Path('repos'),
+                               ticket_budget=8, paid=False, seccomp=None, cooperbench='tasks',
+                               wheels='wheels', image='image', tool='cpp')
+        for case, arm in groups('peering', ['methods']):
+            cmd, = commands(args, case, arm, Path('out'))
+            self.assertIn(arm, cmd)
+            self.assertEqual(cmd[cmd.index('--tool') + 1], 'cpp')
+            self.assertEqual(cmd[cmd.index('--ticket-budget') + 1], '8')
+
+    def test_peering_summary_labels_provider_and_counts_both_agents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'run.json').write_text('{"tool":"cpp"}')
+            (out / 'score.json').write_text('{"scores":{"a":true,"b":false}}')
+            for name, seconds in [('a', '1'), ('b', '3')]:
+                agent = out / name
+                agent.mkdir()
+                (agent / 'elapsed').write_text(seconds)
+                (agent / 'wire.jsonl').write_text('{"incremental":true}\n')
+                (agent / 'usage.jsonl').write_text(json.dumps(dict(
+                    input=10, cached=7, output=4, reasoning_tokens=2, usd=0.1,
+                )))
+            row = summary(out, 'methods', 'isolated')
+            self.assertEqual(row, dict(case='methods', tool='cpp', mode='unpeered', score='1/2',
+                                       seconds=3, calls=2, input=20, cached=14, output=8,
+                                       reasoning=4, usd=0.2, incremental=2))
 
     def test_python_only_needs_no_native_binaries_and_pins_login(self):
         args = SimpleNamespace(only=['v22'], fetch=False, python_only=True, include_python=False,
@@ -83,5 +132,5 @@ class MatrixTests(IsolatedAsyncioTestCase):
             with patch.object(matrix.runner, 'launch', launch), patch.object(matrix, 'check_plan'), \
                     patch('asyncio.sleep'), self.assertRaisesRegex(SystemExit, 'incomplete'):
                 await matrix.run(args, tasks, dict.fromkeys((*CODE_MODES, 'codex'), {}), 'fixture')
-            self.assertEqual(len(blocked), 4)
-            self.assertEqual(started, [tasks[0]['id']] * 5)
+            self.assertEqual(len(blocked), len(CODE_MODES))
+            self.assertEqual(started, [tasks[0]['id']] * (len(CODE_MODES) + 1))

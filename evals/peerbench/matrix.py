@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import subprocess
@@ -10,17 +11,17 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ..distribution import CODE_MODES, installed_binary
+from ..distribution import CODE_MODES, installed_binary, matrix_modes
 from .scenarios import SCENARIOS
 
 PAIRS = ('groupby', 'patterns', 'translation', 'cleanup', 'methods')
 
 
-def groups(preset, only=None):
+def groups(preset, only=None, tools=(*CODE_MODES, 'codex')):
     if preset == 'peering':
         cases, modes = PAIRS, ('peered', 'isolated')
     else:
-        cases, modes = ('methods', 'surface', 'middleware'), (*CODE_MODES, 'codex')
+        cases, modes = ('methods', 'surface', 'middleware'), tools
     if only and not set(only) <= set(cases):
         raise ValueError(f'Choose from {cases}')
     return [(case, mode) for case in cases if not only or case in only for mode in modes]
@@ -32,7 +33,7 @@ def commands(args, case, mode, out):
     common = ['--binary', args.binary, '--codex', args.codex, '--output', out,
               '--ticket-budget', str(args.ticket_budget)]
     if arm != 'codex':
-        common += ['--tool', 'ocaml' if pairing else mode]
+        common += ['--tool', (args.tool or 'ocaml') if pairing else mode]
     if args.paid:
         common.append('--paid')
         if args.chatgpt_helper:
@@ -67,9 +68,20 @@ def summary(out, case, mode):
     elapsed = [float(p.read_text()) for p in out.glob('*/elapsed')]
     usage = [json.loads(line) for p in out.glob('*/usage.jsonl') for line in p.read_text().splitlines()]
     reasoning = [r['reasoning_tokens'] for r in usage]
-    return [case, mode, passed, checks, max(elapsed), len(usage), sum(r['input'] for r in usage),
-            sum(r['output'] for r in usage), sum(reasoning) if None not in reasoning else None,
-            round(sum(r['usd'] for r in usage), 7)]
+    totals = dict(seconds=max(elapsed), calls=len(usage), input=sum(r['input'] for r in usage))
+    output = sum(r['output'] for r in usage)
+    cost = round(sum(r['usd'] for r in usage), 7)
+    tokens = sum(reasoning) if None not in reasoning else None
+    if mode not in ('peered', 'isolated'):
+        return dict(case=case, arm=mode, passed=passed, checks=checks, **totals,
+                    output=output, reasoning_tokens=tokens, usd=cost)
+    # Match the published paired schema, including cache and response reuse.
+    tool = json.loads((out / 'run.json').read_text())['tool']
+    incremental = sum(json.loads(line)['incremental'] for p in out.glob('*/wire.jsonl')
+                      for line in p.read_text().splitlines())
+    return dict(case=case, tool=tool, mode='unpeered' if mode == 'isolated' else mode,
+                score=f'{passed}/{checks}', **totals, cached=sum(r['cached'] for r in usage),
+                output=output, reasoning=tokens, usd=cost, incremental=incremental)
 
 
 def execute(args, jobs):
@@ -100,9 +112,9 @@ def execute(args, jobs):
             rows = list(pool.map(one, jobs[start:start + width]))
             if args.paid:
                 with (root / 'results.csv').open('a', newline='') as f:
-                    writer = csv.writer(f)
+                    writer = csv.DictWriter(f, fieldnames=rows[0].keys())
                     if start == 0:
-                        writer.writerow('case arm passed checks seconds calls input output reasoning_tokens usd'.split())
+                        writer.writeheader()
                     writer.writerows(rows)
 
 
@@ -110,6 +122,10 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('preset', choices=('peering', 'code-modes'))
+    p.add_argument('--tool', choices=CODE_MODES,
+                   help='Single Freehands mode (default: OCaml for peering, all modes and Codex otherwise)')
+    p.add_argument('--ticket-budget', type=float,
+                   help='Estimated USD threshold per agent (default: 2 for peering, 8 otherwise)')
     p.add_argument('--only', nargs='+', metavar='CASE')
     for name in ('sources', 'cooperbench', 'wheels', 'rust', 'surface-registry', 'middleware-registry',
                  'codex', 'seccomp', 'output', 'chatgpt-helper'):
@@ -120,10 +136,14 @@ def main():
     p.add_argument('--paid', action='store_true')
     args = p.parse_args()
     try:
-        jobs = groups(args.preset, args.only)
+        tools = matrix_modes(args.binary, args.tool)
+        jobs = groups(args.preset, args.only, tools if args.tool else (*tools, 'codex'))
     except ValueError as exc:
         p.error(str(exc))
-    args.ticket_budget = 2 if args.preset == 'peering' else 8
+    if args.ticket_budget is None:
+        args.ticket_budget = 2 if args.preset == 'peering' else 8
+    if not math.isfinite(args.ticket_budget) or args.ticket_budget <= 0:
+        p.error('--ticket-budget must be finite and positive')
     print(f'{len(jobs)} groups, ${args.ticket_budget} per agent (estimated stop threshold)')
     if args.chatgpt_helper and not args.paid:
         p.error('--chatgpt-helper requires --paid')
