@@ -40,8 +40,10 @@ impl Inspector {
         if matches!(&event, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Release) {
             return None;
         }
+        let previous = self.book.runtime.mode();
         if self.language_input(&event) {
-            return None;
+            return (self.book.history && previous != self.book.runtime.mode())
+                .then_some(Intent::Refresh);
         }
         let live = self.live_notebook && !self.book.history;
         let panes = if live {

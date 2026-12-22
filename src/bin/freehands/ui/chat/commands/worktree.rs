@@ -129,7 +129,9 @@ impl Ui {
                         m.effort.clone(),
                         None,
                     )?;
-                    let selection = self.code_options.resolve(&home, None).await?;
+                    let selection = self
+                        .wait(keys, term, self.code_options.resolve(&home, None))
+                        .await?;
                     if self.code_options.tool.is_none() {
                         next.meta.code_mode = Some(selection.0);
                     }

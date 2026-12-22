@@ -50,10 +50,16 @@ impl Archive {
 #[derive(Default)]
 pub(in crate::ui) struct Drafts {
     pub archive: Archive,
+    pub reports: Option<tokio::sync::mpsc::Sender<String>>,
     pub selected: Option<ToolMode>,
     fields: HashMap<ToolMode, TextArea<'static>>,
 }
 impl Drafts {
+    pub fn reset_views(&mut self) {
+        self.selected = None;
+        self.fields.clear();
+        self.archive = Archive::default();
+    }
     pub fn clear(&mut self, mode: ToolMode) {
         self.fields.remove(&mode);
     }
@@ -64,11 +70,27 @@ pub(in crate::ui::inspector) struct Languages {
     pub(in crate::ui::inspector) views: Vec<NotebookView>,
     active: usize,
     hits: Vec<(Rect, usize)>,
-    drafts: Drafts,
+    pub(super) drafts: Drafts,
     parked: HashMap<ToolMode, (Book, String)>,
 }
 
 impl Languages {
+    pub(in crate::ui::inspector) async fn ready(&mut self, active: &mut Book, notice: &mut String) {
+        std::future::poll_fn(|cx| {
+            if active.poll_ready(cx, notice)
+                || self
+                    .parked
+                    .values_mut()
+                    .any(|(book, note)| book.poll_ready(cx, note))
+            {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+
     pub(super) fn saved(&self, mode: ToolMode) -> Option<&Saved> {
         self.drafts.archive.0.get(&mode)
     }
@@ -195,7 +217,7 @@ impl Inspector {
         let previous = self.book.runtime.mode();
         let mode = runtime.mode();
         self.book.confirm_pop = false;
-        self.book.history = false;
+        let history = self.book.history;
         self.tabs
             .drafts
             .fields
@@ -216,6 +238,11 @@ impl Inspector {
                 String::new(),
             )
         });
+        self.book.history = history;
+        self.tail = history;
+        self.raw = false;
+        self.selected = 0;
+        self.top = 0;
         self.tabs.active = index;
         let field = self.tabs.drafts.fields.remove(&mode).unwrap_or_default();
         self.enter_notebook(field, self.pending);
@@ -418,6 +445,86 @@ mod tests {
         assert!(ui.input(key(Key::Enter, KeyModifiers::CONTROL)).is_none());
         assert_eq!(ui.field.lines(), &[""]);
         assert!(ui.runtime().same_runtime(&runtimes.views[1]));
+    }
+
+    #[tokio::test]
+    async fn parked_grid_finishes_on_its_own_tab_and_reports_after_close() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+        let deadline = Duration::from_secs(5);
+        let (tx, mut reports) = tokio::sync::mpsc::channel(1);
+        let mut drafts = Drafts {
+            reports: Some(tx),
+            ..Default::default()
+        };
+        let mut ui = Inspector::default();
+        ui.open_code(&languages(), &mut drafts, false);
+        ui.input(key(Key::PageDown, KeyModifiers::CONTROL));
+        let sql = ui.runtime().mode();
+        assert_eq!(sql.name(), "sql");
+        ui.start_grid_job(|| anyhow::bail!("sort failed"));
+        ui.input(key(Key::PageUp, KeyModifiers::CONTROL));
+        timeout(deadline, ui.loaded())
+            .await
+            .expect("parked completion");
+        assert!(ui.notice.is_empty());
+        assert_eq!(
+            reports.try_recv().expect("failure report"),
+            format!("{} · Table: sort failed", sql.label())
+        );
+        ui.input(key(Key::PageDown, KeyModifiers::CONTROL));
+        assert_eq!(ui.notice, "Table: sort failed");
+        assert!(ui.book.job.is_none());
+
+        // Hold the export until the inspector (including its parked SQL tab) is gone.
+        let (release, wait) = tokio::sync::oneshot::channel();
+        ui.start_grid_job(move || {
+            wait.blocking_recv()?;
+            Ok(super::super::GridUpdate {
+                index: 0,
+                cell: Default::default(),
+                page: Default::default(),
+                rows: vec![],
+                notice: "Saved result.csv".into(),
+            })
+        });
+        ui.input(key(Key::PageUp, KeyModifiers::CONTROL));
+        assert!(matches!(
+            ui.input(key(Key::Esc, KeyModifiers::NONE)),
+            Some(Intent::Chat)
+        ));
+        let mut drafts = ui.leave_notebook();
+        drop(ui);
+        drafts.reset_views();
+        release.send(()).expect("export still running");
+        let note = timeout(deadline, reports.recv())
+            .await
+            .expect("export completion");
+        assert_eq!(note, Some(format!("{} · Saved result.csv", sql.label())));
+        assert!(reports.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn history_follows_language_and_discards_the_previous_loader() {
+        let mut ui = Inspector::default();
+        ui.open_code(&languages(), &mut Drafts::default(), false);
+        ui.input(key(Key::F(6), KeyModifiers::NONE));
+        ui.loading.spawn(async { Ok(Default::default()) });
+        let bar = ui.draw((100, 25), Theme::default().palette());
+        let row: String = (0..100).map(|x| bar[(x, 0)].symbol()).collect();
+        let action = ui.input(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            row: 0,
+            column: row[..row.find("SQL").expect("SQL tab")].chars().count() as u16,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert!(matches!(action, Some(Intent::Refresh)));
+        assert!(ui.book.history && ui.loading.is_empty() && ui.tail);
+        assert_eq!(ui.runtime().mode().name(), "sql");
+        ui.input(key(Key::Esc, KeyModifiers::NONE));
+        assert!(!ui.book.history);
+        ui.input(key(Key::PageUp, KeyModifiers::CONTROL));
+        assert!(!ui.book.history);
     }
 
     #[test]

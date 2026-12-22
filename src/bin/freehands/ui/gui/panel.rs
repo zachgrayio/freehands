@@ -35,15 +35,15 @@ impl Panel {
         self.send(Update::Opening(Box::new(meta.clone()))).await;
     }
     pub async fn listen(&self, agent: &Agent) {
-        self.listen_with_archive(agent, None).await;
+        self.listen_with_drafts(agent, None).await;
     }
-    pub async fn listen_with_archive(&self, agent: &Agent, archive: Option<super::Archive>) {
+    pub async fn listen_with_drafts(&self, agent: &Agent, drafts: Option<super::Drafts>) {
         self.send(Update::Session(
             Box::new(agent.session.meta.clone()),
             agent.peer_view(),
             agent.context_prefix(),
             super::Runtimes::new(agent),
-            archive,
+            drafts,
         ))
         .await;
     }

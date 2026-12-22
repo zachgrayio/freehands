@@ -42,6 +42,18 @@ impl Views {
             (Ok(Slash::Trace), "") => Tab::Trace,
             (Ok(Slash::Edits), "") => Tab::Edits,
             (Ok(Slash::Code), "") => Tab::Notebook,
+            (Ok(Slash::Code), arg) if arg.starts_with("view ") => {
+                let name = arg[5..].trim();
+                let Some(view) = self.notebook.views.iter().find(|v| v.mode().name() == name)
+                else {
+                    ui.interaction
+                        .notify("Choose a provider enabled in auto mode");
+                    ui.prompt.set(s);
+                    return;
+                };
+                ui.drafts.selected = Some(view.mode());
+                Tab::Notebook
+            }
             (Ok(Slash::Context), "") => Tab::Context,
             (Ok(Slash::Settings), "") => {
                 ui.open_settings(&self.home, term).await;

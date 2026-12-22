@@ -185,8 +185,7 @@ impl Inspector {
     }
     pub async fn loaded(&mut self) {
         let job = tokio::select! {
-            _=self.book.draft.ready()=>return,
-            Some(result)=self.book.jobs.join_next(), if !self.book.jobs.is_empty()=>return self.grid_ready(result),
+            ()=self.tabs.ready(&mut self.book, &mut self.notice)=>return,
             job=self.loading.join_next(), if !self.loading.is_empty()=>job,
         };
         let Some(job) = job else {

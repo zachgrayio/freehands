@@ -7,7 +7,7 @@ mod surface;
 
 use super::{
     clean,
-    inspector::{Archive, Command, Drafts, Inspector, Runtimes},
+    inspector::{Command, Drafts, Inspector, Runtimes},
     shared::theme::Theme,
 };
 use anyhow::{Context, Result};
@@ -66,7 +66,7 @@ type Frame = Option<Arc<Buffer>>;
 type PeerFeed = Option<watch::Receiver<PeerView>>;
 enum Update {
     Opening(Box<Meta>),
-    Session(Box<Meta>, PeerFeed, String, Runtimes, Option<Archive>),
+    Session(Box<Meta>, PeerFeed, String, Runtimes, Option<Drafts>),
     Done(Tab, bool, Result<String>),
     RenameFailed(anyhow::Error),
     View(Tab, Option<freehands::shell::ToolMode>),

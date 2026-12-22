@@ -9,13 +9,15 @@ pub(in crate::ui) use tabs::{Archive, Drafts, Runtimes};
 
 use super::{Arc, Command, Inspector, Intent, Syntax, clean, editor};
 use crossterm::event::{Event, KeyCode as Key, KeyModifiers, MouseButton, MouseEventKind as Mouse};
-use freehands::shell::NotebookView;
+use freehands::shell::{NotebookCell, NotebookView};
 use ratatui::layout::{Position, Rect};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Weak};
+use tokio::task::JoinHandle;
 
 pub(super) struct GridUpdate {
     index: usize,
-    cell: Arc<freehands::shell::NotebookCell>,
+    // Identity only: parked pages must not pin a popped cell's SQL cache.
+    cell: Weak<NotebookCell>,
     page: grid::Page,
     rows: Vec<Vec<Option<String>>>,
     notice: String,
@@ -38,10 +40,10 @@ pub(super) struct Book {
     pop: Rect,
     confirm_pop: bool,
     pages: std::collections::HashMap<usize, GridUpdate>,
-    pub(super) jobs: tokio::task::JoinSet<anyhow::Result<GridUpdate>>,
+    job: Option<JoinHandle<anyhow::Result<GridUpdate>>>,
     controls: Vec<(Rect, usize, grid::Action)>,
     headers: Vec<(u16, usize)>,
-    visible_code: std::collections::HashMap<usize, (Arc<freehands::shell::NotebookCell>, Syntax)>,
+    visible_code: std::collections::HashMap<usize, (Weak<NotebookCell>, Syntax)>,
     folded: HashSet<usize>,
     last: usize,
     last_inspection: usize,
@@ -49,11 +51,46 @@ pub(super) struct Book {
     limit: usize,
 }
 
+impl Book {
+    // Poll in place: a tab switch or a losing select! branch must not drop a job.
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>, notice: &mut String) -> bool {
+        if self.draft.poll_ready(cx) {
+            return true;
+        }
+        let Some(job) = &mut self.job else {
+            return false;
+        };
+        let std::task::Poll::Ready(result) = std::pin::Pin::new(job).poll(cx) else {
+            return false;
+        };
+        self.job = None;
+        match result.map_err(anyhow::Error::from).and_then(|r| r) {
+            Ok(update) if !update.notice.is_empty() => *notice = update.notice,
+            Ok(update) => {
+                if self
+                    .runtime
+                    .shared_snapshot()
+                    .cells
+                    .get(update.index)
+                    .is_some_and(|cell| Arc::as_ptr(cell) == update.cell.as_ptr())
+                {
+                    self.pages.insert(update.index, update);
+                }
+                if notice == "Reading result…" {
+                    notice.clear();
+                }
+            }
+            Err(e) => *notice = format!("Table: {e}"),
+        }
+        true
+    }
+}
+
 impl Inspector {
     pub fn attach(&mut self, runtime: NotebookView) {
         if !self.book.runtime.same_runtime(&runtime) {
             // A desktop refresh often reattaches the same view. Only a different
-            // view invalidates cell references, diagnostics and the grid job queue.
+            // view invalidates cell references, diagnostics and the grid view.
             self.book = Book {
                 runtime,
                 ..Default::default()
@@ -64,7 +101,7 @@ impl Inspector {
 
     fn grid_action(&mut self, index: usize, action: grid::Action) {
         let b = &mut self.book;
-        if !b.jobs.is_empty() {
+        if b.job.is_some() {
             return;
         }
         let state = b.runtime.shared_snapshot();
@@ -75,14 +112,14 @@ impl Inspector {
         let mut page = b
             .pages
             .get(&index)
-            .filter(|v| Arc::ptr_eq(&v.cell, &cell))
+            .filter(|v| v.cell.as_ptr() == Arc::as_ptr(&cell))
             .map(|v| v.page)
             .unwrap_or_default();
         match action {
             grid::Action::Move(key) => {
                 page.step(key, table);
                 if let Some(update) = b.pages.get_mut(&index)
-                    && Arc::ptr_eq(&update.cell, &cell)
+                    && update.cell.as_ptr() == Arc::as_ptr(&cell)
                     && update.page.same_rows(page)
                 {
                     update.page = page;
@@ -92,12 +129,12 @@ impl Inspector {
             grid::Action::Sort(column) => page.sort(column),
             grid::Action::Export => (),
         }
-        self.notice = "Reading result…".into();
-        b.jobs.spawn_blocking(move || {
-            let (rows, notice) = page.load(&cell, matches!(action, grid::Action::Export))?;
+        let export = matches!(action, grid::Action::Export);
+        self.start_grid_job(move || {
+            let (rows, notice) = page.load(&cell, export)?;
             Ok(GridUpdate {
                 index,
-                cell,
+                cell: Arc::downgrade(&cell),
                 page,
                 rows,
                 notice,
@@ -105,29 +142,39 @@ impl Inspector {
         });
     }
 
-    pub(super) fn grid_ready(
+    fn start_grid_job(
         &mut self,
-        result: Result<anyhow::Result<GridUpdate>, tokio::task::JoinError>,
+        work: impl FnOnce() -> anyhow::Result<GridUpdate> + Send + 'static,
     ) {
-        match result.map_err(anyhow::Error::from).and_then(|r| r) {
-            Ok(update)
-                if !self
-                    .book
-                    .runtime
-                    .shared_snapshot()
-                    .cells
-                    .get(update.index)
-                    .is_some_and(|cell| Arc::ptr_eq(cell, &update.cell)) =>
-            {
-                self.notice.clear()
+        // Reserve delivery before starting a side effect. Closing Code may drop
+        // the page handle but must not cancel a queued export or lose its path.
+        let report = if let Some(tx) = &self.tabs.drafts.reports {
+            let Ok(slot) = tx.clone().try_reserve_owned() else {
+                self.notice =
+                    "Return to chat to read pending table results before continuing".into();
+                return;
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        let mode = self.runtime().mode();
+        self.notice = "Reading result…".into();
+        self.book.job = Some(tokio::task::spawn_blocking(move || {
+            let result = work();
+            if let Some(slot) = report {
+                match &result {
+                    Ok(update) if update.notice.is_empty() => (),
+                    Ok(update) => {
+                        slot.send(format!("{} · {}", mode.label(), update.notice));
+                    }
+                    Err(error) => {
+                        slot.send(format!("{} · Table: {error}", mode.label()));
+                    }
+                }
             }
-            Ok(update) if update.notice.is_empty() => {
-                self.book.pages.insert(update.index, update);
-                self.notice.clear();
-            }
-            Ok(update) => self.notice = update.notice,
-            Err(e) => self.notice = format!("Table: {e}"),
-        }
+            result
+        }));
     }
 
     pub(super) fn repl_input(&mut self, event: Event) -> Option<Intent> {
@@ -310,15 +357,13 @@ mod tests {
         view.book.last = 1;
         view.book.folded.insert(0);
         view.notice = "Reading result…".into();
-        view.book
-            .jobs
-            .spawn(async { anyhow::bail!("previous session") });
+        view.start_grid_job(|| anyhow::bail!("previous session"));
         tokio::task::yield_now().await;
         view.attach(first);
-        assert_eq!(view.book.jobs.len(), 1);
+        assert!(view.book.job.is_some());
         assert_eq!(view.book.last, 1);
         view.attach(NotebookView::empty(mode));
-        assert!(view.book.jobs.is_empty());
+        assert!(view.book.job.is_none());
         assert!(view.book.folded.is_empty());
         assert_eq!(view.book.last, 0);
         assert!(view.notice.is_empty());

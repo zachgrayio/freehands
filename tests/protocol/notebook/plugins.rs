@@ -452,6 +452,52 @@ with open('pid', 'w') as f:
 }
 
 #[tokio::test]
+async fn cancel_auto_prompt_at_startup_and_on_session_switch() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let marker = home.path().join("probing");
+    let worker = include_str!("../../../code_modes/examples/python/worker.py").replace(
+        "        send(type=\"prompt\"",
+        &format!("        open({}, 'w').close()\n        import time; time.sleep(30)\n        send(type=\"prompt\"", serde_json::to_string(&marker)?),
+    );
+    install(home.path(), &worker)?;
+    let config = home.path().join("config.json");
+    let auto = r#"{"auto_providers":["python"]}"#;
+    let launch = || super::super::pty::launch_terminal(dir.path(), home.path(), &[]);
+    let cancel = async |term: &mut super::super::pty::Terminal| -> Result<()> {
+        term.until("Preparing code modes").await;
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        term.type_keys("\x1b");
+        Ok(())
+    };
+    fs::write(&config, auto)?;
+    let (_, mut term) = launch().await?;
+    timeout(Duration::from_secs(6), cancel(&mut term)).await??;
+    timeout(Duration::from_secs(4), async {
+        while term.child.try_wait()?.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    fs::remove_file(&marker)?;
+    fs::write(&config, r#"{"tool":"bash"}"#)?;
+    let (_, mut term) = launch().await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    fs::write(&config, auto)?;
+    term.type_keys("/reset\r");
+    timeout(Duration::from_secs(6), cancel(&mut term)).await??;
+    timeout(Duration::from_secs(4), term.until("Interrupted")).await?;
+    term.type_keys("/code bash\r");
+    term.until("Already using Bash").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn switch_cancels_stalled_handshake_before_discarding_current_mode() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;

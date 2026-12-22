@@ -364,7 +364,7 @@ impl Desktop {
                     worker.state = AgentState::Starting;
                 }
             }
-            Update::Session(meta, feed, prefix, runtimes, archive) => {
+            Update::Session(meta, feed, prefix, runtimes, drafts) => {
                 if worker.state == AgentState::Starting {
                     worker.state = AgentState::Idle;
                 }
@@ -372,11 +372,11 @@ impl Desktop {
                 // displayed tab remains local until the underlying slots change.
                 let replaced = !runtimes.includes(&worker.runtimes.selected);
                 if replaced {
-                    worker.drafts = Default::default();
+                    worker.drafts.reset_views();
                     worker.evaluating = None;
                 }
-                if let Some(archive) = archive {
-                    worker.drafts.archive = archive;
+                if let Some(drafts) = drafts {
+                    worker.drafts = drafts;
                 }
                 worker.runtimes = runtimes;
                 worker.prefix = prefix;

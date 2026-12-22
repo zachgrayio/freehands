@@ -47,9 +47,23 @@ pub(in crate::ui) async fn drive(
         tool: options.agent_tool,
         reads: options.parallel_reads,
     };
-    (settings.tool, settings.max_parallel_reads) =
-        code_options.resolve(home, session.meta.code_mode).await?;
-    settings.prepare_auto().await?;
+    let mut ui = Ui {
+        code_options,
+        theme,
+        ..Default::default()
+    };
+    let prepare = async {
+        (settings.tool, settings.max_parallel_reads) = code_options
+            .resolve(&settings.home, session.meta.code_mode)
+            .await?;
+        settings.prepare_auto().await
+    };
+    let Some(()) = ui
+        .wait_for(&mut keys, &mut term, "Preparing code modes", prepare)
+        .await?
+    else {
+        return Ok(None);
+    };
     let home = &settings.home;
     if code_options.tool.is_none() {
         session.meta.code_mode = Some(settings.tool);
@@ -90,17 +104,9 @@ pub(in crate::ui) async fn drive(
         .to_string();
     let mut agent = Agent::new(settings, session, ctx.block);
     agent.join_workspace().await?;
-    let mut ui = Ui {
-        code_options,
-        theme,
-        prompt: Prompt {
-            commands: ctx.commands,
-            ..Default::default()
-        },
-        host,
-        trusted,
-        ..Default::default()
-    };
+    ui.prompt.commands = ctx.commands;
+    ui.host = host;
+    ui.trusted = trusted;
     ui.prompt.set("");
     if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, &mut term).await {
         if ui.quitting {
@@ -247,10 +253,15 @@ impl Ui {
         self.attach_peers(a);
         self.drafts = Default::default();
         self.drafts.archive = archive;
+        // Give each session its own return path. Grid work can finish after
+        // Esc or a desktop tab switch; never report into a replacement chat.
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        self.table_reports = Some(rx);
+        self.drafts.reports = Some(tx);
         #[cfg(feature = "gui")]
         if let Terminal::Native { panel, .. } = term {
             panel
-                .listen_with_archive(a, Some(std::mem::take(&mut self.drafts.archive)))
+                .listen_with_drafts(a, Some(std::mem::take(&mut self.drafts)))
                 .await;
         }
         self.feed = feed;

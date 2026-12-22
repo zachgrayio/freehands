@@ -95,7 +95,7 @@ impl Ui {
                     })
                     .await?;
                 a.switch_code_mode(prepared, reads, context.block).await?;
-                self.drafts = Default::default();
+                self.drafts.reset_views();
                 self.prompt.notebooks = a.auto_notebooks().collect();
                 #[cfg(feature = "gui")]
                 term.listen(a).await;

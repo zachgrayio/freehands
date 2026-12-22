@@ -109,7 +109,7 @@ impl Book {
                 state
                     .cells
                     .get(i)
-                    .is_some_and(|cell| Arc::ptr_eq(cell, &v.cell))
+                    .is_some_and(|cell| Arc::as_ptr(cell) == v.cell.as_ptr())
             });
         }
         // Inspection keys count down from usize::MAX, so a parallel read never
@@ -240,10 +240,10 @@ impl Book {
                 // the cell at the same index, so compare identity as well.
                 let entry = cached
                     .remove(&i)
-                    .filter(|(old, _)| Arc::ptr_eq(old, cell))
+                    .filter(|(old, _)| old.as_ptr() == Arc::as_ptr(cell))
                     .unwrap_or_else(|| {
                         (
-                            cell.clone(),
+                            Arc::downgrade(cell),
                             Syntax::notebook(&clean(&cell.code), self.runtime.mode()),
                         )
                     });
@@ -252,7 +252,10 @@ impl Book {
                 if let Some(result) = &cell.table
                     && width >= 12
                 {
-                    let update = self.pages.get(&i).filter(|v| Arc::ptr_eq(&v.cell, cell));
+                    let update = self
+                        .pages
+                        .get(&i)
+                        .filter(|v| v.cell.as_ptr() == Arc::as_ptr(cell));
                     let page = update.map(|v| v.page).unwrap_or_default();
                     table = grid::render(
                         result,

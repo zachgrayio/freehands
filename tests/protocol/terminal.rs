@@ -1347,7 +1347,7 @@ async fn default_auto_view_shows_inspections_without_replacing_live_bindings() -
     let first = recv(&mut ws).await;
     assert_eq!(first["tools"][0]["name"], "starlark");
     assert_eq!(first["tools"][1]["name"], "bash");
-    term.type_keys("/code\r");
+    term.type_keys("/code view starlark\r");
     term.until("Read only during turn").await;
     let live = json!([
         {"type":"function_call","name":"starlark","call_id":"a","arguments":json!({"action":"eval","code":"live_var = 42"}).to_string()}

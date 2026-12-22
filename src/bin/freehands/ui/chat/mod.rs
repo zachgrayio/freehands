@@ -21,7 +21,7 @@ use super::{
     host::{self, Terminal},
     shared::{markdown, theme},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
 pub(super) use feed::Feed;
 use freehands::{
     agent::{Agent, Control},
@@ -51,6 +51,7 @@ pub(super) struct Ui {
     drawer: drawer::Drawer,
     warnings: warnings::Warnings,
     drafts: super::inspector::Drafts,
+    table_reports: Option<tokio::sync::mpsc::Receiver<String>>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
     // Follow-ups must not wake the active transport's steering inbox.
@@ -105,6 +106,13 @@ impl ModelLabel {
     }
 }
 
+async fn table_report(reports: &mut Option<tokio::sync::mpsc::Receiver<String>>) -> Option<String> {
+    match reports {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl Ui {
     async fn open_settings(&mut self, home: &std::path::Path, _term: &Terminal) {
         #[cfg(feature = "gui")]
@@ -150,22 +158,37 @@ impl Ui {
         term: &mut Terminal,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
+        self.wait_for(keys, term, "Working", work)
+            .await?
+            .context("Interrupted")
+    }
+
+    async fn wait_for<T>(
+        &mut self,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+        phase: &str,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<Option<T>> {
         tokio::pin!(work);
         let (control, _) = Control::new();
         let start = Instant::now();
         let mut tick = tokio::time::interval(turn::QUIET);
-        self.feed.phase = "Working".into();
         self.feed.bytes = 0;
         loop {
             tokio::select! {
-                result = &mut work => return result,
-                _ = tick.tick() => self.draw(term, Some((&control, start)))?,
+                biased;
+                result = &mut work => return result.map(Some),
+                _ = tick.tick() => {
+                    self.feed.phase = format!("{} {phase}", spinner(start.elapsed()));
+                    self.draw(term, Some((&control, start)))?;
+                }
                 event = prompt_event(keys) => {
                     tick.reset_immediately();
                     let input = match event {Some(Ok(e))=>self.handle(e, false), _=>Input::Quit};
                     match input {
-                        Input::Quit => {self.quitting = true; bail!("Interrupted")},
-                        Input::Cancel => bail!("Interrupted"),
+                        Input::Quit => {self.quitting = true; return Ok(None)},
+                        Input::Cancel => return Ok(None),
                         Input::Scroll(m) => self.feed.scroll(m),
                         Input::Submit(s) => self.prompt.set(&s),
                         _ => (),
@@ -220,6 +243,7 @@ impl Ui {
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.git_loaded()=>continue,
+                Some(note) = table_report(&mut self.table_reports) => { self.feed.line(note); continue; }
                 ()=branch::BranchWatch::changed(&mut self.branch)=>{
                     self.show_workspace(&cwd);
                     continue;
