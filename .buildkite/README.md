@@ -14,6 +14,11 @@ its stdout. No Freehands build or opam installation is needed for this job.
 - Configure the `linux-medium` x86-64 queue, hosted cache volumes, Docker and
   Buildx. Use trusted builds only. The bootstrap can read `GITHUB_LFS_TOKEN`
   for the private diff-base fetch. The repository does not require any LFS pull.
+- Add `BB_API_KEY` as a Buildkite secret for trusted Bazel jobs with
+  cache read/write and build event access to `freehands.buildbuddy.io`.
+  The [pre-command hook](hooks/pre-command) reads it on the host and writes
+  `.bazelrc.buildbuddy` in the checkout for Linux (including cross-builds)
+  and macOS. The post-command hook removes it. Local builds need no key.
 - Grant `PACKAGES_TOKEN` push/pull access to the
   `packages.buildkite.com/zachgray/freehands-ci` Docker registry. The host publishes the toolchain on
   the first cache miss. Bump the image revision in the generator when editing
