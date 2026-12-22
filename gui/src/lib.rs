@@ -6,7 +6,7 @@ mod input;
 mod model;
 mod navigation;
 mod roster;
-pub use navigation::{Action, AgentState, SessionEntry, Workspace};
+pub use navigation::{Action, AgentState, CleanupKind, SessionEntry, Workspace};
 use navigation::{Chrome, Navigation};
 
 use crossterm::event::{Event, MouseButton::Left, MouseEventKind as Mouse};
@@ -90,23 +90,27 @@ impl<T> Display<T> {
             while self.actions.try_recv().is_ok() {}
         }
     }
-    pub fn offer_cleanup(&self, id: String, message: String, removable: bool) {
-        self.chrome.send_modify(|s| {
-            s.cleanup = Some(navigation::CleanupOffer {
-                id,
-                message,
-                removable,
-            })
-        });
+    pub fn offer_cleanup(&self, id: String, message: String, kind: CleanupKind) {
+        self.chrome
+            .send_modify(|s| s.cleanup = Some(navigation::CleanupOffer { id, message, kind }));
     }
     pub fn tab(&self, tab: Tab) {
         self.chrome.send_modify(|state| state.tab = tab);
     }
-    pub fn workspaces(&self, groups: Vec<Workspace>, current: Option<String>) {
+    pub fn workspaces(
+        &self,
+        groups: Vec<Workspace>,
+        current: Option<String>,
+        leftovers: &[std::path::PathBuf],
+    ) {
         self.chrome.send_if_modified(|state| {
-            if *state.workspaces == groups && state.current == current {
+            if *state.workspaces == groups
+                && state.current == current
+                && state.leftovers.as_slice() == leftovers
+            {
                 return false;
             }
+            state.leftovers = Arc::new(leftovers.to_vec());
             state.workspaces = Arc::new(groups);
             state.current = current;
             true

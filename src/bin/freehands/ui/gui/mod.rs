@@ -27,12 +27,39 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use freehands::workspace::worktree::Cleanup;
+use freehands::workspace::{Deletion, worktree::Cleanup};
+use freehands_gui::CleanupKind;
+
+enum Preview {
+    Worktree(Box<Cleanup>),
+    Workspace(Box<Deletion>, CleanupKind),
+}
+
+impl Preview {
+    fn details(&self) -> (String, CleanupKind) {
+        match self {
+            Self::Worktree(plan) => (
+                plan.summary(),
+                if plan.can_remove() {
+                    CleanupKind::RemoveWorktree
+                } else {
+                    CleanupKind::KeepWorktree
+                },
+            ),
+            Self::Workspace(plan, kind) => (plan.summary(), *kind),
+        }
+    }
+}
+
+struct PendingDeletion {
+    plan: Box<Deletion>,
+    waiting: HashSet<Id>,
+}
 
 enum Write {
     Done,
     Theme(Theme),
-    Offer(String, Box<Cleanup>),
+    Offer(Preview),
 }
 
 type Frame = Option<Arc<Buffer>>;
@@ -114,7 +141,8 @@ struct Desktop {
     external: HashSet<String>,
     jobs: JoinSet<Result<()>>,
     writes: JoinSet<Result<Write>>,
-    cleanup: Option<(String, Box<Cleanup>)>,
+    cleanup: Option<(String, Preview)>,
+    deleting: Option<PendingDeletion>,
     selected: Option<Id>,
     theme: watch::Sender<Theme>,
     updates: mpsc::Sender<(Id, Update)>,
@@ -175,7 +203,7 @@ impl Desktop {
         let mut dirty = false;
         self.refresh(&mut scans);
         loop {
-            let writable = self.writes.is_empty();
+            let writable = self.writes.is_empty() && self.deleting.is_none();
             let watching = matches!(self.inspector.tab, Tab::Outbox | Tab::Processes);
             let selected = self.selected.and_then(|id| self.workers.get_mut(&id));
             tokio::select! {
@@ -241,8 +269,10 @@ impl Desktop {
                     match done.map_err(anyhow::Error::from).and_then(|r| r) {
                         Ok(Write::Theme(theme)) => { self.theme.send_replace(theme); }
                         Ok(Write::Done) => {}
-                        Ok(Write::Offer(id, preview)) => {
-                            self.display.offer_cleanup(id.clone(), clean(&preview.summary()), preview.can_remove());
+                        Ok(Write::Offer(preview)) => {
+                            let id = uuid::Uuid::new_v4().to_string();
+                            let (message,kind)=preview.details();
+                            self.display.offer_cleanup(id.clone(),clean(&message),kind);
                             self.cleanup = Some((id, preview));
                         }
                         Err(e) => self.error = clean(&format!("{e:#}")),
@@ -258,7 +288,7 @@ impl Desktop {
                         self.paint();
                         continue;
                     }
-                    if !self.writes.is_empty() {
+                    if !writable {
                         if actions.len() >= 128 {self.error="Menu queue full; retry after saving".into();self.paint();}
                         else {actions.push_back(action);}
                         continue;
@@ -343,6 +373,7 @@ async fn run(
         jobs: JoinSet::new(),
         writes: JoinSet::new(),
         cleanup: None,
+        deleting: None,
         selected: None,
         paused: false,
         error: String::new(),

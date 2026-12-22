@@ -71,18 +71,29 @@ pub enum Action {
     Stop(String),
     Delete(String),
     InspectWorktree(PathBuf),
-    RemoveWorktree(String),
+    InspectSessions(PathBuf),
+    InspectFolder(PathBuf),
+    ConfirmCleanup(String),
+    CancelCleanup(String),
     Rename(String, String),
     NewIn(PathBuf),
     Resume(String),
     Theme(&'static str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CleanupKind {
+    KeepWorktree,
+    RemoveWorktree,
+    DeleteSessions,
+    DeleteFolder,
+}
+
 #[derive(Clone)]
 pub(super) struct CleanupOffer {
     pub id: String,
     pub message: String,
-    pub removable: bool,
+    pub kind: CleanupKind,
 }
 
 #[derive(Clone)]
@@ -91,6 +102,7 @@ pub(super) struct Chrome {
     pub ready: bool,
     pub tab: Tab,
     pub workspaces: Arc<Vec<Workspace>>,
+    pub leftovers: Arc<Vec<PathBuf>>,
     pub current: Option<String>,
     pub cleanup: Option<CleanupOffer>,
 }
@@ -101,6 +113,7 @@ impl Default for Chrome {
             ready: false,
             tab: Tab::Chat,
             workspaces: Default::default(),
+            leftovers: Default::default(),
             current: None,
             cleanup: None,
         }

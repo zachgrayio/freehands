@@ -1,5 +1,5 @@
 //! Session and worktree dialogs retain their target across catalog updates.
-use super::{Action, Navigation};
+use super::{Action, CleanupKind, Navigation};
 use std::path::PathBuf;
 use zgui::{
     prelude::*,
@@ -44,22 +44,44 @@ pub(crate) fn confirm_cleanup(nav: Navigation) -> impl IntoView {
         }
     });
     on_cleanup_local(move || drop(prompt));
-    let removable = move || offer.with(|s| s.as_ref().is_some_and(|o| o.removable));
+    let kind = move || {
+        offer.with(|o| {
+            o.as_ref()
+                .map(|o| o.kind)
+                .unwrap_or(CleanupKind::KeepWorktree)
+        })
+    };
+    let title = move || match kind() {
+        CleanupKind::KeepWorktree => "Worktree kept",
+        CleanupKind::RemoveWorktree => "Remove worktree?",
+        CleanupKind::DeleteSessions => "Delete all sessions in this workspace?",
+        CleanupKind::DeleteFolder => "Permanently delete this folder?",
+    };
+    let label = move || match kind() {
+        CleanupKind::KeepWorktree => "",
+        CleanupKind::RemoveWorktree => "Remove worktree",
+        CleanupKind::DeleteSessions => "Delete sessions",
+        CleanupKind::DeleteFolder => "Delete folder",
+    };
     view! {
         AlertDialog(open=open) {
             AlertDialogContent {
                 AlertDialogHeader {
-                    AlertDialogTitle {{move || if removable() {"Remove worktree?"} else {"Worktree kept"}}}
+                    AlertDialogTitle {{title}}
                     AlertDialogDescription {{move || offer.with(|s|s.as_ref().map(|o|o.message.clone()).unwrap_or_default())}}
                 }
                 AlertDialogFooter {
-                    AlertDialogCancel {"Keep worktree"}
-                    if removable {
+                    AlertDialogCancel(on:click=move |_| {
+                        if let Some(id)=offer.with_untracked(|s|s.as_ref().map(|o|o.id.clone())) {
+                            nav.request(Action::CancelCleanup(id));
+                        }
+                    }) {"Cancel"}
+                    if move || kind()!=CleanupKind::KeepWorktree {
                         AlertDialogAction(variant=ButtonVariant::Destructive,on:click=move |_| {
                             if let Some(id)=offer.with_untracked(|s|s.as_ref().map(|o|o.id.clone())) {
-                                nav.request(Action::RemoveWorktree(id));
+                                nav.request(Action::ConfirmCleanup(id));
                             }
-                        }) {"Remove worktree"}
+                        }) {{label}}
                     }
                 }
             }
