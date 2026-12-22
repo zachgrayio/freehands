@@ -17,7 +17,7 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single code tool and manages its own working context.
 
-Freehands extends that approach across multiple languages with [Auto mode](docs/collaborative-notebooks.md#auto-mode) (default) and introduces [peering](docs/peering.md), letting independent agents work concurrently on overlapping tasks in one checkout without separate worktrees or a merge step.
+Freehands extends the single-tool approach across multiple programming languages with [Auto mode](docs/collaborative-notebooks.md#auto-mode) (default), allowing the agent to select the most suitable language for a given task—such as [SQL (DuckDB)](code_modes/sql/README.md) for analytics—directly emitting code evaluated by the runtime without installing tools or writing wrapper scripts to invoke through Bash. It also introduces [peering](docs/peering.md), letting independent agents work concurrently on overlapping tasks in one checkout without separate worktrees or a subsequent merge.
 
 ## Novel Contributions
 
