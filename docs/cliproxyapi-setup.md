@@ -6,6 +6,8 @@ This guide uses an **Anthropic API key**, billed to your Anthropic API account. 
 
 Tested on macOS with CLIProxyAPI 8.1.33, mostly with Claude Opus 5.5, plus lighter use of Claude Opus 5.6 and Claude Sonnet 5.6.
 
+> **Cost warning:** Long sessions currently get little benefit from prompt caching. Freehands adds a status message after each tool turn, and CLIProxyAPI moves it into the system prompt ahead of the conversation, so most of the conversation is written to the cache again instead of read. In one day of testing, only 7% of Claude Opus 5.5 input came from the cache. Keep sessions short and watch **write amortization** in the [Claude Console](https://platform.claude.com/), not the cache read ratio, which ignores writes.
+
 ## 1. Install
 
 [Install Freehands](getting-started.md#install), then CLIProxyAPI:
