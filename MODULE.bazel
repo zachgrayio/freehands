@@ -118,8 +118,6 @@ crate.from_cargo(
     incompatible_no_root_crate_data = True,
 )
 use_repo(crate, "crates", "ci_crates")
-windows_cpp = use_repo_rule("//bazel:windows_cpp.bzl", "windows_cpp")
-windows_cpp(name = "windows_cpp")
 
 xkb = use_repo_rule("//bazel:xkb.bzl", "xkb")
 xkb(name = "system_xkb")

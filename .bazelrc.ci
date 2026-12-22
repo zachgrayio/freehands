@@ -2,11 +2,10 @@
 common:ci --color=yes --curses=no --show_progress_rate_limit=30
 build:ci --keep_going
 build:linux_agent --config=ci --extra_execution_platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --disk_cache=/cache/bkcache/bazel/actions --repository_cache=/cache/bkcache/bazel/repos
-build:ci_linux --config=linux_agent --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
+build:ci_linux --compilation_mode=opt --config=linux_agent --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
 build:ci_windows_cross --//:defer_ocaml --config=linux_agent --platforms=@llvm//platforms:windows_x86_64_msvc
 build:ci_windows_cross --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 --repo_env=BAZEL_WINDOWS_SDK_EULA=1
-build:prebuilt_cpp --//:use_prebuilt_cpp --repo_env=FREEHANDS_WINDOWS_CPP
-build:ci_macos --config=ci --disk_cache=/Users/Shared/freehands-cache/actions --repository_cache=/Users/Shared/freehands-cache/repos
+build:ci_macos --compilation_mode=opt --config=ci --disk_cache=/Users/Shared/freehands-cache/actions --repository_cache=/Users/Shared/freehands-cache/repos
 build:ci_windows --config=ci --repository_cache= --nokeep_going
 build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
 
@@ -16,5 +15,3 @@ build:checks --output_groups=+clippy_checks,+rustfmt_checks
 build:ci_checks --config=ci_linux --config=checks
 build:checks --@rules_rust//rust/settings:clippy.toml=//:clippy.toml --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
 build:checks --@rules_rust//rust/settings:clippy_flags=-Dwarnings,-Wclippy::wildcard_imports,-Wclippy::enum_glob_use,-Wclippy::ptr_arg,-Wclippy::borrowed_box,-Wclippy::ref_option,-Wclippy::unwrap_used,-Wclippy::unnecessary_unwrap,-Wclippy::missing_assert_message,-Wclippy::missing_panics_doc,-Wclippy::undocumented_unsafe_blocks,-Wclippy::missing_safety_doc,-Wclippy::new_without_default,-Wclippy::derivable_impls,-Wclippy::wrong_self_convention,-Wclippy::needless_for_each,-Wclippy::string_add,-Wclippy::disallowed_methods
-
-build:ci_linux_prebuilt --config=ci_linux --//:use_prebuilt_cpp

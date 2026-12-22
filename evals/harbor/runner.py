@@ -70,7 +70,7 @@ def preflight(args, checks=None):
     try:
         files = distribution_files(args.binary, args.tool)
     except (OSError, ValueError) as exc:
-        raise SystemExit(f'{exc}. Use cargo xtask install --no-default-features') from exc
+        raise SystemExit(f'{exc}. Use bazel run -c opt //:install') from exc
     checks.update(tool=args.tool, self_continuation=args.self_continuation,
                   freehands_sha256=digest(files.pop('freehands')), transport='exec',
                   provider_sha256={name: digest(path) for name, path in files.items()})

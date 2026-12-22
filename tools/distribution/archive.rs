@@ -29,16 +29,12 @@ fn tar() -> Result<Command> {
 
 pub fn package(check: bool) -> Result<()> {
     let name = filename(env::consts::OS, env::consts::ARCH)?;
-    let dist = Distribution::build(!check)?;
+    let dist = Distribution::load(!check)?;
     let work = tempfile::tempdir()?;
     let archive = work.path().join(name);
     let stage = work.path().join("stage");
     dist.stage(&stage)?;
-    let repo = if option_env!("FH_BAZEL_DIST").is_some() {
-        env::current_dir()?
-    } else {
-        super::workspace().to_owned()
-    };
+    let repo = env::current_dir()?;
     for notice in [
         "THIRD_PARTY_NOTICES.md",
         "code_modes/javascript/NOTICES.md",

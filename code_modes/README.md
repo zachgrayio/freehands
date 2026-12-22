@@ -15,7 +15,7 @@ flowchart LR
     Host --> Jobs[Supervised background jobs]
 ```
 
-[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md), optional [C++](cpp/README.md) and experimental [SQL (DuckDB)](sql/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
+[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md), [C++](cpp/README.md) and experimental [SQL (DuckDB)](sql/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
 
 ## Add a provider
 
@@ -26,7 +26,7 @@ flowchart LR
 ## Host inspection benchmark
 
 ```sh
-bazel build -c opt //:freehands_full
+bazel build -c opt //:freehands
 bazel run -c opt //tools/worker_bench:inspectors -- --bench
 ```
 
@@ -50,12 +50,12 @@ JavaScript and Starlark were measured in a separate run. Including startup and c
 ## Protocol benchmarks
 
 ```sh
-bazel build -c opt //:freehands_full
+bazel build -c opt //:freehands
 bazel run -c opt //tools/worker_bench:protocol -- --bench
 bazel run -c opt //tools/worker_bench:protocol -- --throughput
 ```
 
-See [Bazel setup](../bazel/README.md) for prerequisites. Replace `--bench` with `--test` for a correctness pass. The [Criterion runner](../tools/worker_bench/benches/protocol.rs) reads `code_modes/NAME/benchmarks.json` and looks for `freehands_NAME` in `bazel-bin/cpp_dist`. To override that directory, set `FREEHANDS_BENCH_DIRS` to a list of absolute directories separated by `;` on Windows or `:` on Unix. First match wins. Missing executables are skipped.
+See [Bazel setup](../bazel/README.md) for prerequisites. Replace `--bench` with `--test` for a correctness pass. The [Criterion runner](../tools/worker_bench/benches/protocol.rs) reads `code_modes/NAME/benchmarks.json` and looks for `freehands_NAME` in `bazel-bin/dist`. To override that directory, set `FREEHANDS_BENCH_DIRS` to a list of absolute directories separated by `;` on Windows or `:` on Unix. First match wins. Missing executables are skipped.
 
 To benchmark another provider, adapt [Starlark's fixture](starlark/benchmarks.json). `@` becomes the iteration number. `eval` must output the numeric result of `10000 + @`. Optional `read` reports the byte length of `fixture.txt`, `count` reports the number of `abc` matches, and `write` saves `10000-@` as text in `result.txt`. Each provider runs in a temporary directory.
 

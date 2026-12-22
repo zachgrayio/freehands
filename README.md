@@ -28,20 +28,19 @@ Freehands extends the single-tool approach to other programming languages throug
 
 ## Getting started
 
-Choose Bazel or Cargo. Both standard builds include Bash, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md). DuckDB is built from source and linked into the SQL worker. Only the optional C++ mode requires Bazel.
+**Building from source requires Bazel.** Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
 
-Note: you probably want to ask your agent to set up `--disk_cache` for you in `~/.bazelrc` if you plan to do repeated builds with bazel.
+```sh
+bazel run -c opt //:install
+```
 
-| Goal | Bazel | Cargo |
-|---|---|---|
-| Install standard | `bazel run -c opt //:install` | `cargo xtask install` |
-| Build only | `bazel build -c opt //:freehands` | `cargo xtask build --release` |
-| Run without installing | `bazel run -c opt //:freehands` | `cargo xtask run --release` |
-| Run the desktop | `bazel run -c opt //:freehands -- --gui` | `cargo xtask run --release -- --gui` |
+Every build includes the terminal, desktop, Bash, C++, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md). The first build compiles LLVM and DuckDB from source. Bazel caches those actions for later builds.
 
-**With C++:** Run `bazel run -c opt //:install_full` to install, `bazel build -c opt //:freehands_full` to build only, or `bazel run -c opt //:freehands_full -- --tool cpp` to try it. The first build compiles LLVM from source as it's required for C++, and takes awhile, so it's a separate target.
-
-**Without the GUI:** Run `cargo xtask install --no-default-features`. Use `cargo xtask install` rather than `cargo install --path .` to include the providers.
+| Goal | Command |
+|---|---|
+| Build without installing | `bazel build -c opt //:freehands` |
+| Run from source | `bazel run -c opt //:freehands` |
+| Run the desktop | `bazel run -c opt //:freehands -- --gui` |
 
 After installation, add `~/.cargo/bin` to `PATH` if needed and run `freehands login`. Check the installed providers with `freehands code_mode list`.
 

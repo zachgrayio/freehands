@@ -19,7 +19,7 @@ python -m unittest discover -s evals/tests
 RUNS="${RUNS:-$HOME/benchmark-runs}"
 mkdir -p "$RUNS"
 INSTALL=$(mktemp -d "$RUNS/install-XXXXXX")
-cargo xtask install --no-default-features --root "$INSTALL"
+bazel run -c opt //:install -- --root "$INSTALL"
 export FREEHANDS_BINARY="$INSTALL/bin/freehands"
 ```
 

@@ -24,7 +24,7 @@ bazel build //code_modes/ocaml:freehands_ocaml  # Worker only
 bazel run //:freehands -- code_mode check ocaml # Build and verify with the host
 ```
 
-For a Cargo-only build, use `cargo build --locked -p freehands_ocaml`. Both build systems prepare a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
+Bazel prepares a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
 
 ## Toolchain and dependency updates
 

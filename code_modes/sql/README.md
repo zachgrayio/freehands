@@ -1,6 +1,6 @@
 # SQL (DuckDB)
 
-SQL ships with every standard [Cargo or Bazel build](../../README.md#getting-started). Run `freehands --tool sql` or switch between turns with `/code sql`. No registration, database server or DuckDB installation is required.
+SQL ships with every [Bazel build](../../README.md#getting-started). Run `freehands --tool sql` or switch between turns with `/code sql`. No registration, database server or DuckDB installation is required.
 
 The Rust worker uses `duckdb-rs` and a private in-memory DuckDB connection.
 
@@ -24,10 +24,8 @@ TO 'answer.txt' (FORMAT CSV, HEADER false);
 
 ## Development
 
-Bazel and Cargo compile DuckDB from the source in the pinned `libduckdb-sys` crate. Both statically link core functions, JSON, Parquet and ICU. No DuckDB installation or shared library is required. Bazel caches the individual C++ compile actions.
+Bazel compiles DuckDB from the source in the pinned `libduckdb-sys` crate. It statically links core functions, JSON, Parquet and ICU. No DuckDB installation or shared library is required. Bazel caches the individual C++ compile actions.
 
 ```sh
 bazel test -c opt //code_modes/sql:sql_test
-# Alternatively, with a C++17 toolchain:
-cargo nt -p freehands_sql
 ```

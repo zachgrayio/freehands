@@ -265,7 +265,7 @@ impl ToolMode {
     }
     /// Highest-priority bundled provider. Never auto-select a user installation.
     pub fn preferred() -> Result<Self> {
-        BUNDLED.first().map(|(id,_)|*id).context("No bundled code modes. Install a provider and select it with --tool, or build with cargo build --workspace.")
+        BUNDLED.first().map(|(id,_)|*id).context("No bundled code modes. Install a provider and select it with --tool, or build with bazel build -c opt //:freehands.")
     }
     /// Default command provider for stateless library clients.
     pub(crate) fn command_mode() -> Self {

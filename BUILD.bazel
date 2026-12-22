@@ -1,4 +1,3 @@
-load("//code_modes:providers.bzl", "FULL_PROVIDERS", "STANDARD_PROVIDERS")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
@@ -63,49 +62,22 @@ config_setting(
     flag_values = {":defer_ocaml": "true"},
 )
 
-bool_flag(name = "use_prebuilt_cpp", build_setting_default = False)
-
-config_setting(
-    name = "prebuilt_cpp",
-    constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
-    flag_values = {":use_prebuilt_cpp": "true"},
-)
-
-config_setting(
-    name = "prebuilt_linux_cpp",
-    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
-    flag_values = {":use_prebuilt_cpp": "true"},
-)
-
-alias(
-    name = "cpp_worker",
-    actual = select({
-        ":prebuilt_cpp": "@windows_cpp//:freehands_cpp.exe",
-        ":prebuilt_linux_cpp": ":freehands_cpp",
-        "//conditions:default": "//code_modes/cpp:freehands_cpp",
-    }),
-    tags = ["manual"],
-)
-
-# LLVM is large. Only stage C++ on explicit request.
-_COPIES = [("dist", mode) for mode in STANDARD_PROVIDERS] + [
-    ("cpp_dist", mode) for mode in FULL_PROVIDERS
-]
+_PROVIDERS = ["bash", "starlark", "javascript", "ocaml", "sql", "cpp"]
 
 [copy_file(
-    name = folder + mode + "_worker" + suffix,
-    src = ":cpp_worker" if mode == "cpp" else "//code_modes/%s:freehands_%s" % (mode, mode),
-    out = folder + "/freehands_" + mode + suffix,
+    name = "dist" + mode + "_worker" + suffix,
+    src = "//code_modes/%s:freehands_%s" % (mode, mode),
+    out = "dist/freehands_" + mode + suffix,
     is_executable = True,
     tags = ["manual"],
-) for folder, mode in _COPIES for suffix in ["", ".exe"]]
+) for mode in _PROVIDERS for suffix in ["", ".exe"]]
 
 [copy_file(
-    name = folder + mode + "_manifest",
+    name = "dist" + mode + "_manifest",
     src = "//code_modes/%s:plugin.toml" % mode,
-    out = folder + "/code_modes/%s.toml" % mode,
+    out = "dist/code_modes/%s.toml" % mode,
     tags = ["manual"],
-) for folder, mode in _COPIES]
+) for mode in _PROVIDERS]
 
 alias(
     name = "freehands",
@@ -113,30 +85,18 @@ alias(
     actual = ":dist/freehands",
 )
 
-alias(
-    name = "freehands_full",
-    visibility = ["//visibility:public"],
-    actual = ":cpp_dist/freehands",
-    tags = ["manual"],
+copy_file(
+    name = "llvm_license",
+    src = "@llvm-project//llvm:LICENSE.TXT",
+    out = "dist/LLVM-LICENSE.txt",
 )
-
-# Compatibility for scripts using the original C++ distribution label.
-alias(
-    name = "freehands_cpp_dist",
-    visibility = ["//visibility:public"],
-    actual = ":freehands_full",
-    tags = ["manual"],
-)
-
-alias(name = "install", actual = "//xtask:install", tags = ["manual"])
-alias(name = "install_full", actual = "//xtask:install_full", tags = ["manual"])
 
 copy_to_directory(
     name = "clang_headers",
     srcs = ["@llvm-project//clang:builtin_headers_files"],
     include_external_repositories = ["**"],
     root_paths = ["clang/lib/Headers"],
-    out = "cpp_dist/clang_resources/include",
+    out = "dist/clang_resources/include",
     visibility = ["//code_modes/cpp:__pkg__"],
     tags = ["manual"],
 )
@@ -144,16 +104,15 @@ copy_to_directory(
 alias(
     name = "staged_cpp",
     actual = select({
-        "@platforms//os:windows": ":cpp_distcpp_worker.exe",
-        "//conditions:default": ":cpp_distcpp_worker",
+        "@platforms//os:windows": ":distcpp_worker.exe",
+        "//conditions:default": ":distcpp_worker",
     }),
     tags = ["manual"],
     visibility = ["//code_modes/cpp:__pkg__"],
 )
 
-[rust_binary(
-    name = folder + "/freehands",
-    tags = tags,
+rust_binary(
+    name = "dist/freehands",
     crate_name = "freehands",
     srcs = glob(["src/bin/freehands/**/*.rs"]),
     crate_root = "src/bin/freehands/main.rs",
@@ -163,10 +122,10 @@ alias(
     }),
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
-    data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
-        ":windows_bundle": [":" + folder + mode + "_worker.exe" for mode in modes if mode != "ocaml"],
-        "@platforms//os:windows": [":" + folder + mode + "_worker.exe" for mode in modes],
-        "//conditions:default": [":" + folder + mode + "_worker" for mode in modes],
+    data = [":clang_headers", ":llvm_license"] + [":dist" + mode + "_manifest" for mode in _PROVIDERS] + select({
+        ":windows_bundle": [":dist" + mode + "_worker.exe" for mode in _PROVIDERS if mode != "ocaml"],
+        "@platforms//os:windows": [":dist" + mode + "_worker.exe" for mode in _PROVIDERS],
+        "//conditions:default": [":dist" + mode + "_worker" for mode in _PROVIDERS],
     }),
     deps = [":core"] + all_crate_deps(normal = True),
     rustc_flags = select({
@@ -174,10 +133,29 @@ alias(
         "//conditions:default": [],
     }),
     version = "0.1.0",
-) for folder, modes, tags in [
-    ("dist", STANDARD_PROVIDERS, []),
-    ("cpp_dist", FULL_PROVIDERS, ["manual"]),
-]]
+)
+
+[rust_binary(
+    name = task + "_tool",
+    args = [task],
+    srcs = glob(["tools/distribution/*.rs"]) + ["//bazel:runfiles.rs"],
+    crate_root = "tools/distribution/main.rs",
+    data = [":freehands"],
+    rustc_env = {
+        "FH_PROFILE": "$(COMPILATION_MODE)",
+        "FH_BAZEL_MODES": ",".join(_PROVIDERS),
+    },
+    tags = ["manual"],
+    deps = all_crate_deps(normal = True),
+) for task in ["install", "package"]]
+
+alias(name = "install", actual = ":install_tool", tags = ["manual"])
+alias(name = "package", actual = ":package_tool", tags = ["manual"])
+
+rust_test(
+    name = "package_test",
+    crate = ":package_tool",
+)
 
 rust_test(
     name = "dist/core_test",
@@ -261,8 +239,10 @@ pkg_tar(
     srcs = [
         ":freehands",
         ":windows_python",
-        "//xtask:standard",
-        "//xtask:package_test",
+        ":package",
+        ":package_test",
+        ":clang_headers",
+        ":llvm_license",
         "//code_modes/ocaml:bootstrap",
         "//gui:gui_test",
         "//code_modes/protocol:protocol_test",
@@ -271,17 +251,8 @@ pkg_tar(
         "//code_modes/javascript:freehands_javascript_test",
         "//code_modes/sql:sql_test",
     ] + [":" + target for target in _HOST_TESTS] + [
-        ":dist" + mode + "_manifest" for mode in STANDARD_PROVIDERS
-    ] + [":dist" + mode + "_worker.exe" for mode in STANDARD_PROVIDERS if mode != "ocaml"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:windows"],
-)
-
-pkg_tar(
-    name = "windows_cpp_tests",
-    extension = "tar.gz",
-    strip_prefix = ".",
-    srcs = [":staged_cpp", ":cpp_distcpp_manifest", ":clang_headers"],
+        ":dist" + mode + "_manifest" for mode in _PROVIDERS
+    ] + [":dist" + mode + "_worker.exe" for mode in _PROVIDERS if mode != "ocaml"],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:windows"],
 )

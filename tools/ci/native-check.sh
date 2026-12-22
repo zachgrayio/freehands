@@ -59,17 +59,17 @@ chmod +x "$bazel"
 export MSYS2_ARG_CONV_EXCL='//'
 config=("--config=ci_$platform")
 bz() { "$bazel" "$@"; }
-bz build "${config[@]}" //:freehands
-bz test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
-bz test "${config[@]}" //:host_tests
-source tools/ci/test.sh
-bz run "${config[@]}" //xtask:standard -- package --check
-if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    release=$(bz run "${config[@]}" -c opt //xtask:standard -- package)
-    buildkite-agent artifact upload "$release"
+if [[ ${1:-} == build ]]; then
+    bz build "${config[@]}" //:freehands //:package
+    exit 0
 fi
-shopt -s nocasematch
-if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
-    bz test "${config[@]}" //code_modes/cpp:smoke
-    bz run "${config[@]}" //:freehands_cpp_dist -- code_mode check cpp
+if [[ -n ${BUILDKITE_TAG:-} ]]; then
+    release=$(bz run "${config[@]}" //:package)
+else
+    bz run "${config[@]}" //:package -- --check
+fi
+bz test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //:package_test //:host_tests
+source tools/ci/test.sh
+if [[ -n ${release:-} ]]; then
+    buildkite-agent artifact upload "$release"
 fi

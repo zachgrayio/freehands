@@ -3,7 +3,6 @@ resolver = "3"
 members = [
     ".",
     "gui",
-    "xtask",
     "tools/worker_bench",
     "code_modes/protocol",
     "code_modes/bash",

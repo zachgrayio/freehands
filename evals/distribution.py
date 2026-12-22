@@ -35,7 +35,7 @@ def distribution_files(binary, tool):
     if plugin.get('name') != tool or not isinstance(command, str) or not re.fullmatch(
         r'\.\./freehands_[a-z0-9_-]+', command
     ):
-        raise ValueError(f'Expected an xtask provider manifest: {manifest}')
+        raise ValueError(f'Expected a bundled provider manifest: {manifest}')
     worker = binary.parent / Path(command).name
     for path in (binary, worker):
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
