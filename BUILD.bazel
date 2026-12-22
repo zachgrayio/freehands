@@ -23,5 +23,6 @@ bool_flag(
 config_setting(
     name = "bundled_cpp_enabled",
     flag_values = {":bundled_cpp": "true"},
-    visibility = ["//code_modes/cpp:__pkg__", "//src/bin:__pkg__"],
+    # The distribution rust_binary macro also selects on this setting.
+    visibility = ["//visibility:public"],
 )

@@ -22,7 +22,7 @@ mkdir -p "$RUNS"
 bazel build -c opt //evals
 ```
 
-Both suites default to the optimized Bazel bundle: a headless host, six workers and Clang's builtin headers. C++ also needs standard C++ development headers in the task image (for example, `g++` on Ubuntu). The first build compiles LLVM. The host-only login helper is never copied to a task.
+Both suites default to the optimized Bazel bundle: a headless host, six workers and Clang's builtin headers and notices. Keep `clang_resources/licenses` with the worker. C++ also needs standard C++ development headers in the task image (for example, `g++` on Ubuntu). The first build compiles LLVM. The host-only login helper is never copied to a task.
 
 Use `--binary PATH` or `FREEHANDS_BINARY` to override the host. Keep the workers and manifests beside it. A standard install without `cpp.toml` runs the original four modes. An explicit `--tool cpp` never falls back to another mode.
 

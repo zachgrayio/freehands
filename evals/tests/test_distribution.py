@@ -1,4 +1,5 @@
 """No Harbor, Docker or model required."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -19,10 +20,36 @@ class DistributionTests(TestCase):
             (resources / 'include').mkdir(parents=True)
             (resources / 'include/stddef.h').touch()
             key = 'clang_resources/sysroot/include'
-            self.assertNotIn(key, distribution_files(binary, 'cpp'))
+            with self.assertRaisesRegex(ValueError, 'notices'):
+                distribution_files(binary, 'cpp')
+            licenses = resources / 'licenses'
+            licenses.mkdir()
+            inventory = Path(__file__).resolve().parents[2] / 'code_modes/cpp/licenses.json'
+            groups = json.loads(inventory.read_text())
+            for name in groups['common']:
+                (licenses / name).write_text(name)
+            files = distribution_files(binary, 'cpp')
+            self.assertNotIn(key, files)
+            self.assertEqual(files['clang_resources/licenses'], licenses)
             sdk = root / key
             sdk.mkdir(parents=True)
-            (sdk.parent / 'private').touch()
+            private = sdk.parent / 'private'
+            private.write_text('private')
+            with self.assertRaisesRegex(ValueError, 'notices'):
+                distribution_files(binary, 'cpp')
+            for name in groups['linux']:
+                (licenses / name).write_text(name)
+            for name in ('unexpected', 'Zig.txt'):
+                bad = licenses / name
+                bad.unlink(missing_ok=True)
+                bad.symlink_to(private)
+                with self.assertRaisesRegex(ValueError, 'notice'):
+                    distribution_files(binary, 'cpp')
+                bad.unlink()
+            (licenses / 'Zig.txt').touch()
+            with self.assertRaisesRegex(ValueError, 'notice'):
+                distribution_files(binary, 'cpp')
+            (licenses / 'Zig.txt').write_text('Zig')
             files = distribution_files(binary, 'cpp')
             self.assertEqual(files[key], sdk)
             self.assertNotIn(sdk.parent / 'private', files.values())

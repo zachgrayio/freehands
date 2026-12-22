@@ -105,7 +105,7 @@ class ExecTests(IsolatedAsyncioTestCase):
         checks = self.env.exec.call_args_list[2:]
         self.assertCountEqual([call.args[0].split('code_mode check ')[1] for call in checks], modes)
 
-    async def test_cpp_stages_only_builtin_headers(self):
+    async def test_cpp_stages_headers_and_notices(self):
         binary = self.worker.with_name('freehands')
         self.assertNotIn('cpp', matrix_modes(binary))
         self.assertEqual(matrix_modes(binary, 'cpp'), ('cpp',))
@@ -124,15 +124,27 @@ class ExecTests(IsolatedAsyncioTestCase):
             await agent.setup(self.env)
         self.assertFalse(self.files)
         link.unlink()
+        licenses = headers.parent / 'licenses'
+        licenses.mkdir()
+        inventory = Path(__file__).resolve().parents[2] / 'code_modes/cpp/licenses.json'
+        for name in json.loads(inventory.read_text())['common']:
+            (licenses / name).write_text(name)
         original = digest(headers)
         (headers / 'stddef.h').write_text('changed')
         self.assertNotEqual(original, digest(headers))
         self.env.exec.side_effect = [result(), result('terminal 0.1.0'), result()]
         await agent.setup(self.env)
-        self.assertEqual(len(self.files), 4)
-        archive = next(data for data in self.files.values() if len(data) > 1024)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            self.assertEqual(tar.getnames(), ['clang_resources/include', 'clang_resources/include/stddef.h'])
+        self.assertEqual(len(self.files), 5)
+        contents = []
+        for data in self.files.values():
+            if len(data) > 1024:
+                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                    contents.extend(tar.getnames())
+        self.assertCountEqual(contents, [
+            'clang_resources/include', 'clang_resources/include/stddef.h',
+            'clang_resources/licenses',
+            *(f'clang_resources/licenses/{entry.name}' for entry in licenses.iterdir()),
+        ])
         self.assertIn('tar xf ', self.env.exec.call_args_list[0].args[0])
         self.assertTrue(self.env.exec.call_args.args[0].endswith('code_mode check cpp'))
 
