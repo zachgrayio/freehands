@@ -1,9 +1,9 @@
 # Buildkite CI
 
-[The Rust generator](../tools/ci/src/bin/gen_ci_pipeline.rs) runs a Linux Rust
-checks job first. Linux, macOS and Windows jobs run in parallel only after it
-passes. The generator uses `rust-buildkite` Bazel macros throughout. There are
-no cross-builds or intermediate artifact transfers.
+[The Rust generator](../tools/ci/src/bin/gen_ci_pipeline.rs) gates branch builds
+on `Rust checks`. On `main` and tags it omits that step and starts Linux, macOS
+and Windows jobs in parallel immediately. The generator uses `rust-buildkite`
+Bazel macros throughout. There are no cross-builds or intermediate artifact transfers.
 
 ## Pipeline setup
 
@@ -40,7 +40,8 @@ Use trusted builds only. Restrict secrets by pipeline and job policy:
 
 ## Tests and caches
 
-`Rust checks` runs `bazel build --config=ci_checks --config=ci //...` plus the
+On untagged branches other than `main`, `Rust checks` runs
+`bazel build --config=ci_checks --config=ci //...` plus the
 manual Rust helpers on `linux-small`. It requests only the Clippy and rustfmt
 output groups, so the first error stops the build before any platform tests start.
 Run `bazel build --config=checks //...` locally for the standard targets.
