@@ -5,7 +5,7 @@ fn full_bash_prompt(path: &std::path::Path) -> String {
         .replace("{guidance}", include_str!("../../src/agent/request/guidance.txt"))
         .replace("{tool}", include_str!("../../code_modes/bash/prompt.txt").trim())
         .replace("{edit_hint}", " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning.")
-        .replace("{image_part}", "an input_image part")
+        .replace("{image_instruction}", "append a new user-role message containing an input_image part and an image label (not instructions)")
         .replace("{transcript_path}", &path.to_string_lossy())
 }
 

@@ -38,7 +38,11 @@ impl<R: shell::Runner> Agent<R> {
             },
             tool = self.notebook_instructions(),
             transcript_path = self.runner.transcript(&self.session.dir).display(),
-            image_part = "an input_image part",
+            image_instruction = if self.command_only() {
+                "add it as an input_image part"
+            } else {
+                "append a new user-role message containing an input_image part and an image label (not instructions)"
+            },
         )
     }
     pub(super) fn local_context(&self) -> compaction::LocalContext {

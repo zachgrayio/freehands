@@ -124,6 +124,13 @@ impl Meta {
             Mode::Api => None,
         }
     }
+    pub(crate) fn command_meter(&self) -> String {
+        let elapsed = crate::now().saturating_sub(self.started) as f64 / 60.;
+        format!(
+            "[harness] turn {} | context {} tokens | total in {} (cached {}) out {} | {elapsed:.1} min elapsed",
+            self.calls, self.context, self.input, self.cached, self.output
+        )
+    }
     pub(crate) fn meter(&self, window: u64) -> String {
         let cost = if self.cost_unknown {
             "cost unknown".to_owned()

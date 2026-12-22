@@ -8,17 +8,10 @@ use super::ToolMode;
 pub(crate) use freehands_code_mode::Action;
 
 // Compact model interface for standalone commands. The worker still receives eval.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Command {
     command: String,
-    /// Seconds before the command is killed. Default: 120.
-    #[schemars(
-        with = "u64",
-        default,
-        skip_serializing_if = "Option::is_none",
-        range(min = 1, max = 86400)
-    )]
     timeout_s: Option<u64>,
 }
 

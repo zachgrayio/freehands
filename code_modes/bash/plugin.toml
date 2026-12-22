@@ -4,7 +4,7 @@ protocol = 1
 command = "../freehands_bash"
 priority = 10
 description = "Run Bash in a fresh shell. Use inspect for independent read-only commands, eval for edits and sequential work. Use `rg` for ripgrep (falls back to `freehands rg`). Returns combined stdout and stderr and the exit code."
-command_description = "Run bash -lc in a fresh shell. Returns combined stdout and stderr and the exit code. Use rg for ripgrep (falls back to freehands rg). To overlap a build with other work, use nohup CMD > LOG 2>&1 </dev/null & and check LOG later. Background jobs stop at task end."
+command_description = "Run a bash command (bash -lc) in the working directory. Returns combined stdout+stderr and the exit code; the command is killed after timeout_s seconds. For a job that should keep running during this task, start it detached and log to a file: nohup CMD > LOG 2>&1 & then read LOG later."
 [editor]
 extension = "sh"
 [capabilities]

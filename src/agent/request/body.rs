@@ -16,11 +16,17 @@ fn worker_tools(mode: shell::ToolMode, command_only: bool) -> [Tool; 1] {
         return [Tool::Function(FunctionTool {
             name: mode.name().into(),
             description: mode.command_description().map(str::to_owned),
-            parameters: Some(
-                shell::cell::Command::json_schema(&mut schemars::SchemaGenerator::default())
-                    .to_value(),
-            ),
-            strict: Some(false),
+            // Leave strict unset so Responses can normalize this simple schema.
+            // The host still validates timeout bounds before executing a command.
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_s": {"type": "integer", "description": "seconds before the command is killed"},
+                },
+                "required": ["command"],
+                "additionalProperties": false,
+            })),
             ..Default::default()
         })];
     }
