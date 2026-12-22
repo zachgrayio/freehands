@@ -70,7 +70,7 @@ impl Slash {
             Self::Processes => "Inspect subprocesses",
             Self::Peers => "Peers · list, say, share",
             Self::Mcp => "List MCP servers",
-            Self::Fork => "Continue in an independent session",
+            Self::Fork => "Fork this session",
             Self::Resume => "Browse saved sessions",
             Self::Rename => "Name this session",
             Self::Export => "Save HTML or Markdown",
