@@ -613,6 +613,65 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
 }
 
 #[tokio::test]
+async fn branch_footer_updates_while_model_command_is_still_running() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    init_worktree_repo(repo.path())?;
+    let (server, mut term) = launch(repo.path(), home.path()).await?;
+    term.type_keys("switch branches\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    // Split the name so the echoed command cannot satisfy the footer assertion.
+    run_tool(
+        &mut ws,
+        "switch",
+        r#"git checkout -qb live'branch' && : >ready
+while [[ ! -e release ]]; do sleep 0.05; done"#,
+    )
+    .await;
+    wait_for_file(&repo.path().join("ready")).await?;
+    term.until(" · livebranch").await;
+    fs::write(repo.path().join("release"), "")?;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Worked for").await;
+    // Git replaces HEAD atomically. Subsequent external changes must also wake idle chat.
+    git(repo.path(), &["checkout", "-q", "--detach"])?;
+    term.until(" · detached").await;
+    git(repo.path(), &["checkout", "-q", "trunk"])?;
+    term.until(" · trunk").await;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_branch_footer_follows_the_linked_head_then_returns() -> anyhow::Result<()> {
+    use freehands::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    init_worktree_repo(repo.path())?;
+    let layout = Layout::discover(repo.path())?;
+    let (_server, mut term) = launch(&layout.main, home.path()).await?;
+    term.type_keys("/worktree initial\r");
+    term.until("wt: initial").await;
+    let linked = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "initial")
+        .expect("linked checkout")
+        .0;
+    git(&linked, &["checkout", "-qb", "alternate"])?;
+    term.until("wt: alternate").await;
+    term.type_keys("/worktree finish\r");
+    term.until("Merged alternate into trunk").await;
+    assert!(!linked.exists());
+    git(&layout.main, &["checkout", "-qb", "backhome"])?;
+    term.until(" · backhome").await;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Result<()> {
     use freehands::workspace::worktree::Layout;
     let home = tempfile::tempdir()?;
@@ -728,17 +787,21 @@ async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Resul
         .expect("named branch")
         .0;
     assert!(wt.ends_with("feat-named"));
+    let session = freehands::session::list(home.path(), &wt)?.remove(0);
     assert!(!wt.join("local.txt").exists());
     assert_eq!(fs::read(repo.join("local.txt"))?, b"leave here");
     fs::remove_file(repo.join("local.txt"))?;
     term.type_keys("/worktree\r\x1b[A\r");
-    term.until("checkout · keep branch").await;
+    term.until("Merge feat/named into trunk?").await;
     term.type_keys("\r"); // Default is Cancel, never destructive.
     assert!(wt.is_dir());
-    term.type_keys("/worktree\r\x1b[A\r\x1b[B\r");
+    term.type_keys("/worktree\r\x1b[A\r\x1b[A\r");
     term.until("Merged").await;
     assert!(!wt.exists());
     git(repo, &["rev-parse", "--verify", "refs/heads/feat/named"])?;
+    let returned = freehands::session::resolve(home.path(), &session.id)?;
+    assert_eq!(returned.cwd, layout.main);
+    assert_eq!(returned.title, "KeptHere");
     term.type_keys("/quit\r");
     Ok(())
 }
@@ -881,6 +944,37 @@ async fn worktree_picker_merge_and_remove_require_confirmation() -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn worktree_confirmation_rejects_branch_switch_and_dirty_checkout() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    init_worktree_repo(root)?;
+    let wt = freehands::workspace::worktree::add(home.path(), root, Some("trial"), None).await?;
+    fs::write(wt.join("proof"), "keep")?;
+    git(&wt, &["add", "proof"])?;
+    git(&wt, &["commit", "-qm", "proof"])?;
+    let (_server, mut term) = launch(root, home.path()).await?;
+    term.type_keys("/worktree\r");
+    term.until("Create and move").await;
+    term.type_keys("\t\t\r");
+    term.until("Merge which worktree?").await;
+    term.type_keys("\r");
+    term.until("Merge trial into trunk?").await;
+    git(root, &["checkout", "-qb", "other"])?;
+    term.type_keys("\t\r");
+    term.until("destination branch changed").await;
+    assert!(!root.join("proof").exists());
+    term.type_keys("/worktree\r\x1b[A\r\r");
+    term.until("keep branch").await;
+    fs::write(wt.join("untracked"), "keep too")?;
+    term.type_keys("\t\r");
+    term.until("Could not complete removal").await;
+    assert_eq!(fs::read(wt.join("untracked"))?, b"keep too");
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
 async fn multiline_paste_waits_for_explicit_submit() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
@@ -956,5 +1050,281 @@ async fn starlark_inspector_sees_model_bindings_and_unlocks() -> anyhow::Result<
     term.until("Tab  answer").await;
     term.type_keys("\t = )");
     term.until("Parse error").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    fs::create_dir(dir.path().join(".git"))?;
+    let mut parent = Session::open(
+        home,
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    parent.journal("user", "PriorQuestion").await?;
+    parent.push(freehands::session::message("user", "PriorQuestion"));
+    parent.save().await?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home,
+        &[
+            "fork",
+            &parent.meta.id[..8],
+            "TryAnotherWay",
+            "--tool",
+            "bash",
+        ],
+    )
+    .await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    let mut ws = connect(&server).await?;
+    let request = recv(&mut ws).await;
+    let history = self_history(&request);
+    assert_eq!(history[0]["content"][0]["text"], "PriorQuestion");
+    assert_eq!(
+        history.last().expect("initial fork prompt")["content"][0]["text"],
+        "TryAnotherWay"
+    );
+    send(&mut ws, done("response", say("NewAnswer"))).await;
+    term.until("Worked for").await;
+    let child = freehands::session::all(home)?
+        .into_iter()
+        .find(|m| m.id != parent.meta.id)
+        .expect("forked conversation");
+    assert_eq!(child.forked_from.as_ref(), Some(&parent.meta.id));
+    term.type_keys("/fork\r");
+    // The first fork's Resumed divider can repaint during switching. Only the
+    // next worker's divider can contain its new session ID.
+    let next = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(m) = freehands::session::all(home)?
+                .into_iter()
+                .find(|m| m.forked_from.as_ref() == Some(&child.id))
+            {
+                return anyhow::Ok(m);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    term.until(&next.id[..8]).await;
+    // The loopback server hasn't answered model discovery. The saved choice
+    // must be usable immediately, even on this second-generation fork.
+    term.type_keys("/model\r");
+    term.until("Current model").await;
+    term.type_keys("\r");
+    term.until("Set model to model").await;
+    term.type_keys("/effort high\r");
+    term.until("Set effort to high").await;
+    term.type_keys("/usage\r");
+    term.until("0 calls · model · high").await;
+    term.type_keys("/rename Grandchild\r");
+    term.until("Renamed:").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let rows = freehands::session::all(home)?;
+    assert_eq!(rows.len(), 3);
+    let grandchild = rows
+        .iter()
+        .find(|m| m.title == "Grandchild")
+        .expect("slash fork");
+    assert_eq!(grandchild.forked_from.as_ref(), Some(&child.id));
+    assert_eq!(grandchild.calls, 0);
+    assert_eq!(grandchild.effort, "high");
+    assert_eq!(child.effort, "low");
+    assert_eq!(parent.meta.calls, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_picker_cancel_does_not_create_a_session() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut s = Session::open(
+        home.path(),
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    s.journal("user", "PickerSource").await?;
+    s.save().await?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["fork", "--tool", "bash"]).await?;
+    term.until("Fork a session").await;
+    term.type_keys("\x1b");
+    wait_for_exit(&mut term).await?;
+    assert_eq!(freehands::session::all(home.path())?.len(), 1);
+    Ok(())
+}
+
+// Neither conversation is seeded: start both through real terminal commands.
+// Hold the second parent response until the child sends its own first request.
+#[tokio::test]
+async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    #[cfg(not(unix))]
+    let dir = tempfile::tempdir()?;
+    // Keep picker scope identical to the child's current_dir (macOS /var aliases).
+    #[cfg(unix)]
+    let root = std::env::temp_dir().canonicalize()?;
+    #[cfg(unix)]
+    let dir = tempfile::tempdir_in(root)?;
+    let (home, dir) = (home.path(), dir.path());
+    let (server, mut parent) = launch(dir, home).await?;
+    parent.type_keys("SharedQuestion\r");
+    let mut ws = connect(&server).await?;
+    assert!(recv(&mut ws).await.to_string().contains("SharedQuestion"));
+    send(&mut ws, done("first", say("SharedAnswer"))).await;
+    parent.until("Worked for").await;
+    let source = freehands::session::all(home)?.remove(0);
+    parent.type_keys("ParentOnlyQuestion\r");
+    assert!(
+        recv(&mut ws)
+            .await
+            .to_string()
+            .contains("ParentOnlyQuestion")
+    );
+
+    let (child_server, mut child) =
+        super::pty::launch_terminal(dir, home, &["fork", "--tool", "bash"]).await?;
+    child.until("SharedQuestion").await;
+    child.type_keys("\r");
+    child.until("Forked from").await;
+    child.type_keys("ChildOnlyQuestion\r");
+    let mut child_ws = connect(&child_server).await?;
+    let child_input = recv(&mut child_ws).await["input"].to_string();
+    for text in ["SharedQuestion", "SharedAnswer", "ChildOnlyQuestion"] {
+        assert!(child_input.contains(text), "Missing {text}");
+    }
+    assert!(!child_input.contains("ParentOnlyQuestion"));
+    send(&mut child_ws, done("fork", say("ChildOnlyAnswer"))).await;
+    child.until("Worked for").await;
+    send(&mut ws, done("second", say("ParentOnlyAnswer"))).await;
+    parent.until("ParentOnlyAnswer").await;
+    child.type_keys("/quit\r");
+    parent.type_keys("/quit\r");
+    wait_for_exit(&mut child).await?;
+    wait_for_exit(&mut parent).await?;
+    let rows = freehands::session::all(home)?;
+    assert_eq!(rows.len(), 2);
+    let fork = rows
+        .iter()
+        .find(|m| m.forked_from.as_ref() == Some(&source.id))
+        .expect("child session");
+    assert_eq!(fork.calls, 1);
+    assert_eq!(freehands::session::resolve(home, &source.id)?.calls, 2);
+    let journal =
+        |id: &str| fs::read_to_string(home.join("sessions").join(id).join("journal.jsonl"));
+    assert!(!journal(&source.id)?.contains("ChildOnly"));
+    assert!(!journal(&fork.id)?.contains("ParentOnly"));
+    freehands::session::remove(home, &source.id)?;
+    let (server, mut resumed) =
+        super::pty::launch_terminal(dir, home, &["--resume", &fork.id, "--tool", "bash"]).await?;
+    resumed.until("ChildOnlyAnswer").await;
+    resumed.type_keys("AfterRemoval\r");
+    let mut ws = connect(&server).await?;
+    let input = recv(&mut ws).await["input"].to_string();
+    for text in [
+        "SharedQuestion",
+        "SharedAnswer",
+        "ChildOnlyQuestion",
+        "ChildOnlyAnswer",
+        "AfterRemoval",
+    ] {
+        assert!(input.contains(text), "Missing {text} after resume");
+    }
+    assert!(!input.contains("ParentOnly"));
+    send(&mut ws, done("third", say("StillIndependent"))).await;
+    resumed.until("StillIndependent").await;
+    resumed.type_keys("/quit\r");
+    wait_for_exit(&mut resumed).await
+}
+
+#[tokio::test]
+async fn worktree_empty_session_returns_with_its_branch_title() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    init_worktree_repo(repo.path())?;
+    let layout = freehands::workspace::worktree::Layout::discover(repo.path())?;
+    let (_server, mut term) = launch(&layout.main, home.path()).await?;
+    term.type_keys("/worktree trial\r");
+    term.until("Moved workspace").await;
+    term.type_keys("/worktree finish\r");
+    term.until("Merged trial into trunk").await;
+    let rows = freehands::session::browse(home.path(), Some(&layout.main))?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "trial");
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_cleanup_in_terminal_checks_scope_cancel_and_trust() -> anyhow::Result<()> {
+    use freehands::{session, workspace};
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let temp = tempfile::tempdir()?;
+    init_worktree_repo(temp.path())?;
+    let dir = workspace::worktree::Layout::discover(temp.path())?.main;
+    let child = dir.join("nested");
+    fs::create_dir(&child)?;
+    fs::write(dir.join("note"), "safe")?;
+    workspace::set_trust(home, &dir, true)?;
+    let seed = |cwd: &Path, name: &str| -> anyhow::Result<()> {
+        let mut s = Session::open(home, cwd, Mode::Local, "custom".into(), "low".into(), None)?;
+        s.rename(name)
+    };
+    seed(&dir, "WorkspaceOne")?;
+    seed(&dir, "NotFilteredIn")?;
+    seed(&child, "NestedChat")?;
+    let (_server, mut term) = launch(root.path(), home).await?;
+    term.type_keys("/resume\r");
+    term.until("Ctrl+W").await;
+    term.type_keys("\x01WorkspaceOne");
+    term.until("WorkspaceOne").await;
+    term.type_keys("\x17");
+    term.until("2 sessions").await;
+    // Switch scope twice so we know the closed modal consumed Enter.
+    term.type_keys("\r\x01");
+    term.until("this folder · 0").await;
+    term.type_keys("\x01");
+    term.until("every folder · 1").await;
+    assert_eq!(session::list(home, &dir)?.len(), 2);
+    term.type_keys("\x17\t\r");
+    term.until("Sessions moved").await;
+    assert!(session::list(home, &dir)?.is_empty());
+    assert_eq!(session::list(home, &child)?.len(), 1);
+    assert_eq!(workspace::trust(home, &dir)?, Some(true));
+    assert_eq!(fs::read(dir.join("note"))?, b"safe");
+    seed(&dir, "WorkspaceTwo")?;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/resume\r\x01WorkspaceTwo\x06");
+    term.until("Delete folder?").await;
+    term.type_keys("\r\x01");
+    term.until("this folder · 0").await;
+    term.type_keys("\x01");
+    term.until("every folder · 1").await;
+    assert!(dir.is_dir());
+    term.type_keys("\x06\t\r");
+    term.until("Folder deleted").await;
+    assert!(!dir.exists());
+    assert_eq!(workspace::trust(home, &dir)?, None);
+    assert!(session::list(home, &child)?.is_empty());
+    assert_eq!(fs::read_dir(home.join("trash"))?.count(), 4);
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/quit\r");
     Ok(())
 }

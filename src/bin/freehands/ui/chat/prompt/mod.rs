@@ -35,6 +35,7 @@ pub enum Slash {
     Processes,
     Worktree,
     Resume,
+    Fork,
     Rename,
     Export,
     Reset,
@@ -69,6 +70,7 @@ impl Slash {
             Self::Processes => "Inspect subprocesses",
             Self::Peers => "Peers · list, say, share",
             Self::Mcp => "List MCP servers",
+            Self::Fork => "Fork this session",
             Self::Resume => "Browse saved sessions",
             Self::Rename => "Name this session",
             Self::Export => "Save HTML or Markdown",
@@ -99,6 +101,8 @@ pub struct Prompt {
     pub commands: BTreeMap<String, String>,
     pub files: Vec<Candidate>,
     pub(super) layout: Option<(u16, usize)>,
+    pub current_model: String,
+    pub(super) model_picker_open: bool,
     pub models: Vec<String>,
     pub code_modes: Vec<freehands::shell::ToolMode>,
     pub menu: Vec<String>,
@@ -147,6 +151,7 @@ impl Prompt {
     }
     pub fn close(&mut self) {
         self.menu.clear();
+        self.model_picker_open = false;
         self.index = 0;
         self.help = false;
     }
@@ -186,7 +191,18 @@ impl Prompt {
                         "code" => self.code_modes.iter().for_each(|mode| add(mode.name())),
                         "mode" => ["self", "api"].into_iter().for_each(add),
                         "effort" => EFFORTS.into_iter().for_each(add),
-                        "model" => self.models.iter().for_each(|s| add(s)),
+                        "model" => {
+                            self.model_picker_open = true;
+                            // Discovery is optional and may still be in flight after a fork.
+                            if !self.current_model.is_empty() {
+                                add(&self.current_model);
+                            }
+                            for model in &self.models {
+                                if *model != self.current_model {
+                                    add(model);
+                                }
+                            }
+                        }
                         "trust" => ["on", "off"].into_iter().for_each(add),
                         "diff" => ["all", "git"].into_iter().for_each(add),
                         _ => (),
@@ -205,6 +221,9 @@ impl Prompt {
         let Some(name) = item.strip_prefix('/') else {
             return "";
         };
+        if name.strip_prefix("model ") == Some(&self.current_model) {
+            return "  Current model";
+        }
         if name.starts_with("code ") {
             return "Switch session · resets live bindings";
         }
@@ -264,7 +283,7 @@ impl Prompt {
             }
             Key::Char('?') if empty => self.help = !self.help,
             Key::Esc if self.area.is_selecting() => self.area.cancel_selection(),
-            Key::Esc if menu || self.help => self.close(),
+            Key::Esc if menu || self.model_picker_open || self.help => self.close(),
             Key::Esc => return Input::Cancel,
             Key::PageUp => return Input::Scroll(Scroll::PageUp),
             Key::PageDown => return Input::Scroll(Scroll::PageDown),

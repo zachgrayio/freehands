@@ -47,6 +47,30 @@ fn filter_matches_path_or_title_without_losing_selection() {
 }
 
 #[test]
+fn nested_session_requires_folder_preview_instead_of_empty_worktree_removal() {
+    let mut groups = [
+        Workspace {
+            path: "repo/topic".into(),
+            managed: true,
+            sessions: vec![],
+        },
+        Workspace {
+            path: "repo/topic-old".into(),
+            managed: false,
+            sessions: vec![SessionEntry {
+                id: "hidden".into(),
+                title: "nested".into(),
+                active: false,
+                state: AgentState::Stopped,
+            }],
+        },
+    ];
+    assert!(sidebar::empty_worktree(&groups, &groups[0].path));
+    groups[1].path = groups[0].path.join("nested");
+    assert!(!sidebar::empty_worktree(&groups, &groups[0].path));
+}
+
+#[test]
 fn full_menu_reports_rejection_without_replacing_prior_click() {
     let (tx, mut rx) = mpsc::channel(1);
     assert!(enqueue(&tx, Action::View(Tab::Chat)).is_ok());

@@ -35,7 +35,7 @@ fn parse_document(bytes: &[u8]) -> Result<(Vec<Value>, bool)> {
     Ok((items, pending))
 }
 
-fn load_transcript(dir: &Path) -> Result<Transcript> {
+pub(super) fn load_transcript(dir: &Path) -> Result<Transcript> {
     use sha2::{Digest, Sha256};
     let recovery = dir.join("last_good.json");
     let live = document::read(dir.join("transcript.json"))
@@ -101,6 +101,7 @@ impl Session {
         } else {
             Meta {
                 id: Uuid::new_v4().to_string(),
+                forked_from: None,
                 title: String::new(),
                 cwd: cwd.into(),
                 mode,

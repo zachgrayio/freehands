@@ -5,20 +5,22 @@ use crate::{
     ui::{events::next_event, shared::theme::Palette},
 };
 use anyhow::Context;
-use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod};
+use crossterm::event::{
+    Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton, MouseEventKind,
+};
 use ratatui::{
-    prelude::{Frame, Margin, Rect, Style, Stylize},
+    prelude::{Frame, Margin, Position, Rect, Style, Stylize},
     widgets::{Block, BorderType, Clear, List, ListState},
 };
 use ratatui_textarea::TextArea;
 use std::path::Path;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy)]
 enum Choice {
     Move,
     Fresh,
     Merge,
-    Finish,
     Remove,
 }
 
@@ -41,14 +43,17 @@ pub(super) async fn pick(
         items.push((Choice::Move, "Create and move this session"));
     }
     items.push((Choice::Fresh, "Start an isolated session"));
+    let dest = &branches[&layout.main];
+    let merge_label = if linked {
+        format!("Merge this worktree into {dest}…")
+    } else {
+        format!("Merge a worktree into {dest}…")
+    };
     if linked || !others.is_empty() {
-        items.push((Choice::Merge, "Merge into main checkout"));
-    }
-    if linked && at_root {
-        items.push((Choice::Finish, "Finish and return to main"));
+        items.push((Choice::Merge, &merge_label));
     }
     if !others.is_empty() {
-        items.push((Choice::Remove, "Remove a worktree"));
+        items.push((Choice::Remove, "Remove another checkout without merging…"));
     }
     let labels = items.iter().map(|(_, s)| *s).collect::<Vec<_>>();
     let Some(i) = select(ui, keys, term, "Worktree", &labels).await? else {
@@ -79,35 +84,43 @@ pub(super) async fn pick(
     let source = branches
         .get(target)
         .context("Worktree is no longer registered")?;
-    let dest = &branches[&layout.main];
-    let (title, confirm, action) = match choice {
-        Choice::Merge => (
-            format!("Merge {source} into {dest}?"),
-            "Merge and keep this worktree",
-            Action::Merge(Some(target.display().to_string())),
-        ),
-        Choice::Finish => (
-            format!("Merge {source} into {dest} and return?"),
-            "Finish and remove checkout · keep branch",
-            Action::Finish(false),
-        ),
-        Choice::Remove => (
-            match Layout::discover(target)?.commits_outside_main() {
-                Ok((n, base)) => format!("Remove {source}? · {n} commit(s) not in {base}"),
-                Err(_) => format!("Remove {source}? · merge status unknown"),
-            },
-            "Remove checkout · keep branch",
-            Action::Remove(Some(target.display().to_string()), false),
-        ),
-        _ => unreachable!(),
+    let path = target.to_str().context("Invalid checkout path")?.to_owned();
+    let action = if remove {
+        let title = match Layout::discover(target)?.commits_outside_main() {
+            Ok((n, base)) => format!("Remove {source}? · {n} commit(s) not in {base}"),
+            Err(_) => format!("Remove {source}? · merge status unknown"),
+        };
+        let options = ["Cancel", "Remove checkout and ignored files · keep branch"];
+        (select(ui, keys, term, &title, &options).await? == Some(1))
+            .then_some(Action::Remove(Some(path), false))
+    } else {
+        let title = format!("Merge {source} into {dest}? · Keep both branches");
+        let mut options = vec!["Cancel", "Merge and keep checkout · stay here"];
+        if linked && at_root {
+            options.push("Merge and return · remove checkout and ignored files");
+        }
+        match select(ui, keys, term, &title, &options).await? {
+            Some(1) => Some(Action::Merge(Some(path))),
+            Some(2) => Some(Action::Finish(false)),
+            _ => None,
+        }
     };
-    Ok((select(ui, keys, term, &title, &["Cancel", confirm]).await? == Some(1)).then_some(action))
+    if action.is_some() {
+        let current = layout.branches()?;
+        anyhow::ensure!(
+            current.get(target) == Some(source) && current.get(&layout.main) == Some(dest),
+            "Checkout or destination branch changed. Open /worktree again."
+        );
+    }
+    Ok(action)
 }
 
 // Anchor above the prompt, leaving the current conversation visible.
 fn panel(f: &mut Frame, p: Palette, title: &str, rows: u16, hint: &str) -> Rect {
     let screen = f.area();
-    let width = screen.width.min(68);
+    let width = screen
+        .width
+        .min(title.width().saturating_add(4).clamp(68, u16::MAX as usize) as u16);
     let height = (rows + 3).min(screen.height);
     let gap = screen.height.saturating_sub(height).min(8);
     let area = Rect::new(
@@ -150,8 +163,9 @@ async fn select(
 ) -> Result<Option<usize>> {
     let mut state = ListState::default();
     let mut i = 0;
+    let mut pressed = None;
     loop {
-        let mut visible = false;
+        let mut hitbox = Rect::default();
         term.draw(|f| {
             ui.render(f, None);
             let p = ui.theme.palette();
@@ -162,11 +176,18 @@ async fn select(
                 labels.len().min(7) as u16,
                 "↑↓ navigate · Enter select · Esc cancel",
             );
-            visible = area.width >= 22 && area.height > 0;
-            if !visible {
+            // Never accept a truncated destructive choice or branch pair.
+            let confirm = labels.first().is_some_and(|s| s.as_ref() == "Cancel");
+            let clipped = confirm
+                && labels
+                    .iter()
+                    .any(|s| s.as_ref().width() + 2 > usize::from(area.width));
+            if area.width < 22 || area.height == 0 || title.width() > area.width as usize || clipped
+            {
                 f.render_widget("Resize · Esc cancel".fg(p.warn), area);
                 return;
             }
+            hitbox = area;
             state.select(Some(i));
             f.render_stateful_widget(
                 List::new(labels.iter().map(|s| s.as_ref()))
@@ -180,7 +201,30 @@ async fn select(
         let Some(event) = next_event(keys).await else {
             return Ok(None);
         };
-        if let Event::Key(k) = event? {
+        let event = event?;
+        if let Event::Mouse(m) = event {
+            let row = hitbox
+                .contains(Position::new(m.column, m.row))
+                .then(|| state.offset() + usize::from(m.row - hitbox.y))
+                .filter(|&idx| idx < labels.len());
+            match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    pressed = row;
+                    if let Some(idx) = row {
+                        i = idx;
+                    }
+                }
+                MouseEventKind::Up(MouseButton::Left) if pressed.take() == row && row.is_some() => {
+                    return Ok(row);
+                }
+                MouseEventKind::ScrollUp => i = i.saturating_sub(1),
+                MouseEventKind::ScrollDown => i = (i + 1).min(labels.len() - 1),
+                _ => (),
+            }
+            continue;
+        }
+        pressed = None;
+        if let Event::Key(k) = event {
             if k.kind == KeyEventKind::Release {
                 continue;
             }
@@ -188,7 +232,9 @@ async fn select(
                 return Ok(None);
             }
             match k.code {
-                Key::Enter if visible && k.kind == KeyEventKind::Press => return Ok(Some(i)),
+                Key::Enter if !hitbox.is_empty() && k.kind == KeyEventKind::Press => {
+                    return Ok(Some(i));
+                }
                 Key::Up | Key::BackTab => i = (i + labels.len() - 1) % labels.len(),
                 Key::Down | Key::Tab => i = (i + 1) % labels.len(),
                 _ => (),

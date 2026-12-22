@@ -68,7 +68,10 @@ pub(crate) fn confirm_cleanup(nav: Navigation) -> impl IntoView {
             AlertDialogContent {
                 AlertDialogHeader {
                     AlertDialogTitle {{title}}
-                    AlertDialogDescription {{move || offer.with(|s|s.as_ref().map(|o|o.message.clone()).unwrap_or_default())}}
+                    AlertDialogDescription {{move || offer.with(|s|s.as_ref().map(|o| {
+                        // The native description collapses newlines. Keep a visible separator.
+                        o.message.replace("\n\n", " — ")
+                    }).unwrap_or_default())}}
                 }
                 AlertDialogFooter {
                     AlertDialogCancel(on:click=move |_| {

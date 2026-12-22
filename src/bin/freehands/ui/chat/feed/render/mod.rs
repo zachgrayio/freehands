@@ -61,7 +61,11 @@ impl Row {
                     "── ".fg(p.edge),
                     format!("{DOT} Resumed").fg(p.good).bold(),
                 ]);
-                for field in &self.line.spans {
+                // Drop the call count before dropping the model on narrow grids.
+                let fields = &self.line.spans;
+                let skip_calls = fields.len() >= 2
+                    && divider.width() + fields[0].width() + fields[1].width() + 9 > width as usize;
+                for field in fields.iter().skip(usize::from(skip_calls)) {
                     if divider.width() + field.width() + 6 > width as usize {
                         continue;
                     }

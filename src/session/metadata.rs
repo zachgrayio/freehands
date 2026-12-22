@@ -30,6 +30,9 @@ impl Mode {
 pub struct Meta {
     /// Canonical UUID identifying the session directory.
     pub id: String,
+    /// Source conversation, for display only. No dependency on its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
     /// Optional user-assigned or derived session title.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,

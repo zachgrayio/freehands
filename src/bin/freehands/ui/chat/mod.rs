@@ -1,4 +1,5 @@
 //! One chat session. Neither rendering nor the event loop owns the host window.
+mod branch;
 mod browser;
 mod commands;
 mod context;
@@ -56,6 +57,8 @@ pub(super) struct Ui {
     followups: std::collections::VecDeque<String>,
     host: String,
     project: String,
+    branch: Option<branch::BranchWatch>,
+    refresh_workspace: bool,
     folder: String,
     last_title: String,
     interaction: Interaction,
@@ -125,6 +128,7 @@ impl Ui {
         self.plan = a.settings.plan_async(m.mode).await?;
         self.http = self.plan && !a.chatgpt_uses_websocket();
         self.model = ModelLabel::new(&m.model, &m.effort);
+        self.prompt.current_model.clone_from(&self.model.name);
         self.api_context = m.mode == freehands::session::Mode::Api;
         self.window = a.context_window();
         self.context.limits = m.context_limits(self.window);
@@ -176,6 +180,7 @@ impl Ui {
         mut a: Agent,
         keys: &mut EventStream,
         term: &mut Terminal,
+        mut initial_prompt: Option<String>,
     ) -> Result<Agent> {
         let mut cwd = a.session.meta.cwd.clone();
         let mut stop = tokio_util::sync::CancellationToken::new().drop_guard();
@@ -191,7 +196,11 @@ impl Ui {
                 indexing = true;
             }
             self.draw(term, None)?;
-            let event = tokio::select! {
+            let initial = initial_prompt.is_some();
+            let input = tokio::select! {
+                _ = std::future::ready(()), if initial => {
+                    Input::Submit(initial_prompt.take().expect("initial prompt"))
+                }
                 signal = term.idle_signal() => {
                     match signal {
                         host::Signal::Theme(theme)=> self.theme=theme,
@@ -211,6 +220,10 @@ impl Ui {
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.git_loaded()=>continue,
+                ()=branch::BranchWatch::changed(&mut self.branch)=>{
+                    self.show_workspace(&cwd);
+                    continue;
+                }
                 (title, patch) = self.peer_turns.next() => {
                     if let Err(e) = freehands::session::journal::record_diff(
                         "peer_diff", &a.session, title.clone(), patch.clone(), Default::default()
@@ -234,7 +247,7 @@ impl Ui {
                         match response {
                             Ok(list) => {
                                 self.prompt.models = list;
-                                if self.prompt.area.lines()[0].starts_with("/model ") {self.prompt.suggest()}
+                                if self.prompt.model_picker_open { self.prompt.suggest() }
                             }
                             Err(e) => self.feed.line(format!("Cannot load models: {e}")),
                         }
@@ -245,10 +258,11 @@ impl Ui {
                 _ = tokio::time::sleep(Duration::from_secs(1)), if self.draw_rate.fps(Instant::now()).is_some() => continue,
                 _ = self.prompt.expire_quit() => continue,
                 _ = self.interaction.expire() => continue,
-                e = prompt_event(keys) => e,
+                e = prompt_event(keys), if !initial => {
+                    let Some(event) = e else { break };
+                    self.input(event?)
+                }
             };
-            let Some(event) = event else { break };
-            let input = self.input(event?);
             match input {
                 Input::SaveContext(working, auto) => {
                     match a.session.meta.save_context_limits(
@@ -289,38 +303,41 @@ impl Ui {
                 Input::Quit => break,
                 Input::Cancel => models.abort_all(),
                 Input::Scroll(movement) => self.feed.scroll(movement),
-                Input::Submit(s) if s == "/model" && self.prompt.models.is_empty() => {
+                Input::Submit(s) if !initial && s == "/model" && self.prompt.models.is_empty() => {
                     self.feed.command(&s);
                     let settings = a.settings.clone();
                     let id = a.session.meta.id.clone();
                     let mode = a.session.meta.mode;
                     self.prompt.set("/model ");
+                    self.prompt.suggest();
                     models.abort_all();
                     models.spawn(async move { (id, settings.models(mode).await) });
                 }
-                Input::Submit(s) if !s.is_empty() => match self.expand(s) {
-                    Ok(text) => {
-                        stop.token().cancel();
-                        let quit;
-                        #[cfg(feature = "gui")]
-                        term.working(true).await;
-                        (a, quit) = self.busy(a, keys, term, text).await?;
-                        #[cfg(feature = "gui")]
-                        if !quit {
-                            term.listen(&a).await;
-                            term.working(false).await;
+                Input::Submit(s) if !s.is_empty() => {
+                    match if initial { Ok(s) } else { self.expand(s) } {
+                        Ok(text) => {
+                            stop.token().cancel();
+                            let quit;
+                            #[cfg(feature = "gui")]
+                            term.working(true).await;
+                            (a, quit) = self.busy(a, keys, term, text).await?;
+                            #[cfg(feature = "gui")]
+                            if !quit {
+                                term.listen(&a).await;
+                                term.working(false).await;
+                            }
+                            if quit {
+                                break;
+                            }
                         }
-                        if quit {
-                            break;
-                        }
+                        Err(s) => match Box::pin(self.command(&mut a, &s, keys, term)).await {
+                            Ok(true) => break,
+                            Ok(false) => self.status(&a).await?,
+                            Err(_) if self.quitting => break,
+                            Err(e) => self.feed.line(format!("Error: {e:#}")),
+                        },
                     }
-                    Err(s) => match Box::pin(self.command(&mut a, &s, keys, term)).await {
-                        Ok(true) => break,
-                        Ok(false) => self.status(&a).await?,
-                        Err(_) if self.quitting => break,
-                        Err(e) => self.feed.line(format!("Error: {e:#}")),
-                    },
-                },
+                }
                 _ => (),
             }
         }

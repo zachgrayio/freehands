@@ -1,4 +1,5 @@
 //! Transcript edits, recovery and writer ownership.
+mod fork;
 mod replay;
 mod usage;
 
