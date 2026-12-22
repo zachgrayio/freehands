@@ -489,6 +489,12 @@ async fn same_batch_leave_and_rejoin_releases_cached_readers() -> Result<()> {
     // The owner can process up to 16 commands between refreshes.
     let _next = owner.join(root.to_owned(), b)?;
     assert_ne!(owner.session(b)?.peer.me.instance, instance);
+    // The existing peer can acknowledge the rejoin before the new peer's
+    // first refresh. Observe may be queued in the same batch as Join.
+    assert!(owner.session(a)?.peer.reconcile()?);
+    let (tx, rx) = oneshot::channel();
+    owner.dispatch(Command::Observe(b, tx));
+    assert!(rx.await??.is_some());
     assert!(owner.session(b)?.peer.leave()?);
     assert!(owner.session(a)?.peer.leave()?);
     Ok(())

@@ -200,8 +200,14 @@ impl Owner {
             }
             Command::Observe(sid, reply) => {
                 let _ = reply.send(self.session(sid).and_then(|s| {
-                    if !s.peer.roster()?.ready() {
+                    let roster = s.peer.roster()?;
+                    if !roster.ready() {
                         return Ok(None);
+                    }
+                    // Join acknowledges our own slot immediately. The other owners
+                    // can finish the epoch before this batch reaches refresh().
+                    if s.peer.others.len() + 1 != usize::from(roster.count) {
+                        s.peer.readers(&roster)?;
                     }
                     let seen = s.peer.observe()?;
                     s.refresh_view()?;
