@@ -59,7 +59,7 @@ With the field disabled, peering still coordinates commands using a workspace-wi
 
 ## Write intent starts with the model
 
-Freehands exposes the selected [code mode](collaborative-notebooks.md) as a tool. Each mode takes `action` and, for evaluation, `code`. All support optional `description` and `timeout_s`.
+Freehands exposes the selected [code mode](collaborative-notebooks.md) as a tool. Each mode takes `action` and, for evaluation, `code`. All support `timeout_s`. Interactive sessions also expose `description`; headless peers report activity without sending command text.
 Workspace sessions use `editing` for the paths a command intends to change, even when working alone. A read needs no `editing` field. For example, a Bash call that writes to `src/parser.rs` would declare that path:
 
 ```json

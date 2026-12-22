@@ -9,10 +9,17 @@ use async_openai::types::responses::{
 };
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-fn worker_tools(mode: shell::ToolMode, command_only: bool) -> [Tool; 1] {
-    if command_only {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Interface {
+    Interactive,
+    Headless,
+    Command,
+}
+
+fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
+    if interface == Interface::Command {
         return [Tool::Function(FunctionTool {
             name: mode.name().into(),
             description: mode.command_description().map(str::to_owned),
@@ -34,6 +41,12 @@ fn worker_tools(mode: shell::ToolMode, command_only: bool) -> [Tool; 1] {
     let caps = mode.capabilities();
     let mut params = shell::Cell::json_schema(&mut schemars::SchemaGenerator::default()).to_value();
     let props = &mut params["properties"];
+    if interface == Interface::Headless {
+        props
+            .as_object_mut()
+            .expect("cell properties")
+            .remove("description");
+    }
     let actions = [Action::Eval, Action::Inspect, Action::Stack, Action::Pop]
         .into_iter()
         .filter(|a| caps.supports(*a))
@@ -48,7 +61,7 @@ fn worker_tools(mode: shell::ToolMode, command_only: bool) -> [Tool; 1] {
         source.push_str(&format!(" End with {}.", mode.terminator()));
     }
     if caps.stack || caps.pop {
-        source.push_str(" Omit for other actions.");
+        source.push_str(" Use an empty string for other actions.");
     }
     props["code"]["description"] = source.into();
     if caps.persistent {
@@ -87,7 +100,6 @@ fn worker_tools(mode: shell::ToolMode, command_only: bool) -> [Tool; 1] {
         name: mode.name().into(),
         description: Some(description),
         parameters: Some(params),
-        strict: Some(false),
         ..Default::default()
     })]
 }
@@ -99,15 +111,12 @@ struct WorkerTools {
     base: [Tool; 1],
     schema: serde_json::Value,
 }
-fn worker(mode: shell::ToolMode, command_only: bool) -> std::sync::Arc<WorkerTools> {
-    use std::{
-        collections::HashMap,
-        sync::{Arc, Mutex},
-    };
-    type Cache = HashMap<(shell::ToolMode, bool), Arc<WorkerTools>>;
+fn worker(mode: shell::ToolMode, interface: Interface) -> Arc<WorkerTools> {
+    use std::{collections::HashMap, sync::Mutex};
+    type Cache = HashMap<(shell::ToolMode, Interface), Arc<WorkerTools>>;
     static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
     let build = || {
-        let advisory = worker_tools(mode, command_only);
+        let advisory = worker_tools(mode, interface);
         let base = without_editing(advisory.clone());
         let schema = serde_json::to_value(&base).expect("Worker schema");
         Arc::new(WorkerTools {
@@ -122,12 +131,12 @@ fn worker(mode: shell::ToolMode, command_only: bool) -> std::sync::Arc<WorkerToo
     CACHE
         .lock()
         .expect("Code mode schema cache")
-        .entry((mode, command_only))
+        .entry((mode, interface))
         .or_insert_with(build)
         .clone()
 }
-pub(super) fn schema(mode: shell::ToolMode, command_only: bool) -> serde_json::Value {
-    worker(mode, command_only).schema.clone()
+pub(super) fn schema(mode: shell::ToolMode, interface: Interface) -> serde_json::Value {
+    worker(mode, interface).schema.clone()
 }
 
 fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
@@ -172,7 +181,7 @@ pub(in crate::agent) struct Request {
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Text>,
     #[serde(skip)]
-    mode: shell::ToolMode,
+    worker: Option<Arc<WorkerTools>>,
     tools: Vec<Tool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
@@ -196,8 +205,8 @@ impl Request {
         h.finalize().into()
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
-        if advertise_editing {
-            self.tools = worker(self.mode, false).advisory.to_vec();
+        if advertise_editing && let Some(worker) = &self.worker {
+            self.tools = worker.advisory.to_vec();
         }
         self.history.peer_tail(tail);
     }
@@ -207,9 +216,10 @@ impl Request {
         runner_context: &str,
         window: u64,
         mode: shell::ToolMode,
-        command_only: bool,
+        interface: Interface,
     ) -> Self {
         let m = &session.meta;
+        let worker = worker(mode, interface);
         // Keep the stable SELF prompt in the cacheable history. Stored Responses
         // need fresh top-level instructions even when chaining by response ID.
         let (prefix, instructions, threshold) = match m.mode {
@@ -225,8 +235,8 @@ impl Request {
                 context: m.reasoning_context(),
             },
             text: m.verbosity().map(|verbosity| Text { verbosity }),
-            mode,
-            tools: worker(mode, command_only).base.to_vec(),
+            tools: worker.base.to_vec(),
+            worker: Some(worker),
             max_output_tokens: None,
             parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
@@ -253,7 +263,7 @@ impl Request {
                 context: None,
             },
             text: None,
-            mode: shell::ToolMode::default(),
+            worker: None,
             tools: vec![],
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -268,7 +278,7 @@ mod schema_tests {
     #[test]
     fn missing_provider_does_not_pin_a_placeholder_schema() {
         let mode = "not_installed".parse().expect("valid mode");
-        let params = &schema(mode, false)[0]["parameters"];
+        let params = &schema(mode, Interface::Interactive)[0]["parameters"];
         assert_eq!(
             params["properties"]["action"]["enum"],
             serde_json::json!(["eval"])
@@ -276,16 +286,37 @@ mod schema_tests {
         assert!(!params.to_string().contains("inspect"));
         assert!(!params.to_string().contains("reset the notebook"));
         assert!(!std::sync::Arc::ptr_eq(
-            &worker(mode, false),
-            &worker(mode, false)
+            &worker(mode, Interface::Interactive),
+            &worker(mode, Interface::Interactive)
         ));
+    }
+    #[test]
+    fn headless_schemas_keep_peer_edits_without_description_or_strict_override() {
+        for name in ["bash", "ocaml", "javascript", "starlark"] {
+            let mode = name.parse().expect("provider ID");
+            for interface in [Interface::Interactive, Interface::Headless] {
+                let w = worker(mode, interface);
+                for (tools, peered) in [(&w.base, false), (&w.advisory, true)] {
+                    let tool = serde_json::to_value(&tools[0]).expect("tool schema");
+                    assert!(tool.get("strict").is_none());
+                    let props = &tool["parameters"]["properties"];
+                    assert_eq!(
+                        props.get("description").is_some(),
+                        interface == Interface::Interactive
+                    );
+                    assert_eq!(props.get("editing").is_some(), peered);
+                    assert_eq!(props["timeout_s"]["type"], "integer");
+                    assert_eq!(props["code"]["type"], "string");
+                }
+            }
+        }
     }
     #[test]
     fn workspace_schema_adds_editing_and_descriptions_are_optional() {
         let mode = shell::ToolMode::command_mode();
-        let base = schema(mode, false);
-        let mut advisory =
-            serde_json::to_value(&worker(mode, false).advisory).expect("advisory schema");
+        let base = schema(mode, Interface::Interactive);
+        let mut advisory = serde_json::to_value(&worker(mode, Interface::Interactive).advisory)
+            .expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
             .as_object_mut()
@@ -303,7 +334,7 @@ mod schema_tests {
         assert_eq!(
             schema(
                 "ocaml".parse::<shell::ToolMode>().expect("provider ID"),
-                false
+                Interface::Interactive
             )[0]["parameters"]["required"],
             serde_json::json!(["action"])
         );
@@ -361,7 +392,7 @@ mod tests {
                     "",
                     s.meta.window(),
                     "bash".parse::<shell::ToolMode>().expect("provider ID"),
-                    false,
+                    Interface::Interactive,
                 ))?;
                 assert_eq!(body["reasoning"]["effort"], "high");
                 assert!(body["reasoning"].get("summary").is_none());
@@ -403,7 +434,7 @@ mod tests {
                 runner,
                 100000,
                 "bash".parse::<shell::ToolMode>().expect("provider ID"),
-                false,
+                Interface::Interactive,
             )
         };
         let first = request("rules", "");
@@ -444,7 +475,7 @@ mod tests {
                     "",
                     100000,
                     "bash".parse::<shell::ToolMode>().expect("provider ID"),
-                    false,
+                    Interface::Interactive,
                 )
             };
             let base = to_value(request())?;

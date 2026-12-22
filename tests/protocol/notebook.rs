@@ -465,12 +465,18 @@ async fn start_exec(
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     ensure!(first["tools"][0]["name"] == tool);
-    if tool == "bash" && exec_options.contains(&"--peer") {
-        assert_eq!(first["tools"][0]["strict"], false);
-        let params = &first["tools"][0]["parameters"];
+    let spec = &first["tools"][0];
+    assert!(spec.get("strict").is_none());
+    let params = &spec["parameters"];
+    assert!(params["properties"].get("description").is_none());
+    let instructions = first["input"][0].to_string();
+    assert!(
+        !instructions.contains("short description") && !instructions.contains("Description field")
+    );
+    if exec_options.contains(&"--peer") {
         assert_eq!(params["required"], json!(["action"]));
-        assert_eq!(params["properties"]["description"]["type"], "string");
-        assert!(first["input"][0].to_string().contains("Description field"));
+    } else {
+        assert!(!instructions.contains("Bias towards action"));
     }
     if tool == "starlark" {
         let prompt = first["input"][0].to_string();

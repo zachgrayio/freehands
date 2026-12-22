@@ -155,7 +155,9 @@ A fatal worker error is `{"type":"error","message":"..."}`. An invalid frame, lo
 
 ### Command providers
 
-For solo `exec`, a provider with `command_description` (such as Bash) gets a shorter prompt and a model schema with `command` and optional `timeout_s`. The host sends `command` as `code` with `action: "eval"`. Interactive and peered calls keep the full schema.
+Solo `exec` uses a shorter prompt. Providers with `command_description` (such as Bash) expose `command` and optional `timeout_s`. The host sends `command` as `code` with `action: "eval"`. Notebooks and peered calls retain `action` and `code`.
+
+All `exec` calls omit the model-facing `description` argument, including `--peer`. The worker protocol is unchanged. Freehands leaves `strict` unset on Responses tools and validates arguments locally. For `stack` and `pop`, `code` may be omitted or empty. Reads can use `editing: []` when the field is present.
 
 Each command starts a fresh shell. Unpeered `eval` calls without declared edits can share a supervisor so redirected background jobs survive between calls. Cancellation, a timeout or the end of the turn stops them. Peered calls and inspections drain descendants before returning.
 

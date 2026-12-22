@@ -315,9 +315,9 @@ impl<R: shell::Runner> Agent<R> {
     }
     fn append_meter(&mut self, tool_chars: usize) {
         let meta = &self.session.meta;
-        if self.command_only() && meta.mode == crate::session::Mode::Local {
+        if self.solo_exec() && meta.mode == crate::session::Mode::Local {
             self.session
-                .push(message("developer", meta.command_meter()));
+                .push(message("developer", meta.compact_meter()));
             return;
         }
         let mut line = meta.meter(self.context_window());

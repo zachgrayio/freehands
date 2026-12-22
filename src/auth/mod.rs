@@ -44,7 +44,7 @@ pub struct Settings {
     rotations: tokio_util::task::TaskTracker,
     /// Explicit override, otherwise use the active session model's window.
     pub context_window: Option<u64>,
-    /// Use the provider's compact command interface for solo headless runs.
+    /// Omit interactive tool descriptions and use the compact prompt for solo exec.
     pub headless: bool,
     /// Model steps per submission. Interactive frontends remove the headless cap.
     pub max_turns: Option<std::num::NonZeroU64>,

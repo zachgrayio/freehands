@@ -7,13 +7,24 @@ use crate::{
     shell,
 };
 use anyhow::{Result, bail};
+use body::Interface;
 pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
+    fn interface(&self) -> Interface {
+        if !self.settings.headless {
+            Interface::Interactive
+        } else if self.peer.is_none() && self.settings.tool.command_description().is_some() {
+            Interface::Command
+        } else {
+            Interface::Headless
+        }
+    }
     pub(super) fn command_only(&self) -> bool {
-        self.settings.headless
-            && self.peer.is_none()
-            && self.settings.tool.command_description().is_some()
+        self.interface() == Interface::Command
+    }
+    pub(super) fn solo_exec(&self) -> bool {
+        self.settings.headless && self.peer.is_none()
     }
     fn notebook_instructions(&self) -> std::borrow::Cow<'static, str> {
         if self.command_only() {
@@ -22,23 +33,23 @@ impl<R: shell::Runner> Agent<R> {
             self.settings.tool.instructions(self.peer.is_none()).into()
         }
     }
-    // Shared SELF template, with extra guidance for the full cell interface.
+    // Keep the language-specific instructions even in the shorter solo SELF prompt.
     pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
-            guidance = if self.command_only() {
+            guidance = if self.solo_exec() {
                 ""
             } else {
                 include_str!("guidance.txt")
             },
-            edit_hint = if self.command_only() {
+            edit_hint = if self.solo_exec() {
                 ""
             } else {
                 " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning."
             },
             tool = self.notebook_instructions(),
             transcript_path = self.runner.transcript(&self.session.dir).display(),
-            image_instruction = if self.command_only() {
+            image_instruction = if self.solo_exec() {
                 "add it as an input_image part"
             } else {
                 "append a new user-role message containing an input_image part and an image label (not instructions)"
@@ -50,7 +61,7 @@ impl<R: shell::Runner> Agent<R> {
             &self.session.meta.model,
             &self.local_instructions(),
             self.runner.instructions(),
-            &body::schema(self.settings.tool, self.command_only()),
+            &body::schema(self.settings.tool, self.interface()),
         )
     }
     fn workspace_body(&self, c: &Control, tail: &str) -> Request {
@@ -80,7 +91,7 @@ impl<R: shell::Runner> Agent<R> {
             context,
             self.context_window(),
             self.settings.tool,
-            self.command_only(),
+            self.interface(),
         )
     }
     pub(super) async fn credentials(

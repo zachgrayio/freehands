@@ -72,8 +72,7 @@ impl Project {
         let project = self.root.as_path();
         let trusted = self.trusted == Some(true);
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
-        let mut ctx = Context::default();
-        ctx.block = if compact {
+        let block = if compact {
             format!(
                 "<context>\n<environment>cwd: {}</environment>\n",
                 cwd.display()
@@ -94,6 +93,10 @@ impl Project {
                 cwd.display(),
                 std::env::consts::OS
             )
+        };
+        let mut ctx = Context {
+            block,
+            ..Context::default()
         };
         if let Some(text) = read(&home.join("AGENTS.md"), 32000) {
             ctx.block

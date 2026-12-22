@@ -124,7 +124,7 @@ impl Meta {
             Mode::Api => None,
         }
     }
-    pub(crate) fn command_meter(&self) -> String {
+    pub(crate) fn compact_meter(&self) -> String {
         let elapsed = crate::now().saturating_sub(self.started) as f64 / 60.;
         format!(
             "[harness] turn {} | context {} tokens | total in {} (cached {}) out {} | {elapsed:.1} min elapsed",
