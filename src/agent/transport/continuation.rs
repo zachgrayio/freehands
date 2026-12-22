@@ -1,6 +1,6 @@
 //! Optional SELF continuation. The local transcript is always complete. Neither
 //! side of this single-use handshake (socket parent, history anchor) is persisted.
-use super::{Request, Settings, Transport, websocket::IDLE_LIMIT};
+use super::{Request, Settings, Transport};
 use crate::{auth::BASE, session::Session};
 use uuid::Uuid;
 
@@ -43,13 +43,7 @@ impl Transport {
         else {
             return false;
         };
-        signature == current
-            && self
-                .socket
-                .as_ref()
-                .is_some_and(|(_, last)| last.elapsed() < IDLE_LIMIT)
-            && self.completed.len() < 1024
-            && body.history.resume(anchor, through, id)
+        signature == current && self.socket.is_some() && body.history.resume(anchor, through, id)
     }
 
     pub(in crate::agent) fn reproducible(
