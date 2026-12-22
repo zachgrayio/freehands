@@ -1,0 +1,6 @@
+filegroup(
+    name = "evals",
+    srcs = ["//src/bin:terminal", "//src/bin:llvm_license", "//src/bin:providers", "//src/bin:clang_headers", "//examples:pilot_plan"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)

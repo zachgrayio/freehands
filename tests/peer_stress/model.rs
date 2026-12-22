@@ -35,12 +35,19 @@ impl Model {
     // next request then arrives on a new socket. Only replace an idle socket
     // before receiving a frame; never replay a request or retry a reply.
     async fn request(&mut self) -> Result<Value> {
-        if let Some(ws) = self.socket.as_mut() {
+        while let Some(ws) = self.socket.as_mut() {
             match ws.next().await {
                 None
                 | Some(Ok(Message::Close(_)))
-                | Some(Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => (),
-                Some(Err(WsError::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                | Some(Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
+                    break;
+                }
+                Some(Err(WsError::Io(e))) if e.kind() == std::io::ErrorKind::ConnectionReset => {
+                    break;
+                }
+                // Flush tungstenite's automatic reply to the agent's binary idle probe.
+                Some(Ok(Message::Ping(_))) => ws.flush().await?,
+                Some(Ok(Message::Pong(_))) => (),
                 Some(frame) => {
                     return Ok(serde_json::from_str(frame?.to_text()?)?);
                 }
@@ -222,6 +229,31 @@ async fn loopback_accepts_idle_socket_replacement() -> Result<()> {
             assert_eq!(model.request().await?, json!(n));
             model.reply(json!(n)).await?;
         }
+        anyhow::Ok(())
+    };
+    timeout(WAIT, async { tokio::try_join!(client, server) }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn loopback_answers_binary_idle_probe_before_next_request() -> Result<()> {
+    let mut model = Model::bind().await?;
+    let url = format!("ws://{}", model.listener.local_addr()?);
+    let client = async {
+        let (mut socket, _) = tokio_tungstenite::connect_async(&url).await?;
+        socket.send(Message::text("1")).await?;
+        let nonce = vec![0xff, 0x00];
+        socket.send(Message::Ping(nonce.clone().into())).await?;
+        assert_eq!(
+            socket.next().await.context("missing pong")??,
+            Message::Pong(nonce.into())
+        );
+        socket.send(Message::text("2")).await?;
+        anyhow::Ok(())
+    };
+    let server = async {
+        assert_eq!(model.request().await?, 1);
+        assert_eq!(model.request().await?, 2);
         anyhow::Ok(())
     };
     timeout(WAIT, async { tokio::try_join!(client, server) }).await??;

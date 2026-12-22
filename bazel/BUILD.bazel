@@ -1,5 +1,5 @@
-exports_files(["runfiles.rs"])
-exports_files(glob(["*.patch"]))
+exports_files(["runfiles.rs", "windows_test.py"])
+exports_files(glob(["*.patch"]) + ["duckdb.BUILD.bazel"])
 
 [config_setting(
     name = os + "_" + cpu,

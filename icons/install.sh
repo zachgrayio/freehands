@@ -6,7 +6,7 @@ case $(uname -s) in
     Linux)
         data=${XDG_DATA_HOME:-$HOME/.local/share}
         exe=$HOME/.local/bin/freehands
-        bazel run -c opt //:install -- --root "$HOME/.local"
+        bazel run -c opt //tools/distribution:install -- --root "$HOME/.local"
         install -Dm644 icons/freehands.png "$data/icons/hicolor/1024x1024/apps/$id.png"
         mkdir -p "$data/applications"
         cat > "$data/applications/$id.desktop" <<EOF
@@ -25,7 +25,7 @@ EOF
         mkdir -p "$app/MacOS" "$app/Resources"
         stage=$(mktemp -d)
         trap 'rm -rf "$stage"' EXIT
-        bazel run -c opt //:install -- --root "$stage"
+        bazel run -c opt //tools/distribution:install -- --root "$stage"
         cp -R "$stage/bin/." "$app/MacOS/"
         install -m644 icons/freehands.icns "$app/Resources/"
         cat > "$app/MacOS/FreehandsLauncher" <<'EOF'

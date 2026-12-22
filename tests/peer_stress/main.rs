@@ -363,6 +363,18 @@ fn concurrent_agents() -> Result<()> {
     run(n, false)
 }
 
+// Reuse the same test binary for the extra Unix CI trials. Run them in
+// sequence so the load on the machine is always one group of peers.
+#[cfg(unix)]
+#[test]
+#[ignore = "extended peer stress; run explicitly on Unix"]
+fn capacity_rollover() -> Result<()> {
+    for n in [16, 12, 16] {
+        run(n, false).with_context(|| format!("stress with {n} peers"))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn adapter_migrations() -> Result<()> {
     run(4, true)

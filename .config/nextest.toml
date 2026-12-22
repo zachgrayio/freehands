@@ -1,8 +1,0 @@
-nextest-version = "0.9.154"
-
-# The fixture enforces its own 90s deadline. Bound the whole test group
-# as well in case an OS wait hangs during child teardown.
-[[profile.default.overrides]]
-platform = 'cfg(target_os = "macos")'
-filter = 'binary(peer_stress) & test(=concurrent_agents)'
-slow-timeout = { period = "60s", terminate-after = 2 }

@@ -2,17 +2,20 @@
 common --enable_bzlmod
 common --enable_platform_specific_config
 # Open the caller's project, not Bazel's runfiles directory.
-run --run_in_cwd --compilation_mode=opt
+run --run_in_cwd
 # osx.from_host() exposes individual SDK files, not a single sysroot artifact.
 common:macos --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false
 build --incompatible_strict_action_env
-# Keep native tools on the host, but allow Linux x64 tests targeting the CI sysroot.
-test:linux --extra_execution_platforms=@platforms//host,@llvm//platforms:linux_x86_64_gnu.2.36
+# Use the same sysroot as CI: LLVM's default glibc predates symbols in
+# the system libxkbcommon. Keep build tools on the native host.
+build:linux --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
+build:linux --extra_execution_platforms=@platforms//host,@llvm//platforms:linux_x86_64_gnu.2.36
 test --test_output=errors --test_env=PATH
 common:windows --host_platform=//:windows_msvc
 common:windows --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1
 common:windows --repo_env=BAZEL_WINDOWS_SDK_EULA=1
-test:windows --test_env=PATHEXT
+# Run host tests via the short-TEMP Python wrappers on Windows, not twice.
+test:windows --test_env=PATHEXT --test_tag_filters=-direct_host
 
 try-import %workspace%/.bazelrc.ci
 try-import %workspace%/.bazelrc.buildbuddy

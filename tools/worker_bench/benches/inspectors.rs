@@ -144,7 +144,7 @@ fn root() -> PathBuf {
 fn main() {
     let dist = env::var_os("FREEHANDS_INSPECTOR_DIST")
         .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("bazel-bin/dist"));
+        .unwrap_or_else(|| root().join("bazel-bin/src/bin"));
     // The host re-execs itself on Unix. Replace the benchmark process with
     // the actual supervisor, preserving its PID, process group and pipes.
     #[cfg(unix)]

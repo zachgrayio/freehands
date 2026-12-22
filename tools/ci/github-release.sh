@@ -17,9 +17,9 @@ cd "$work"
 linux=freehands-linux-x86_64.tar.gz
 mac=freehands-macos-arm64.tar.gz
 windows=freehands-windows-x64.zip
-buildkite-agent artifact download "$linux" . --step package-linux
-buildkite-agent artifact download "$mac" . --step check-macos
-buildkite-agent artifact download "$windows" . --step check-windows
+buildkite-agent artifact download "$linux" . --step linux
+buildkite-agent artifact download "$mac" . --step macos
+buildkite-agent artifact download "$windows" . --step windows
 for asset in "$linux" "$mac" "$windows"; do
     [[ -s $asset && ! -L $asset ]] || { echo "Missing or invalid $asset" >&2; exit 1; }
 done

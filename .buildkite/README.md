@@ -1,54 +1,68 @@
-# Buildkite CI and releases
+# Buildkite CI
 
-For ordinary development, use the [local checks](#check-locally). The sections below cover [hosted setup](#hosted-setup), [release tags](#github-releases) and [native toolchain maintenance](#native-toolchain-producers).
+[The Rust generator](../tools/ci/src/bin/gen_ci_pipeline.rs) runs a Linux Rust
+checks job first. Linux, macOS and Windows jobs run in parallel only after it
+passes. The generator uses `rust-buildkite` Bazel macros throughout. There are
+no cross-builds or intermediate artifact transfers.
 
-## Pipeline entry point
+## Pipeline setup
 
-The Buildkite web UI owns the bootstrap. [pipeline.yml](pipeline.yml) mirrors it;
-committing that file does **not** change the UI. The job builds and tests the
-standalone [generator](../tools/ci/src/bin/gen_ci_pipeline.rs) before uploading
-its stdout. No Freehands build or opam installation is needed for this job.
+The Buildkite UI owns the entry point. [pipeline.yml](pipeline.yml) is a **mirror
+only**, not the job graph. Paste that bootstrap into the UI. It runs the standalone
+Cargo binary in a vanilla Rust image and uploads its stdout into the current build.
+Forward `BUILDKITE_BRANCH`, `BUILDKITE_TAG` and `BUILDKITE_MESSAGE` to the container
+so the generator can select packaging and optional checks.
 
-## Hosted setup
+The generator's `freehands-generator` volume is mounted at `/cache/generator`
+inside Docker. Cargo reuses registry and Git downloads (`CARGO_HOME`) and
+compiled dependencies (`CARGO_TARGET_DIR`) there. The generator still runs on
+every build; its YAML is never cached.
 
-- Configure the `linux-medium` x86-64 queue, hosted cache volumes, Docker and
-  Buildx. Use trusted builds only. The bootstrap can read `GITHUB_LFS_TOKEN`
-  for the private diff-base fetch. The repository does not require any LFS pull.
-- Add `BB_API_KEY` as a Buildkite secret for trusted Bazel jobs with
-  cache read/write and build event access to `freehands.buildbuddy.io`.
-  The [pre-command hook](hooks/pre-command) reads it on the host and writes
-  `.bazelrc.buildbuddy` in the checkout for Linux (including cross-builds)
-  and macOS. The post-command hook removes it. Local builds need no key.
-- Grant `PACKAGES_TOKEN` push/pull access to the
-  `packages.buildkite.com/zachgray/freehands-ci` Docker registry. The host publishes the toolchain on
-  the first cache miss. Bump the image revision in the generator when editing
-  [Dockerfile](../tools/ci/Dockerfile); existing tags are reused, not rebuilt.
-- The UI uses `bard-generator`, `/cache/bkcache/cargo-home` and
-  `/cache/bkcache/target`. Keep these paths. The root Cargo config selects
-  `host-tuple` because the UI runs Cargo from the checkout root, then executes
-  `/cache/bkcache/target/x86_64-unknown-linux-gnu/debug/gen_ci_pipeline`.
-  Buildkite determines cache sharing across pipelines; the name alone does not
-  guarantee a hit. The application steps have a separate `freehands-linux` cache.
-- The bootstrap image has Rust 1.97.1. To reuse that compiler instead of letting
-  rustup download the application's newer `rust-toolchain.toml` pin, add
-  `export RUSTUP_TOOLCHAIN=1.97.1` before the two Cargo commands in the UI.
-  Do not apply this override to the generated steps.
-- Enable branch and PR builds. Configure tags as described below. Replace any
-  required GitHub Actions checks in branch protection with the Buildkite check.
+To test and inspect the generator locally:
 
-## Jobs
+```sh
+cargo test --locked --manifest-path tools/ci/Cargo.toml
+cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
+```
 
-After the registry check, `build-linux` builds the optimized distribution and
-publishes its Bazel cache before `bazel-linux` runs any tests. The checks use
-the same cache, verify an extracted archive with `bazel run --config=ci_linux //:package -- --check`,
-run the suites, formatting and Clippy with `bazel test --config=ci_checks`,
-and [repeat peer stress](../tools/ci/test.sh) uncached at 16/12/16 peers.
-Only the bootstrap uses Cargo during normal builds. The separate native
-OCaml toolchain producers use Cargo when rebuilding their pinned images.
+Use trusted builds only. Restrict secrets by pipeline and job policy:
 
-`main`, tags and `[postmerge]` builds package an optimized Linux `.tar.gz`
-after the checks pass. Only stable version tags create a draft GitHub release.
-Release packaging repeats this check on the optimized distribution before upload.
+- `BB_API_KEY`: BuildBuddy cache read/write and build events for the checks
+  and native test steps. The [hook](hooks/pre-command) writes an owner-only ignored rc
+  file before Docker mounts the checkout and removes it after the command.
+- `PACKAGES_TOKEN`: read access to the Linux toolchain image. To update it,
+  build and push [the Dockerfile](../tools/ci/Dockerfile) for Linux x86-64
+  under a new tag, then change the image in the pipeline. The container uses
+  [Moby's default seccomp profile](../tools/ci/seccomp.json) plus permission
+  for `unshare(CLONE_FS)` to isolate the peer thread's umask. Do not run it
+  privileged. See [the license](../tools/ci/LICENSE.moby).
+- `GITHUB_RELEASE_TOKEN`: only for protected release tags, as described below.
+
+## Tests and caches
+
+`Rust checks` runs `bazel build --config=ci_checks --config=ci //...` plus the
+manual Rust helpers on `linux-small`. It requests only the Clippy and rustfmt
+output groups, so the first error stops the build before any platform tests start.
+Run `bazel build --config=checks //...` locally for the standard targets.
+
+`bazel test --config=ci_<platform> --config=ci //...` runs on each platform.
+Unix jobs also repeat peer stress at 16/12/16 peers without reusing results.
+Windows uses Git Bash and runs host tests through short-temp-path wrappers.
+See [native prerequisites](../docs/getting-started.md#build-from-source).
+
+Every Bazel command selects `ci` explicitly. It enables remote reads, uploads and
+build events, and requires the hook's `buildbuddy_auth` config. Missing headers
+fail the job instead of silently leaving the cache disabled. BuildBuddy caches the
+OCaml SDK separately from bytecode compilation and linking. The Linux and macOS
+Bazel jobs mount only `--repository_cache` on hosted volumes. Windows uses job-local
+storage. No job needs another job's build outputs to run its tests.
+
+Each build uses one profile on all platforms. Pull requests use `fastbuild`
+for tests and package verification, including optional checks. Pushes to `main`
+and tags use `opt` throughout. Only tagged builds upload package archives.
+Untagged `main` builds verify the packages locally and upload no artifacts.
+C++ smoke tests run on all platforms. `[bench-modes]` runs Linux Criterion
+benchmarks and publishes reports except on untagged `main` builds.
 
 ## GitHub releases
 
@@ -60,92 +74,15 @@ Before enabling **Build tags** in the pipeline's GitHub provider settings:
 2. Provide a dedicated `GITHUB_RELEASE_TOKEN` Buildkite secret. Prefer a
    short-lived GitHub App installation token; a fine-grained token limited to
    `zachgrayio/freehands` with **Contents: Read and write** also works. Do not
-   reuse `GITHUB_LFS_TOKEN` or `PACKAGES_TOKEN`. Restrict secret access to
+   reuse `PACKAGES_TOKEN`. Restrict secret access to
    trusted tag builds of this pipeline using Buildkite policy. A step's `if`
    condition alone does not prevent other jobs from requesting a secret.
 3. Enable tag builds. Push an annotated or signed tag such as `v0.1.0`.
    The release pattern is `vMAJOR.MINOR.PATCH` (no leading zeroes, suffixes
    or build metadata). Branch names and commit message markers do not qualify.
 
-Tags bypass native prompts. Each native check packages the optimized host and providers
-after its tests pass. Version tags also run the full Linux suite without a
-diff filter. The `github-release` job downloads the Linux x86_64 and macOS
-arm64 tarballs and Windows x64 ZIP from their specific steps in this build.
-It verifies the remote tag still identifies the tested commit, refuses to
-replace existing drafts or releases, and creates a **draft** with generated
-notes, the three archives and `SHA256SUMS`. Review and publish it in GitHub.
-The binaries are not code-signed or notarized. If an upload fails partway,
-inspect any existing draft before retrying.
-
-## Linux container isolation
-
-The Docker image maps the private OCaml switch to the hosted volume. Only that
-container opts out of nested opam sandboxing. [seccomp.json](../tools/ci/seccomp.json)
-is [Moby's default profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json)
-([Apache 2.0](../tools/ci/LICENSE.moby)) plus one rule: allow `unshare(CLONE_FS)`
-for the peer thread's private umask. Do not use privileged mode for these tests.
-
-## Native build and test jobs
-
-Select **Run macOS checks** or **Run Windows checks** on a build. The two
-blocks are independent and report `passed` while waiting. Each check depends
-only on its own block. Once selected, test failures count. Include `[macos]`,
-`[windows]` or `[all-platforms]` in the commit message to skip the corresponding
-prompt. Tags run both checks automatically.
-
-Each native job downloads the pinned Files package, verifies SHA-256 and
-restores the original prefix before building the CLI and running the workspace
-suite. The private OCaml switch must already work offline. Windows runs the
-normal peer test but skips the three extra capacity repeats. Build and test
-share a single VM; Windows has no hosted cache volume. Linux uses the existing
-versioned Docker image and hosted volume, not a duplicate Files archive.
-
-## Native toolchain producers
-
-`toolchain-macos` (`macos-medium`, Apple Silicon) and `toolchain-windows`
-(`windows-medium`, x64 MSVC) run independently of Linux. The generator uses
-Buildkite's inline `if_changed` lists, not a diff plugin. Both jobs watch the
-Rust pin, the shared installer and all four inputs to the opam
-stamp (including `windows.patch` on both platforms). Only Windows watches the
-PowerShell launcher. A normal application or docs change does not request a
-native toolchain. Since the upload diff spans a whole PR, the generator omits
-any producer whose input fingerprint already matches its pin. It hashes the
-listed files in order, normalizing CRLF to LF and separating each with NUL.
-
-The jobs need fresh hosts with Git, Bash, curl and native C/C++ tools (Xcode
-on macOS; Git for Windows, Visual Studio C++ tools and Windows SDK on Windows).
-They do not use Docker, hosted cache volumes or remote sccache. The installer
-checks download hashes, installs Rust and Nextest, and runs one notebook
-integration test to build and exercise the private OCaml switch. After the test
-passes, it uploads to the `zachgray/freehands-toolchains` **Files** registry.
-`PACKAGES_TOKEN` must also have Read Packages and Write Packages access there.
-
-The filename is `freehands-toolchain-<platform>-0.0.0-g<full-git-sha>.tgz`, where
-`<platform>` is `macos-arm64` or `windows-x64-msvc`. The SemVer prerelease
-identifies the exact checkout, not a mutable latest version. A retry checks the
-file URL before provisioning and skips an existing package. For subsequent
-application commits, pin the SHA of the trusted toolchain build, not the
-current application SHA. The download URL is
-`https://packages.buildkite.com/zachgray/freehands-toolchains/files/<filename>`.
-
-Restore only trusted archives at the original prefix: `/Users/Shared/freehands-ci`
-on macOS or `C:\fhci` on Windows. Set `RUSTUP_HOME`, `CARGO_HOME` and
-`FREEHANDS_OPAM_ROOT` to `rustup`, `cargo` and `opam` under that prefix, and
-prepend its `cargo/bin` to PATH. The system SDK and compiled application are
-not bundled. Publishing a candidate does not change what the tests trust.
-After reviewing a new pair of packages, update `TOOLCHAIN_COMMIT`, each
-`TOOLCHAIN_SHA256` from the registry and the `MAC_INPUTS` / `WINDOWS_INPUTS`
-fingerprints printed by the generator in `gen_ci_pipeline.rs`. If updating
-only one platform, keep the other platform on its own verified package SHA.
-
-## Check locally
-
-From the repository root:
-
-```sh
-cargo nt --manifest-path tools/ci/Cargo.toml
-cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
-```
-
-To exercise the Linux suite outside Docker, install the [native build
-prerequisites](../docs/getting-started.md#build-from-source) and Bazelisk, then run `bazel test //:host_tests //gui:gui_test //code_modes/...`.
+The release job runs only after all three platform jobs pass. It downloads
+those jobs' release archives, verifies the tag still identifies the tested
+commit and creates a **draft** with generated notes and `SHA256SUMS`.
+It refuses to replace an existing release or draft. Review it before publishing;
+the binaries are not code-signed or notarized.

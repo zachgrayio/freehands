@@ -70,37 +70,13 @@ fn bootstrap() {
 }
 
 fn main() {
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bazel")) {
-        let target = env::current_dir()
-            .expect("Bazel execution root")
-            .join(env::args_os().nth(2).expect("Bazel worker output"));
-        let temp = target.with_extension("build");
-        fs::create_dir_all(&temp).expect("Create OCaml build directory");
-        let status = Command::new(env::current_exe().expect("OCaml bootstrap executable"))
-            .current_dir("code_modes/ocaml")
-            .env("FREEHANDS_OCAML_BINARY", target)
-            .env("OUT_DIR", &temp)
-            .env("CARGO_PKG_NAME", "freehands_ocaml")
-            .status()
-            .expect("Run native OCaml bootstrap");
-        fs::remove_dir_all(temp).expect("Clean OCaml build directory");
-        assert!(status.success(), "OCaml bootstrap failed: {status}");
-        return;
-    }
-    let binary = env::var_os("FREEHANDS_OCAML_BINARY");
-    if binary.is_some() && env::args_os().nth(1).is_none() {
-        bootstrap();
-        return;
-    }
     println!("cargo:rerun-if-env-changed=FREEHANDS_BASH");
     println!("cargo:rerun-if-changed=build.rs");
-    if binary.is_none() {
-        assert_eq!(
-            env::var("HOST"),
-            env::var("TARGET"),
-            "Build Freehands on its native target with OCaml 5.3"
-        );
-    }
+    assert_eq!(
+        env::var("HOST"),
+        env::var("TARGET"),
+        "Build Freehands on its native target with OCaml 5.3"
+    );
     println!("cargo:rerun-if-changed=toolchain");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=prompt.txt");
@@ -170,13 +146,6 @@ fn main() {
     for line in packages.lines() {
         let (dir, archive) = line.split_once('|').expect("OCaml library path");
         compiler.args(["-I", dir, archive]);
-    }
-    if let Some(binary) = binary {
-        run(compiler
-            .args(["-linkall", "-custom", "-o"])
-            .arg(binary)
-            .args(["redirect.c", "interfaces.ml", "notebook.ml"]));
-        return;
     }
     let obj = if cfg!(windows) {
         "notebook.obj"

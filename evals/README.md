@@ -19,7 +19,7 @@ python -m unittest discover -s evals/tests
 
 RUNS="${RUNS:-$HOME/benchmark-runs}"
 mkdir -p "$RUNS"
-bazel build -c opt //:evals
+bazel build -c opt //evals
 ```
 
 Both suites default to the optimized Bazel bundle: a headless host, six workers and Clang's builtin headers. C++ also needs standard C++ development headers in the task image (for example, `g++` on Ubuntu). The first build compiles LLVM. The host-only login helper is never copied to a task.
@@ -123,7 +123,7 @@ The [meter](meter.py) stops before the next request, not during one in progress.
 For text-only Freehands, Python Freehand and Codex trials, use an existing `freehands login` where permitted by your plan. The Bazel target above builds the helper on the host:
 
 ```bash
-helper="$PWD/bazel-bin/pilot_plan"
+helper="$PWD/bazel-bin/examples/pilot_plan"
 ```
 
 Add `--chatgpt-helper "$helper"` to the Harbor command or a paid PeerBench trial. Only the helper reads or refreshes the login. Never mount the helper or login directory in a task. This route uses shared quota, with no API-key fallback or per-response output cap. Costs are API-equivalent estimates. Keep the auth route fixed across comparisons.
