@@ -131,32 +131,6 @@ On the 10 tasks all six configurations passed, total times ranged from 1,316 to 
 
 </details>
 
-### Peering on vs off
-
-Two agents implemented different features in one checkout across five scenarios. With peering off they still saw each other's changes on disk, but shared no plans or reservations. Time is the sum of the five scenario durations, each ending at the last handoff. Tokens and estimated costs include both agents. Bold marks lower totals within each pair.
-
-| Code mode | Peering | Checks passed | Total time | Input tokens | Reasoning tokens | Est. cost |
-|---|---|---:|---:|---:|---:|---:|
-| OCaml | Off | 9/10 | 857.58 s | 3,131,284 | 27,560 | $6.86 |
-| OCaml | On | 9/10 | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
-| C++ | Off | 9/10 | **1262.53 s** | **2,959,829** | 28,636 | **$5.70** |
-| C++ | On | 9/10 | 1359.18 s | 3,279,255 | **20,904** | $5.80 |
-
-In the OCaml pilot, peering reduced total time by **21.8%** and estimated cost by **18.0%**. In the later C++ run, peering reduced reasoning tokens by **27.0%**, while total time increased 7.7% and estimated cost increased 1.7%. The runs used different builds and protocols, and [response reuse differed within each pair](docs/peering.md#benchmark-details).
-
-### PeerBench by code mode vs Codex
-
-A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering; Codex sessions shared only the checkout. C++ used synchronized `exec` in a later run; the other Freehands modes used ACP. Every configuration passed all checks on two scenarios and missed the same check on the third.
-
-| Code mode | Check pass rate | Total time | Model calls | Input tokens | Est. cost |
-|---|---:|---:|---:|---:|---:|
-| Bash | 9/10 (90%) | 1231.75 s | 257 | 8.36M | $11.15 |
-| Starlark | 9/10 (90%) | 1221.33 s | 251 | 7.64M | $10.52 |
-| OCaml | 9/10 (90%) | 1192.23 s | **207** | **6.85M** | **$10.14** |
-| JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
-| C++ | 9/10 (90%) | 1565.15 s | 304 | 10.61M | $12.06 |
-| Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
-
 ### SQL data analysis: DABstep
 
 We compared three agents on nine [DABstep](docs/benchmarks.md#dabstep) questions about payment volumes and fees.
@@ -183,6 +157,32 @@ We compared three agents on nine [DABstep](docs/benchmarks.md#dabstep) questions
 | DABstep | 2528: Annual fee change after reclassification | 70.9 | 51.7 | **49.4** |
 
 </details>
+
+### Peering on vs off
+
+Two agents implemented different features in one checkout across five scenarios. With peering off they still saw each other's changes on disk, but shared no plans or reservations. Time is the sum of the five scenario durations, each ending at the last handoff. Tokens and estimated costs include both agents. Bold marks lower totals within each pair.
+
+| Code mode | Peering | Checks passed | Total time | Input tokens | Reasoning tokens | Est. cost |
+|---|---|---:|---:|---:|---:|---:|
+| OCaml | Off | 9/10 | 857.58 s | 3,131,284 | 27,560 | $6.86 |
+| OCaml | On | 9/10 | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
+| C++ | Off | 9/10 | **1262.53 s** | **2,959,829** | 28,636 | **$5.70** |
+| C++ | On | 9/10 | 1359.18 s | 3,279,255 | **20,904** | $5.80 |
+
+In the OCaml pilot, peering reduced total time by **21.8%** and estimated cost by **18.0%**. In the later C++ run, peering reduced reasoning tokens by **27.0%**, while total time increased 7.7% and estimated cost increased 1.7%. The runs used different builds and protocols, and [response reuse differed within each pair](docs/peering.md#benchmark-details).
+
+### PeerBench by code mode vs Codex
+
+A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering; Codex sessions shared only the checkout. C++ used synchronized `exec` in a later run; the other Freehands modes used ACP. Every configuration passed all checks on two scenarios and missed the same check on the third.
+
+| Code mode | Check pass rate | Total time | Model calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Bash | 9/10 (90%) | 1231.75 s | 257 | 8.36M | $11.15 |
+| Starlark | 9/10 (90%) | 1221.33 s | 251 | 7.64M | $10.52 |
+| OCaml | 9/10 (90%) | 1192.23 s | **207** | **6.85M** | **$10.14** |
+| JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
+| C++ | 9/10 (90%) | 1565.15 s | 304 | 10.61M | $12.06 |
+| Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
 
 ## Known Issues
 
