@@ -15,7 +15,7 @@ flowchart LR
     Host --> Jobs[Supervised background jobs]
 ```
 
-[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md) and optional [C++](cpp/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
+[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md), optional [C++](cpp/README.md) and experimental [SQL (DuckDB)](sql/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
 
 ## Add a provider
 

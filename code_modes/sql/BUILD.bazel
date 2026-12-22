@@ -1,0 +1,33 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@crates//freehands_sql:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+rust_binary(
+    name = "freehands_sql",
+    srcs = ["main.rs", "tests.rs"],
+    edition = "2024",
+    compile_data = ["prompt.txt"],
+    tags = ["manual"],
+    deps = all_crate_deps(normal = True) + ["@duckdb//:duckdb"],
+)
+
+copy_file(
+    name = "manifest",
+    src = "plugin.toml",
+    out = "package/plugin.toml",
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "plugin",
+    srcs = [":manifest", ":freehands_sql"],
+    tags = ["manual"],
+)
+
+rust_test(
+    name = "sql_test",
+    crate = ":freehands_sql",
+    tags = ["manual"],
+    deps = all_crate_deps(normal_dev = True),
+)

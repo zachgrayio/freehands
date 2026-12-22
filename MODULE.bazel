@@ -259,3 +259,18 @@ crate.annotation(crate = "yeslogic-fontconfig-sys", crate_features = ["dlopen"],
 crate.annotation(crate = "fontique", crate_features = ["fontconfig-dlopen"])
 # xkbcommon itself declares its link requirement. Do not probe host pkg-config.
 crate.annotation(crate = "smithay-client-toolkit", gen_build_script = "off")
+
+# The SQL worker uses the same source distribution as Cargo. Bazel owns the
+# C++ actions and static link; libduckdb-sys only supplies its Rust bindings.
+duckdb_source = use_repo_rule("//bazel:duckdb.bzl", "duckdb_source")
+duckdb_source(
+    name = "duckdb",
+    version = "1.20001.0",
+    sha256 = "d1c27e11ec482b43f1e55c782835ec441b3f188a065bfa0d8962b1ba678711ed",
+)
+crate.annotation(
+    crate = "libduckdb-sys",
+    gen_build_script = "off",
+    patches = ["//bazel:duckdb.patch"],
+    patch_args = ["-p1"],
+)

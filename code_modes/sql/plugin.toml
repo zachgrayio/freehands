@@ -1,0 +1,13 @@
+name = "sql"
+label = "SQL (DuckDB)"
+protocol = 1
+command = "../freehands_sql"
+description = "Execute DuckDB SQL. Eval retains tables and views. Inspect uses an independent empty database."
+[editor]
+extension = "sql"
+keywords = "SELECT FROM WHERE GROUP BY ORDER LIMIT WITH CREATE TEMP TABLE VIEW AS JOIN ON COUNT SUM SHOW TABLES DESCRIBE read_csv read_json read_parquet read_text glob COPY TO"
+example = "SELECT 21 * 2 AS answer;"
+[capabilities]
+persistent = true
+inspect = true
+bindings = true

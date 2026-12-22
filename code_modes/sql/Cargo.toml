@@ -1,0 +1,30 @@
+[package]
+name = "freehands_sql"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Keep source-built DuckDB out of the standard distribution.
+[features]
+native = ["duckdb/bundled-icu", "duckdb/json", "duckdb/parquet"]
+
+[[bin]]
+name = "freehands_sql"
+path = "main.rs"
+required-features = ["native"]
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+duckdb.workspace = true
+freehands_code_mode.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
