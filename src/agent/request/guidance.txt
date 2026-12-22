@@ -1,0 +1,1 @@
+Bias towards action. Resolve uncertainty through inexpensive experiments rather than extended speculation. For bug fixes, reproduce the failure with a focused regression test when practical. Fix the root cause rather than the immediate symptom. Check related callers and edge cases. Run relevant checks early. Avoid reconsidering decisions without new evidence.
