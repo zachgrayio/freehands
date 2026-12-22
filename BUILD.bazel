@@ -19,11 +19,13 @@ exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Car
 
 exports_files(["icons/capture.rs", "icons/mark.rs", "icons/freehands.png", "icons/sidebar.png"])
 
+REQUEST_TEMPLATES = glob(["src/agent/request/*.txt"])
+
 rust_library(
     name = "core",
     crate_name = "freehands",
     srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
-    compile_data = ["src/agent/request/prompt.txt", "src/session/models.json"],
+    compile_data = REQUEST_TEMPLATES + ["src/session/models.json"],
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
     deps = all_crate_deps(normal = True),
@@ -192,8 +194,7 @@ rust_test(
     crate_name = suite,
     crate_root = "tests/mcp.rs" if suite == "mcp" else "tests/" + suite + "/main.rs",
     srcs = ["//bazel:runfiles.rs"] + glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
-    compile_data = [
-        "src/agent/request/prompt.txt",
+    compile_data = REQUEST_TEMPLATES + [
         "//code_modes/bash:prompt.txt",
         "//code_modes:examples/python/plugin.toml",
         "//code_modes:examples/python/worker.py",
