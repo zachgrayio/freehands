@@ -2,6 +2,11 @@
 
 > **Status:** Draft handoff sketch. Intended to be picked up and fleshed out on a personal MacBook Pro against the machine's actual local `CLIProxyAPI` LaunchAgent and homelab configuration — placeholders below intentionally avoid guessing local ports, paths, hostnames, or model aliases.
 
+## Intent & goals
+
+- **Provider approach (staying ToS-compliant):** Start by routing Freehands through `CLIProxyAPI` backed by **Anthropic API credits** (`claude-api-key`) purely as a local OpenAI Responses WebSocket → Anthropic Messages protocol translator — avoiding consumer OAuth token spoofing. Longer term, explore whether Freehands' provider layer can be reworked to integrate with the official **Claude Agent SDK** so a Claude subscription can be used within Anthropic's sanctioned third-party harness terms.
+- **First build goal:** Add a **Babashka (`bb`) / Clojure and/or ClojureScript** [pluggable code mode](code-mode-protocol.md) (protocol v1 worker + `plugin.toml`, modeled on [`code_modes/examples/python`](../code_modes/examples/python)) as a persistent-notebook alternative to the default OCaml mode.
+
 ## Why CLIProxyAPI
 
 In API-key / custom `--base-url` mode (`--auth api`), Freehands strictly uses the **OpenAI Responses API over WebSockets** (`ws(s)://<base>/responses` sending `response.create` frames) and does not fall back to HTTP SSE or `/chat/completions` (`src/agent/transport/mod.rs`).
@@ -83,3 +88,5 @@ Adjust `context_window` (and optionally `working_context_window` / `pricing_per_
 - [ ] Populate `~/.freehands/config.json` (`openai_model`, `verbosity`, `reasoning_context`, `model_overrides`)
 - [ ] Add machine-local `mise` tasks (`freehands:install`, `freehands:update`) and a thin `freehands-claude` launcher wrapper pointing at the chosen `CLIProxyAPI` URL + client key
 - [ ] Smoke-test `freehands doctor`, an interactive OCaml notebook turn, and `~/Applications/Freehands.app` (`--gui`)
+- [ ] First project goal: prototype a Babashka (`bb`) / Clojure and/or ClojureScript protocol v1 code mode worker (`docs/code-mode-protocol.md`) and validate with `freehands code_mode add` + `freehands code_mode check`
+- [ ] Future exploration: assess whether a Claude Agent SDK backend is viable for ToS-compliant Claude subscription usage
