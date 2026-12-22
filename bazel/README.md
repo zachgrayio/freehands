@@ -63,23 +63,18 @@ platform runtime; not all libraries or language features work in the JIT.
 
 ### Windows x64 JITLink
 
-Use the opt-in native COFF linker for `<filesystem>` and typed C++ exceptions:
+Windows x64 builds always use JITLink for `<filesystem>` and typed C++ exceptions:
 
 ```powershell
-bazel test -c opt --//code_modes/cpp:jitlink //code_modes/cpp:smoke
-bazel run -c opt --//code_modes/cpp:jitlink //:freehands_cpp_dist -- --tool cpp
+bazel test -c opt //code_modes/cpp:smoke
+bazel run -c opt //:freehands_cpp_dist -- --tool cpp
 ```
 
 The worker embeds the ORC runtime. No `orc_rt.lib` sidecar or developer shell
 is required. Install the MSVC x64 C++ build tools and Windows SDK on the
 machine running the notebook. ORC locates `vcruntime.lib`, `msvcrt.lib`,
 `msvcprt.lib` and `ucrt.lib` there at startup. Keep `clang_resources` next to
-the worker as usual. For a cross-build, pass the same flag to the Linux build
-and to the Windows prebuilt smoke test.
-
-Omitting the flag selects the RTDyld baseline, which can fail to link
-`<filesystem>` and misreport locally thrown values in typed catch handlers.
-The worker never retries a cell with another linker.
+the worker as usual. The worker never retries a cell with another linker.
 
 ## Tests and benchmarks
 
@@ -88,8 +83,6 @@ bazel test //:host_tests //xtask:package_test  # Windows: use //:host_tests_wind
 bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
 bazel run //tools/ci:gen_ci_pipeline
 cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
-bazel build -c opt //:freehands_cpp_dist
-bazel run -c opt //tools/worker_bench:protocol -- --bench
 bazel run -c opt //tools/worker_bench:helpers -- --bench
 ```
 
@@ -105,8 +98,8 @@ with its persistent volume mounted outside the checkout at `/Users/Shared/freeha
   verifies the distribution with the bundled xtask. No approval step or native Rust build.
 - `[windows-cpp]` also builds `//:windows_cpp_tests` on Linux, using the separate
   `freehands-windows-cross` volume. The archive contains the worker, manifest and
-  matching Clang headers. `--config=ci_windows_jitlink` embeds the COFF runtime.
-  Windows runs `smoke.py` with `--jitlink` for filesystem, typed catch, rethrow,
+  matching Clang headers. The worker embeds the COFF runtime.
+  Windows runs `smoke.py` for filesystem, typed catch, rethrow,
   destructor and diagnostic checks before verifying the provider handshake.
 - `[macos]`, manual approval or a tag runs macOS. `[cpp]` requests Linux Clang
   checks. `[all-platforms]` enables all platforms including C++.
@@ -124,14 +117,8 @@ executable and run `bazel test --config=prebuilt_cpp //code_modes/cpp:smoke`.
 Without this flag the worker builds from source. `[bench-modes]`
 requests Criterion, with reports under `/cache/bkcache/criterion`.
 
-The protocol benchmark discovers `code_modes/*/benchmarks.json` workloads and
-uses the built workers in `bazel-bin/cpp_dist` by default. Set
-`FREEHANDS_BENCH_DIRS` to absolute provider directories in search order
-(`;` on Windows, `:` on Unix) to include additional builds. The first matching
-worker wins. Missing workers are reported and skipped. Pass `--test` instead
-of `--bench` for one correctness pass. Startup ends at the handshake; persistent
-cells exclude startup and retirement. Inspections, draft checks and stateless
-commands include fresh workers. Workloads use temporary directories.
+See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the
+worker comparison, fixture format and Windows results.
 
 Bazel caches Rust test binaries per target via `rust_test` (libtest).
 The Windows suite runs the core IPC fixtures in independent processes.

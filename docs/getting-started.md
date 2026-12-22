@@ -4,7 +4,7 @@
 
 ## Install
 
-Install the [build prerequisites](#build-from-source), then run `cargo xtask install` from the repository root. For a headless build, use `cargo xtask install --no-default-features` instead. Both install all four code modes.
+Install the [build prerequisites](#build-from-source), then run `cargo xtask install` from the repository root. For a headless build, use `cargo xtask install --no-default-features` instead. Both install the four standard code modes. For the experimental C++ notebook, use the [full Bazel build](../bazel/README.md).
 
 If you have a release archive, extract it to a private directory and add it to `PATH`. Keep the executable, workers and `code_modes/` directory together.
 
