@@ -4,7 +4,7 @@ Freehands does not support Anthropic natively yet. With an API key or a custom `
 
 This guide uses an **Anthropic API key**, billed to your Anthropic API account. It does not cover Claude subscription (OAuth) logins.
 
-Tested on macOS with CLIProxyAPI 8.1.33, Claude Opus 5.6 and Claude Sonnet 5.6.
+Tested on macOS with CLIProxyAPI 8.1.33, mostly with Claude Opus 5.5, plus lighter use of Claude Opus 5.6 and Claude Sonnet 5.6.
 
 ## 1. Install
 
@@ -53,7 +53,7 @@ freehands doctor --auth api
 freehands --auth api --model claude-opus-5-6
 ```
 
-Use a model ID from the `/models` response, such as `claude-opus-5-6` or `claude-sonnet-5-6`. `--auth api` prevents Freehands from choosing a saved ChatGPT login.
+Use a model ID from the `/models` response, such as `claude-opus-5-5`, `claude-opus-5-6` or `claude-sonnet-5-6`. `--auth api` prevents Freehands from choosing a saved ChatGPT login.
 
 For a proxy on another machine, use an HTTPS URL. Freehands accepts plain HTTP only on loopback by default.
 
@@ -65,6 +65,7 @@ Freehands has no bundled context limits or prices for Claude models. Merge the l
 {
   "openai_model": "claude-opus-5-6",
   "model_overrides": {
+    "claude-opus-5-5": { "context_window": 1000000 },
     "claude-opus-5-6": { "context_window": 1000000 },
     "claude-sonnet-5-6": { "context_window": 1000000 }
   }
