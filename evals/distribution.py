@@ -70,14 +70,25 @@ def provider_files(binary, tool):
             raise ValueError(f'Expected an installed executable: {path}')
     files = {'freehands': binary, f'code_modes/{manifest.name}': manifest, worker.name: worker}
     if tool == 'cpp':
-        # Only ship Clang's builtin headers, never arbitrary siblings or symlink targets.
-        headers = binary.parent / 'clang_resources/include'
-        if headers.parent.is_symlink() or headers.is_symlink() or not (headers / 'stddef.h').is_file():
+        # Linux evals need builtin headers and, for --//:bundled_cpp, the
+        # staged sysroot headers. Never upload arbitrary siblings or links.
+        resources = binary.parent / 'clang_resources'
+        headers = resources / 'include'
+        if resources.is_symlink() or not (headers / 'stddef.h').is_file():
             raise ValueError(f'Missing bundled Clang headers: {headers}')
-        for entry in headers.rglob('*'):
-            if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
-                raise ValueError(f'Unexpected Clang resource: {entry}')
-        files['clang_resources/include'] = headers
+        trees = [headers]
+        sdk = resources / 'sysroot'
+        if sdk.is_symlink():
+            raise ValueError(f'Unexpected Clang resource: {sdk}')
+        if sdk.is_dir():
+            trees.append(sdk / 'include')
+        for tree in trees:
+            if tree.is_symlink() or not tree.is_dir():
+                raise ValueError(f'Unexpected Clang resource: {tree}')
+            for entry in tree.rglob('*'):
+                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                    raise ValueError(f'Unexpected Clang resource: {entry}')
+            files[tree.relative_to(binary.parent).as_posix()] = tree
     return files
 
 
