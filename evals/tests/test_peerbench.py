@@ -1,5 +1,7 @@
 """PeerBench runner checks without Docker, model credentials or CooperBench."""
 
+import asyncio
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 
-from evals.peerbench.runner import Participant, client_command, trial
+from evals.peerbench.runner import Participant, agent, client_command, trial
 
 
 class PeerBenchTests(IsolatedAsyncioTestCase):
@@ -24,13 +26,43 @@ class PeerBenchTests(IsolatedAsyncioTestCase):
             with patch('evals.peerbench.runner.subprocess.run'):
                 cmd = client_command(mode, base, 8111, ticket, 'fixture', 'javascript')
             self.assertEqual(cmd[:5], base[:5])
-            self.assertEqual(cmd[-3:], ['--tool', 'javascript', 'acp'])
+            self.assertEqual(cmd[cmd.index('--tool'):], [
+                '--tool', 'javascript', 'exec', '--json', '--sync',
+                *(['--peer'] if mode == 'peered' else []),
+            ])
             return dict(cmd[i + 1].split('=', 1) for i, arg in enumerate(cmd) if arg == '-e')
 
         for mode in ('peered', 'isolated'):
             a, b = launch(mode, 'a'), launch(mode, 'b')
             self.assertNotEqual(a['HOME'], b['HOME'])
             self.assertEqual(a['FREEHANDS_HOME'] == b['FREEHANDS_HOME'], mode == 'peered')
+
+    async def test_budget_stopped_session_waits_for_last_handoff(self):
+        folder = self.root / 'a'
+        folder.mkdir()
+        meter = Participant(folder, 'a', 'fixture', 1)
+        meter.ledger.touch()
+        meter.budget_stopped = True
+        client = [sys.executable, '-c', r'''
+import json, sys
+print('{"ready":true}', flush=True)
+assert json.loads(input()) == 'one\ntwo'
+print('{"failed":true}', flush=True)
+assert not sys.stdin.read()
+sys.exit(1)
+''']
+        barrier = asyncio.Barrier(2)
+        handoffs = []
+
+        async def done(ticket, stopped):
+            handoffs.append((ticket, stopped))
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            group.create_task(agent(client, 'a', meter, barrier, done, self.root, 'one\ntwo'))
+            # Stand in for a second participant at both barriers.
+            await barrier.wait()
+            await barrier.wait()
+        self.assertEqual(handoffs, [('a', True)])
 
     async def test_probe_cannot_use_host_login(self):
         args = SimpleNamespace(

@@ -53,6 +53,7 @@ diagnostics = true
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
 | `turn_scoped` | Reuse the worker for unpeered evaluations within one turn. Defaults to false. Requires a nonpersistent provider. |
+| `command_description` | Opt into the compact command schema for solo `exec`. Requires a nonpersistent provider with no terminator. |
 | `terminator` | Required suffix for submitted source, such as `;;` in OCaml. |
 | `priority` | 0-255, default 0. Only bundled modes participate in automatic selection. |
 | `[editor]` | `extension`, `example` and `keywords` allow 32, 1,024 and 16,384 bytes respectively. See [draft checks](#editor-and-draft-checks). |
@@ -154,6 +155,8 @@ Return `status` zero on success, nonzero on evaluation failure. `depth` is the n
 A fatal worker error is `{"type":"error","message":"..."}`. An invalid frame, lost worker or timeout discards the affected worker. Freehands never replays the cell. Stop all foreground helpers before completion. On Unix, if a census finds survivors the host can send `{"type":"drain"}`. Reap them and reply `{"type":"drained"}`; otherwise report a fatal error. The host verifies cleanup again and can discard the worker.
 
 ### Command providers
+
+Solo `exec` uses a shorter prompt. Providers with `command_description` (such as Bash) expose `command` and optional `timeout_s`. The host sends `command` as `code` with `action: "eval"`. Notebooks and peered calls retain `action` and `code`.
 
 All `exec` calls omit the model-facing `description` argument, including `--peer`. The worker protocol is unchanged. Freehands leaves `strict` unset on Responses tools and validates arguments locally. For `stack` and `pop`, `code` may be omitted or empty. Reads can use `editing: []` when the field is present.
 

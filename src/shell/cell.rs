@@ -6,6 +6,30 @@ use serde::Deserialize;
 
 use super::ToolMode;
 pub(crate) use freehands_code_mode::Action;
+
+// Compact model interface for standalone commands. The worker still receives eval.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Command {
+    command: String,
+    timeout_s: Option<u64>,
+}
+
+impl Command {
+    pub(crate) fn decode(json: &str, mode: ToolMode) -> Result<Args> {
+        let Self { command, timeout_s } = serde_json::from_str(json)?;
+        ensure!(!command.trim().is_empty(), "Provide a command");
+        Ok(Args {
+            command,
+            timeout_s,
+            description: String::new(),
+            editing: Vec::new(),
+            action: Some(Action::Eval),
+            mode: Some(mode),
+        })
+    }
+}
+
 /// Model request validated against the selected provider's capabilities.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

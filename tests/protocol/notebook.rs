@@ -342,23 +342,39 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     let spec = &first["tools"][0];
-    assert!(spec.get("strict").is_none());
-    assert!(
-        spec["parameters"]["properties"]
-            .get("description")
-            .is_none()
+    let description = spec["description"]
+        .as_str()
+        .context("Bash tool description")?;
+    assert!(spec.get("strict").is_none(), "{spec}");
+    assert!(description.contains("timeout_s") && description.contains("nohup"));
+    assert_eq!(
+        spec["parameters"],
+        json!({
+            "type":"object", "additionalProperties":false, "required":["command"],
+            "properties":{
+                "command":{"type":"string"},
+                "timeout_s":{"type":"integer","description":"seconds before the command is killed"}
+            }
+        })
     );
-    assert_eq!(spec["parameters"]["required"], json!(["action"]));
-    ensure!(
-        first["tools"][0]["description"]
-            .as_str()
-            .is_some_and(|s| s.contains("freehands rg"))
-    );
-    let args = json!({"action":"eval","code": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
+    let prompt = first["input"][0].to_string();
+    assert!(prompt.contains("Tool: bash."));
+    assert!(prompt.contains("add it as an input_image part"));
+    let env = first["input"][1].to_string();
+    assert!(env.contains("cwd:") && !env.contains("On PATH:"));
+    assert!(!prompt.contains("Description field") && !prompt.contains("Bias towards action"));
+    let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
     let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
     send(&mut ws, done("search", calls)).await;
     let next = recv(&mut ws).await;
     let input = next["input"].as_array().context("No model input")?;
+    let status = input.last().context("no meter")?["content"][0]["text"]
+        .as_str()
+        .context("no status text")?;
+    assert!(
+        status.starts_with("[harness] turn 1 | context ") && status.ends_with("min elapsed"),
+        "{status}"
+    );
     ensure!(
         input.iter().any(|item| item["call_id"] == "rg"
             && item["output"]
@@ -388,6 +404,66 @@ async fn job_session(
 )> {
     start_session(tool, tempfile::tempdir()?).await
 }
+
+#[tokio::test]
+async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .args([
+            "exec", "--peer", "--json", "--sync", "--tool", "bash", "--auth", "api",
+        ])
+        .env("FREEHANDS_HOME", home.path())
+        .env("OPENAI_API_KEY", "test-key")
+        .env(
+            "OPENAI_BASE_URL",
+            format!("http://{}/v1", server.local_addr()?),
+        )
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
+    let wait = Duration::from_secs(10);
+    let ready = timeout(wait, lines.next_line()).await??.context("ready")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&ready)?,
+        json!({"ready":true})
+    );
+    let prompt = "first line\nsecond \"quoted\" line";
+    child
+        .stdin
+        .as_mut()
+        .context("stdin")?
+        .write_all(format!("{}\n", json!(prompt)).as_bytes())
+        .await?;
+    let (stream, _) = timeout(wait, server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    let first = recv(&mut ws).await;
+    assert!(
+        first["input"]
+            .to_string()
+            .contains(&json!(prompt).to_string())
+    );
+    send(&mut ws, done("reply", say("finished"))).await;
+    let line = timeout(wait, lines.next_line()).await??.context("answer")?;
+    assert_eq!(serde_json::from_str::<Value>(&line)?["answer"], "finished");
+    // Child::wait would close stdin and release the session itself.
+    assert!(
+        timeout(Duration::from_millis(100), lines.next_line())
+            .await
+            .is_err()
+    );
+    drop(child.stdin.take());
+    assert!(timeout(wait, child.wait()).await??.success());
+    Ok(())
+}
+
 async fn start_session(
     tool: &str,
     home: tempfile::TempDir,
@@ -457,7 +533,11 @@ async fn start_exec(
     assert!(
         !instructions.contains("short description") && !instructions.contains("Description field")
     );
-    assert_eq!(params["required"], json!(["action"]));
+    if exec_options.contains(&"--peer") {
+        assert_eq!(params["required"], json!(["action"]));
+    } else {
+        assert!(!instructions.contains("Bias towards action"));
+    }
     if tool == "starlark" {
         let prompt = first["input"][0].to_string();
         ensure!(
