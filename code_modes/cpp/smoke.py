@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from python.runfiles import Runfiles
+
 
 def worker_exit(code):
     if code < 0 and sys.platform != 'win32':
@@ -82,7 +84,8 @@ def failed_cell_recovery(cell):
     cell('std::cout << "narrow=" << narrow(char{});', 'narrow=42')
 
 
-worker = pathlib.Path(sys.argv[1]).absolute()
+# Windows uses a manifest instead of a runfiles directory.
+worker = pathlib.Path(Runfiles.Create().Rlocation(sys.argv[1], source_repo=''))
 
 with tempfile.TemporaryDirectory() as tmp:
     cwd = pathlib.Path(tmp) / 'work'

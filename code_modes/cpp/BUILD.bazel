@@ -35,7 +35,8 @@ filegroup(
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(location :smoke_worker)"],
+    args = ["$(rlocationpath :smoke_worker)"],
+    deps = ["@rules_python//python/runfiles"],
     data = [":smoke_worker", "//src/bin:clang_headers"],
 )
 
