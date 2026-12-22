@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
 platform(
     name = "windows_msvc",
     parents = ["@platforms//host"],
@@ -10,4 +12,16 @@ alias(
     name = "freehands",
     actual = "//src/bin:freehands",
     visibility = ["//visibility:public"],
+)
+
+bool_flag(
+    name = "bundled_cpp",
+    visibility = ["//code_modes/cpp:__pkg__"],
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "bundled_cpp_enabled",
+    flag_values = {":bundled_cpp": "true"},
+    visibility = ["//code_modes/cpp:__pkg__", "//src/bin:__pkg__"],
 )

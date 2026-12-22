@@ -23,12 +23,42 @@ copy_file(
 )
 
 copy_to_directory(
-    name = "clang_headers",
-    srcs = ["@llvm-project//clang:builtin_headers_files"],
+    name = "cpp_sysroot",
+    srcs = select({
+        "//bazel:windows_x86_64": ["@cpp_mingw//:sysroot"],
+        "//bazel:macos_aarch64": [
+            "@llvm-project//libcxx:libcxx_headers_include_search_directory",
+            "@zig_config//:lib/libc/include/any-macos-any",
+        ],
+        "//bazel:linux_x86_64": [
+            "@llvm-project//libcxx:libcxx_headers_include_search_directory",
+            "@zig_config//:lib/libc/include/x86-linux-gnu",
+            "@zig_config//:lib/libc/include/generic-glibc",
+            "@zig_config//:lib/libc/include/x86-linux-any",
+            "@zig_config//:lib/libc/include/any-linux-any",
+        ],
+    }),
     include_external_repositories = ["**"],
-    root_paths = ["clang/lib/Headers"],
-    out = "clang_resources/include",
+    replace_prefixes = {
+        "libcxx/libcxx_headers_include_search_directory": "include/c++/v1",
+        "lib/libc/include": "include",
+    },
+    out = "sysroot",
+    tags = ["manual"],
+)
+
+# One tree artifact so disabling the flag cannot leave a stale SDK next to the worker.
+copy_to_directory(
+    name = "clang_headers",
+    srcs = ["@llvm-project//clang:builtin_headers_files"] + select({
+        "//:bundled_cpp_enabled": [":cpp_sysroot"],
+        "//conditions:default": [],
+    }),
+    include_external_repositories = ["**"],
+    replace_prefixes = {"clang/lib/Headers": "include"},
+    out = "clang_resources",
     visibility = ["//code_modes/cpp:__pkg__", "//evals:__pkg__"],
+    tags = ["manual"],
 )
 
 rust_binary(
