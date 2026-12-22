@@ -53,7 +53,7 @@ def _ocaml_sdk_repo_impl(ctx):
         if not root.get_child("ocaml_sdk/runtime.txt").exists or not root.get_child("runtime/caml").exists:
             fail(
                 "Invalid local OCaml SDK at %s (expected ocaml_sdk/runtime.txt and runtime/caml). " % local_path +
-                "Build one with: python3 code_modes/ocaml/toolchain/package_sdk.py --dir %s" % local_path,
+                "Build one with: python3 code_modes/ocaml/toolchain/sdk.py --dir %s" % local_path,
             )
         ctx.symlink(root.get_child("ocaml_sdk"), "ocaml_sdk")
         ctx.symlink(root.get_child("runtime"), "runtime")
@@ -63,7 +63,7 @@ def _ocaml_sdk_repo_impl(ctx):
             fail(
                 "No prebuilt OCaml SDK configured for %s/%s. " % (ctx.os.name, ctx.os.arch) +
                 "Build locally from source with: " +
-                "python3 code_modes/ocaml/toolchain/package_sdk.py --dir /path/to/ocaml-sdk " +
+                "python3 code_modes/ocaml/toolchain/sdk.py --dir /path/to/ocaml-sdk " +
                 "and pass --repo_env=FREEHANDS_OCAML_SDK=/path/to/ocaml-sdk",
             )
         ctx.download_and_extract(

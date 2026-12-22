@@ -46,7 +46,7 @@ from source without relying on prebuilt OCaml SDK archives, run the standalone
 packager locally:
 
 ```sh
-python3 code_modes/ocaml/toolchain/package_sdk.py --dir /absolute/path/to/ocaml-sdk
+python3 code_modes/ocaml/toolchain/sdk.py --dir /absolute/path/to/ocaml-sdk
 ```
 
 This runs [bootstrap.sh](../code_modes/ocaml/toolchain/bootstrap.sh) in a clean
@@ -70,7 +70,7 @@ use_repo(ocaml_sdk, "ocaml_sdk")
 ```
 
 To build a portable release archive locally instead of an unpacked directory,
-run `python3 code_modes/ocaml/toolchain/package_sdk.py` (writes
+run `python3 code_modes/ocaml/toolchain/sdk.py` (writes
 `ocaml-sdk-<triple>.{tar.gz,zip}` and checks dynamic library portability).
 Maintainers can publish archives for all three platforms in CI by pushing a
 protected `ocaml-sdk-vN` tag (see [.buildkite/README.md](../.buildkite/README.md#ocaml-sdk-releases)).

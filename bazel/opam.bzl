@@ -29,7 +29,7 @@ def _sdk(ctx):
         env["FREEHANDS_CYGWIN_DB"] = ctx.file.cygwin.path
     ctx.actions.run(
         executable = ctx.attr.builder[DefaultInfo].files_to_run,
-        arguments = [ctx.file.bootstrap.path, sdk.path, headers.path] + [a.path for a in archives],
+        arguments = ["--bazel-export", ctx.file.bootstrap.path, sdk.path, headers.path] + [a.path for a in archives],
         inputs = [ctx.file.bootstrap] + ctx.files.lock + ctx.files.cygwin,
         outputs = [sdk, headers] + archives,
         # Only building the SDK needs native opam installation prerequisites.

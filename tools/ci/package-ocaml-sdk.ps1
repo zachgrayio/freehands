@@ -20,5 +20,5 @@ function Find-Python {
 $py = Find-Python
 $exe = $py[0]
 $prefix = if ($py.Length -gt 1) { $py[1..($py.Length - 1)] } else { @() }
-& $exe @prefix code_modes/ocaml/toolchain/package_sdk.py @args
+& $exe @prefix code_modes/ocaml/toolchain/sdk.py @args
 exit $LASTEXITCODE

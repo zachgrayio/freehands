@@ -33,7 +33,7 @@ registered LLVM toolchain (clang-cl and lld-link on Windows). Editing notebook
 sources or prompts does not invalidate the SDK.
 
 See [full source build](../../bazel/README.md#full-source-build-ocaml-sdk) to
-run `code_modes/ocaml/toolchain/package_sdk.py` locally.
+run `code_modes/ocaml/toolchain/sdk.py` locally.
 
 ## Toolchain and dependency updates
 

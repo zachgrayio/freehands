@@ -90,14 +90,14 @@ fn generate_ocaml_sdk() -> Result<String> {
             command {
                 key: "sdk-linux", label: "OCaml SDK (Linux)",
                 timeout_in_minutes: 60,
-                commands: [cmd!("python3 code_modes/ocaml/toolchain/package_sdk.py")],
+                commands: [cmd!("python3 code_modes/ocaml/toolchain/sdk.py")],
                 artifact_paths: ["ocaml-sdk-x86_64-unknown-linux-gnu.tar.gz"]
             },
             command {
                 key: "sdk-macos", label: "OCaml SDK (macOS)",
                 no_default_plugins: true, agents: { queue: "macos-medium" },
                 timeout_in_minutes: 60,
-                commands: [cmd!("python3 code_modes/ocaml/toolchain/package_sdk.py")],
+                commands: [cmd!("python3 code_modes/ocaml/toolchain/sdk.py")],
                 artifact_paths: ["ocaml-sdk-aarch64-apple-darwin.tar.gz"]
             },
             command {

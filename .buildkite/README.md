@@ -100,7 +100,7 @@ arm64 and Windows x64) after updating `code_modes/ocaml/toolchain/`:
    `ocaml-sdk-vN`, no leading zero).
 
 [gen_ci_pipeline.rs](../tools/ci/src/bin/gen_ci_pipeline.rs) detects
-`ocaml-sdk-v*` tags and runs only the three native `package_sdk.py` builders
+`ocaml-sdk-v*` tags and runs only the three native `sdk.py` builders
 plus [github-ocaml-sdk-release.sh](../tools/ci/github-ocaml-sdk-release.sh).
 The release step verifies the commit and tag, publishes a non-latest prerelease
 with the three archives and `SHA256SUMS`, and prints the ready-to-paste
