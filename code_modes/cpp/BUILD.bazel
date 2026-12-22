@@ -1,5 +1,6 @@
 load(":orc_rt.bzl", "runtime_resource")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
 
 load("@rules_python//python:defs.bzl", "py_test")
 
@@ -35,16 +36,41 @@ filegroup(
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(rlocationpath :smoke_worker)"],
+    args = ["$(rlocationpath :smoke_worker)"] + select({
+        "//:bundled_cpp_enabled": ["--bundled"],
+        "//conditions:default": [],
+    }),
     deps = ["@rules_python//python/runfiles"],
     data = [":smoke_worker", "//src/bin:clang_headers"],
 )
 
 exports_files(["plugin.toml"])
 
+[config_setting(
+    name = "bundled_" + os,
+    flag_values = {"//:bundled_cpp": "true"},
+    constraint_values = ["@platforms//os:" + os],
+) for os in ["linux", "windows"]]
+
+# Include even the runtime objects not referenced by the worker. Cells can
+# use any part of libc++, e.g. filesystem and thread, via ORC process lookup.
+_LINUX_RUNTIME = ["libcxx", "libcxxabi", "libunwind"]
+
+[cc_import(
+    name = lib + "_jit",
+    static_library = "@llvm-project//%s:%s.static.gnu_link_name" % (lib, lib),
+    alwayslink = True,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+) for lib in _LINUX_RUNTIME]
+
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
+    local_defines = select({
+        "//:bundled_cpp_enabled": ["FH_BUNDLED_SYSROOT"],
+        "//conditions:default": [],
+    }),
+    srcs = ["main.cpp", "mingw_jit.h", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
     additional_compiler_inputs = ["jobs.txt", "prompt.txt"],
     additional_linker_inputs = select({
         "@platforms//os:windows": [":runtime_resource"],
@@ -55,6 +81,19 @@ cc_binary(
         "//conditions:default": ["-fexceptions"],
     }),
     linkopts = select({
+        # The embedded COFF runtime needs the worker's security cookie;
+        # formatted stdio is inline in UCRT headers, not in ucrtbase.dll.
+        ":bundled_windows": [
+            "/EXPORT:__security_cookie,DATA",
+            "/EXPORT:__security_check_cookie",
+            "/EXPORT:printf",
+            "/EXPORT:fprintf",
+            "/EXPORT:vfprintf",
+            "/EXPORT:snprintf",
+            "/EXPORT:sscanf",
+        ],
+        "//conditions:default": [],
+    }) + select({
         "@platforms//os:windows": ["$(execpath :runtime_resource)"],
         "//conditions:default": [],
     }) + select({
@@ -106,5 +145,8 @@ cc_binary(
         "@llvm-project//clang:frontend",
         "@llvm-project//clang:interpreter",
         "@llvm-project//llvm:Support",
-    ],
+    ] + select({
+        ":bundled_linux": [":" + lib + "_jit" for lib in _LINUX_RUNTIME],
+        "//conditions:default": [],
+    }),
 )

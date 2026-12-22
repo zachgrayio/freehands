@@ -236,7 +236,7 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
     consumeError(finish.takeError());
     return std::nullopt;
   }
-  finish->toPtr<void (*)()>()();
+  if (finish->toPtr<bool (*)()>()()) status = 1;
   std::cout.flush();
   std::cerr.flush();
   outs().flush();
@@ -253,7 +253,7 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
 }
 
 Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
-#ifdef __linux__
+#if defined(__linux__) && !defined(FH_BUNDLED_SYSROOT)
   // The worker links Hermetic LLVM's libc++, but the native Linux headers
   // used by interactive cells come from GCC. Keep their matching ABI loaded
   // for the lifetime of the JIT, including static destructors at shutdown.
@@ -266,14 +266,19 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
   clang::IncrementalCompilerBuilder builder;
   std::vector<const char *> args = {
       "-std=c++20", "-fno-color-diagnostics", "-fexceptions", "-fcxx-exceptions",
+#ifdef FH_BUNDLED_SYSROOT
+      "-nostdinc",
 #ifdef _WIN32
+      "--target=x86_64-w64-windows-gnu", "-D_UCRT", "-D__USE_MINGW_ANSI_STDIO=0",
+#endif
+#elif defined(_WIN32)
       // Instantiate templates in their original cell. The incremental parser
       // also crashes on MSVC's deprecated CRT annotations (e.g. getenv).
       "-fno-delayed-template-parsing", "-D_DLL", "-D_MT",
       "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_DEPRECATE",
 #endif
   };
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(FH_BUNDLED_SYSROOT)
   // The embedded driver is not launched via xcrun, so it has no implicit
   // sysroot for libc++ or the Darwin system headers. Respect explicit SDKs.
   std::string sdk;
@@ -298,12 +303,45 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
     args.push_back("-resource-dir");
     args.push_back(resources.c_str());
   }
+#ifdef FH_BUNDLED_SYSROOT
+  auto root = resources.str().str() + "/sysroot";
+  std::vector<std::string> includes = {
+      root + "/include/c++/v1", resources.str().str() + "/include"};
+#ifdef _WIN32
+  includes.push_back(root + "/include");
+  // Keep both DLLs loaded through JIT teardown. Never search the workspace.
+  HMODULE libcxx = nullptr;
+  for (auto library : {"libunwind.dll", "libc++.dll"}) {
+    auto file = native(root + "/bin/" + library);
+    if (!file) return createStringError("Invalid C++ runtime path");
+    libcxx = LoadLibraryExW(file->c_str(), nullptr,
+                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!libcxx) return createStringError("Cannot load bundled %s", library);
+  }
+#elif defined(__APPLE__)
+  includes.push_back(root + "/include/any-macos-any");
+#elif defined(__linux__)
+  // Zig leaves this to the compiler driver. Match the release glibc baseline.
+  args.push_back("-D__GLIBC_MINOR__=36");
+  for (auto dir : {"x86-linux-gnu", "generic-glibc", "x86-linux-any", "any-linux-any"})
+    includes.push_back(root + "/include/" + dir);
+#endif
+  for (auto &dir : includes) {
+    if (!sys::fs::is_directory(dir))
+      return createStringError("Missing C++ include directory: %s", dir.c_str());
+    args.insert(args.end(), {"-isystem", dir.c_str()});
+  }
+#endif
   builder.SetCompilerArgs(args);
   auto compiler = builder.CreateCpp();
   if (!compiler)
     return compiler.takeError();
 #ifdef _WIN32
+#ifdef FH_BUNDLED_SYSROOT
+  auto executor = windowsExecutor(libcxx);
+#else
   auto executor = windowsExecutor();
+#endif
   if (!executor) return executor.takeError();
   auto interp = clang::Interpreter::create(std::move(*compiler), std::move(*executor));
 #else

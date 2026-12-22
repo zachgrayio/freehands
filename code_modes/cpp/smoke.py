@@ -86,6 +86,13 @@ def failed_cell_recovery(cell):
 
 # Windows uses a manifest instead of a runfiles directory.
 worker = pathlib.Path(Runfiles.Create().Rlocation(sys.argv[1], source_repo=''))
+bundled = '--bundled' in sys.argv[2:]
+if bundled:
+    # A developer SDK must not be needed on the target machine.
+    for key in ('INCLUDE', 'LIB', 'CPATH', 'CPLUS_INCLUDE_PATH', 'VCINSTALLDIR', 'WindowsSdkDir'):
+        os.environ.pop(key, None)
+    os.environ['SDKROOT'] = str(worker.parent / 'missing-sdk')
+
 
 with tempfile.TemporaryDirectory() as tmp:
     cwd = pathlib.Path(tmp) / 'work'
@@ -164,7 +171,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert send(type='initialize', protocol=1)['type'] == 'ready'
         template_recovery(cell)
         failed_cell_recovery(cell)
-        if sys.platform == 'win32':
+        if bundled:
+            cell('''#ifndef _LIBCPP_VERSION
+#error bundled cells require libc++
+#endif
+#if defined(_WIN32) && !defined(__MINGW32__)
+#error bundled Windows cells require MinGW
+#endif
+#include <thread>
+int joined = 0;
+std::thread child([] { joined = 42; }); child.join(); std::cout << joined;''', '42')
+            cell('''#include <filesystem>
+try { (void)std::filesystem::file_size("missing"); }
+catch (const std::filesystem::filesystem_error &) { puts("caught from runtime"); }''',
+                 'caught from runtime')
+            cell('try { throw 1; } catch (double) { puts("wrong catch"); }', 'C++ exception', 1)
+            cell('std::cout << joined;', '42')
+        if sys.platform == 'win32' or bundled:
             listing = cell('''#include <filesystem>
 #include <set>
 std::set<std::string> entries;
