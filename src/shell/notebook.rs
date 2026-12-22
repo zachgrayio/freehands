@@ -60,6 +60,10 @@ pub struct NotebookCell {
     pub code: String,
     /// Raw result without protocol status.
     pub output: String,
+    /// Structured data for live cells only.
+    pub table: Option<protocol::TablePreview>,
+    /// Private live-only row cache, removed with the final cell snapshot.
+    pub table_file: Option<tempfile::TempPath>,
     /// Whether the interpreter rejected the phrase.
     pub failed: bool,
     /// Elapsed time for the worker reply and output preview.
@@ -69,6 +73,10 @@ impl NotebookView {
     /// Empty view while the GUI waits for the session's actual worker.
     pub fn empty(mode: ToolMode) -> Self {
         Self(Arc::default(), Some(mode))
+    }
+    /// Identity survives clones and cell updates, but not a change of runtime.
+    pub fn same_runtime(&self, other: &Self) -> bool {
+        self.1 == other.1 && Arc::ptr_eq(&self.0, &other.0)
     }
     /// Language used by this session's notebook.
     pub fn mode(&self) -> ToolMode {
@@ -364,7 +372,12 @@ impl Worker {
         request: &Host<'_>,
         path: &Path,
         allow_spawn: Option<&CancellationToken>,
-    ) -> Result<(i32, usize, Vec<protocol::Binding>)> {
+    ) -> Result<(
+        i32,
+        usize,
+        Vec<protocol::Binding>,
+        Option<protocol::TablePreview>,
+    )> {
         if !self.ready {
             self.handshake().await?;
         }
@@ -374,7 +387,7 @@ impl Worker {
         }
         self.send(request).await?;
         // The same timeout, cancellation and monitoring cover all job calls.
-        let (status, depth, bindings) = loop {
+        let (status, depth, bindings, table) = loop {
             match self.receive().await? {
                 Response::Job { request } if self.mode.capabilities().managed_jobs => {
                     let result = self
@@ -390,7 +403,12 @@ impl Worker {
                     status,
                     depth,
                     bindings,
+                    table,
                 } => {
+                    ensure!(
+                        table.as_ref().is_none_or(protocol::TablePreview::is_valid),
+                        "Invalid notebook table"
+                    );
                     ensure!(
                         bindings.len() <= 512
                             && (bindings.is_empty() || self.mode.capabilities().bindings),
@@ -404,7 +422,7 @@ impl Worker {
                             && detail.len() <= 4096),
                         "Invalid notebook binding"
                     );
-                    break (status, depth, bindings);
+                    break (status, depth, bindings, table);
                 }
                 _ => anyhow::bail!("Unexpected worker response"),
             }
@@ -422,7 +440,7 @@ impl Worker {
             self.idle = self.mode.is_notebook()
                 || super::writers::alone(self.leader as i32).unwrap_or(false);
         }
-        Ok((status, depth, bindings))
+        Ok((status, depth, bindings, table))
     }
 
     #[cfg(windows)]
@@ -623,6 +641,45 @@ pub async fn check_worker(mode: ToolMode) -> Result<()> {
     Ok(())
 }
 
+async fn prepare_table(table: &mut Option<protocol::TablePreview>, table_file: Option<&Path>) {
+    // Only a sidecar supplied by the host can extend the wire preview.
+    if let Some(grid) = table.as_mut()
+        && table_file.is_none()
+    {
+        grid.cached_rows = 0;
+    }
+    // Wide rows can exhaust the wire preview before one page fits.
+    // Fill that page from the host-owned cache before publishing the cell.
+    if let (Some(grid), Some(path)) = (table.as_mut(), table_file)
+        && grid.rows.len() < grid.cached_rows.min(protocol::PAGE_ROWS)
+        && let Ok(file) = tokio::fs::File::open(path).await
+    {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(file.take(protocol::TABLE_BYTES as u64)).lines();
+        for i in 0..grid.cached_rows.min(protocol::PAGE_ROWS) {
+            let Ok(Some(line)) = lines.next_line().await else {
+                break;
+            };
+            if i < grid.rows.len() {
+                continue;
+            }
+            let Ok(row) = serde_json::from_str::<Vec<Option<String>>>(&line) else {
+                break;
+            };
+            if row.len() != grid.columns.len() {
+                break;
+            }
+            grid.rows.push(row);
+        }
+    }
+    if let Some(grid) = table.as_mut()
+        && grid.rows.len() < grid.cached_rows.min(protocol::PAGE_ROWS)
+    {
+        // Missing or incomplete first page: fall back to the usable prefix.
+        grid.cached_rows = 0;
+    }
+}
+
 impl Notebook {
     pub(super) fn take_reset(&self) -> bool {
         // No call is in flight between tool batches. A worker can also die
@@ -691,7 +748,16 @@ impl Notebook {
             overrides.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
         }
         let action = args.action.unwrap_or(protocol::Action::Eval);
+        let table_file = if action == protocol::Action::Eval && args.tool().table_cache() {
+            tempfile::NamedTempFile::new()
+                .ok()
+                .map(|f| f.into_temp_path())
+                .filter(|p| p.to_str().is_some())
+        } else {
+            None
+        };
         let request = Host::Execute {
+            table_path: table_file.as_ref().and_then(|f| f.to_str()).map(Into::into),
             action,
             description: title.as_str().into(),
             code: if matches!(action, protocol::Action::Eval | protocol::Action::Inspect) {
@@ -803,7 +869,7 @@ impl Notebook {
             }
         };
         let (code, label, mut text) = match status {
-            Ok((code, _, _)) if !notebook => {
+            Ok((code, _, _, _)) if !notebook => {
                 if shell {
                     slot.worker = Some(worker);
                 } else {
@@ -816,7 +882,8 @@ impl Notebook {
                     preview(path, 40_000).await?,
                 )
             }
-            Ok((code, depth, bindings)) => {
+            Ok((code, depth, bindings, mut table)) => {
+                prepare_table(&mut table, table_file.as_deref()).await;
                 let text = preview(path, 40_000).await;
                 // Build the potentially large preview before taking the view lock.
                 let cell = matches!(args.action, Some(super::cell::Action::Eval)).then(|| {
@@ -828,6 +895,11 @@ impl Notebook {
                         title: title.chars().take(256).collect(),
                         code: args.command.chars().take(40_000).collect(),
                         output: text.as_ref().ok().cloned().unwrap_or_default(),
+                        table_file: table
+                            .as_ref()
+                            .filter(|t| t.cached_rows > t.rows.len())
+                            .and(table_file),
+                        table,
                         failed: code != 0,
                         elapsed: started.elapsed(),
                     })
@@ -906,4 +978,24 @@ fn notebook_paints_share_a_snapshot_until_the_next_write() {
     assert_eq!(first.depth, 0);
     assert_eq!(view.shared_snapshot().depth, 1);
     assert_eq!(view.snapshot().depth, 1);
+}
+
+#[tokio::test]
+async fn no_sidecar_or_incomplete_first_page_cannot_extend_the_preview() -> Result<()> {
+    let empty = tempfile::NamedTempFile::new()?;
+    for path in [None, Some(empty.path())] {
+        let mut table = Some(protocol::TablePreview {
+            columns: vec!["x".into()],
+            rows: vec![vec![Some("a".into())]],
+            cached_rows: 1000,
+            total_rows: 1000,
+            total_columns: 1,
+            ..Default::default()
+        });
+        prepare_table(&mut table, path).await;
+        let grid = table.context("table")?;
+        assert_eq!(grid.cached_rows, 0);
+        assert_eq!(grid.rows.len(), 1);
+    }
+    Ok(())
 }

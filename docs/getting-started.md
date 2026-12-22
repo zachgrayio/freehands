@@ -6,17 +6,17 @@
 
 **Release archive:** Extract the entire archive to a private directory and add it to `PATH`. Keep the executable, workers and `code_modes/` directory together. No build tools are required to install the archive.
 
-**Source checkout:** Follow [Build from source](#build-from-source) and choose one [installation command](../README.md#getting-started). Choose standard unless you want the experimental C++ notebook. For a terminal-only build without the GUI, see [Cargo development](#development).
+**Source checkout:** Install the prerequisites below, then run `bazel run -c opt //:install`.
 
 ### Build from source
 
-Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam or Node.js separately. The first build prepares a [private OCaml switch](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build prepares a [private OCaml switch](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
 
-- **Linux:** Install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`. For a desktop build, see the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies.
+- **Linux:** Install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`. See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies.
 - **macOS:** Install the Xcode command line tools.
 - **Windows x64:** Use Git for Windows, Visual Studio C++ tools and the Windows SDK. Review the [SDK and runtime license settings](../bazel/README.md) before building. Close installed copies of Freehands before reinstalling.
 
-Both installers verify the selected providers before copying files to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. The directory name does not mean Cargo is required. For example, `bazel run -c opt //:install -- --root /absolute/prefix` installs to `/absolute/prefix/bin`. An install replaces matching files but does not remove previously installed extra providers. Use a fresh prefix to keep standard and full separate.
+The installer verifies all six providers before copying files to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. The directory name does not mean Cargo is required. For example, `bazel run -c opt //:install -- --root /absolute/prefix` installs to `/absolute/prefix/bin`. An install replaces matching files but does not remove previously installed extra providers.
 
 ## Sign in
 
@@ -32,6 +32,7 @@ Run `freehands` in your project directory. Try asking, "Where does this applicat
 | Continue the latest session in this directory | `freehands -c` |
 | Browse saved sessions | `freehands --resume` |
 | Start with JavaScript instead of OCaml | `freehands --tool javascript` |
+| Analyze local data with [SQL (DuckDB)](../code_modes/sql/README.md) | `freehands --tool sql` |
 | Run one task and exit | `freehands exec "Run the tests"` |
 | Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
 
@@ -88,20 +89,12 @@ SELF uses `store: false`. On the same live WebSocket it can send just new input.
 
 ## Development
 
-Use [Bazel](../bazel/README.md#tests-and-benchmarks) to match CI or build C++. **Cargo is an alternative**, not a step before or after Bazel. Install [Rust through rustup](https://rustup.rs/) (MSVC on Windows), the native prerequisites above and Python 3 for desktop builds. The repository [pins Rust](../rust-toolchain.toml). For Cargo tests, install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later.
+Use [Bazel](../bazel/README.md#tests-and-benchmarks) from the repository root. The test targets build the workers they need.
 
-Run these from the repository root. Cargo builds the four standard providers only.
+```sh
+bazel test -c opt //:host_tests //gui:gui_test //code_modes/...  # Windows: substitute //:host_tests_windows
+bazel run -c opt //:package -- --check
+bazel run -c opt //:package
+```
 
-| Goal | Command |
-|---|---|
-| Install the standard distribution | `cargo xtask install` |
-| Install without the GUI | `cargo xtask install --no-default-features` |
-| Build the debug host and standard workers before running tests | `cargo xtask build` |
-| Launch from source with application flags | `cargo xtask run --release -- --gui` |
-| Build one provider | `cargo build --locked -p freehands_starlark` |
-| Test the application and providers | `cargo nt --workspace --exclude worker_bench` |
-| Check [editor integration](acp.md) only | `cargo nt --test acp` |
-| Verify a disposable debug archive | `cargo xtask package --check` |
-| Create and verify a native release archive | `cargo xtask package` |
-
-Plain `cargo install --path .` installs only the host. `cargo build --locked` builds the host, not the complete distribution. Both packaging commands verify the extracted distribution and each provider in isolation. To verify the [V8](https://github.com/denoland/rusty_v8) download against the release checksums, run `bash tools/ci/v8.sh cargo xtask build` on a supported target. `cargo fetch` alone does not fetch the native archive.
+Both packaging commands extract the archive and verify each provider with and without its siblings. `--check` discards the archive.

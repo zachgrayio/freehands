@@ -9,6 +9,9 @@ pub mod worker;
 pub const VERSION: u32 = 1;
 pub const HOST_LIMIT: usize = 16 * 1024 * 1024;
 pub const WORKER_LIMIT: usize = 2_000_000;
+pub const TABLE_CELLS: usize = 500_000;
+pub const PAGE_ROWS: usize = 6;
+pub const TABLE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -73,6 +76,8 @@ pub enum Host<'a> {
         code: std::borrow::Cow<'a, str>,
         description: std::borrow::Cow<'a, str>,
         output: std::borrow::Cow<'a, str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table_path: Option<std::borrow::Cow<'a, str>>,
         env: Vec<(std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>)>,
     },
     Drain,
@@ -96,6 +101,44 @@ pub struct Editor {
 }
 
 pub type Binding = (String, String, String);
+
+/// Optional live worksheet result. The output file remains the text transcript.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct TablePreview {
+    pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub numeric: Vec<bool>,
+    /// Maximum display width of each column across all browsable rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widths: Vec<usize>,
+    pub rows: Vec<Vec<Option<String>>>,
+    #[serde(default)]
+    pub cached_rows: usize,
+    pub total_rows: usize,
+    pub total_columns: usize,
+}
+
+impl TablePreview {
+    pub fn is_valid(&self) -> bool {
+        let width = self.columns.len();
+        (1..=64).contains(&width)
+            && width <= self.total_columns
+            && self.cached_rows <= self.total_rows
+            && self.cached_rows.saturating_mul(width) <= TABLE_CELLS
+            && (self.widths.is_empty() || self.widths.len() == width)
+            && (self.numeric.is_empty() || self.numeric.len() == width)
+            && self.rows.len() <= self.total_rows.min(50)
+            && self.rows.iter().all(|row| row.len() == width)
+            && self
+                .columns
+                .iter()
+                .chain(self.rows.iter().flatten().flatten())
+                .map(String::len)
+                .sum::<usize>()
+                <= 65536
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Worker {
@@ -122,6 +165,8 @@ pub enum Worker {
         depth: usize,
         #[serde(default)]
         bindings: Vec<Binding>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<TablePreview>,
     },
     Job {
         request: Request,
@@ -213,4 +258,24 @@ fn interrupted_header_is_not_eof() -> Result<()> {
     assert!(!receive(&mut input, &mut buf)?);
     assert!(receive(&b"\0"[..], &mut buf).is_err());
     Ok(())
+}
+
+// Parse complete blocks, not individual deltas: an escape can span frames.
+pub fn clean(raw: &str) -> String {
+    struct Plain(String);
+    impl vte::Perform for Plain {
+        fn print(&mut self, ch: char) {
+            if !ch.is_control() {
+                self.0.push(ch)
+            }
+        }
+        fn execute(&mut self, byte: u8) {
+            if matches!(byte, 10 | 9) {
+                self.0.push(byte as char)
+            }
+        }
+    }
+    let mut text = Plain(String::with_capacity(raw.len()));
+    vte::Parser::new().advance(&mut text, raw.as_bytes());
+    text.0
 }

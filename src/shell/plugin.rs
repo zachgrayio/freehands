@@ -60,6 +60,8 @@ struct Plugin {
     startup_timeout_s: Option<u64>,
     #[serde(default)]
     prewarm_inspect: bool,
+    #[serde(default)]
+    table_cache: bool,
     label: Option<String>,
     description: Option<String>,
     command_description: Option<String>,
@@ -265,7 +267,7 @@ impl ToolMode {
     }
     /// Highest-priority bundled provider. Never auto-select a user installation.
     pub fn preferred() -> Result<Self> {
-        BUNDLED.first().map(|(id,_)|*id).context("No bundled code modes. Install a provider and select it with --tool, or build with cargo build --workspace.")
+        BUNDLED.first().map(|(id,_)|*id).context("No bundled code modes. Install a provider and select it with --tool, or build with bazel build -c opt //:freehands.")
     }
     /// Default command provider for stateless library clients.
     pub(crate) fn command_mode() -> Self {
@@ -389,6 +391,10 @@ impl ToolMode {
     pub fn prewarm_inspect(self) -> bool {
         self.plugin()
             .is_some_and(|p| p.prewarm_inspect && p.capabilities.inspect)
+    }
+    pub(super) fn table_cache(self) -> bool {
+        self.plugin()
+            .is_some_and(|p| p.table_cache && p.capabilities.persistent)
     }
     pub(super) fn startup_timeout(self) -> std::time::Duration {
         let seconds = self

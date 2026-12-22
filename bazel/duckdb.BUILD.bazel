@@ -1,0 +1,38 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load(":sources.bzl", "MANIFEST")
+
+_EXTENSIONS = ["core_functions", "icu", "json", "parquet"]
+_PARTS = [MANIFEST["base"]] + [MANIFEST["extensions"][name] for name in _EXTENSIONS]
+_SOURCES = sorted({src.replace("/./", "/"): True for part in _PARTS for src in part["cpp_files"]})
+_INCLUDES = sorted({"duckdb/" + inc: True for part in _PARTS for inc in part["include_dirs"]})
+_LOADER = "duckdb/extension/loader/static_extension_autoregister.cpp"
+
+cc_library(
+    name = "engine",
+    srcs = [src for src in _SOURCES if src != _LOADER],
+    # The generated unity sources include individual .cpp files as headers.
+    textual_hdrs = glob(["duckdb/**"], exclude = _SOURCES),
+    includes = ["duckdb"] + _INCLUDES,
+    local_defines = ["NDEBUG", "DUCKDB_BUILD_LIBRARY"] + [
+        "DUCKDB_EXTENSION_" + name.upper() + "_LINKED=1" for name in _EXTENSIONS
+    ],
+    copts = select({
+        "@platforms//os:windows": ["/std:c++17", "/EHsc", "/bigobj", "/utf-8", "/w"],
+        "//conditions:default": ["-std=c++17", "-fexceptions", "-w"],
+    }),
+    linkopts = select({
+        "@platforms//os:windows": ["ws2_32.lib", "rstrtmgr.lib", "bcrypt.lib"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+)
+
+# Keep the registration constructor even when nothing references it directly.
+cc_library(
+    name = "duckdb",
+    srcs = [_LOADER],
+    alwayslink = True,
+    linkstatic = True,
+    deps = [":engine"],
+    visibility = ["//visibility:public"],
+)

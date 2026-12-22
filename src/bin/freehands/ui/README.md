@@ -30,12 +30,8 @@ The GUI runs one chat worker per open session. It does not launch a terminal.
 
 ## Checks from the repository root
 
-Build the standalone workers first. Run the relevant [Nextest checks](../../../../docs/getting-started.md#development) for the affected frontend:
+Run the relevant [Bazel checks](../../../../docs/getting-started.md#development):
 
 ```sh
-cargo xtask build
-cargo nt --bin freehands
-cargo nt --no-default-features --bin freehands
-cargo nt -p freehands-gui
-cargo nt --test protocol inspector
+bazel test -c opt //:dist/cli_test //gui:gui_test //:dist/protocol_integration
 ```

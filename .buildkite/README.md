@@ -38,11 +38,11 @@ its stdout. No Freehands build or opam installation is needed for this job.
 
 ## Jobs
 
-After the registry check, `bazel-linux` runs the application checks in one job.
-`bazel test --config=ci_checks` builds the host and providers, runs the test
-suites and checks formatting and Clippy on the same graph. The job verifies
-an extracted archive with `bazel run //xtask:standard -- package --check`
-and [repeats peer stress](../tools/ci/test.sh) uncached at 16/12/16 peers.
+After the registry check, `build-linux` builds the optimized distribution and
+publishes its Bazel cache before `bazel-linux` runs any tests. The checks use
+the same cache, verify an extracted archive with `bazel run --config=ci_linux //:package -- --check`,
+run the suites, formatting and Clippy with `bazel test --config=ci_checks`,
+and [repeat peer stress](../tools/ci/test.sh) uncached at 16/12/16 peers.
 Only the bootstrap uses Cargo during normal builds. The separate native
 OCaml toolchain producers use Cargo when rebuilding their pinned images.
 

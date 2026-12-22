@@ -1,0 +1,9 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -49,5 +49,5 @@
+         use crate::arrow_c_data::{ArrowArray, ArrowSchema};
+ 
+-        include!(concat!(env!("OUT_DIR"), "/bindgen.rs"));
++        include!("bindgen_bundled_version.rs");
+     }
+     #[allow(clippy::all)]

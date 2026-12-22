@@ -28,7 +28,7 @@ The main binary owns a worker per open session. Each uses the terminal's chat lo
 
 ## Desktop icons
 
-Windows builds embed the Freehands icon in `freehands.exe`. On Linux and macOS, run `cargo xtask build --release` and then `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
+Windows builds embed the Freehands icon in `freehands.exe`. On Linux and macOS, run `sh icons/install.sh` from the repository root. On Linux this installs or replaces `~/.local/bin/freehands` and adds a per-user desktop entry. On macOS it creates or updates `~/Applications/Freehands.app`. Both launch with `--gui`.
 
 Run `uv run --with pillow icons/render.py` to regenerate the icons from `icons/mark.rs` using the GUI terminal's font renderer. The checked-in capture uses Windows' Segoe UI Symbol fallback for Braille. Other systems may select a different fallback.
 

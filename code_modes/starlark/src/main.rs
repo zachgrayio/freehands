@@ -314,6 +314,7 @@ fn main() -> Result<()> {
                 code,
                 output,
                 env,
+                ..
             } if ready => {
                 let env = Environment {
                     out: Output(File::create(output.as_ref())?),
@@ -349,6 +350,7 @@ fn main() -> Result<()> {
                     .transpose()?
                     .unwrap_or_default();
                 Worker::Completed {
+                    table: None,
                     status,
                     depth: book.0.len(),
                     bindings,

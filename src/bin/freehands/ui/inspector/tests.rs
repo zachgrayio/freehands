@@ -83,6 +83,11 @@ fn code_view_labels_active_language_and_completes_only_its_keywords() {
             "Json.fr",
             "Json.from_string",
         ),
+        (
+            "sql".parse::<ToolMode>().expect("provider ID"),
+            "SEL",
+            "SELECT",
+        ),
         ("bash".parse::<ToolMode>().expect("provider ID"), "", ""),
     ] {
         view.open(Tab::Notebook, mode.is_notebook());

@@ -31,7 +31,6 @@ py_test(
     srcs = ["smoke.py"],
     args = ["$(location //:staged_cpp)"],
     data = ["//:staged_cpp", "//:clang_headers"],
-    tags = ["manual"],
 )
 
 exports_files(["plugin.toml"])

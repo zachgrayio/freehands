@@ -4,18 +4,17 @@ This test checks [peer coordination](../../docs/peering.md) across real processe
 
 ## Run locally
 
-From the repository root with Bash, Git and [Nextest](../../docs/getting-started.md#development):
+From the repository root with Bash, Git and [Bazel](../../docs/getting-started.md#development):
 
 ```sh
-cargo xtask build
-cargo nt --test peer_stress concurrent_agents   # 12 participants by default
+bazel test -c opt //:dist/peer_stress_integration   # 12 participants by default
 ```
 
 For repeated capacity and rollover trials in Bash:
 
 ```sh
 for n in 12 16 12 16; do
-  FREEHANDS_STRESS_COUNT=$n cargo nt --test peer_stress concurrent_agents || exit 1
+  bazel test -c opt --nocache_test_results --test_env=FREEHANDS_STRESS_COUNT=$n //:dist/peer_stress_integration || exit 1
 done
 ```
 

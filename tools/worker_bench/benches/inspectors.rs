@@ -144,7 +144,7 @@ fn root() -> PathBuf {
 fn main() {
     let dist = env::var_os("FREEHANDS_INSPECTOR_DIST")
         .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("bazel-bin/cpp_dist"));
+        .unwrap_or_else(|| root().join("bazel-bin/dist"));
     // The host re-execs itself on Unix. Replace the benchmark process with
     // the actual supervisor, preserving its PID, process group and pipes.
     #[cfg(unix)]
@@ -285,7 +285,7 @@ fn main() {
     }
     assert!(
         found,
-        "Build //:freehands_full first; no prewarming providers found in {}",
+        "Build //:freehands first; no prewarming providers found in {}",
         dist.display()
     );
     if let Some(c) = criterion {

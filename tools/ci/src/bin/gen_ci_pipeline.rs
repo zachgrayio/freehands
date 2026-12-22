@@ -48,7 +48,7 @@ const RELEASE_IF: &str =
 
 // Keep producer and consumer eligibility identical, including release tags.
 const WINDOWS_IF: &str =
-    r#"env('BUILDKITE_TAG') != '' || build.message =~ /\[(windows|windows-cpp|all-platforms)\]/i"#;
+    r#"env('BUILDKITE_TAG') != '' || build.message =~ /\[(windows|all-platforms)\]/i"#;
 
 fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
     let pipeline = pipeline! {
@@ -87,7 +87,17 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         presets: {
             linux: {
                 cache: { name: "freehands-linux", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
-                timeout_in_minutes: 90
+                timeout_in_minutes: 180
+            },
+            macos: {
+                cache: { name: "freehands-macos", paths: ["/Users/Shared/freehands-cache"], size: "50g" },
+                timeout_in_minutes: 180,
+                env: {
+                    BAZELISK_HOME: "/Users/Shared/freehands-cache/bazelisk",
+                    TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64",
+                    TOOLCHAIN_COMMIT: "d6d656c2ec1801f782bc36951f997dd20953ddea",
+                    TOOLCHAIN_SHA256: "b5a9f9a2beed0c22ce4214275f9739f1be34f60736248d52c134d83d18e44519"
+                }
             }
         },
         steps: [
@@ -134,14 +144,22 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     cmd!("docker logout packages.buildkite.com/zachgray/freehands-ci")
                 ]
             },
+            // Publish the action cache before any tests can fail.
+            command {
+                key: "build-linux",
+                label: ":bazel: Linux distribution",
+                preset: "linux",
+                depends_on: ["publish"],
+                commands: [bazel_build { target_patterns: runtime!("//:freehands //:package"), config: "ci_linux" }]
+            },
             command {
                 key: "bazel-linux",
                 label: ":bazel: Linux checks",
                 preset: "linux",
-                depends_on: ["publish"],
+                depends_on: ["build-linux"],
                 commands: [
-                    bazel_test { target_patterns: runtime!("//:host_tests //tools/ci:pipeline_test //gui:gui_test //code_modes/... //xtask:package_test //:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers"), config: "ci_checks" },
-                    bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", args: ["package", "--check"] },
+                    bazel_run { target_patterns: runtime!("//:package"), config: "ci_linux", args: ["--check"] },
+                    bazel_test { target_patterns: runtime!("//:host_tests //tools/ci:pipeline_test //gui:gui_test //code_modes/... //:package_test //:terminal //tools/worker_bench:protocol //tools/worker_bench:helpers"), config: "ci_checks" },
                     cmd!("bash tools/ci/test.sh")
                 ]
             },
@@ -153,7 +171,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 r#if: r#"build.message =~ /\[bench-modes\]/i"#,
                 env: { CRITERION_HOME: "/cache/bkcache/criterion" },
                 commands: [
-                    bazel_build { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux", compilation_mode: "opt" },
+                    bazel_build { target_patterns: runtime!("//:freehands"), config: "ci_linux", compilation_mode: "opt" },
                     bazel_run { target_patterns: runtime!("//tools/worker_bench:protocol"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] },
                     bazel_run { target_patterns: runtime!("//tools/worker_bench:inspectors"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] },
                     bazel_run { target_patterns: runtime!("//tools/worker_bench:helpers"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] }
@@ -166,40 +184,14 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["bazel-linux"],
                 preset: "linux",
                 r#if: r#"build.branch == "main" || env('BUILDKITE_TAG') != '' || build.message =~ /\[postmerge\]/i"#,
-                commands: [bazel_run { target_patterns: runtime!("//xtask:standard"), config: "ci_linux", compilation_mode: "opt", args: ["package"] }],
+                commands: [bazel_run { target_patterns: runtime!("//:package"), config: "ci_linux", compilation_mode: "opt" }],
                 artifact_paths: ["freehands-linux-x86_64.tar.gz"]
-            },
-            command {
-                key: "build-cpp-linux",
-                label: ":bazel: Build Linux Clang provider and seed LLVM cache",
-                cache: { name: "freehands-linux-llvm", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
-                timeout_in_minutes: 120,
-                depends_on: ["publish"],
-                r#if: r#"build.message =~ /\[(cpp|all-platforms|warm-llvm)\]/i"#,
-                commands: [
-                    bazel_build { target_patterns: runtime!("//code_modes/cpp:freehands_cpp"), config: "ci_linux" },
-                    cmd!("cp bazel-bin/code_modes/cpp/freehands_cpp freehands_cpp")
-                ],
-                artifact_paths: ["freehands_cpp"]
-            },
-            command {
-                key: "cpp-linux",
-                extra_plugins: [{ "artifacts#v1.9.4": { download: "freehands_cpp", step: "build-cpp-linux" } }],
-                label: ":bazel: Clang interpreter",
-                preset: "linux",
-                depends_on: ["bazel-linux", "build-cpp-linux"],
-                r#if: r#"build.message =~ /\[(cpp|all-platforms)\]/i"#,
-                commands: [
-                    cmd!("chmod +x freehands_cpp"),
-                    bazel_test { target_patterns: runtime!("//code_modes/cpp:smoke"), config: "ci_linux_prebuilt" },
-                    bazel_run { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux_prebuilt", args: ["code_mode", "check", "cpp"] }
-                ]
             },
             command {
                 key: "build-windows",
                 label: ":bazel: Cross-build Windows tests and distribution",
                 cache: { name: "freehands-windows-msvc", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
-                timeout_in_minutes: 90,
+                timeout_in_minutes: 180,
                 depends_on: ["publish"],
                 r#if: runtime!(WINDOWS_IF),
                 commands: [
@@ -207,23 +199,6 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     cmd!("cp bazel-bin/windows_tests.tar.gz windows_tests.tar.gz")
                 ],
                 artifact_paths: ["windows_tests.tar.gz"]
-            },
-            // The container's bazel-bin symlink doesn't resolve on the agent.
-            // Export only the final executable, not the cache or runfiles tree.
-            command {
-                key: "cpp-windows",
-                label: ":bazel: Windows C++ provider (Linux cross-build)",
-                // Parallel Linux jobs publish independent volume snapshots.
-                // Never overwrite the previous Windows graph with a Linux one.
-                cache: { name: "freehands-windows-cross", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
-                timeout_in_minutes: 120,
-                depends_on: ["publish"],
-                r#if: r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#,
-                commands: [
-                    bazel_build { target_patterns: runtime!("//:windows_cpp_tests"), config: "ci_windows_cross" },
-                    cmd!("cp bazel-bin/windows_cpp_tests.tar.gz windows_cpp_tests.tar.gz")
-                ],
-                artifact_paths: ["windows_cpp_tests.tar.gz"]
             },
             // Keep manual macOS approval independent of the Windows artifact chain.
             block {
@@ -234,19 +209,21 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 r#if: r#"env('BUILDKITE_TAG') == '' && build.message !~ /\[(macos|all-platforms)\]/i"#
             },
             command {
-                key: "check-macos",
-                label: ":apple: macOS arm64 build and tests",
+                key: "build-macos",
+                label: ":apple: macOS arm64 distribution",
+                preset: "macos",
                 agents: { queue: "macos-medium" },
                 no_default_plugins: true,
                 depends_on: ["run-macos"],
-                cache: { name: "freehands-macos", paths: ["/Users/Shared/freehands-cache"], size: "50g" },
-                timeout_in_minutes: 90,
-                env: {
-                    BAZELISK_HOME: "/Users/Shared/freehands-cache/bazelisk",
-                    TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64",
-                    TOOLCHAIN_COMMIT: "d6d656c2ec1801f782bc36951f997dd20953ddea",
-                    TOOLCHAIN_SHA256: "b5a9f9a2beed0c22ce4214275f9739f1be34f60736248d52c134d83d18e44519"
-                },
+                commands: [cmd!("bash tools/ci/native-check.sh build")]
+            },
+            command {
+                key: "check-macos",
+                label: ":apple: macOS arm64 tests",
+                preset: "macos",
+                agents: { queue: "macos-medium" },
+                no_default_plugins: true,
+                depends_on: ["build-macos"],
                 commands: [cmd!("bash tools/ci/native-check.sh")]
             },
             command {
@@ -255,7 +232,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 agents: { queue: "windows-medium" },
                 no_default_plugins: true,
                 r#if: runtime!(WINDOWS_IF),
-                depends_on: ["build-windows", "cpp-windows"],
+                depends_on: ["build-windows"],
                 timeout_in_minutes: 45,
                 env: {
                     TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc",
@@ -298,20 +275,20 @@ mod tests {
         let job = step(&yaml, "bazel-linux")?;
         let commands = job["commands"].as_sequence().context("bazel commands")?;
         assert_eq!(commands.len(), 3);
-        let test = commands[0].as_str().context("test command")?;
+        let test = commands[1].as_str().context("test command")?;
         assert!(test.starts_with("bazel test --config=ci_checks "));
         for target in [
             "//:host_tests",
             "//tools/ci:pipeline_test",
             "//gui:gui_test",
             "//code_modes/...",
-            "//xtask:package_test",
+            "//:package_test",
         ] {
             assert!(test.split_whitespace().any(|arg| arg == target));
         }
-        let archive = commands[1].as_str().context("archive check")?;
+        let archive = commands[0].as_str().context("archive check")?;
         assert!(archive.starts_with("bazel run --config=ci_linux "));
-        assert!(archive.contains("//xtask:standard -- package --check"));
+        assert!(archive.contains("//:package -- --check"));
         assert_eq!(commands[2], "bash tools/ci/test.sh");
         let bench = step(&yaml, "bench-modes")?;
         assert_eq!(bench["if"], r#"build.message =~ /\[bench-modes\]/i"#);
@@ -399,9 +376,7 @@ mod tests {
         for key in [
             "bazel-linux",
             "bench-modes",
-            "build-cpp-linux",
-            "cpp-linux",
-            "cpp-windows",
+            "build-linux",
             "build-windows",
             "package-linux",
         ] {
@@ -425,12 +400,8 @@ mod tests {
                 docker["volumes"][0],
                 "/tmp/freehands-bazel-cache:/cache/bkcache"
             );
-            let cache = if key == "cpp-windows" {
-                "freehands-windows-cross"
-            } else if key == "build-windows" {
+            let cache = if key == "build-windows" {
                 "freehands-windows-msvc"
-            } else if key == "build-cpp-linux" {
-                "freehands-linux-llvm"
             } else {
                 "freehands-linux"
             };
@@ -441,41 +412,26 @@ mod tests {
     }
 
     #[test]
-    fn linux_llvm_cache_survives_test_failures() -> Result<()> {
+    fn linux_build_publishes_cache_before_tests() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
-        let build = step(&yaml, "build-cpp-linux")?;
-        let test = step(&yaml, "cpp-linux")?;
-        assert_ne!(build["cache"]["name"], test["cache"]["name"]);
+        let build = step(&yaml, "build-linux")?;
+        let test = step(&yaml, "bazel-linux")?;
+        assert_eq!(build["cache"], test["cache"]);
         assert_eq!(build["depends_on"][0], "publish");
-        assert_eq!(test["depends_on"][1], build["key"]);
-        assert_eq!(
-            test["plugins"][3]["artifacts#v1.9.4"]["download"],
-            build["artifact_paths"][0]
-        );
+        assert_eq!(test["depends_on"][0], build["key"]);
+        assert!(build["if"].is_null());
         assert!(
-            test["commands"][1]
+            build["command"]
                 .as_str()
-                .context("test")?
-                .contains("--config=ci_linux_prebuilt")
+                .context("build")?
+                .contains("//:freehands")
         );
         Ok(())
     }
 
     #[test]
-    fn windows_cpp_uses_same_build_artifact() -> Result<()> {
+    fn windows_tests_use_one_build_artifact() -> Result<()> {
         let yaml: Value = serde_yaml::from_str(&generate()?)?;
-        let producer = step(&yaml, "cpp-windows")?;
-        assert_eq!(
-            producer["if"],
-            r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#
-        );
-        assert_eq!(producer["artifact_paths"][0], "windows_cpp_tests.tar.gz");
-        assert!(
-            producer["commands"][0]
-                .as_str()
-                .context("cross build")?
-                .starts_with("bazel build --config=ci_windows_cross ")
-        );
         assert!(step(&yaml, "run-windows").is_err());
         let build = step(&yaml, "build-windows")?;
         let check = step(&yaml, "check-windows")?;
@@ -483,7 +439,10 @@ mod tests {
         assert_eq!(check["if"], WINDOWS_IF);
         assert_eq!(build["artifact_paths"][0], "windows_tests.tar.gz");
         assert_eq!(build["depends_on"][0], "publish");
-        assert_ne!(build["cache"]["name"], producer["cache"]["name"]);
+        assert_eq!(
+            check["depends_on"],
+            serde_yaml::to_value(["build-windows"])?
+        );
         assert!(
             build["commands"][0]
                 .as_str()
@@ -556,9 +515,12 @@ mod tests {
                         .context("macOS gate")?
                         .contains("(macos|")
                 );
-                vec!["run-macos"]
+                let build = step(&yaml, "build-macos")?;
+                assert_eq!(build["depends_on"][0], "run-macos");
+                assert_eq!(build["cache"], step(&yaml, "check-macos")?["cache"]);
+                vec!["build-macos"]
             } else {
-                vec!["build-windows", "cpp-windows"]
+                vec!["build-windows"]
             };
             let job = step(&yaml, &format!("check-{os}"))?;
             if os == "macos" {
@@ -635,7 +597,7 @@ mod tests {
         for key in ["lint", "build-tests", "test", "release-test-linux"] {
             assert!(step(&yaml, key).is_err());
         }
-        assert_eq!(step(&yaml, "bazel-linux")?["depends_on"][0], "publish");
+        assert_eq!(step(&yaml, "bazel-linux")?["depends_on"][0], "build-linux");
         let package = step(&yaml, "package-linux")?;
         assert_eq!(package["depends_on"][0], "bazel-linux");
         assert!(package["if_changed"].is_null());

@@ -99,4 +99,4 @@ Client settings stay in memory and are literal, without `${NAME}` expansion. Pre
 
 ## Run the ACP integration tests
 
-After `cargo xtask build`, run `cargo nt --test acp`. The suite starts the real CLI with temporary homes and loopback model and MCP fixtures. These offline tests do not exercise a live IDE or account.
+Run `bazel test -c opt //:dist/acp_integration` (append `_windows` on Windows). The suite starts the real CLI with temporary homes and loopback model and MCP fixtures. These offline tests do not exercise a live IDE or account.

@@ -1,0 +1,27 @@
+[package]
+name = "freehands_sql"
+version.workspace = true
+edition.workspace = true
+publish = false
+build = "../bundle.rs"
+
+[[bin]]
+name = "freehands_sql"
+path = "main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+duckdb.workspace = true
+freehands_code_mode.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

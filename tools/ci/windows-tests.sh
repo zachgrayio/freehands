@@ -47,28 +47,23 @@ buildkite-agent artifact download windows_tests.tar.gz "$prefix" --step build-wi
 restore_worker
 export PYTHON3="$prefix/python/python.exe"
 export PATH="$root/python:$PATH"
-# Recreate the one runfile consumed by xtask. Tests resolve dist/ from cwd.
+# Recreate the one runfile used by the archive verifier. Tests resolve dist/ from cwd.
 export BUILD_WORKSPACE_DIRECTORY
 BUILD_WORKSPACE_DIRECTORY=$(pwd -W)
-printf '_main/dist/freehands.exe %s/dist/freehands.exe\n' "$prefix" > "$root/xtask/standard.exe.runfiles_manifest"
+printf '_main/dist/freehands.exe %s/dist/freehands.exe\n' "$prefix" > "$root/package_tool.exe.runfiles_manifest"
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    release=$("$root/xtask/standard.exe" package)
-    buildkite-agent artifact upload "$release"
+    release=$("$root/package_tool.exe" package)
 else
-    "$root/xtask/standard.exe" package --check
+    "$root/package_tool.exe" package --check
 fi
 (
     cd "$root"
-    for suite in dist/*_test.exe dist/*_integration.exe gui/*_test.exe code_modes/*/*_test.exe xtask/*_test.exe; do
+    for suite in dist/*_test.exe dist/*_integration.exe gui/*_test.exe code_modes/*/*_test.exe package_test.exe; do
         echo "--- $suite"
         "$PYTHON3" "$BUILD_WORKSPACE_DIRECTORY/windows_test.py" "$prefix/$suite"
     done
 )
-shopt -s nocasematch
-if [[ ${BUILDKITE_MESSAGE:-} =~ \[(windows-cpp|all-platforms)\] ]]; then
-    buildkite-agent artifact download windows_cpp_tests.tar.gz "$prefix" --step cpp-windows
-    "$unpack" -xzf "$root/windows_cpp_tests.tar.gz" -C "$root"
-    cp "$root/dist/freehands.exe" "$root/cpp_dist/"
-    "$PYTHON3" code_modes/cpp/smoke.py "$prefix/cpp_dist/freehands_cpp.exe"
-    "$root/cpp_dist/freehands.exe" code_mode check cpp
+"$PYTHON3" code_modes/cpp/smoke.py "$prefix/dist/freehands_cpp.exe"
+if [[ -n ${release:-} ]]; then
+    buildkite-agent artifact upload "$release"
 fi
