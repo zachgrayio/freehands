@@ -48,11 +48,7 @@ pub(super) async fn run(
     settings.max_turns = Some(args.max_turns);
     let home = &settings.home;
     let project = Project::new(&cwd, &freehands::config(home)?);
-    let context = if args.peer {
-        project.context_for(home, &cwd, settings.tool)?
-    } else {
-        project.solo_exec_context(home, &cwd, settings.tool)?
-    };
+    let context = project.context_for(home, &cwd, settings.tool)?;
     let mut session = Session::open(home, &cwd, mode, model, effort, None)?;
     if let Some(threshold) = args.compaction_threshold {
         ensure!(

@@ -15,28 +15,11 @@ use std::sync::{Arc, LazyLock};
 pub(super) enum Interface {
     Interactive,
     Headless,
-    Command,
 }
 
 fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
-    if interface == Interface::Command {
-        return [Tool::Function(FunctionTool {
-            name: mode.name().into(),
-            description: mode.command_description().map(str::to_owned),
-            // Leave strict unset so Responses can normalize this simple schema.
-            // The host still validates timeout bounds before executing a command.
-            parameters: Some(serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string"},
-                    "timeout_s": {"type": "integer", "description": "seconds before the command is killed"},
-                },
-                "required": ["command"],
-                "additionalProperties": false,
-            })),
-            ..Default::default()
-        })];
-    }
+    // Leave strict unset so Responses can normalize the schema. The host
+    // still checks provider capabilities and validates each call locally.
     use shell::cell::Action;
     let caps = mode.capabilities();
     let mut params = shell::Cell::json_schema(&mut schemars::SchemaGenerator::default()).to_value();

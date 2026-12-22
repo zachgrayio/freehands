@@ -25,22 +25,16 @@ struct Completed {
     summary: String,
 }
 
-impl<R: shell::Runner> Agent<R> {
-    fn arguments(&self, v: &Value) -> Result<shell::Args, String> {
-        let mode = self.settings.tool;
-        let name = mode.name();
-        if v["name"] != name {
-            return Err(format!("Unknown tool: use {name}"));
-        }
-        let json = v["arguments"].as_str().unwrap_or_default();
-        if self.command_only() {
-            shell::cell::Command::decode(json, mode)
-        } else {
-            shell::Cell::decode_for(json, mode)
-        }
-        .map_err(|e| format!("Invalid {name} arguments: {e}"))
+fn arguments(v: &Value, mode: shell::ToolMode) -> Result<shell::Args, String> {
+    let name = mode.name();
+    if v["name"] != name {
+        return Err(format!("Unknown tool: use {name}"));
     }
+    let json = v["arguments"].as_str().unwrap_or_default();
+    shell::Cell::decode_for(json, mode).map_err(|e| format!("Invalid {name} arguments: {e}"))
+}
 
+impl<R: shell::Runner> Agent<R> {
     pub(super) async fn execute_tools(
         &mut self,
         calls: Vec<Call>,
@@ -56,7 +50,7 @@ impl<R: shell::Runner> Agent<R> {
                 Call::Stored(v) => v,
             };
             let id = v["call_id"].as_str().context("Missing call_id")?.to_owned();
-            pending.push(match self.arguments(v) {
+            pending.push(match arguments(v, self.settings.tool) {
                 Err(text) => Err((id, text)),
                 Ok(args) => Ok(Job {
                     read: limit > 1

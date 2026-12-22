@@ -12,48 +12,22 @@ pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
     fn interface(&self) -> Interface {
-        if !self.settings.headless {
-            Interface::Interactive
-        } else if self.peer.is_none() && self.settings.tool.command_description().is_some() {
-            Interface::Command
-        } else {
+        if self.settings.headless {
             Interface::Headless
-        }
-    }
-    pub(super) fn command_only(&self) -> bool {
-        self.interface() == Interface::Command
-    }
-    pub(super) fn solo_exec(&self) -> bool {
-        self.settings.headless && self.peer.is_none()
-    }
-    fn notebook_instructions(&self) -> std::borrow::Cow<'static, str> {
-        if self.command_only() {
-            format!("Tool: {}.", self.settings.tool.name()).into()
         } else {
-            self.settings.tool.instructions(self.peer.is_none()).into()
+            Interface::Interactive
         }
     }
-    // Keep the language-specific instructions even in the shorter solo SELF prompt.
+    fn notebook_instructions(&self) -> &'static str {
+        self.settings.tool.instructions(self.peer.is_none())
+    }
+    // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
     pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
-            guidance = if self.solo_exec() {
-                ""
-            } else {
-                include_str!("guidance.txt")
-            },
-            edit_hint = if self.solo_exec() {
-                ""
-            } else {
-                " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning."
-            },
             tool = self.notebook_instructions(),
             transcript_path = self.runner.transcript(&self.session.dir).display(),
-            image_instruction = if self.solo_exec() {
-                "add it as an input_image part"
-            } else {
-                "append a new user-role message containing an input_image part and an image label (not instructions)"
-            },
+            image_part = "an input_image part",
         )
     }
     pub(super) fn local_context(&self) -> compaction::LocalContext {

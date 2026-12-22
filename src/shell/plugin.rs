@@ -59,7 +59,8 @@ struct Plugin {
     args: Vec<String>,
     label: Option<String>,
     description: Option<String>,
-    command_description: Option<String>,
+    #[serde(default)]
+    turn_scoped: bool,
     #[serde(default)]
     priority: u8,
     #[serde(default)]
@@ -187,12 +188,10 @@ impl Plugin {
             "Oversized editor metadata"
         );
         let c = plugin.capabilities;
-        if let Some(description) = &plugin.command_description {
-            ensure!(
-                !c.persistent && plugin.terminator.is_empty() && !description.trim().is_empty(),
-                "Command providers must run complete commands in fresh shells"
-            );
-        }
+        ensure!(
+            !(plugin.turn_scoped && c.persistent),
+            "Turn-scoped workers cannot be persistent"
+        );
         ensure!(
             c.persistent || !(c.bindings || c.pop || c.stack || c.managed_jobs),
             "Bindings, stack, pop and managed jobs require a persistent worker"
@@ -369,8 +368,8 @@ impl ToolMode {
             std::sync::LazyLock::new(Default::default);
         self.plugin().map_or(&PLAIN, |p| &p.editor)
     }
-    pub(crate) fn command_description(self) -> Option<&'static str> {
-        self.plugin()?.command_description.as_deref()
+    pub(crate) fn turn_scoped(self) -> bool {
+        self.plugin().is_some_and(|p| p.turn_scoped)
     }
     pub(crate) fn description(self) -> Option<&'static str> {
         self.plugin()?.description.as_deref()

@@ -52,7 +52,7 @@ diagnostics = true
 | `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH`. |
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
-| `command_description` | Opt into a fresh shell per command with a turn-scoped supervisor. Supplies the tool description for solo `exec`. Requires a nonpersistent provider with no terminator. |
+| `turn_scoped` | Reuse the worker for unpeered evaluations within one turn. Defaults to false. Requires a nonpersistent provider. |
 | `terminator` | Required suffix for submitted source, such as `;;` in OCaml. |
 | `priority` | 0-255, default 0. Only bundled modes participate in automatic selection. |
 | `[editor]` | `extension`, `example` and `keywords` allow 32, 1,024 and 16,384 bytes respectively. See [draft checks](#editor-and-draft-checks). |
@@ -109,7 +109,7 @@ The host uses the manifest to build a schema before any code runs. Each new work
 
 | Flag | Contract |
 |---|---|
-| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call unless `command_description` opts into turn-scoped reuse. |
+| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call unless `turn_scoped` opts into turn-scoped reuse. |
 | `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
 | `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
 | `bindings` | Return the current binding snapshot with each result. |
@@ -155,11 +155,9 @@ A fatal worker error is `{"type":"error","message":"..."}`. An invalid frame, lo
 
 ### Command providers
 
-Solo `exec` uses a shorter prompt. Providers with `command_description` (such as Bash) expose `command` and optional `timeout_s`. The host sends `command` as `code` with `action: "eval"`. Notebooks and peered calls retain `action` and `code`.
-
 All `exec` calls omit the model-facing `description` argument, including `--peer`. The worker protocol is unchanged. Freehands leaves `strict` unset on Responses tools and validates arguments locally. For `stack` and `pop`, `code` may be omitted or empty. Reads can use `editing: []` when the field is present.
 
-Each command starts a fresh shell. Unpeered `eval` calls without declared edits can share a supervisor so redirected background jobs survive between calls. Cancellation, a timeout or the end of the turn stops them. Peered calls and inspections drain descendants before returning.
+Bash sets `turn_scoped = true` but starts a fresh shell for each command. Unpeered `eval` calls without declared edits share a supervisor so redirected background jobs survive between calls. Cancellation, a timeout or the end of the turn stops them. Peered calls and inspections drain descendants before returning.
 
 ### Managed jobs
 

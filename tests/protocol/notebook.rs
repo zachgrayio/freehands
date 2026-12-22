@@ -342,39 +342,23 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     let spec = &first["tools"][0];
-    let description = spec["description"]
-        .as_str()
-        .context("Bash tool description")?;
-    assert!(spec.get("strict").is_none(), "{spec}");
-    assert!(description.contains("timeout_s") && description.contains("nohup"));
-    assert_eq!(
-        spec["parameters"],
-        json!({
-            "type":"object", "additionalProperties":false, "required":["command"],
-            "properties":{
-                "command":{"type":"string"},
-                "timeout_s":{"type":"integer","description":"seconds before the command is killed"}
-            }
-        })
+    assert!(spec.get("strict").is_none());
+    assert!(
+        spec["parameters"]["properties"]
+            .get("description")
+            .is_none()
     );
-    let prompt = first["input"][0].to_string();
-    assert!(prompt.contains("Tool: bash."));
-    assert!(prompt.contains("add it as an input_image part"));
-    let env = first["input"][1].to_string();
-    assert!(env.contains("cwd:") && !env.contains("On PATH:"));
-    assert!(!prompt.contains("Description field") && !prompt.contains("Bias towards action"));
-    let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
+    assert_eq!(spec["parameters"]["required"], json!(["action"]));
+    ensure!(
+        first["tools"][0]["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("freehands rg"))
+    );
+    let args = json!({"action":"eval","code": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
     let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
     send(&mut ws, done("search", calls)).await;
     let next = recv(&mut ws).await;
     let input = next["input"].as_array().context("No model input")?;
-    let status = input.last().context("no meter")?["content"][0]["text"]
-        .as_str()
-        .context("no status text")?;
-    assert!(
-        status.starts_with("[harness] turn 1 | context ") && status.ends_with("min elapsed"),
-        "{status}"
-    );
     ensure!(
         input.iter().any(|item| item["call_id"] == "rg"
             && item["output"]
@@ -473,11 +457,7 @@ async fn start_exec(
     assert!(
         !instructions.contains("short description") && !instructions.contains("Description field")
     );
-    if exec_options.contains(&"--peer") {
-        assert_eq!(params["required"], json!(["action"]));
-    } else {
-        assert!(!instructions.contains("Bias towards action"));
-    }
+    assert_eq!(params["required"], json!(["action"]));
     if tool == "starlark" {
         let prompt = first["input"][0].to_string();
         ensure!(

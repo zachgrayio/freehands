@@ -692,7 +692,7 @@ impl Notebook {
             && args.editing.is_empty()
             && !super::writers::coordinated())
         .then_some(cancel);
-        let shell = allow_spawn.is_some() && args.tool().command_description().is_some();
+        let shell = allow_spawn.is_some() && args.tool().turn_scoped();
         let notebook = !inspect && args.tool().is_notebook();
         let (slot, view) = if !notebook && !shell {
             (&mut isolated, NotebookView::default())
