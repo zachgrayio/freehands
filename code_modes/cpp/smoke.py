@@ -99,10 +99,12 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
         cell('x * 2', '42')
         # Printing a scalar can defer a temporary's destructor until Clang
         # finishes the top-level statement. It must run once, in this cell.
-        cell('int destroyed = 0; struct Temp { ~Temp() { ++destroyed; } }; '
+        cell('int destroyed = 0; struct Temp { ~Temp() { ++destroyed; } int n; }; '
              'int use(const Temp &) { return 42; }', '')
         cell('use(Temp{})', '42')
         cell('printf("destroyed=%d;", destroyed);', 'destroyed=1;')
+        cell('Temp{37}.n + 5', '42')
+        cell('printf("destroyed=%d;", destroyed);', 'destroyed=2;')
         cell('int broken = ;', 'error:', 1)
         cell('x + 2', '23')
         cell('#include <stdio.h>\n#include <stdlib.h>', '')

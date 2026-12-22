@@ -1,16 +1,13 @@
---- a/llvm/BUILD.bazel
-+++ b/llvm/BUILD.bazel
-@@ -4546,7 +4546,13 @@
-     hdrs = glob([
-         "include/llvm/ExecutionEngine/Orc/TargetProcess/*.h",
-     ]),
-     copts = llvm_copts,
-+    # Hermetic LLVM links LLVM libunwind, not libgcc. ORC must register and
-+    # deregister each FDE rather than passing the whole section as one FDE.
-+    local_defines = select({
-+        "@platforms//os:linux": ["HAVE_UNW_ADD_DYNAMIC_FDE=1"],
-+        "//conditions:default": [],
-+    }),
-     linkopts = select({
-         "@platforms//os:android": [],
-         "@platforms//os:freebsd": [],
+--- a/llvm/lib/ExecutionEngine/Orc/TargetProcess/RegisterEHFrames.cpp
++++ b/llvm/lib/ExecutionEngine/Orc/TargetProcess/RegisterEHFrames.cpp
+@@ -11,4 +11,10 @@
+ #include "llvm/Config/config.h"
+ #include "llvm/Support/Compiler.h"
+ #include "llvm/Support/DynamicLibrary.h"
+ #include "llvm/Support/raw_ostream.h"
++
++// Hermetic LLVM links LLVM libunwind on Linux, not libgcc. Register and
++// deregister each FDE individually rather than passing the entire section.
++#if defined(__linux__) && !defined(HAVE_UNW_ADD_DYNAMIC_FDE)
++#define HAVE_UNW_ADD_DYNAMIC_FDE 1
++#endif

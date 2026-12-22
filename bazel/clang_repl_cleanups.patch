@@ -1,0 +1,20 @@
+--- a/clang/lib/Interpreter/InterpreterValuePrinter.cpp
++++ b/clang/lib/Interpreter/InterpreterValuePrinter.cpp
+@@ -532,3 +532,4 @@
+-  // Get rid of ExprWithCleanups.
+-  if (auto *EWC = llvm::dyn_cast_if_present<ExprWithCleanups>(E))
++  // Inspect the underlying expression, but preserve its cleanup scope.
++  auto *EWC = llvm::dyn_cast_if_present<ExprWithCleanups>(E);
++  if (EWC)
+     E = EWC->getSubExpr();
+@@ -631,3 +632,9 @@
+   // It could fail, like printing an array type in C. (not supported)
+   if (SetValueE.isInvalid())
+-    return E;
++    return EWC ? EWC : E;
++
++  // End temporary lifetimes at the value capture, not at FinishFunction,
++  // which runs after CodeGenModule::Release has emitted deferred decls.
++  if (EWC)
++    return ExprWithCleanups::Create(Ctx, SetValueE.get(),
++                                    EWC->cleanupsHaveSideEffects(), EWC->getObjects());
