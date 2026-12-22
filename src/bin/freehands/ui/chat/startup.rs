@@ -224,7 +224,7 @@ impl Ui {
             let m = &s.meta;
             if let Some(parent) = &m.forked_from {
                 feed.line(format!(
-                    "Forked from {:.8} → {:.8} · shared workspace",
+                    "Forked from {:.8} → {:.8} · started in the same workspace",
                     crate::sessions::single(parent),
                     m.id
                 ));

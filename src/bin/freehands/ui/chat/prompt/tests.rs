@@ -90,4 +90,11 @@ fn model_picker_keeps_current_model_before_and_after_discovery() {
     p.suggest();
     assert_eq!(p.menu, ["/model custom", "/model second"]);
     assert!(p.describe(&p.menu[0]).contains("Current model"));
+    p.input(key(Key::Char('x')));
+    assert!(p.menu.is_empty() && p.model_picker_open);
+    p.models.push("xlarge".into());
+    p.suggest();
+    assert_eq!(p.menu, ["/model xlarge"]);
+    p.input(key(Key::Esc));
+    assert!(!p.model_picker_open);
 }

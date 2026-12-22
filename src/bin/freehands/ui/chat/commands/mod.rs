@@ -230,6 +230,8 @@ impl Ui {
                 }
                 a.session.edits().await?;
                 a.session.save().await?;
+                #[cfg(feature = "gui")]
+                term.listen(a).await;
                 self.feed.line(format!("Set {name} to {arg}"));
             }
             Slash::Trust if arg.is_empty() => self.feed.line(format!(

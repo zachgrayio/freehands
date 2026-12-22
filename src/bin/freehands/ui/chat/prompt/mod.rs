@@ -102,6 +102,7 @@ pub struct Prompt {
     pub files: Vec<Candidate>,
     pub(super) layout: Option<(u16, usize)>,
     pub current_model: String,
+    pub(super) model_picker_open: bool,
     pub models: Vec<String>,
     pub code_modes: Vec<freehands::shell::ToolMode>,
     pub menu: Vec<String>,
@@ -150,6 +151,7 @@ impl Prompt {
     }
     pub fn close(&mut self) {
         self.menu.clear();
+        self.model_picker_open = false;
         self.index = 0;
         self.help = false;
     }
@@ -190,6 +192,7 @@ impl Prompt {
                         "mode" => ["self", "api"].into_iter().for_each(add),
                         "effort" => EFFORTS.into_iter().for_each(add),
                         "model" => {
+                            self.model_picker_open = true;
                             // Discovery is optional and may still be in flight after a fork.
                             if !self.current_model.is_empty() {
                                 add(&self.current_model);
@@ -280,7 +283,7 @@ impl Prompt {
             }
             Key::Char('?') if empty => self.help = !self.help,
             Key::Esc if self.area.is_selecting() => self.area.cancel_selection(),
-            Key::Esc if menu || self.help => self.close(),
+            Key::Esc if menu || self.model_picker_open || self.help => self.close(),
             Key::Esc => return Input::Cancel,
             Key::PageUp => return Input::Scroll(Scroll::PageUp),
             Key::PageDown => return Input::Scroll(Scroll::PageDown),

@@ -240,7 +240,7 @@ impl Ui {
                         match response {
                             Ok(list) => {
                                 self.prompt.models = list;
-                                if self.prompt.area.lines()[0].starts_with("/model ") && !self.prompt.menu.is_empty() { self.prompt.suggest() }
+                                if self.prompt.model_picker_open { self.prompt.suggest() }
                             }
                             Err(e) => self.feed.line(format!("Cannot load models: {e}")),
                         }
