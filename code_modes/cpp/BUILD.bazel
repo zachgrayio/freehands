@@ -36,12 +36,16 @@ cpp_worker(
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(rlocationpath :smoke_worker)", "$(rlocationpath licenses.json)"] + select({
+    args = [
+        "$(rlocationpath :smoke_worker)",
+        "$(rlocationpath licenses.json)",
+        "$(rlocationpath plugin.toml)",
+    ] + select({
         "//:bundled_cpp_enabled": ["--bundled"],
         "//conditions:default": [],
     }),
     deps = ["@rules_python//python/runfiles"],
-    data = [":smoke_worker", "//src/bin:clang_headers", "licenses.json"],
+    data = [":smoke_worker", "//src/bin:clang_headers", "licenses.json", "plugin.toml"],
 )
 
 exports_files(["plugin.toml", "NOTICES.md", "licenses.json"] + glob(["licenses/*.txt"]))

@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from python.runfiles import Runfiles
 
@@ -115,7 +116,9 @@ runfiles = Runfiles.Create()
 worker = pathlib.Path(runfiles.Rlocation(sys.argv[1], source_repo=''))
 inventory = pathlib.Path(runfiles.Rlocation(sys.argv[2], source_repo=''))
 licenses = json.loads(inventory.read_text(encoding='utf-8'))
-bundled = '--bundled' in sys.argv[3:]
+manifest = pathlib.Path(runfiles.Rlocation(sys.argv[3], source_repo=''))
+startup_timeout = tomllib.loads(manifest.read_text(encoding='utf-8'))['startup_timeout_s']
+bundled = '--bundled' in sys.argv[4:]
 platform = {'linux': 'linux', 'darwin': 'macos', 'win32': 'windows'}[sys.platform]
 resources = worker.parent / 'clang_resources'
 assert (resources / 'sysroot').is_dir() == bundled
@@ -137,9 +140,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (cwd / 'file.txt').touch()
     output = pathlib.Path(tmp) / 'cell-π.txt'
 
-    def raw(payload):
-        proc = subprocess.run([worker], input=len(payload).to_bytes(4, 'big') + payload,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    def raw(payload, timeout):
+        try:
+            proc = subprocess.run([worker], input=len(payload).to_bytes(4, 'big') + payload,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f'{payload!r} timed out after {timeout}s: '
+                                 f'stdout={(exc.stdout or b"")[:512]!r}, '
+                                 f'stderr={(exc.stderr or b"")[-4096:]!r}') from exc
         if len(proc.stdout) < 4 or len(proc.stdout)-4 != int.from_bytes(proc.stdout[:4], 'big'):
             raise AssertionError(f'{worker_exit(proc.returncode)}: stdout={proc.stdout[:512]!r}, '
                                  f'stderr={proc.stderr[-4096:]!r}')
@@ -148,15 +156,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert proc.returncode == expected, (worker_exit(proc.returncode), proc.stderr[-4096:])
         return reply
 
-    def once(**message):
-        return raw(json.dumps(message).encode())
+    def once(*, timeout=30, **message):
+        return raw(json.dumps(message).encode(), timeout)
 
-    assert raw(b'{')['type'] == 'error'
+    assert raw(b'{', timeout=30)['type'] == 'error'
     prompt = once(type='prompt', protocol=1)
     assert prompt['name'] == 'cpp' and 'fh::spawn' in prompt['jobs']
     assert 'fh::spawn' not in prompt['instructions']
     assert once(type='initialize', protocol=99)['type'] == 'error'
-    ready = once(type='initialize', protocol=1)  # clean EOF shutdown
+    # Unlike the supervisor's startup deadline, run() includes clean EOF
+    # shutdown. Allow the same 10 seconds for exit as the persistent workers.
+    ready = once(type='initialize', protocol=1, timeout=startup_timeout + 10)
     assert ready['type'] == 'ready' and ready['capabilities']['managed_jobs'], ready
 
     def send(**msg):
