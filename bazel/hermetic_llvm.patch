@@ -1,0 +1,19 @@
+--- a/extensions/llvm.bzl
++++ b/extensions/llvm.bzl
+@@ -151,4 +151,8 @@
+     if not had_override:
+         include_flang = mctx.getenv("HERMETIC_LLVM_INCLUDE_FLANG") == "1"
+         source_archive = _source_archive_for_version(llvm_version, llvm_version_index, include_flang)
+-        llvm_project_archive(name = "llvm-project", targets = targets, **structs.to_dict(source_archive))
++        attrs = structs.to_dict(source_archive)
++        for module in mctx.modules:
++            for tag in module.tags.configure:
++                attrs["patches"] = attrs["patches"] + tag.patches
++        llvm_project_archive(name = "llvm-project", targets = targets, **attrs)
+@@ -297,5 +301,6 @@
+ _configure_tag = tag_class(
+     attrs = {
+         "targets": attr.string_list(mandatory = True),
++        "patches": attr.label_list(),
+     },
+ )

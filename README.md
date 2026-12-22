@@ -28,12 +28,22 @@ Freehands extends the single-tool approach to other programming languages throug
 
 ## Getting started
 
-After installing the [build prerequisites](docs/getting-started.md#install), run these commands from the repository root:
+Bazel is required for building the c++ code mode (and likely others in future) but the rest can be built with cargo.
 
-```sh
-cargo xtask install
-freehands login
-```
+Note: you probably want to ask your agent to set up `--disk_cache` for you in `~/.bazelrc` if you plan to do repeated builds with bazel.
+
+| Goal | Bazel | Cargo |
+|---|---|---|
+| Install standard | `bazel run -c opt //:install` | `cargo xtask install` |
+| Build only | `bazel build -c opt //:freehands` | `cargo xtask build --release` |
+| Run without installing | `bazel run -c opt //:freehands` | `cargo xtask run --release` |
+| Run the desktop | `bazel run -c opt //:freehands -- --gui` | `cargo xtask run --release -- --gui` |
+
+**With C++:** Run `bazel run -c opt //:install_full` to install, `bazel build -c opt //:freehands_full` to build only, or `bazel run -c opt //:freehands_full -- --tool cpp` to try it. The first build compiles LLVM from source as it's required for C++, and takes awhile, so it's a separate target.
+
+**Without the GUI:** Run `cargo xtask install --no-default-features`. Use `cargo xtask install` rather than `cargo install --path .` to include the providers.
+
+After installation, add `~/.cargo/bin` to `PATH` if needed and run `freehands login`. Check the installed providers with `freehands code_mode list`.
 
 From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
 
@@ -147,3 +157,13 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 | Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
 
 [Session guide](docs/getting-started.md) | [Notebooks](docs/collaborative-notebooks.md) | [Provider protocol](docs/code-mode-protocol.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
+
+## Known Issues
+
+- The worktree management is a little brittle and needs cleaned up, the convenience methods there don't always succeed. (But you don't need it if you use peering!)
+- GUI Workspaces list shows stale workspaces after sessions are removed
+- branch change in TUI isn't reflected until the end of a turn
+
+## Providers and Integrations
+
+- Currently supports OpenAI via API Key or ChatGPT OAuth. PRs are welcome.

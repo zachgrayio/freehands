@@ -58,11 +58,9 @@ struct Session {
     updates: watch::Sender<u64>,
     // Last field: hold this lock until all file-backed ports above have
     // closed. Never hold it while waiting for roster admission or a peer.
-    #[cfg(windows)]
     lifecycle: crate::peer::roster::lifecycle_lock::Lifecycle,
 }
 
-#[cfg(windows)]
 impl Drop for Session {
     fn drop(&mut self) {
         self.lifecycle.closing();
@@ -73,15 +71,12 @@ impl Session {
     fn new(home: &FsPath, root: &FsPath, sid: Uuid) -> Result<Self> {
         // Cover the complete bundle (wake, bus, state and publisher), not
         // only the roster factory. Always take this before the roster lock.
-        #[cfg(windows)]
         let path = {
             use sha2::{Digest, Sha256};
             let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
             home.join(format!("ipc-ports-{hash:x}.lock"))
         };
-        #[cfg(windows)]
         let lifecycle = crate::peer::roster::lifecycle_lock::Lifecycle::new(&path)?;
-        #[cfg(windows)]
         let guard = lifecycle.acquire(Instant::now())?;
         let peer = Participant::open(home, root, sid)?;
         #[cfg(target_os = "macos")]
@@ -107,10 +102,8 @@ impl Session {
         };
         let (updates, _) = watch::channel(0);
         let exchange = Exchange::open(&peer, sid)?;
-        #[cfg(windows)]
         drop(guard);
         Ok(Self {
-            #[cfg(windows)]
             lifecycle,
             abandoned: None,
             exchange,
@@ -207,8 +200,14 @@ impl Owner {
             }
             Command::Observe(sid, reply) => {
                 let _ = reply.send(self.session(sid).and_then(|s| {
-                    if !s.peer.roster()?.ready() {
+                    let roster = s.peer.roster()?;
+                    if !roster.ready() {
                         return Ok(None);
+                    }
+                    // Join acknowledges our own slot immediately. The other owners
+                    // can finish the epoch before this batch reaches refresh().
+                    if s.peer.others.len() + 1 != usize::from(roster.count) {
+                        s.peer.readers(&roster)?;
                     }
                     let seen = s.peer.observe()?;
                     s.refresh_view()?;

@@ -1,0 +1,288 @@
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+platform(
+    name = "windows_msvc",
+    parents = ["@platforms//host"],
+    constraint_values = ["@llvm//constraints/windows/abi:msvc"],
+)
+
+exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Cargo.lock", ".buildkite/pipeline.yml", ".cargo/config.toml", "rust-toolchain.toml"])
+
+exports_files(["icons/capture.rs", "icons/mark.rs", "icons/freehands.png", "icons/sidebar.png"])
+
+REQUEST_TEMPLATES = glob(["src/agent/request/*.txt"])
+
+rust_library(
+    name = "core",
+    visibility = ["//tools/worker_bench:__pkg__"],
+    crate_name = "freehands",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
+    compile_data = REQUEST_TEMPLATES + ["src/session/models.json"],
+    crate_features = crate_data()["crate_features"],
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True),
+    version = "0.1.0",
+)
+
+rust_binary(
+    name = "terminal",
+    crate_name = "freehands",
+    crate_root = "src/bin/freehands/main.rs",
+    srcs = glob(["src/bin/freehands/**/*.rs"]),
+    compile_data = ["icons/mark.rs", "//gui:src/model.rs"],
+    aliases = aliases(),
+    crate_features = [],
+    deps = [":core"] + all_crate_deps(normal = True),
+    tags = ["manual"],
+)
+
+genrule(
+    name = "windows_icon",
+    srcs = ["icons/freehands.rc", "icons/freehands.ico"],
+    outs = ["freehands.res"],
+    tools = ["@llvm//tools:llvm-rc"],
+    cmd = "$(execpath @llvm//tools:llvm-rc) -no-preprocess -fo $@ $(location icons/freehands.rc)",
+    tags = ["manual"],
+)
+
+# Match the Cargo distribution layout next to the host executable.
+_PROVIDERS = ["bash", "starlark", "javascript", "ocaml"]
+
+# The Windows runner supplies the native OCaml worker before running tests.
+bool_flag(name = "defer_ocaml", build_setting_default = False)
+config_setting(
+    name = "windows_bundle",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":defer_ocaml": "true"},
+)
+
+bool_flag(name = "use_prebuilt_cpp", build_setting_default = False)
+
+config_setting(
+    name = "prebuilt_cpp",
+    constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+    flag_values = {":use_prebuilt_cpp": "true"},
+)
+
+config_setting(
+    name = "prebuilt_linux_cpp",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    flag_values = {":use_prebuilt_cpp": "true"},
+)
+
+alias(
+    name = "cpp_worker",
+    actual = select({
+        ":prebuilt_cpp": "@windows_cpp//:freehands_cpp.exe",
+        ":prebuilt_linux_cpp": ":freehands_cpp",
+        "//conditions:default": "//code_modes/cpp:freehands_cpp",
+    }),
+    tags = ["manual"],
+)
+
+# LLVM is large. Only stage C++ on explicit request.
+_COPIES = [("dist", mode) for mode in _PROVIDERS] + [
+    ("cpp_dist", mode) for mode in _PROVIDERS + ["cpp"]
+]
+
+[copy_file(
+    name = folder + mode + "_worker" + suffix,
+    src = ":cpp_worker" if mode == "cpp" else "//code_modes/%s:freehands_%s" % (mode, mode),
+    out = folder + "/freehands_" + mode + suffix,
+    is_executable = True,
+    tags = ["manual"],
+) for folder, mode in _COPIES for suffix in ["", ".exe"]]
+
+[copy_file(
+    name = folder + mode + "_manifest",
+    src = "//code_modes/%s:plugin.toml" % mode,
+    out = folder + "/code_modes/%s.toml" % mode,
+    tags = ["manual"],
+) for folder, mode in _COPIES]
+
+alias(
+    name = "freehands",
+    visibility = ["//visibility:public"],
+    actual = ":dist/freehands",
+)
+
+alias(
+    name = "freehands_full",
+    visibility = ["//visibility:public"],
+    actual = ":cpp_dist/freehands",
+    tags = ["manual"],
+)
+
+# Compatibility for scripts using the original C++ distribution label.
+alias(
+    name = "freehands_cpp_dist",
+    visibility = ["//visibility:public"],
+    actual = ":freehands_full",
+    tags = ["manual"],
+)
+
+alias(name = "install", actual = "//xtask:install", tags = ["manual"])
+alias(name = "install_full", actual = "//xtask:install_full", tags = ["manual"])
+
+copy_to_directory(
+    name = "clang_headers",
+    srcs = ["@llvm-project//clang:builtin_headers_files"],
+    include_external_repositories = ["**"],
+    root_paths = ["clang/lib/Headers"],
+    out = "cpp_dist/clang_resources/include",
+    visibility = ["//code_modes/cpp:__pkg__"],
+    tags = ["manual"],
+)
+
+alias(
+    name = "staged_cpp",
+    actual = select({
+        "@platforms//os:windows": ":cpp_distcpp_worker.exe",
+        "//conditions:default": ":cpp_distcpp_worker",
+    }),
+    tags = ["manual"],
+    visibility = ["//code_modes/cpp:__pkg__"],
+)
+
+[rust_binary(
+    name = folder + "/freehands",
+    tags = tags,
+    crate_name = "freehands",
+    srcs = glob(["src/bin/freehands/**/*.rs"]),
+    crate_root = "src/bin/freehands/main.rs",
+    compile_data = ["icons/mark.rs", "//gui:src/model.rs"] + select({
+        "@platforms//os:windows": [":windows_icon"],
+        "//conditions:default": [],
+    }),
+    crate_features = crate_data()["crate_features"],
+    aliases = aliases(),
+    data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
+        ":windows_bundle": [":" + folder + mode + "_worker.exe" for mode in modes if mode != "ocaml"],
+        "@platforms//os:windows": [":" + folder + mode + "_worker.exe" for mode in modes],
+        "//conditions:default": [":" + folder + mode + "_worker" for mode in modes],
+    }),
+    deps = [":core"] + all_crate_deps(normal = True),
+    rustc_flags = select({
+        "@platforms//os:windows": ["-Clink-arg=$(execpath :windows_icon)", "-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
+        "//conditions:default": [],
+    }),
+    version = "0.1.0",
+) for folder, modes, tags in [
+    ("dist", _PROVIDERS, []),
+    ("cpp_dist", _PROVIDERS + ["cpp"], ["manual"]),
+]]
+
+rust_test(
+    name = "dist/core_test",
+    crate = ":core",
+    data = [":freehands"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
+    deps = all_crate_deps(normal_dev = True),
+)
+
+
+[rust_test(
+    name = "dist/" + suite + "_integration",
+    crate_name = suite,
+    crate_root = "tests/mcp.rs" if suite == "mcp" else "tests/" + suite + "/main.rs",
+    srcs = ["//bazel:runfiles.rs"] + glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
+    compile_data = REQUEST_TEMPLATES + [
+        "//code_modes/bash:prompt.txt",
+        "//code_modes:examples/python/plugin.toml",
+        "//code_modes:examples/python/worker.py",
+    ] if suite == "protocol" else [],
+    rustc_env = select({
+        "@platforms//os:windows": {"CARGO_BIN_EXE_freehands": "dist/freehands.exe"},
+        "//conditions:default": {"CARGO_BIN_EXE_freehands": "dist/freehands"},
+    }),
+    data = [":freehands"],
+    aliases = aliases(),
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"],
+    crate_features = crate_data()["crate_features"],
+    deps = [":core"] + all_crate_deps(normal = True, normal_dev = True),
+) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
+
+rust_test(
+    name = "dist/cli_test",
+    crate = ":dist/freehands",
+    data = [":freehands"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
+    deps = all_crate_deps(normal_dev = True),
+)
+
+_HOST_TESTS = ["dist/core_test", "dist/cli_test"] + ["dist/" + suite + "_integration" for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
+
+# Use manifest resolution on Windows, where --run_under requires symlinks.
+[py_test(
+    name = target + "_windows",
+    main = "windows_test.py",
+    srcs = ["windows_test.py"],
+    args = ["$(rlocationpath :%s)" % target],
+    data = [":" + target, ":freehands"],
+    deps = ["@rules_python//python/runfiles"],
+    env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"],
+    tags = ["manual"],
+) for target in _HOST_TESTS]
+
+test_suite(
+    name = "host_tests",
+    tests = [":" + target for target in _HOST_TESTS],
+)
+
+test_suite(
+    name = "host_tests_windows",
+    tags = ["manual"],
+    tests = [":" + target + "_windows" for target in _HOST_TESTS],
+)
+
+# Use the same hermetic Python as the Bazel smoke and plugin tests.
+pkg_files(
+    name = "windows_python",
+    srcs = ["@python_3_11//:files"],
+    strip_prefix = strip_prefix.from_root(),
+    prefix = "python",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+# Ship only declared outputs, never a host-specific runfiles tree or stale binaries.
+pkg_tar(
+    name = "windows_tests",
+    testonly = True,
+    extension = "tar.gz",
+    strip_prefix = ".",
+    srcs = [
+        ":freehands",
+        ":windows_python",
+        "//xtask:standard",
+        "//xtask:package_test",
+        "//code_modes/ocaml:bootstrap",
+        "//gui:gui_test",
+        "//code_modes/protocol:protocol_test",
+        "//code_modes/bash:freehands_bash_test",
+        "//code_modes/starlark:freehands_starlark_test",
+        "//code_modes/javascript:freehands_javascript_test",
+    ] + [":" + target for target in _HOST_TESTS] + [
+        ":dist" + mode + "_manifest" for mode in _PROVIDERS
+    ] + [":dist" + mode + "_worker.exe" for mode in _PROVIDERS if mode != "ocaml"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+pkg_tar(
+    name = "windows_cpp_tests",
+    extension = "tar.gz",
+    strip_prefix = ".",
+    srcs = [":staged_cpp", ":cpp_distcpp_manifest", ":clang_headers"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)

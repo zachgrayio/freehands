@@ -1,0 +1,7 @@
+{
+  "eval": "10000 + @",
+  "read": "len(read(\"fixture.txt\"))",
+  "write": "write(\"result.txt\", \"10000-@\")",
+  "count": "count_matches(read(\"fixture.txt\"), \"abc\")",
+  "binding": "bench_value = @"
+}

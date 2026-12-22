@@ -57,6 +57,9 @@ struct Plugin {
     command: PathBuf,
     #[serde(default)]
     args: Vec<String>,
+    startup_timeout_s: Option<u64>,
+    #[serde(default)]
+    prewarm_inspect: bool,
     label: Option<String>,
     description: Option<String>,
     command_description: Option<String>,
@@ -86,6 +89,19 @@ static USER: OnceLock<(PathBuf, Vec<(ToolMode, Plugin)>)> = OnceLock::new();
 // those harnesses need the profile's real CLI for worker supervision and rg.
 pub(super) fn host_executable() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
+    // Unix workers re-exec the CLI as their supervisor. A Bazel libtest
+    // harness lives beside the CLI but cannot accept --internal-probe.
+    #[cfg(unix)]
+    if std::env::var_os("TEST_SRCDIR").is_some()
+        && exe
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("_test") || name.ends_with("_integration"))
+        && exe.parent().is_some_and(|dir| dir.ends_with("dist"))
+        && exe.with_file_name("freehands").is_file()
+    {
+        return Ok(exe.with_file_name("freehands"));
+    }
     if std::env::var_os("NEXTEST").is_some()
         && exe.parent().is_some_and(|dir| dir.ends_with("out"))
         && let Some(profile) = exe
@@ -368,6 +384,18 @@ impl ToolMode {
     /// Operations declared by the manifest and checked on worker startup.
     pub fn capabilities(self) -> Capabilities {
         self.plugin().map(|p| p.capabilities).unwrap_or_default()
+    }
+    /// Whether this provider opts into speculative inspection startup.
+    pub fn prewarm_inspect(self) -> bool {
+        self.plugin()
+            .is_some_and(|p| p.prewarm_inspect && p.capabilities.inspect)
+    }
+    pub(super) fn startup_timeout(self) -> std::time::Duration {
+        let seconds = self
+            .plugin()
+            .and_then(|p| p.startup_timeout_s)
+            .unwrap_or(10);
+        std::time::Duration::from_secs(seconds.clamp(1, 60))
     }
     /// Editor metadata, without starting a worker.
     pub fn editor(self) -> &'static freehands_code_mode::Editor {

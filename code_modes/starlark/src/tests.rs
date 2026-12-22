@@ -1,6 +1,16 @@
 use super::*;
 use std::fs;
 
+fn prompt() -> Result<std::path::PathBuf> {
+    let path = std::env::temp_dir().join(format!(
+        "fh_prompt_{}_{:?}.txt",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::write(&path, include_str!("../prompt.txt"))?;
+    Ok(path)
+}
+
 #[test]
 fn foreground_helpers_use_the_cell_environment_and_output() -> Result<()> {
     let path = std::env::temp_dir().join(format!("fh_batch_{}.log", std::process::id()));
@@ -23,13 +33,16 @@ results = parallel_capture([cmd for i in range(9)] + [["freehands-no-such-comman
 parallel([["git", "--invalid-freehands-option"], cmd])
 (first, len(results), results[8][0], results[8][1].strip(), results[9][0])
 "#;
-    let result = notebook.execute(&globals, Action::Eval, "batch", code.into(), &env);
+    let prompt = prompt()?;
+    let code = code.replace("\"prompt.txt\"", &serde_json::to_string(&prompt)?);
+    let result = notebook.execute(&globals, Action::Eval, "batch", code, &env);
+    fs::remove_file(&prompt)?;
     drop(env);
     let text = fs::read_to_string(&path)?;
     fs::remove_file(path)?;
     result?;
     assert!(text.starts_with("--- missing-file-for-batch-test ---\n"));
-    assert!(text.contains("--- prompt.txt ---\n## Starlark notebook"));
+    assert!(text.contains(" ---\n## Starlark notebook"));
     let (first, second) = text
         .split_once("[2: exit 0]\n")
         .context("missing second command")?;
@@ -41,14 +54,17 @@ parallel([["git", "--invalid-freehands-option"], cmd])
 
 #[test]
 fn invalid_inputs_and_empty_ranges() -> Result<()> {
-    assert!(worker::read_lines("prompt.txt", 0, 2).is_err());
-    assert!(worker::read_lines("prompt.txt", 1, -1).is_err());
-    assert_eq!(worker::read_lines("prompt.txt", 2, 0)?, "");
-    assert_eq!(worker::read_lines("prompt.txt", 10000, 1)?, "");
+    let prompt = prompt()?;
+    let name = prompt.to_str().context("test path")?;
+    assert!(worker::read_lines(name, 0, 2).is_err());
+    assert!(worker::read_lines(name, 1, -1).is_err());
+    assert_eq!(worker::read_lines(name, 2, 0)?, "");
+    assert_eq!(worker::read_lines(name, 10000, 1)?, "");
     assert_eq!(
-        worker::read_lines("prompt.txt", 1, 1)?.trim_end(),
+        worker::read_lines(name, 1, 1)?.trim_end(),
         "## Starlark notebook"
     );
+    fs::remove_file(prompt)?;
     assert!(worker::parallel_capture(vec![vec![]], &[]).is_err());
     assert!(worker::parallel_capture(vec![], &[])?.is_empty());
     Ok(())
@@ -63,7 +79,12 @@ fn file_batches_validate_before_output_and_skip_across_buffers() -> Result<()> {
     data.extend_from_slice(b"last");
     File::create_new(&file)?.write_all(&data)?;
     let mut output = Vec::new();
-    let many = worker::read_many(&[path.into(), "prompt.txt".into()], &mut output);
+    let prompt = prompt()?;
+    let many = worker::read_many(
+        &[path.into(), prompt.to_string_lossy().into_owned()],
+        &mut output,
+    );
+    fs::remove_file(prompt)?;
     let lines = worker::read_lines(path, 10001, 3);
     fs::remove_file(file)?;
     many?;

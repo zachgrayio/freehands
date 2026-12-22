@@ -1,18 +1,29 @@
 [package]
 name = "worker_bench"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 publish = false
 
-[workspace]
-
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
-freehands_code_mode = { path = "../../code_modes/protocol", features = ["worker"] }
-memchr = "2"
-simdutf8 = "0.1"
-tempfile = "3"
+freehands = { path = "../.." }
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio-util.workspace = true
+criterion.workspace = true
+freehands_code_mode = { workspace = true, features = ["worker"] }
+memchr.workspace = true
+serde_json.workspace = true
+simdutf8.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "helpers"
+harness = false
+
+[[bench]]
+name = "protocol"
+harness = false
+
+[[bench]]
+name = "inspectors"
 harness = false

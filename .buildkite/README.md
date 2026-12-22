@@ -33,23 +33,16 @@ its stdout. No Freehands build or opam installation is needed for this job.
 
 ## Jobs
 
-The host checks the registry before building an image. Linux containers run
-formatting and strict Clippy for the application, terminal-only configuration,
-GUI and generator. Non-main branches run [the test suite](../tools/ci/test.sh)
-after lint. `build-tests` builds the CLI and the workspace test binaries without running
-them. Its successful exit commits the hosted volume before `test` starts, so a
-test failure does not discard compilation. The runner can also start cold if
-the volume is unavailable. It fetches locked dependencies, checks the CLI build,
-then runs Nextest offline and repeats the 16/12/16 peer stress cases.
-Docs-only changes skip lint and tests. `main`, tags and commits with `[postmerge]`
-build a Linux `.tar.gz` as a Buildkite artifact. Only stable version tags also
-create a draft GitHub release.
+After the registry check, `bazel-linux` runs the application checks in one job.
+`bazel test --config=ci_checks` builds the host and providers, runs the test
+suites and checks formatting and Clippy on the same graph. The job verifies
+an extracted archive with `bazel run //xtask:standard -- package --check`
+and [repeats peer stress](../tools/ci/test.sh) uncached at 16/12/16 peers.
+Only the bootstrap uses Cargo during normal builds. The separate native
+OCaml toolchain producers use Cargo when rebuilding their pinned images.
 
-[The V8 prefetch wrapper](../tools/ci/v8.sh) caches the target archive under Cargo home before offline builds. When updating the pinned v8 crate, update its version and all three release asset SHA-256 values in the wrapper. The generated Rust binding comes from the locked crate.
-
-Before running the workspace tests, each platform builds a temporary archive with
-`cargo xtask package --check`. It extracts the archive outside Cargo's target
-tree and verifies each provider with `code_mode check` using an empty home.
+`main`, tags and `[postmerge]` builds package an optimized Linux `.tar.gz`
+after the checks pass. Only stable version tags create a draft GitHub release.
 Release packaging repeats this check on the optimized distribution before upload.
 
 ## GitHub releases
@@ -150,4 +143,4 @@ cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
 
 To exercise the Linux suite outside Docker, install the [native build
-prerequisites](../docs/getting-started.md#build-from-source) and Nextest 0.9.154, then run `bash tools/ci/test.sh`.
+prerequisites](../docs/getting-started.md#build-from-source) and Bazelisk, then run `bazel test //:host_tests //gui:gui_test //code_modes/...`.

@@ -71,6 +71,7 @@ impl<R: shell::Runner> Agent<R> {
                 }),
             });
         }
+        let mut demand = 0;
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
@@ -103,6 +104,7 @@ impl<R: shell::Runner> Agent<R> {
             let args = &wave[0].args;
             // A reservation controls concurrency, not authorship. Even alone,
             // an empty declaration must never claim incidental workspace edits.
+            let inspecting = matches!(args.action, Some(shell::cell::Action::Inspect));
             let serial = !wave[0].read;
             let declared = args.editing.clone();
             let no_edits = self.peer.as_ref().is_some_and(|p| p.is_read(&declared, c));
@@ -174,6 +176,15 @@ impl<R: shell::Runner> Agent<R> {
                 Some(w) => w.during(run, c, commands, Some(&declared)).await,
                 None => run.await,
             };
+            // Only predict another inspection wave if the response ended in
+            // unreserved reads. Never start speculative work ahead of an eval.
+            if pending.peek().is_none()
+                && inspecting
+                && declared.is_empty()
+                && guard.as_ref().is_none_or(|g| !g.reserved())
+            {
+                demand = done.len();
+            }
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
             let verified = match live.as_deref_mut() {
@@ -226,7 +237,17 @@ impl<R: shell::Runner> Agent<R> {
                 c.emit(Event::Steered(display)).await;
             }
         }
-        self.session.save().await
+        self.session.save().await?;
+        self.runner
+            .prepare_inspections(
+                self.settings.tool,
+                &self.session.meta.cwd,
+                &self.session.dir,
+                demand,
+                &c.cancel,
+            )
+            .await;
+        Ok(())
     }
 }
 

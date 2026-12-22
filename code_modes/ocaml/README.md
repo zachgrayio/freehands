@@ -2,16 +2,29 @@
 
 `freehands_ocaml` is a standalone [protocol v1 worker](../../docs/code-mode-protocol.md). It embeds the OCaml bytecode runtime and module interfaces. The host does not load OCaml into the UI process. For cell examples, see the [OCaml notebook guide](../../docs/ocaml.md).
 
+## How a cell runs
+
+```mermaid
+flowchart LR
+    Host[Freehands] -->|eval| Top[Live OCaml toplevel]
+    Prelude[prelude.ml] -->|load at startup| Top
+    Top -->|successful phrase| Stack[Binding checkpoints]
+    Stack -->|pop| Top
+    Host -->|inspect| Fresh[Disposable toplevel with prelude]
+```
+
+[src/notebook.ml](src/notebook.ml) evaluates one phrase ending in `;;` per call. In **Code**, try `let x = 21;;` and then `x * 2;;`. A checkpoint preserves the previous typing environment and values, not a deep copy. `pop` does not reverse mutations, file writes or process effects. Inspections have the [prelude](src/prelude.ml) but no live bindings.
+
 ## Build once
 
 Install the [native prerequisites](../../docs/getting-started.md#build-from-source). From the repository root:
 
 ```sh
-cargo build --locked -p freehands_ocaml    # Worker only
-cargo xtask run -- code_mode check ocaml   # Build and verify with the host
+bazel build //code_modes/ocaml:freehands_ocaml  # Worker only
+bazel run //:freehands -- code_mode check ocaml # Build and verify with the host
 ```
 
-Cargo prepares a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
+For a Cargo-only build, use `cargo build --locked -p freehands_ocaml`. Both build systems prepare a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
 
 ## Toolchain and dependency updates
 

@@ -1,0 +1,27 @@
+load("@crates//worker_bench:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+rust_binary(
+    name = "helpers",
+    compile_data = ["//code_modes/starlark:src/main.rs"],
+    srcs = ["benches/helpers.rs"],
+    crate_root = "benches/helpers.rs",
+    tags = ["manual"],
+    deps = ["//code_modes/protocol"] + all_crate_deps(normal_dev = True, cargo_only = True),
+)
+
+rust_binary(
+    name = "protocol",
+    srcs = ["benches/protocol.rs"],
+    crate_root = "benches/protocol.rs",
+    tags = ["manual"],
+    deps = ["//code_modes/protocol"] + all_crate_deps(normal_dev = True, cargo_only = True),
+)
+
+rust_binary(
+    name = "inspectors",
+    srcs = ["benches/inspectors.rs"],
+    crate_root = "benches/inspectors.rs",
+    tags = ["manual"],
+    deps = ["//:core"] + all_crate_deps(normal_dev = True, cargo_only = True),
+)

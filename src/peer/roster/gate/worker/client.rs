@@ -237,12 +237,17 @@ pub(crate) struct ReservationGuard {
 }
 
 impl ReservationGuard {
-    pub(in crate::peer) fn reserved(&self) -> bool {
+    pub(crate) fn reserved(&self) -> bool {
         self.armed
     }
 
     pub(crate) async fn track<T>(&self, work: impl Future<Output = T>) -> T {
-        writers::track(self.writers.iter().cloned().collect(), work).await
+        writers::track_command(
+            self.writers.iter().cloned().collect(),
+            self.reserved(),
+            work,
+        )
+        .await
     }
 
     /// None means verified unchanged or never launched. Invalidate the whole

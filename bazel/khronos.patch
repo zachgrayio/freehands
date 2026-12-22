@@ -1,0 +1,9 @@
+--- a/build.rs
++++ b/build.rs
+@@ -52,4 +52,4 @@
+             if ext_path.is_file() {
+-                // Include the XML file, making sure to use an absolute path.
+-                writeln!(file, "&*include_bytes!({:?}),", ext_path.to_str().unwrap()).unwrap();
++                // The build script's isolated source tree is gone at rustc time.
++                writeln!(file, "&{:?},", std::fs::read(ext_path).unwrap()).unwrap();
+             }

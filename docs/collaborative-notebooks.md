@@ -53,6 +53,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [OCaml](ocaml.md) (default) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
+| C++ (experimental) | `/code cpp` | Persistent C++20 interpreter. Requires the [full Bazel build](../bazel/README.md). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
@@ -68,7 +69,7 @@ Run `freehands code_mode list` to see installed modes. To add one, see the [prov
 
 ## Execution and settings
 
-The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
+The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved OCaml or C++ inspections, Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
 
 Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and bundled priority, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
 
@@ -77,6 +78,22 @@ Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved sessio
 ```
 
 Providers with syntax checking receive unsent drafts in a separate local worker, not in a model request.
+
+## C++ managed jobs
+
+In solo `freehands --tool cpp exec`, the agent can overlap a build with other work in the same turn:
+
+```cpp
+// Start in a live eval without edits. The optional timeout defaults to 120 seconds.
+auto build = fh::spawn({"cargo", "test"}, 600);
+// In a later cell, after independent work:
+auto result = fh::wait(build);
+std::cout << result.code << ": " << result.output;
+```
+
+`fh::poll(build)` checks completion without blocking. `fh::wait` returns the exit code and combined output preview; `fh::cancel(build)` stops the job instead. Both consume the handle. Up to eight jobs may be outstanding. The host stops them on turn completion, cancellation or notebook reset.
+
+Use `fh::run` in `inspect` and [peered sessions](peering.md), including the terminal and desktop, which join the workspace automatically. A job must not outlive a peer reservation.
 
 ## JavaScript and Starlark reference
 

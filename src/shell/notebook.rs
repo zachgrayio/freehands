@@ -1,6 +1,7 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
 mod jobs;
 pub(super) mod login;
+pub(crate) mod pool;
 pub(super) mod process;
 #[cfg(windows)]
 use super::command;
@@ -24,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub(crate) struct Notebook {
     state: Mutex<State>,
+    pub(super) pool: pool::Pool,
     pub(crate) view: NotebookView,
 }
 
@@ -96,7 +98,7 @@ struct State {
 }
 
 struct Worker {
-    view: NotebookView,
+    view: Option<NotebookView>,
     child: Box<dyn ChildWrapper>,
     jobs: jobs::Jobs,
     mode: ToolMode,
@@ -113,7 +115,9 @@ struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if let Ok(mut view) = self.view.0.write() {
+        if let Some(view) = &self.view
+            && let Ok(mut view) = view.0.write()
+        {
             *view = Arc::default();
         }
         #[cfg(windows)]
@@ -127,11 +131,14 @@ impl Worker {
     async fn spawn(
         cwd: &Path,
         session: &Path,
-        view: NotebookView,
+        view: Option<NotebookView>,
         mode: ToolMode,
         probe: bool,
+        stop: &CancellationToken,
     ) -> Result<Self> {
-        login::prepare_notebook().await;
+        stop.run_until_cancelled(login::prepare_notebook())
+            .await
+            .context("Interrupted")?;
         let exe = super::plugin::host_executable()?;
         let (program, args) = mode.worker()?;
         #[cfg(windows)]
@@ -163,27 +170,15 @@ impl Worker {
             .stdout(Stdio::piped());
         // Assemble the command under the reservation's task-local writer scope,
         // but don't block polling the other jobs in this wave on process creation.
-        let child = tokio::task::spawn_blocking(move || cmd.spawn()).await??;
-        #[cfg(unix)]
-        let mut child = child;
-        #[cfg(unix)]
-        let leader = if probe {
-            0
-        } else {
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                process::leader(
-                    child
-                        .stderr()
-                        .as_mut()
-                        .context("Missing worker supervisor")?,
-                ),
-            )
-            .await??
-        };
-        Ok(Self {
+        let cancelled = stop.clone();
+        let child = tokio::task::spawn_blocking(move || -> Result<_> {
+            ensure!(!cancelled.is_cancelled(), "Interrupted");
+            Ok(cmd.spawn()?)
+        })
+        .await??;
+        let mut worker = Self {
             #[cfg(unix)]
-            leader,
+            leader: 0,
             view,
             child,
             mode,
@@ -195,7 +190,34 @@ impl Worker {
             #[cfg(windows)]
             interpreter: None,
             jobs: jobs::Jobs::new(cwd, session, exe),
-        })
+        };
+        #[cfg(unix)]
+        if !probe {
+            let leader = stop
+                .run_until_cancelled(async {
+                    let pipe = worker
+                        .child
+                        .stderr()
+                        .as_mut()
+                        .context("Missing worker supervisor")?;
+                    tokio::time::timeout(Duration::from_secs(5), process::leader(pipe)).await?
+                })
+                .await
+                .context("Interrupted")
+                .and_then(|result| result);
+            match leader {
+                Ok(pid) => worker.leader = pid,
+                Err(error) => {
+                    worker.shutdown().await?;
+                    return Err(error);
+                }
+            }
+        }
+        if stop.is_cancelled() {
+            worker.shutdown().await?;
+            anyhow::bail!("Interrupted");
+        }
+        Ok(worker)
     }
 
     async fn shutdown(&mut self) -> Result<()> {
@@ -331,6 +353,12 @@ impl Worker {
         self.ready = true;
         Ok(())
     }
+    async fn handshake(&mut self) -> Result<()> {
+        tokio::time::timeout(self.mode.startup_timeout(), self.initialize(false))
+            .await
+            .context("Code mode handshake timed out")?
+    }
+
     async fn submit(
         &mut self,
         request: &Host<'_>,
@@ -338,9 +366,7 @@ impl Worker {
         allow_spawn: Option<&CancellationToken>,
     ) -> Result<(i32, usize, Vec<protocol::Binding>)> {
         if !self.ready {
-            tokio::time::timeout(Duration::from_secs(10), self.initialize(false))
-                .await
-                .context("Code mode handshake timed out")??;
+            self.handshake().await?;
         }
         #[cfg(target_os = "macos")]
         {
@@ -463,9 +489,10 @@ async fn probe<T>(mode: ToolMode, run: impl AsyncFnOnce(&mut Worker) -> Result<T
     let mut worker = Worker::spawn(
         dir.path(),
         dir.path(),
-        NotebookView::empty(mode),
+        None,
         mode,
         true,
+        &CancellationToken::new(),
     )
     .await?;
     let mut stderr = worker
@@ -587,12 +614,7 @@ pub async fn check_draft(mode: ToolMode, code: &str) -> Result<Vec<protocol::Dia
 
 /// Start a disposable worker and verify its protocol and declared capabilities.
 pub async fn check_worker(mode: ToolMode) -> Result<()> {
-    probe(mode, async |worker| {
-        tokio::time::timeout(Duration::from_secs(10), worker.initialize(false))
-            .await
-            .context("Code mode handshake timed out")?
-    })
-    .await?;
+    probe(mode, async |worker| worker.handshake().await).await?;
     if mode.capabilities().diagnostics {
         tokio::time::timeout(Duration::from_secs(10), check_draft(mode, ""))
             .await
@@ -618,6 +640,7 @@ impl Notebook {
     }
 
     pub(super) async fn finish_turn(&mut self) -> Result<()> {
+        self.pool.finish().await;
         let state = self.state.get_mut();
         // The shell supervisor owns every background descendant of this turn.
         if let Some(mut worker) = state.worker.take_if(|w| !w.mode.is_notebook()) {
@@ -631,6 +654,7 @@ impl Notebook {
     }
 
     pub(crate) async fn reset(&mut self) -> Result<()> {
+        self.pool.finish().await;
         let state = self.state.get_mut();
         if let Some(mut worker) = state.worker.take() {
             state.reset = true;
@@ -694,13 +718,27 @@ impl Notebook {
         .then_some(cancel);
         let shell = allow_spawn.is_some() && args.tool().turn_scoped();
         let notebook = !inspect && args.tool().is_notebook();
-        let (slot, view) = if !notebook && !shell {
-            (&mut isolated, NotebookView::default())
+        let slot = if !notebook && !shell {
+            &mut isolated
         } else {
             live = self.state.lock().await;
-            (&mut *live, self.view.clone())
+            &mut *live
         };
         ensure!(!cancel.is_cancelled(), "Interrupted");
+        let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
+        let deadline = tokio::time::Instant::now() + duration;
+        if inspect {
+            slot.worker = self
+                .pool
+                .take(args.tool(), cwd, session, cancel, deadline)
+                .await;
+            if slot.worker.is_none() {
+                ensure!(!cancel.is_cancelled(), "Interrupted");
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(("\n[Timeout; inspect worker discarded 124]".into(), 124));
+                }
+            }
+        }
         let fresh = slot.worker.is_none();
         // Taking ownership loses the worker on cancellation, including if
         // this future is dropped. Only a valid reply can put it back.
@@ -716,13 +754,36 @@ impl Notebook {
                 super::writers::reuse(worker.child.id().context("Notebook exited")?)?;
                 worker
             }
-            None => Worker::spawn(cwd, session, view.clone(), args.tool(), false).await?,
+            None => {
+                // Do not abort a blocking OS spawn: signal cancellation, then join
+                // it so a child created concurrently is supervised and reaped.
+                let stop = cancel.child_token();
+                let _guard = stop.clone().drop_guard();
+                let launch = Worker::spawn(
+                    cwd,
+                    session,
+                    notebook.then(|| self.view.clone()),
+                    args.tool(),
+                    false,
+                    &stop,
+                );
+                tokio::pin!(launch);
+                tokio::select! {
+                    biased;
+                    result = &mut launch => result?,
+                    _ = tokio::time::sleep_until(deadline) => {
+                        stop.cancel();
+                        if let Ok(mut child) = launch.await { child.shutdown().await?; }
+                        let note = if inspect { "inspect worker discarded" } else { "worker startup cancelled" };
+                        return Ok((format!("\n[Timeout; {note} 124]"), 124));
+                    }
+                }
+            }
         };
         let started = Instant::now();
-        if notebook && let Ok(mut view) = view.0.write() {
+        if notebook && let Ok(mut view) = self.view.0.write() {
             Arc::make_mut(&mut view).running = Some((title.chars().take(256).collect(), started));
         }
-        let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
         let status = {
             let observe = monitor::observe(
                 monitor,
@@ -736,7 +797,7 @@ impl Notebook {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(anyhow::anyhow!("Interrupted")),
-                _ = tokio::time::sleep(duration) => Err(anyhow::anyhow!("Timeout")),
+                _ = tokio::time::sleep_until(deadline) => Err(anyhow::anyhow!("Timeout")),
                 result = worker.submit(&request, path, allow_spawn) => result,
                 never = observe => match never {},
             }
@@ -771,7 +832,7 @@ impl Notebook {
                         elapsed: started.elapsed(),
                     })
                 });
-                if let Ok(mut view) = view.0.write() {
+                if let Ok(mut view) = self.view.0.write() {
                     // If a paint still owns the previous snapshot, only the
                     // cell pointers survive this update, not the old bindings.
                     if Arc::get_mut(&mut view).is_none() {

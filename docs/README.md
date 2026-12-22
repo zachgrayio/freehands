@@ -11,7 +11,8 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 
 ## Extend and evaluate Freehands
 
+- [Code mode architecture](../code_modes/README.md): see how workers fit together and compare [Windows protocol timings](../code_modes/README.md#windows).
 - [Pluggable code mode protocol](code-mode-protocol.md): register the Python example or implement a worker for another language.
-- [Development](getting-started.md#development): build and test locally. See the [UI source map](../src/bin/freehands/ui/README.md) and [Buildkite guide](../.buildkite/README.md) for contributor workflows.
+- [Bazel builds and tests](../bazel/README.md) and [Cargo alternatives](getting-started.md#development). See the [UI source map](../src/bin/freehands/ui/README.md) and [Buildkite guide](../.buildkite/README.md) for contributor workflows.
 - [Benchmark results](benchmarks.md): compare the bundled modes with Codex. The [peering on/off study](peering.md#peering-benchmark) uses a separate control.
 - [Harbor](../evals/README.md) and [PeerBench](../evals/peerbench/README.md): reproduce the analyses, run offline checks or plan live trials.

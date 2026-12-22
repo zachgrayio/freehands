@@ -1,0 +1,6 @@
+{
+  "eval": "10000 + @",
+  "read": "fh::read(\"fixture.txt\").size()",
+  "write": "fh::write(\"result.txt\", \"10000-@\");",
+  "count": "fh::count_matches(fh::read(\"fixture.txt\"), \"abc\")"
+}

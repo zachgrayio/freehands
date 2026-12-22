@@ -1,0 +1,26 @@
+diff --git a/3rd_party/llvm-project/x.x/compiler-rt/compiler-rt.BUILD.bazel b/3rd_party/llvm-project/x.x/compiler-rt/compiler-rt.BUILD.bazel
+index fe094bd..63995ee 100644
+--- a/3rd_party/llvm-project/x.x/compiler-rt/compiler-rt.BUILD.bazel
++++ b/3rd_party/llvm-project/x.x/compiler-rt/compiler-rt.BUILD.bazel
+@@ -3703,3 +3703,21 @@ cc_library(
+     deps = [":scudo_standalone_crc32"],
+     alwayslink = True,
+ )
++
++# Runtime archive loaded by ORC's native COFF platform, not linked into the host.
++cc_library(
++    name = "orc_rt",
++    srcs = ["lib/orc/" + src + ".cpp" for src in [
++        "coff_platform", "coff_platform.per_jd", "debug", "dlfcn_wrapper",
++        "log_error_to_stderr", "reoptimize", "resolve", "rtti", "run_program_wrapper",
++    ]] + glob(["lib/orc/*.h", "include/orc_rt/*.h"]),
++    includes = ["include"],
++    # Unwind runtime guards when an initializer exits via a C++ exception.
++    # Do not package local functions as COMDATs: JITLink needs section
++    # symbols for the .xdata relocations of those functions in opt builds.
++    copts = ["/EHsc", "/Gy-"],
++    local_defines = ["_HAS_EXCEPTIONS=0"],
++    linkstatic = True,
++    target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
++    visibility = ["//visibility:public"],
++)

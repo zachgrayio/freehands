@@ -1,0 +1,7 @@
+--- a/src/compile/mod.rs
++++ b/src/compile/mod.rs
+@@ -292,3 +292,3 @@
+         .and_then(|p| Path::new(&p).parent().map(|p| p.to_owned()))
+-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
++        .unwrap_or_else(|| PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()))
+         .to_path_buf()

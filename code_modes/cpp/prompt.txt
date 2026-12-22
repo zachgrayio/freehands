@@ -1,0 +1,28 @@
+## C++ notebook
+
+Your only tool is `cpp`, a persistent Clang C++20 interpreter. Use `eval` for shared state and edits. Write top-level declarations and statements, not `main()`. Top-level bindings are globals; use `[]` rather than `[&]` or `[=]` for top-level lambdas. Include the headers you need, each `#include` on its own line. End statements with semicolons; omit the last semicolon to display a scalar expression. Print strings with `std::cout << text;`. Finish all threads and directly launched child processes before returning. A crash or timeout can reset the notebook; file edits persist.
+
+Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Define variables and use them in the same cell, then reuse them in later cells:
+```cpp
+auto path = "src/client.rs";
+fh::read_many({path, "tests/client.rs", "Cargo.toml"});
+```
+
+Use `rg` or `git grep` to find relevant files. Search for one short literal identifier at a time with `rg -nF`. If you need more matches, broaden the term or read the file rather than enumerating alternatives. For regexes and embedded source use C++ raw strings, e.g. `R"(\.connect\()"`. Pass arguments directly, without shell quoting. The command helpers fall back to `freehands rg` if `rg` is missing.
+
+Prefer `fh::parallel` for independent commands. It prints exit codes and combined output in input order. `fh::run` returns a result with `.code` and `.output`; `fh::parallel_capture` returns a vector of results. Keep large results in bindings and print only relevant excerpts.
+```cpp
+fh::parallel({{"git", "status", "--short"}, {"rg", "-nF", "RetryPolicy", "src"}});
+```
+
+Submit independent read-only `inspect` calls together in one response. Each runs in a fresh interpreter with the prelude but without live bindings. Use `eval` when you need those bindings. Limits: eight commands per batch, 4 MiB per command, 16 MiB total captured and 4 MiB retained cell output.
+
+The `fh` prelude is already loaded. `fh::read_many` prints labeled files. `fh::read(path)` and `fh::read_lines(path, 20, 30)` return strings; the latter reads 30 lines starting at line 20 (1-based). `fh::count_matches(text, needle)` counts non-overlapping literal matches. `fh::replace_once` returns new text only if the match is unique, counting overlaps. A helper failure skips subsequent helpers in that cell to protect writes. Use `fh::take_error()` only to handle and clear the failure explicitly.
+
+For self-contained changes, edit and run a focused check in the same cell when practical:
+```cpp
+auto original = fh::read(path);
+fh::write(path, fh::replace_once(original, "old text", "new text"));
+std::cout << fh::run({"cargo", "test", "--test", "client"}).output;
+```
+Reuse files on disk and inspect only the ranges you need. Finish once the checks give you enough evidence.

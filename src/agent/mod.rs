@@ -370,7 +370,7 @@ impl<R: shell::Runner> Agent<R> {
         let mut turn = c.clone();
         turn.cancel = c.cancel.child_token();
         let _guard = turn.cancel.clone().drop_guard();
-        let r = self.run(text, images, &turn).await;
+        let r = Box::pin(self.run(text, images, &turn)).await;
         let cleanup = self.runner.finish_turn().await;
         if let Err(error) = &cleanup
             && let Err(e) = self

@@ -1,0 +1,1 @@
+exports_files(["bundle.rs", "examples/python/plugin.toml", "examples/python/worker.py"])

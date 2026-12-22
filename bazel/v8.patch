@@ -1,0 +1,28 @@
+--- a/build.rs
++++ b/build.rs
+@@ -48,2 +48,25 @@
+ fn main() {
++  let target = env::var("TARGET").unwrap();
++  let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
++  let archive = env::var("RUSTY_V8_ARCHIVE").expect("No pinned V8 for this target");
++  let lib = if target.contains("msvc") { "rusty_v8.lib" } else { "librusty_v8.a" };
++  copy_archive_to(&archive, &out.join(lib)).unwrap();
++  println!("cargo:rustc-link-search=native={}", out.display());
++  if target.contains("linux") {
++    // V8 ships a private libc++. Only the unversioned stdexcept symbols
++    // collide with the toolchain's libc++; prefer the toolchain definitions.
++    let mut objcopy = Command::new(env::var_os("LLVM_OBJCOPY").unwrap());
++    for class in ["11logic_error", "13runtime_error"] {
++      for suffix in ["C1EPKc", "C2EPKc", "C1ERKS_", "C2ERKS_", "aSERKS_"] {
++        objcopy.arg(format!("--weaken-symbol=_ZNSt{class}{suffix}"));
++      }
++    }
++    assert!(objcopy.arg(out.join(lib)).status().unwrap().success());
++  }
++  print_link_flags();
++  println!("cargo:rustc-env=RUSTY_V8_SRC_BINDING_PATH=../gen/src_binding_release_{target}.rs");
++}
++
++#[allow(dead_code)]
++fn cargo_main() {
+   println!("cargo:rerun-if-changed=.gn");

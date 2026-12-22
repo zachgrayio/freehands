@@ -225,7 +225,7 @@ async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
     let cli = async |args: &[&str]| -> anyhow::Result<String> {
         let result = timeout(
             WAIT,
-            Command::new(env!("CARGO_BIN_EXE_freehands"))
+            Command::new(crate::host::executable())
                 .current_dir(&workspace)
                 .env("FREEHANDS_HOME", root.path().join("home"))
                 .env(
@@ -373,7 +373,7 @@ async fn worktree_launch_acp_respects_locks_and_exact_load_scope() -> anyhow::Re
         Ok(())
     };
     let cli = |args: &[&str], success: bool| -> anyhow::Result<String> {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        let out = std::process::Command::new(crate::host::executable())
             .env("FREEHANDS_HOME", home)
             .current_dir(repo)
             .args(args)

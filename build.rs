@@ -1,5 +1,10 @@
 //! Host resources only. Provider toolchains live in their own packages.
 fn main() {
+    // Only Cargo builds have a source checkout, not a transient Bazel execroot.
+    println!(
+        "cargo:rustc-env=FREEHANDS_CARGO_ROOT={}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=icons/freehands.rc");

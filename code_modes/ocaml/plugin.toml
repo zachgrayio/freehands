@@ -1,6 +1,7 @@
 name = "ocaml"
 label = "OCaml"
 protocol = 1
+prewarm_inspect = true
 command = "../freehands_ocaml"
 priority = 30
 description = "Use eval in the live notebook, inspect for independent read-only phrases in fresh workers, stack to list cells, or pop to restore bindings. Batch independent inspections in one response."

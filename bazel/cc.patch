@@ -1,0 +1,8 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4592,3 +4592,4 @@
+ 
+-        let cl_exe = self.find_msvc_tools_find_tool(&target, msvc);
++        // Bazel supplies the compiler and its environment, including the SDK.
++        let cl_exe = if self.env_tool(env).is_some() { None } else { self.find_msvc_tools_find_tool(&target, msvc) };
+ 

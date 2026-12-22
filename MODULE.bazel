@@ -1,0 +1,261 @@
+module(name = "freehands")
+
+bazel_dep(name = "rules_pkg", version = "1.0.1")
+
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+
+bazel_dep(name = "bazel_lib", version = "3.2.2")
+bazel_dep(name = "protobuf", version = "33.4")
+bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "llvm", version = "0.8.28")
+bazel_dep(name = "rules_rs", version = "0.2.7")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+bazel_dep(name = "rules_python", version = "1.8.0")
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.11")
+use_repo(python, "python_3_11")
+
+# v0.8.28 plus the fix for the MSVC assembler depending on itself.
+git_override(
+    module_name = "llvm",
+    patches = ["//bazel:hermetic_llvm.patch", "//bazel:llvm_orc_rt.patch"],
+    patch_strip = 1,
+    remote = "https://github.com/zachgrayio/hermetic-llvm.git",
+    commit = "dbdce2ca93c76becc1100f6ec0070c52f6dda463",
+)
+
+# rustc sends LINK arguments, not clang-cl compiler-driver arguments.
+single_version_override(
+    module_name = "rules_rs",
+    version = "0.2.7",
+    patches = ["//:rules_rs_msvc.patch"],
+    patch_strip = 1,
+)
+
+llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+# Keep the pinned archive and upstream patches; apply our interpreter fixes last.
+llvm.configure(
+    targets = [],
+    patches = [
+        "//bazel:clang_repl_cleanups.patch",
+        "//bazel:clang_repl_template_recovery.patch",
+        "//bazel:clang_repl_drop_failed_ir.patch",
+        "//bazel:clang_repl_member_lookup.patch",
+        "//bazel:llvm_orc_libunwind.patch",
+        "//bazel:llvm_coff.patch",
+    ],
+)
+use_repo(llvm, "llvm-project")
+
+# This tag replaces the minimal SDK selection. Keep its defaults alongside
+# the frameworks linked by winit, the renderer and the clipboard backend.
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+# Use Xcode's intact framework symlinks on Darwin. The trimmed package leaves
+# dangling resource aliases inside ApplicationServices (ATS/libFontParser).
+osx.from_host()
+osx.frameworks(names = [
+    "AppKit",
+    "ApplicationServices",
+    "CFNetwork",
+    "Carbon",
+    "ColorSync",
+    "CoreFoundation",
+    "CoreGraphics",
+    "CoreImage",
+    "CoreServices",
+    "CoreText",
+    "CoreVideo",
+    "Foundation",
+    "IOKit",
+    "ImageIO",
+    "Kernel",
+    "Metal",
+    "OSLog",
+    "QuartzCore",
+    "Security",
+    "SystemConfiguration",
+])
+
+toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+toolchains.toolchain(
+    edition = "2024",
+    version = "1.100.1",
+)
+use_repo(toolchains, "default_rust_toolchains")
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+use_repo(rules_rust, "rules_rust")
+
+register_toolchains(
+    "@default_rust_toolchains//...",
+    "@llvm//toolchain:all",
+)
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+platforms = [
+        "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ]
+crate.from_cargo(
+    name = "crates",
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = platforms,
+)
+crate.from_cargo(
+    name = "ci_crates",
+    platform_triples = platforms,
+    cargo_lock = "//tools/ci:Cargo.lock",
+    cargo_toml = "//tools/ci:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+)
+use_repo(crate, "crates", "ci_crates")
+windows_cpp = use_repo_rule("//bazel:windows_cpp.bzl", "windows_cpp")
+windows_cpp(name = "windows_cpp")
+
+xkb = use_repo_rule("//bazel:xkb.bzl", "xkb")
+xkb(name = "system_xkb")
+inject_repo(crate, "python_3_11", "protobuf", "llvm", "system_xkb")
+crate.annotation(crate = "xkbcommon", link_deps = ["@system_xkb//:xkb"])
+
+# zgui lists crates/* in its Git workspace; rules_rs needs explicit member paths.
+[crate.annotation(crate = name, strip_prefix = "crates/" + name) for name in [
+    "zgui",
+    "zgui-a11y",
+    "zgui-anim",
+    "zgui-arena",
+    "zgui-atlas",
+    "zgui-bits",
+    "zgui-canvas",
+    "zgui-color",
+    "zgui-css",
+    "zgui-custom",
+    "zgui-dom",
+    "zgui-edit",
+    "zgui-elements",
+    "zgui-geom",
+    "zgui-image",
+    "zgui-input",
+    "zgui-interned",
+    "zgui-layout",
+    "zgui-paint",
+    "zgui-platform",
+    "zgui-platform-wayland",
+    "zgui-platform-web",
+    "zgui-platform-winit",
+    "zgui-profile",
+    "zgui-reactive",
+    "zgui-render",
+    "zgui-render-vector-coverage",
+    "zgui-render-vector-vello",
+    "zgui-render-wgpu",
+    "zgui-runtime",
+    "zgui-scene",
+    "zgui-scroll",
+    "zgui-shader",
+    "zgui-shader-macro",
+    "zgui-style",
+    "zgui-svg",
+    "zgui-text",
+    "zgui-text-parley",
+    "zgui-text-style",
+    "zgui-ui",
+    "zgui-ui-icons",
+    "zgui-ui-primitives",
+    "zgui-ui-tokens",
+    "zgui-view",
+    "zgui-view-dom",
+    "zgui-view-macro",
+    "zgui-vocab",
+    "zgui-wgpu",
+    "zgui-wgsl",
+]]
+
+# Use declared tool and data inputs rather than machine-specific paths.
+crate.annotation(
+    crate = "stylo",
+    build_script_tools = ["@python_3_11//:python3"],
+    build_script_env = {"PYTHON3": "$(execpath @python_3_11//:python3)"},
+)
+
+[crate.annotation(crate = name, patches = ["//bazel:" + patch + ".patch"], patch_args = ["-p1"]) for name, patch in [
+    ("cc", "cc"),
+    ("libgit2-sys", "libgit2"),
+    ("aws-lc-sys", "aws"),
+    ("objc-sys", "objc_sys"),
+    ("vello_shaders", "vello"),
+    ("khronos_api", "khronos"),
+]]
+
+# Cargo's vendored protoc helpers retain build paths even when unused.
+# Explicitly pass Bazel's protoc to prost instead.
+crate.annotation(
+    crate = "rust-buildkite-bep",
+    build_script_tools = ["@protobuf//:protoc"],
+    build_script_env = {"PROTOC": "$(execpath @protobuf//:protoc)"},
+)
+[crate.annotation(
+    crate = "protoc-bin-vendored-" + platform,
+    patches = ["//bazel:protoc.patch"],
+    patch_args = ["-p1"],
+) for platform in [
+    "linux-aarch_64", "linux-ppcle_64", "linux-s390_64", "linux-x86_32",
+    "linux-x86_64", "macos-aarch_64", "macos-x86_64", "win32",
+]]
+crate.annotation(
+    crate = "crabtime-internal",
+    patches = ["//bazel:crabtime.patch"],
+    patch_args = ["-p1"],
+)
+
+# The published crate has no git checkout or monorepo contract files.
+crate.annotation(
+    crate = "bashrs",
+    gen_build_script = "off",
+    rustc_env = {"BASHRS_GIT_COMMIT": "unknown"},
+)
+
+# Same prebuilt release archives and checksums as tools/ci/v8.sh.
+v8_assets = {
+    "x86_64-unknown-linux-gnu": ("librusty_v8_release_x86_64-unknown-linux-gnu.a.gz", "c5182b69b5530da17d086a99deb595509af439cc26cc3612713087ebd75b7894"),
+    "aarch64-apple-darwin": ("librusty_v8_release_aarch64-apple-darwin.a.gz", "f122dc10a7007ed2f7473c3f99abef18d728f78b12bbc110ebf3254bd5d21985"),
+    "x86_64-pc-windows-msvc": ("rusty_v8_release_x86_64-pc-windows-msvc.lib.gz", "6eda664328789d105601de0388a136ab603c291a1ae2b77e6be99faae0b71745"),
+}
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+[http_file(
+    name = "v8_" + target,
+    urls = ["https://github.com/denoland/rusty_v8/releases/download/v158.1.0/" + asset],
+    sha256 = checksum,
+    downloaded_file_path = asset,
+) for target, (asset, checksum) in v8_assets.items()]
+crate.annotation(
+    crate = "v8",
+    patches = ["//bazel:v8.patch"],
+    patch_args = ["-p1"],
+    # Archive follows the target platform, objcopy follows the execution platform.
+    build_script_data = ["//bazel:v8_archive"],
+    build_script_tools = ["@llvm//tools:llvm-objcopy"],
+    build_script_env = {
+        "RUSTY_V8_ARCHIVE": "$(execpath @@//bazel:v8_archive)",
+        "LLVM_OBJCOPY": "$(execpath @llvm//tools:llvm-objcopy)",
+    },
+)
+
+opam_environment = use_repo_rule("//bazel:opam.bzl", "opam_environment")
+opam_environment(name = "opam_host")
+
+# Keep host pkg-config directories out of the hermetic link action.
+crate.annotation(crate = "libz-sys", crate_features = ["static"])
+crate.annotation(crate = "pcre2-sys", build_script_env = {"PCRE2_SYS_STATIC": "1"})
+crate.annotation(crate = "yeslogic-fontconfig-sys", crate_features = ["dlopen"], build_script_env = {"RUST_FONTCONFIG_DLOPEN": "1"})
+crate.annotation(crate = "fontique", crate_features = ["fontconfig-dlopen"])
+# xkbcommon itself declares its link requirement. Do not probe host pkg-config.
+crate.annotation(crate = "smithay-client-toolkit", gen_build_script = "off")

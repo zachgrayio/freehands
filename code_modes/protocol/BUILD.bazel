@@ -1,0 +1,23 @@
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@crates//freehands_code_mode:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "protocol",
+    crate_name = "freehands_code_mode",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    compile_data = ["rg.bash"],
+    crate_features = ["worker"],
+    deps = all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["rg.bash"])
+
+rust_test(
+    name = "protocol_test",
+    visibility = ["//:__pkg__"],
+    crate = ":protocol",
+    deps = all_crate_deps(normal_dev = True),
+)

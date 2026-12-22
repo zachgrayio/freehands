@@ -1,0 +1,11 @@
+--- a/libgit2/src/util/win32/process.c
++++ b/libgit2/src/util/win32/process.c
+@@ -7,3 +7,7 @@
+ 
+-#include <stdio.h>
++#include <stdio.h>
++#include <limits.h>
++#ifndef _I64_MAX
++# define _I64_MAX INT64_MAX
++#endif
+ #include <git2.h>

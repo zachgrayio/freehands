@@ -7,11 +7,15 @@ case "$(uname -s):$(uname -m)" in
         prefix=$root
         checksum=(shasum -a 256)
         unpack=tar
+        platform=macos
+        asset=bazelisk-darwin-arm64
+        digest=c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8
         ;;
     MINGW*:x86_64|MSYS*:x86_64)
         root=/c/fhci
         prefix=$(cygpath -m "$root")
         checksum=(sha256sum)
+        platform=windows
         # Git Bash tar emulates symlinks by copying. Rustup shims and Cygwin
         # aliases can precede their targets, so use Windows' native bsdtar.
         unpack="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
@@ -21,25 +25,51 @@ case "$(uname -s):$(uname -m)" in
     *) echo 'Expected Apple Silicon or Windows x64 with Git Bash.' >&2; exit 1 ;;
 esac
 
-archive="$TOOLCHAIN_PACKAGE-0.0.0-g$TOOLCHAIN_COMMIT.tgz"
-url="https://packages.buildkite.com/zachgray/freehands-toolchains/files/$archive"
-echo "Restoring $archive"
-# Do not pass the registry credential to Cargo, tests or the redirected host.
-token=$(buildkite-agent secret get PACKAGES_TOKEN)
-printf 'Authorization: Bearer %s\n' "$token" | curl --fail --silent --show-error \
-    --location --retry 3 --header @- --output "$archive" "$url"
-unset token
-echo "$TOOLCHAIN_SHA256  $archive" | "${checksum[@]}" -c -
 mkdir "$root"
-"$unpack" -xzf "$archive" -C "$root"
-rm "$archive"
-export RUSTUP_HOME="$prefix/rustup" CARGO_HOME="$prefix/cargo"
-export FREEHANDS_OPAM_ROOT="$prefix/opam" RUSTUP_AUTO_INSTALL=0
-export PATH="$root/cargo/bin:$PATH"
-rustc -Vv
-cargo nextest --version
-bash tools/ci/test.sh run
+restore_opam() {
+    local archive url token
+    archive="$TOOLCHAIN_PACKAGE-0.0.0-g$TOOLCHAIN_COMMIT.tgz"
+    url="https://packages.buildkite.com/zachgray/freehands-toolchains/files/$archive"
+    echo "Restoring $archive"
+    archive="$root/$archive"
+    # Do not pass the registry credential to Cargo, tests or the redirected host.
+    token=$(buildkite-agent secret get PACKAGES_TOKEN)
+    printf 'Authorization: Bearer %s\n' "$token" | curl --fail --silent --show-error \
+        --location --retry 3 --header @- --output "$archive" "$url"
+    unset token
+    echo "$TOOLCHAIN_SHA256  $archive" | "${checksum[@]}" -c -
+    # Only the locked opam switch is needed; Bazel supplies Rust.
+    "$unpack" -xzf "$archive" -C "$root" opam
+    rm "$archive"
+    export FREEHANDS_OPAM_ROOT="$prefix/opam"
+}
+
+if [[ $platform == windows ]]; then
+    source tools/ci/windows-tests.sh
+    exit 0
+fi
+restore_opam
+# The bootstrap shell owns the restored PATH, MSVC and opam prefix. Never
+# expose credentials to Bazel, its repository rules, or the tests.
+bazel="$root/bazel"
+curl -fsSL --retry 3 "https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/$asset" -o "$bazel"
+echo "$digest  $bazel" | "${checksum[@]}" -c -
+chmod +x "$bazel"
+# Git Bash must not convert //package:target to a UNC path.
+export MSYS2_ARG_CONV_EXCL='//'
+config=("--config=ci_$platform")
+bz() { "$bazel" "$@"; }
+bz build "${config[@]}" //:freehands
+bz test "${config[@]}" //code_modes/... //gui:gui_test //tools/ci:pipeline_test //xtask:package_test
+bz test "${config[@]}" //:host_tests
+source tools/ci/test.sh
+bz run "${config[@]}" //xtask:standard -- package --check
 if [[ -n ${BUILDKITE_TAG:-} ]]; then
-    archive=$(CARGO_NET_OFFLINE=true bash tools/ci/v8.sh cargo xtask package)
-    buildkite-agent artifact upload "$archive"
+    release=$(bz run "${config[@]}" -c opt //xtask:standard -- package)
+    buildkite-agent artifact upload "$release"
+fi
+shopt -s nocasematch
+if [[ ${BUILDKITE_MESSAGE:-} =~ \[(cpp|all-platforms)\] ]]; then
+    bz test "${config[@]}" //code_modes/cpp:smoke
+    bz run "${config[@]}" //:freehands_cpp_dist -- code_mode check cpp
 fi

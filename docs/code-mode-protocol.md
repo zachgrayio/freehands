@@ -52,6 +52,8 @@ diagnostics = true
 | `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH`. |
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
+| `prewarm_inspect` | Opt in to speculative initialization for slow inspectors (default false). Initialization must be side-effect free and must not cache workspace contents. After a response ending in unreserved inspections, the host prepares up to that many workers, subject to the read limit and a process-wide budget of four. Each runs at most one inspection. Startup failure disables speculation for the rest of the turn, not on-demand execution. |
+| `startup_timeout_s` | Execution worker handshake timeout in seconds. Default 10, clamped to 1–60. Does not extend the prompt or draft-check deadlines. |
 | `turn_scoped` | Reuse the worker for unpeered evaluations within one turn. Defaults to false. Requires a nonpersistent provider. |
 | `command_description` | Opt into the compact command schema for solo `exec`. Requires a nonpersistent provider with no terminator. |
 | `terminator` | Required suffix for submitted source, such as `;;` in OCaml. |
@@ -106,7 +108,7 @@ Each execution worker starts with this exchange:
 {"type":"ready","protocol":1,"name":"python","capabilities":{"persistent":true,"bindings":true,"diagnostics":true}}
 ```
 
-The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds. A Windows worker behind a launcher should include its own numeric `pid` in `ready`. The host verifies job membership before evaluation and keeps both processes under supervision. Missing flags default to false. All workers support `eval`.
+The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within the [manifest's startup timeout](#manifest). A Windows worker behind a launcher should include its own numeric `pid` in `ready`. The host verifies job membership before evaluation and keeps both processes under supervision. Missing flags default to false. All workers support `eval`.
 
 | Flag | Contract |
 |---|---|
@@ -184,4 +186,4 @@ During an evaluation the worker can send a job request **instead of** a completi
 3. For a persistent provider, open `freehands --tool NAME` in a disposable project. Run two cells in **Code**: define a value, then print it. Check that the second cell sees the value and that evaluation output does not corrupt the control stream.
 4. Test invalid source and an interrupted cell. Distinguish an ordinary evaluation failure from a lost worker. Never rely on replay to recover state.
 
-For host-side regression coverage, see the [plugin integration tests](../tests/protocol/notebook/plugins.rs).
+For host-side regression coverage, see the [plugin integration tests](../tests/protocol/notebook/plugins.rs). To measure a worker independently of the model, [add a benchmark fixture](../code_modes/README.md#protocol-benchmarks).

@@ -1,6 +1,7 @@
 name = "starlark"
 label = "Starlark"
 protocol = 1
+prewarm_inspect = true
 command = "../freehands_starlark"
 priority = 20
 [editor]

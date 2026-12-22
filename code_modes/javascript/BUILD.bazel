@@ -1,0 +1,30 @@
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@crates//freehands_javascript:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+# V8 requests the static CRT by default; the Rust host uses the dynamic CRT.
+_FLAGS = select({
+    "@platforms//os:windows": ["-Clink-arg=/NODEFAULTLIB:libcmt.lib"],
+    "//conditions:default": [],
+})
+
+rust_binary(
+    name = "freehands_javascript",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = glob(["*.txt"]) + ["src/prelude.js"],
+    aliases = aliases(),
+    rustc_flags = _FLAGS,
+    deps = all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["plugin.toml"])
+
+rust_test(
+    name = "freehands_javascript_test",
+    visibility = ["//:__pkg__"],
+    crate = ":freehands_javascript",
+    rustc_flags = _FLAGS,
+    env_inherit = ["PATH"],
+    deps = all_crate_deps(normal_dev = True),
+)

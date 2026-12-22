@@ -1,0 +1,29 @@
+load("@opam_host//:env.bzl", "OPAM_ENV")
+load("//bazel:opam.bzl", "ocaml_worker")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+filegroup(
+    name = "toolchain_inputs",
+    srcs = glob(["toolchain/*"]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["plugin.toml"])
+
+rust_binary(
+    name = "bootstrap",
+    visibility = ["//:__pkg__"],
+    crate_root = "build.rs",
+    srcs = ["build.rs", "//code_modes:bundle.rs"],
+    rustc_env = {"CARGO_PKG_NAME": "freehands_ocaml"},
+)
+
+# opam manages a locked, persistent native compiler switch outside the sandbox.
+ocaml_worker(
+    name = "freehands_ocaml",
+    srcs = glob(["src/*.ml", "src/*.c", "*.txt"]) + [":toolchain_inputs", "//code_modes/protocol:rg.bash"],
+    suffix = select({"@platforms//os:windows": ".exe", "//conditions:default": ""}),
+    bootstrap = ":bootstrap",
+    environment = OPAM_ENV,
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,29 @@
+load("@ci_crates//freehands-ci:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+exports_files(["Cargo.toml", "Cargo.lock"])
+
+_INPUTS = [
+    "native-check.sh",
+    "native-toolchain.sh",
+    "native-windows.ps1",
+    "//:rust-toolchain.toml",
+    "//code_modes/ocaml:toolchain_inputs",
+]
+
+rust_binary(
+    name = "gen_ci_pipeline",
+    srcs = ["src/bin/gen_ci_pipeline.rs"],
+    rustc_flags = ["-Funsafe_code"],
+    crate_root = "src/bin/gen_ci_pipeline.rs",
+    compile_data = _INPUTS,
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "pipeline_test",
+    crate = ":gen_ci_pipeline",
+    compile_data = _INPUTS + ["Dockerfile", "v8.sh", "//:MODULE.bazel", "//:Cargo.toml", "//:.buildkite/pipeline.yml", "//:.cargo/config.toml"],
+)

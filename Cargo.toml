@@ -4,6 +4,7 @@ members = [
     ".",
     "gui",
     "xtask",
+    "tools/worker_bench",
     "code_modes/protocol",
     "code_modes/bash",
     "code_modes/ocaml",
@@ -28,6 +29,7 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 crossterm = { version = "0.29", default-features = false }
 dotenvy = "0.15"
 embed-resource = "3"

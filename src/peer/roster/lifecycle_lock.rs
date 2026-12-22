@@ -1,4 +1,4 @@
-//! Coordinate Windows file-backed roster initialization and teardown. This is
+//! Coordinate file-backed roster initialization and teardown. This is
 //! not the roster writer lock: members never hold it while using the roster.
 use super::{Factory, Ipc, JOIN_TIMEOUT, Node, ServiceName};
 use anyhow::{Context, Result, ensure};
@@ -22,6 +22,14 @@ pub(super) fn path(node: &Node<Ipc>, name: &ServiceName) -> PathBuf {
 // in Drop could fail (or open a replacement) during a home-directory move.
 pub(super) struct Lifecycle(File);
 
+impl Drop for Lifecycle {
+    fn drop(&mut self) {
+        // A concurrent fork may hold a duplicate until exec.
+        #[cfg(unix)]
+        let _ = self.0.unlock();
+    }
+}
+
 impl Lifecycle {
     pub(super) fn new(path: &Path) -> Result<Self> {
         let file = File::options()
@@ -30,7 +38,7 @@ impl Lifecycle {
             .read(true)
             .write(true)
             .open(path)
-            .context("Opening Windows IPC lifecycle lock")?;
+            .context("Opening IPC lifecycle lock")?;
         Ok(Self(file))
     }
 
@@ -70,9 +78,7 @@ impl Lifecycle {
                 Err(e) => {
                     if let Err(exclusive) = self.0.lock() {
                         if delay == Duration::from_millis(10) {
-                            eprintln!(
-                                "Waiting for Windows IPC teardown lock: {e}; exclusive: {exclusive}"
-                            );
+                            eprintln!("Waiting for IPC teardown lock: {e}; exclusive: {exclusive}");
                         }
                         thread::sleep(delay);
                         delay = (delay * 2).min(Duration::from_secs(1));
@@ -89,7 +95,7 @@ pub(super) struct Opening<'a>(&'a File);
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
         if let Err(error) = self.0.unlock() {
-            eprintln!("Cannot release Windows IPC opening lock: {error}");
+            eprintln!("Cannot release IPC opening lock: {error}");
         }
     }
 }

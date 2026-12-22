@@ -3,7 +3,7 @@ use super::*;
 use std::{fs, path::Path, process::Command};
 
 fn cli(home: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let out = Command::new(crate::host::executable())
         .env("FREEHANDS_HOME", home)
         .arg("code_mode")
         .args(args)
@@ -91,6 +91,255 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
     assert!(!cli(home.path(), &["list"])?.contains("python"));
     Ok(())
 }
+// Control actual interpreter handshakes over a second pipe. No polling or
+// assumptions about how long an interpreter takes to launch.
+async fn inspector_fixture() -> Result<(tempfile::TempDir, TcpListener)> {
+    let home = tempfile::tempdir()?;
+    let control = TcpListener::bind("127.0.0.1:0").await?;
+    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+        .replace("name=\"python\"", "name=\"warm\"")
+        .replace(
+            "\"persistent\": True",
+            "\"inspect\": True, \"persistent\": True",
+        )
+        .replace(
+            "request[\"action\"] != \"eval\"",
+            "request[\"action\"] != \"inspect\"",
+        )
+        .replace(
+            "        send(type=\"ready\"",
+            r#"        import socket
+        control = socket.create_connection(('127.0.0.1', PORT))
+        namespace['__marker'] = str(control.getsockname()[1])
+        if control.recv(1) != b'y':
+            sys.exit(1)
+        send(type="ready""#,
+        )
+        .replace("PORT", &control.local_addr()?.port().to_string());
+    install(home.path(), &worker)?;
+    let registry = home.path().join("code_modes");
+    let spec = fs::read_to_string(registry.join("python.toml"))?
+        .replace("name = \"python\"", "name = \"warm\"")
+        .replace("prewarm_inspect = false", "prewarm_inspect = true")
+        .replace("inspect = false", "inspect = true");
+    fs::write(registry.join("warm.toml"), spec)?;
+    Ok((home, control))
+}
+
+async fn launch(control: &TcpListener, answer: &[u8]) -> Result<TcpStream> {
+    use tokio::io::AsyncWriteExt;
+    let (mut stream, _) = timeout(Duration::from_secs(5), control.accept()).await??;
+    stream.write_all(answer).await?;
+    Ok(stream)
+}
+
+async fn reaped(mut stream: TcpStream) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    match timeout(Duration::from_secs(5), stream.read_u8()).await? {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            Ok(())
+        }
+        result => anyhow::bail!("expected worker socket closure: {result:?}"),
+    }
+}
+
+async fn wave(ws: &mut Socket, id: &str, count: usize) {
+    let args = json!({"action":"inspect", "code":"assert 'used' not in globals(); used=True; print(__marker)"});
+    let calls = (0..count)
+        .map(|i| {
+            json!({
+                "type":"function_call", "name":"warm", "call_id":format!("{id}{i}"),
+                "arguments":args.to_string()
+            })
+        })
+        .collect();
+    send(ws, done(id, Value::Array(calls))).await;
+}
+
+#[tokio::test]
+async fn peered_inspectors_are_consumed_once_and_reaped_on_finish() -> Result<()> {
+    let (home, control) = inspector_fixture().await?;
+    let (dir, home, mut peer, mut other) = start_exec("bash", home, false, &["--peer"]).await?;
+    let (_dir, _home, mut child, mut ws) =
+        start_exec_in("warm", home, dir, false, &["--peer"]).await?;
+    wave(&mut ws, "first", 2).await;
+    for _ in 0..2 {
+        launch(&control, b"y").await?;
+    }
+    let reply = recv(&mut ws).await;
+    assert!(reply.to_string().contains("[inspect 0]"), "{reply}");
+    let a = launch(&control, b"y").await?;
+    let b = launch(&control, b"y").await?;
+    wave(&mut ws, "second", 2).await;
+    let reply = recv(&mut ws).await;
+    let results: Vec<_> = reply["input"]
+        .as_array()
+        .context("results")?
+        .iter()
+        .filter_map(|item| item["output"].as_str())
+        .collect();
+    for worker in [a, b] {
+        let marker = worker.peer_addr()?.port().to_string();
+        ensure!(
+            results
+                .iter()
+                .any(|s| s.lines().next() == Some(marker.as_str()) && s.contains("[inspect 0]")),
+            "{results:?}"
+        );
+        reaped(worker).await?;
+    }
+    // Leave two real workers stalled in initialize. Finishing must interrupt
+    // their handshake, not wait for the provider's ten-second timeout.
+    let a = launch(&control, b"").await?;
+    let b = launch(&control, b"").await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    reaped(a).await?;
+    reaped(b).await?;
+    send(&mut other, done("peer", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), peer.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_speculation_keeps_healthy_slot_and_stops_refilling() -> Result<()> {
+    let (home, control) = inspector_fixture().await?;
+    let (_dir, _home, mut child, mut ws) = start_session("warm", home).await?;
+    wave(&mut ws, "first", 2).await;
+    for _ in 0..2 {
+        launch(&control, b"y").await?;
+    }
+    recv(&mut ws).await;
+    let failed = launch(&control, b"n").await?;
+    let healthy = launch(&control, b"y").await?;
+    reaped(failed).await?;
+    wave(&mut ws, "next", 1).await;
+    let reply = recv(&mut ws).await;
+    ensure!(
+        reply
+            .to_string()
+            .contains(&healthy.peer_addr()?.port().to_string()),
+        "{reply}"
+    );
+    reaped(healthy).await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspector_budget_cancellation_and_failed_launch_backoff() -> Result<()> {
+    use freehands::shell::{Cell, Local, Runner, ToolMode};
+    use tokio_util::sync::CancellationToken;
+
+    let (home, control) = inspector_fixture().await?;
+    let mode: ToolMode = "warm".parse().expect("test provider ID");
+    mode.register(home.path()).await?;
+    let dir = home.path();
+    let cancel = CancellationToken::new();
+    let mut first = Local::new(1);
+    let mut second = Local::new(8);
+    first.prepare_inspections(mode, dir, dir, 8, &cancel).await;
+    let stalled = launch(&control, b"").await?;
+    second.prepare_inspections(mode, dir, dir, 8, &cancel).await;
+    assert_eq!(first.inspection_stats().launched, 1);
+    assert_eq!(second.inspection_stats().launched, 3);
+    // A dropped checkout must not orphan an interpreter whose handshake
+    // hasn't returned. Observe its actual OS socket, not a mocked task.
+    let args = Cell::decode_for(
+        r#"{"action":"inspect","code":"print(123)","timeout_s":1}"#,
+        mode,
+    )?;
+    let path = dir.join("output");
+    {
+        let pending = first.execute(&args, dir, dir, &path, &cancel);
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+    }
+    reaped(stalled).await?;
+    first.finish_turn().await?;
+    let mut pending = Vec::new();
+    for _ in 0..3 {
+        pending.push(launch(&control, b"").await?);
+    }
+    drop(second);
+    for child in pending {
+        reaped(child).await?;
+    }
+
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    let stalled = launch(&control, b"").await?;
+    let (_, status) = first.execute(&args, dir, dir, &path, &cancel).await?;
+    assert_eq!(status, 124);
+    reaped(stalled).await?;
+    first.finish_turn().await?;
+
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    let failed = launch(&control, b"n").await?;
+    first.wait_for_inspectors().await;
+    reaped(failed).await?;
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    assert_eq!(first.inspection_stats().launched, 1, "retry loop");
+    first.finish_turn().await?;
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    let idle = launch(&control, b"y").await?;
+    first.wait_for_inspectors().await;
+    first.prepare_inspections(mode, dir, dir, 0, &cancel).await;
+    reaped(idle).await?;
+    first.finish_turn().await?;
+    // A narrower follow-up batch should use the untouched half of the
+    // previous pool rather than paying for two more handshakes.
+    let mut shrinking = Local::new(4);
+    shrinking
+        .prepare_inspections(mode, dir, dir, 4, &cancel)
+        .await;
+    let mut sockets = Vec::new();
+    for _ in 0..4 {
+        sockets.push(launch(&control, b"y").await?);
+    }
+    shrinking.wait_for_inspectors().await;
+    for i in 0..4 {
+        if i == 2 {
+            shrinking
+                .prepare_inspections(mode, dir, dir, 2, &cancel)
+                .await;
+            assert_eq!(
+                shrinking.inspection_stats().launched,
+                4,
+                "replaced unused workers"
+            );
+        }
+        let (text, status) = shrinking.execute(&args, dir, dir, &path, &cancel).await?;
+        ensure!(status == 0 && text.contains("123"), "{text}");
+    }
+    assert_eq!(shrinking.inspection_stats().ready, 4);
+    shrinking.finish_turn().await?;
+    for socket in sockets {
+        reaped(socket).await?;
+    }
+
+    Ok(())
+}
+
 #[test]
 fn worker_rejects_invalid_or_oversized_greetings() -> Result<()> {
     for (script, expected) in [
@@ -263,7 +512,7 @@ fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
     let dir = home.path().join("code_modes/broken");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("plugin.toml"), "invalid !")?;
-    let output = Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let output = Command::new(crate::host::executable())
         .env("FREEHANDS_HOME", home.path())
         .args(["code_mode", "list"])
         .output()?;

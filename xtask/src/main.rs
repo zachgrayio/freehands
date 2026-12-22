@@ -1,5 +1,31 @@
 //! Source builds and distribution assembly. No interpreter-specific dispatch.
 mod archive;
+#[cfg(feature = "bazel")]
+#[path = "../../bazel/runfiles.rs"]
+mod runfiles;
+
+#[cfg(feature = "bazel")]
+fn runfile(path: &str) -> Result<PathBuf> {
+    if let Some(file) = env::var_os("RUNFILES_MANIFEST_FILE") {
+        return runfiles::lookup(&fs::read_to_string(file)?, path)
+            .map(PathBuf::from)
+            .with_context(|| format!("Missing runfile {path}"));
+    }
+    if let Some(root) = env::var_os("RUNFILES_DIR") {
+        return Ok(PathBuf::from(root).join("_main").join(path));
+    }
+    let exe = env::current_exe()?;
+    let mut manifest = exe.as_os_str().to_owned();
+    manifest.push(".runfiles_manifest");
+    if Path::new(&manifest).is_file() {
+        return runfiles::lookup(&fs::read_to_string(manifest)?, path)
+            .map(PathBuf::from)
+            .with_context(|| format!("Missing runfile {path}"));
+    }
+    let mut tree = exe.into_os_string();
+    tree.push(".runfiles");
+    Ok(PathBuf::from(tree).join("_main").join(path))
+}
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -63,6 +89,9 @@ struct Provider {
 }
 
 fn workspace() -> &'static Path {
+    #[cfg(feature = "bazel")]
+    return Path::new(".");
+    #[cfg(not(feature = "bazel"))]
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask workspace")
@@ -74,6 +103,34 @@ impl Distribution {
     }
 
     fn build_with_options(release: bool, no_default_features: bool) -> Result<Self> {
+        // Bazel passes its exact output names, not a directory glob: old
+        // manifests from a different configuration must never enter a release.
+        #[cfg(feature = "bazel")]
+        if let Some(folder) = option_env!("FH_BAZEL_DIST") {
+            ensure!(
+                !no_default_features,
+                "Use cargo xtask install --no-default-features for a headless build"
+            );
+            ensure!(
+                !release || option_env!("FH_PROFILE") == Some("opt"),
+                "Use bazel run -c opt for release packaging or installation"
+            );
+            let host = runfile(&format!("{folder}/{}", host_name()))?;
+            let bin = host.parent().context("Bazel distribution directory")?;
+            let providers = option_env!("FH_BAZEL_MODES")
+                .context("Missing Bazel providers")?
+                .split(',')
+                .map(|id| Provider {
+                    id: id.to_owned(),
+                    manifest: bin.join("code_modes").join(format!("{id}.toml")),
+                    binary: bin.join(format!("freehands_{id}{}", env::consts::EXE_SUFFIX)),
+                })
+                .collect();
+            return Ok(Self {
+                host: bin.join(host_name()),
+                providers,
+            });
+        }
         // Use Cargo's actual artifacts, not target directory guesses or stale
         // binaries left by other branches in a shared cache.
         let mut cargo = Command::new(env!("CARGO"));
@@ -160,7 +217,23 @@ impl Distribution {
                 &bin.join("code_modes").join(format!("{}.toml", p.id)),
             )?;
         }
+        self.resources(bin)?;
         copy(&self.host, &bin.join(host_name()))
+    }
+
+    fn resources(&self, bin: &Path) -> Result<()> {
+        if option_env!("FH_BAZEL_DIST") == Some("cpp_dist") {
+            #[cfg(feature = "bazel")]
+            copy(
+                &runfile("xtask/LLVM-LICENSE.txt")?,
+                &bin.join("LLVM-LICENSE.txt"),
+            )?;
+            copy_tree(
+                &self.host.with_file_name("clang_resources"),
+                &bin.join("clang_resources"),
+            )?;
+        }
+        Ok(())
     }
 
     fn verify(&self, bin: &Path) -> Result<()> {
@@ -205,7 +278,23 @@ fn copy(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else {
+            copy(&entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    if option_env!("FH_BAZEL_DIST").is_some() {
+        env::set_current_dir(env::var_os("BUILD_WORKSPACE_DIRECTORY").context("Use bazel run")?)?;
+    }
     match Task::parse() {
         Task::Build { release } => {
             Distribution::build(release)?;

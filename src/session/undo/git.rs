@@ -225,7 +225,7 @@ fn vanished_during_add(message: &str) -> bool {
 }
 
 impl Snapshots {
-    pub(super) async fn lock(&self) -> Result<fs::File> {
+    pub(super) async fn lock(&self) -> Result<storage::LockGuard> {
         fs::create_dir_all(&self.git)?;
         let start = std::time::Instant::now();
         let path = self.git.join("freehand.lock");
@@ -235,7 +235,7 @@ impl Snapshots {
                 // implementation doesn't lock, so don't remove an active index.
                 #[cfg(unix)]
                 let _ = fs::remove_file(self.git.join("index.lock"));
-                return Ok(file);
+                return Ok(storage::LockGuard(file));
             }
             ensure!(start.elapsed() < TIMEOUT, "Snapshot repository is busy");
             tokio::time::sleep(Duration::from_millis(25)).await;

@@ -1,0 +1,15 @@
+--- a/rs/toolchains/declare_rustc_toolchains.bzl
++++ b/rs/toolchains/declare_rustc_toolchains.bzl
+@@ -182,3 +182,4 @@
+                 # The BPF toolchains below set their own linker.
++                "@llvm//constraints/windows/abi:msvc": "@llvm//tools:lld-link",
+                 "@platforms//os:uefi": lld_label,
+                 "@platforms//os:none": lld_label,
+@@ -188,3 +189,7 @@
+             }),
++            linker_preference = select({
++                "@llvm//constraints/windows/abi:msvc": "rust",
++                "//conditions:default": "cc",
++            }),
+             linker_type = "direct",
+             rust_objcopy = _component(rust_objcopy, triple, rustc_repo_label + "rust-objcopy"),
