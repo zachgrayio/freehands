@@ -1,4 +1,4 @@
-# Publish a fresh image tag and update .buildkite/pipeline.yml when this changes.
+# Publish a fresh image tag and update gen_ci_pipeline.rs when this changes.
 FROM rust:1.100.1-bookworm
 
 # Native Rust/Stylo, windowing, linker and OCaml bootstrap prerequisites.

@@ -1,57 +1,19 @@
-env:
-  BUILDKITE_GIT_LFS_ENABLED: "false"
-  GIT_LFS_SKIP_SMUDGE: "1"
-  RUST_BACKTRACE: "1"
-
+# Mirror of the Buildkite UI bootstrap only. The Rust generator owns all jobs.
 steps:
-  - label: Linux
-    key: linux
+  - label: Generate pipeline
     agents: { queue: linux-medium }
-    command: bash tools/ci/test.sh linux
-    timeout_in_minutes: 120
-    cache:
-      name: freehands-linux-repos
-      paths: [/tmp/freehands-repos]
-      size: 30g
+    command: |
+      set -e
+      cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline > /tmp/ci.yml
+      buildkite-agent pipeline upload /tmp/ci.yml
     plugins:
-      - secrets#v2.7.0:
-          variables: { DOCKER_LOGIN_PASSWORD: PACKAGES_TOKEN }
-      - docker-login#v3.1.0:
-          server: packages.buildkite.com/zachgray/freehands-ci
-          username: buildkite
-          password-env: DOCKER_LOGIN_PASSWORD
       - docker#v5.14.0:
-          image: packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3
+          image: rust:1.97.1-bookworm
+          mount-buildkite-agent: true
           chown: true
-          mount-buildkite-agent: false
-          security-opts: [seccomp=tools/ci/seccomp.json]
-          shm-size: 1g
-          environment: [BUILDKITE_BRANCH, BUILDKITE_TAG, BUILDKITE_MESSAGE, RUST_BACKTRACE]
-          volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
-    artifact_paths: ["freehands-linux-x86_64.tar.gz", "criterion/**/*"]
-
-  - label: macOS
-    key: macos
-    agents: { queue: macos-medium }
-    command: bash tools/ci/test.sh macos
-    timeout_in_minutes: 120
-    cache:
-      name: freehands-macos-repos
-      paths: [/Users/Shared/freehands-repos]
-      size: 20g
-    artifact_paths: ["freehands-macos-arm64.tar.gz"]
-
-  - label: Windows
-    key: windows
-    agents: { queue: windows-medium }
-    command: powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1
-    timeout_in_minutes: 120
-    artifact_paths: ["freehands-windows-x64.zip"]
-
-  - label: Draft release
-    key: release
-    agents: { queue: linux-medium }
-    depends_on: [linux, macos, windows]
-    if: 'build.tag != null && build.tag =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/'
-    command: bash tools/ci/github-release.sh
+          environment:
+            - RUSTUP_TOOLCHAIN=1.97.1
+            - BUILDKITE_BRANCH
+            - BUILDKITE_MESSAGE
+            - BUILDKITE_TAG
     timeout_in_minutes: 15

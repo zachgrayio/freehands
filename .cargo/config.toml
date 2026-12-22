@@ -1,5 +1,5 @@
 [build]
-# Keep host artifacts under target/<host>, including the legacy Buildkite entry point.
+# Keep host artifacts under target/<host>, including the Buildkite generator.
 target = "host-tuple"
 
 [alias]

@@ -3,7 +3,16 @@ set -euo pipefail
 
 # Run on the host before Docker mounts the checkout. Only Bazel jobs need the key.
 case ${BUILDKITE_STEP_KEY:-} in
-    linux|macos|windows) ;;
+    linux|windows) ;;
+    macos)
+        # PATH is part of the SDK and test action keys. Keep it stable across jobs.
+        bin=$HOME/.cache/freehands-ci/bin
+        mkdir -p "$bin"
+        curl -fsSL --retry 3 https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-arm64 -o "$bin/bazel"
+        echo "c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8  $bin/bazel" | shasum -a 256 -c -
+        chmod +x "$bin/bazel"
+        export PATH="$bin:$PATH"
+        ;;
     *) exit 0 ;;
 esac
 
@@ -14,8 +23,10 @@ key=$(buildkite-agent secret get BB_API_KEY)
     umask 077
     set -C
     {
-        echo 'build:ci --config=buildbuddy'
-        printf 'common:ci --remote_header=x-buildbuddy-api-key=%s\n' "$key"
-        printf 'common:ci --bes_header=x-buildbuddy-api-key=%s\n' "$key"
+        if [[ $BUILDKITE_STEP_KEY == windows ]]; then
+            echo 'startup --output_user_root=C:/b'
+        fi
+        printf 'common:buildbuddy_auth --remote_header=x-buildbuddy-api-key=%s\n' "$key"
+        printf 'common:buildbuddy_auth --bes_header=x-buildbuddy-api-key=%s\n' "$key"
     } > .bazelrc.buildbuddy
 )

@@ -1,18 +1,18 @@
 # Opt in explicitly; never put hosted-agent paths into local builds.
 common:ci --color=yes --curses=no --show_progress_rate_limit=30
-build:ci --keep_going
-build:ci_linux --config=ci --platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --extra_execution_platforms=@llvm//platforms:linux_x86_64_gnu.2.36
-build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
-build:ci_macos --config=ci --repository_cache=/Users/Shared/freehands-repos
-build:ci_windows --config=ci
-build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
+# CI always uses BuildBuddy. A missing secret hook must not silently turn caching off.
+build:ci --keep_going --config=buildbuddy_auth
+build:ci --bes_results_url=https://freehands.buildbuddy.io/invocation/
+build:ci --bes_backend=grpcs://freehands.buildbuddy.io
+common:ci --remote_cache=grpcs://freehands.buildbuddy.io
+common:ci --remote_accept_cached --remote_upload_local_results
+common:ci --remote_download_toplevel --remote_timeout=10m
 
-# The Buildkite pre-command hook enables this config alongside its headers.
-build:buildbuddy --bes_results_url=https://freehands.buildbuddy.io/invocation/
-build:buildbuddy --bes_backend=grpcs://freehands.buildbuddy.io
-common:buildbuddy --remote_cache=grpcs://freehands.buildbuddy.io
-common:buildbuddy --remote_download_toplevel
-common:buildbuddy --remote_timeout=10m
+# The generator pairs --config=ci with one native platform config.
+build:ci_linux --platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --extra_execution_platforms=@llvm//platforms:linux_x86_64_gnu.2.36
+build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
+build:ci_macos --repository_cache=/Users/Shared/freehands-repos
+build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
 
 # Check first-party crates as part of the same build graph as the tests.
 build:checks --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect

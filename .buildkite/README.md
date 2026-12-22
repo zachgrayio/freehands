@@ -1,24 +1,23 @@
 # Buildkite CI
 
-[The pipeline](pipeline.yml) runs three independent jobs: Linux, macOS and
-Windows. Each runs [the same script](../tools/ci/test.sh) on its native agent.
-There are no cross-builds, worker downloads or generated job lists.
+[The Rust generator](../tools/ci/src/bin/gen_ci_pipeline.rs) defines three independent
+jobs: Linux, macOS and Windows. Each runs the same `rust-buildkite` Bazel macros
+with native settings. There are no cross-builds or intermediate artifact transfers.
 
 ## Pipeline setup
 
-Configure the Buildkite UI with a single checkout step on `linux-medium`:
+The Buildkite UI owns the entry point. [pipeline.yml](pipeline.yml) is a **mirror
+only**, not the job graph. Paste that bootstrap into the UI. It runs the standalone
+Cargo binary in a vanilla Rust image and uploads its stdout into the current build.
+Forward `BUILDKITE_BRANCH`, `BUILDKITE_TAG` and `BUILDKITE_MESSAGE` to the container
+so the generator can select packaging and optional checks.
 
-```yaml
-steps:
-  - label: Load pipeline
-    agents: { queue: linux-medium }
-    command: buildkite-agent pipeline upload .buildkite/pipeline.yml
+To test and inspect the generator locally:
+
+```sh
+cargo nt --manifest-path tools/ci/Cargo.toml
+cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
-
-This loads the checked-in YAML into the **same build**. The previous UI
-bootstrap still works: `gen_ci_pipeline` just prints that file unchanged.
-Once the UI is switched over, the bootstrap no longer needs Cargo, Docker,
-a diff-base fetch or the `bard-generator` cache.
 
 Use trusted builds only. Restrict secrets by pipeline and job policy:
 
@@ -35,14 +34,16 @@ Use trusted builds only. Restrict secrets by pipeline and job policy:
 
 ## Tests and caches
 
-`bazel test --config=ci_<platform> //...` runs on each platform. Linux adds
+`bazel test --config=ci_<platform> --config=ci //...` runs on each platform. Linux adds
 Clippy and formatting checks, including the manual Rust helper targets.
 Unix jobs also repeat peer stress at 16/12/16 peers without reusing results.
 Windows uses Git Bash and runs host tests through short-temp-path wrappers.
 See [native prerequisites](../docs/getting-started.md#build-from-source).
 
-BuildBuddy stores action results, including the standalone OCaml worker.
-On a miss Bazel runs the locked opam bootstrap on that host. Linux and macOS
+Every Bazel command selects `ci` explicitly. It enables remote reads, uploads and
+build events, and requires the hook's `buildbuddy_auth` config. Missing headers
+fail the job instead of silently leaving the cache disabled. BuildBuddy caches the
+OCaml SDK separately from bytecode compilation and linking. Linux and macOS
 mount only `--repository_cache` on hosted volumes. Windows uses job-local
 storage. No job needs another job's build outputs to run its tests.
 

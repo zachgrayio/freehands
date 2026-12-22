@@ -75,7 +75,7 @@ bazel run -c opt //tools/worker_bench:helpers -- --bench
 ```
 
 [Buildkite](../.buildkite/README.md) runs the tests natively on Linux, macOS
-and Windows. Its `ci_linux`, `ci_macos` and `ci_windows` configs inherit `ci`.
+and Windows. Each invocation selects `ci` plus `ci_linux`, `ci_macos` or `ci_windows`.
 Only the hosted jobs add BuildBuddy credentials. Linux and macOS keep fetched
 repositories on a cache volume, not a second action cache. Windows runs the host
 suites through `//:host_tests_windows` wrappers for short IPC paths and process

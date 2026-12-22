@@ -9,5 +9,10 @@ edition = "2024"
 rust-version = "1.97.1"
 publish = false
 
+[dependencies]
+anyhow = "1"
+rust-buildkite = { git = "https://github.com/zachgrayio/rust-buildkite", rev = "9441a24ff1e3146f291c6e3df28d86628cd8d1f0", default-features = false, features = ["bazel"] }
+serde_yaml = "0.9"
+
 [lints.rust]
 unsafe_code = "forbid"

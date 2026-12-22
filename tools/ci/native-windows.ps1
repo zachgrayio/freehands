@@ -1,21 +1,15 @@
-# Use Git for Windows, never the WSL bash.exe alias on PATH.
+# The Windows agent runs the generated commands in cmd.exe from the checkout.
 $ErrorActionPreference = 'Stop'
-$bash = Get-Command git.exe -CommandType Application | ForEach-Object {
-    Join-Path (Split-Path (Split-Path $_.Source)) 'bin\bash.exe'
-} | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if (!$bash) { throw 'Git for Windows Bash not found' }
-# Buildkite can pass uppercase environment keys. Windows ignores case, but
-# msvs-detect under Cygwin calls printenv 'ProgramFiles(x86)' to find vswhere.
-foreach ($name in 'ProgramFiles(x86)', 'COMSPEC') {
-    if ($name -cnotin [Environment]::GetEnvironmentVariables().Keys) {
-        Write-Host "Normalizing $name for Cygwin"
-    }
-    $value = [Environment]::GetEnvironmentVariable($name)
-    if (!$value) { throw "Missing $name" }
-    [Environment]::SetEnvironmentVariable($name, $null)
-    [Environment]::SetEnvironmentVariable($name, $value)
+$asset = 'https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-windows-amd64.exe'
+Invoke-WebRequest -UseBasicParsing -Uri $asset -OutFile bazel.exe
+if ((Get-FileHash bazel.exe).Hash -ne '19ec714cfaae7bffbf9379c4f19cf7f7b22fce7f2573950f6815cb0da977e398') {
+    throw 'Bazelisk checksum mismatch'
 }
-# Let opam discover MSVC itself. In a preloaded developer environment it
-# skips recording the MSVC paths, leaving Cygwin's link ahead of link.exe.
-& $bash tools/ci/test.sh windows
-exit $LASTEXITCODE
+
+# Agents that only recognize .bat hooks need the same secret setup as Unix.
+if (!(Test-Path .bazelrc.buildbuddy)) {
+    $git = (Get-Command git.exe).Source
+    $bash = Join-Path (Split-Path (Split-Path $git)) 'bin\bash.exe'
+    & $bash .buildkite/hooks/pre-command
+    exit $LASTEXITCODE
+}
