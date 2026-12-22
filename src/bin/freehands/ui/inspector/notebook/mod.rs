@@ -1,5 +1,6 @@
 //! The live worksheet is a read-only projection of the interpreter plus a
 //! separate composer. Saved journal rows are only used by History.
+mod grid;
 mod panes;
 mod render;
 
@@ -8,6 +9,14 @@ use crossterm::event::{Event, KeyCode as Key, KeyModifiers, MouseButton, MouseEv
 use freehands::shell::NotebookView;
 use ratatui::layout::{Position, Rect};
 use std::collections::HashSet;
+
+pub(super) struct GridUpdate {
+    index: usize,
+    cell: Arc<freehands::shell::NotebookCell>,
+    page: grid::Page,
+    rows: Vec<Vec<Option<String>>>,
+    notice: String,
+}
 
 #[derive(Default)]
 pub(super) struct Book {
@@ -25,6 +34,9 @@ pub(super) struct Book {
     env_scroll: u16,
     pop: Rect,
     confirm_pop: bool,
+    pages: std::collections::HashMap<usize, GridUpdate>,
+    pub(super) jobs: tokio::task::JoinSet<anyhow::Result<GridUpdate>>,
+    controls: Vec<(Rect, usize, grid::Action)>,
     headers: Vec<(u16, usize)>,
     visible_code: std::collections::HashMap<usize, (Arc<freehands::shell::NotebookCell>, Syntax)>,
     folded: HashSet<usize>,
@@ -36,6 +48,54 @@ pub(super) struct Book {
 impl Inspector {
     pub fn attach(&mut self, runtime: NotebookView) {
         self.book.runtime = runtime;
+    }
+
+    fn grid_action(&mut self, index: usize, action: grid::Action) {
+        let b = &mut self.book;
+        if !b.jobs.is_empty() {
+            return;
+        }
+        let state = b.runtime.shared_snapshot();
+        let Some(cell) = state.cells.get(index).cloned() else {
+            return;
+        };
+        let Some(table) = &cell.table else { return };
+        let mut page = b
+            .pages
+            .get(&index)
+            .filter(|v| Arc::ptr_eq(&v.cell, &cell))
+            .map(|v| v.page)
+            .unwrap_or_default();
+        match action {
+            grid::Action::Move(key) => page.step(key, table),
+            grid::Action::Sort(column) => page.sort(column),
+            grid::Action::Export => (),
+        }
+        self.notice = "Reading result…".into();
+        b.jobs.spawn_blocking(move || {
+            let (rows, notice) = page.load(&cell, matches!(action, grid::Action::Export))?;
+            Ok(GridUpdate {
+                index,
+                cell,
+                page,
+                rows,
+                notice,
+            })
+        });
+    }
+
+    pub(super) fn grid_ready(
+        &mut self,
+        result: Result<anyhow::Result<GridUpdate>, tokio::task::JoinError>,
+    ) {
+        match result.map_err(anyhow::Error::from).and_then(|r| r) {
+            Ok(update) if update.notice.is_empty() => {
+                self.book.pages.insert(update.index, update);
+                self.notice.clear();
+            }
+            Ok(update) => self.notice = update.notice,
+            Err(e) => self.notice = format!("Table: {e}"),
+        }
     }
 
     pub(super) fn repl_input(&mut self, event: Event) -> Option<Intent> {
@@ -75,6 +135,12 @@ impl Inspector {
                     }
                     Mouse::Down(MouseButton::Left) => {
                         b.filtering = b.filter_box.contains(pos);
+                        if let Some(&(_, index, key)) =
+                            b.controls.iter().find(|(rect, _, _)| rect.contains(pos))
+                        {
+                            self.grid_action(index, key);
+                            return None;
+                        }
                         if b.editor.contains(pos) && !self.pending && !self.view_only {
                             let (y, x) = self.field.scroll_offset();
                             let at = self.field.screen_to_data(
@@ -128,6 +194,24 @@ impl Inspector {
                 Key::Esc => return Some(Intent::Chat),
                 Key::F(6) => return self.history(),
                 Key::F(7) => b.hide_env = !b.hide_env,
+                Key::Left
+                | Key::Right
+                | Key::Up
+                | Key::Down
+                | Key::Home
+                | Key::End
+                | Key::Char('e')
+                    if k.modifiers == KeyModifiers::ALT && !b.controls.is_empty() =>
+                {
+                    if let Some(&(_, index, _)) = b.controls.last() {
+                        let action = if k.code == Key::Char('e') {
+                            grid::Action::Export
+                        } else {
+                            grid::Action::Move(k.code)
+                        };
+                        self.grid_action(index, action);
+                    }
+                }
                 Key::PageUp => {
                     b.offset = b
                         .offset

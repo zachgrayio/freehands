@@ -41,6 +41,7 @@ fn inspect_and_check_do_not_affect_the_live_notebook() -> Result<()> {
                 action: *action,
                 code: (*code).into(),
                 description: "test".into(),
+                table_path: None,
                 output: dir.path().join(i.to_string()).to_string_lossy(),
                 env: vec![],
             },

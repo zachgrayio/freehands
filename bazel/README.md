@@ -6,7 +6,7 @@ acceptance flags. Review those terms before building.
 
 See the [build commands](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). `bazel build -c opt //:freehands` stages the host, all six workers and runtime resources in `bazel-bin/dist/`.
 
-Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run` starts the app inside the runfiles tree. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
+Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run //:freehands` opens the directory where you invoked Bazel, including subdirectories of this checkout. The workspace `.bazelrc` sets `--run_in_cwd` and defaults `bazel run` to `-c opt`. Use `--norun_in_cwd` or `-c fastbuild` to override these defaults. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 
 Use `bazel run -c opt //:install` to [install](../docs/getting-started.md#build-from-source) or `bazel run -c opt //:package` to create a verified archive. Append `-- --check` to the packaging command to discard the archive.
 

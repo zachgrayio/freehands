@@ -11,3 +11,4 @@ example = "SELECT 21 * 2 AS answer;"
 persistent = true
 inspect = true
 bindings = true
+diagnostics = true

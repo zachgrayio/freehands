@@ -1,6 +1,8 @@
 # Bazelisk reads the stable release pin from .bazelversion.
 common --enable_bzlmod
 common --enable_platform_specific_config
+# Open the caller's project, not Bazel's runfiles directory.
+run --run_in_cwd --compilation_mode=opt
 # osx.from_host() exposes individual SDK files, not a single sysroot artifact.
 common:macos --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false
 build --incompatible_strict_action_env

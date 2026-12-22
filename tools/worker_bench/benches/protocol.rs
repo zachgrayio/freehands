@@ -65,6 +65,7 @@ impl Process {
             action,
             code: code.into(),
             description: "benchmark".into(),
+            table_path: None,
             output: output.to_str().expect("UTF-8 output path").into(),
             env: vec![],
         });

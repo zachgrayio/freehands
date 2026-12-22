@@ -2,6 +2,92 @@
 use super::*;
 use anyhow::{Context, Result, ensure};
 
+#[tokio::test]
+async fn sql_cells_share_tables_and_publish_grid_and_bindings() -> Result<()> {
+    let (_root, _listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = "sql".parse().expect("SQL provider");
+    let view = agent.notebook_view();
+    for statement in [
+        "SET VARIABLE factor=2; CREATE TEMP TABLE payments AS SELECT 21 AS amount",
+        "SELECT amount * getvariable('factor') AS total, NULL AS note FROM payments",
+    ] {
+        assert_eq!(agent.user_cell(statement, Default::default()).await?, 0);
+    }
+    let state = view.shared_snapshot();
+    assert_eq!(state.depth, 2);
+    let cell = &state.cells[1];
+    assert!(cell.user && cell.output.contains("42\tNULL"));
+    let grid = cell.table.as_ref().context("expected live table")?;
+    assert_eq!(grid.columns, ["total", "note"]);
+    assert_eq!(grid.rows[0], [Some("42".into()), None]);
+    assert!(
+        state
+            .bindings
+            .iter()
+            .any(|(_, name, detail)| name == "payments" && detail.contains("amount INTEGER"))
+    );
+    assert!(
+        state
+            .bindings
+            .iter()
+            .any(|(_, name, detail)| name == "factor" && detail.ends_with(" = 2"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sql_result_cache_outlives_text_preview_and_drops_with_cell() -> Result<()> {
+    let (_root, _listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = "sql".parse().expect("SQL provider");
+    let view = agent.notebook_view();
+    assert_eq!(
+        agent
+            .user_cell(
+                "SELECT i FROM range(10003) t(i) ORDER BY i",
+                Default::default()
+            )
+            .await?,
+        0
+    );
+    let state = view.shared_snapshot();
+    let cell = &state.cells[0];
+    let table = cell.table.as_ref().context("table")?;
+    assert_eq!(table.rows.len(), 50);
+    assert_eq!((table.total_rows, table.cached_rows), (10003, 10003));
+    let path = cell
+        .table_file
+        .as_ref()
+        .context("live row cache")?
+        .to_path_buf();
+    let data = std::fs::read_to_string(&path)?;
+    assert_eq!(data.lines().last(), Some(r#"["10002"]"#));
+    assert_eq!(
+        agent
+            .user_cell(
+                "SELECT repeat('x', 20000) AS wide FROM range(9)",
+                Default::default()
+            )
+            .await?,
+        0
+    );
+    let wide = view.shared_snapshot();
+    assert_eq!(
+        wide.cells[1]
+            .table
+            .as_ref()
+            .context("wide table")?
+            .rows
+            .len(),
+        6
+    );
+    drop(wide);
+    drop(state);
+    drop(view);
+    drop(agent);
+    assert!(!path.exists());
+    Ok(())
+}
+
 fn provider(name: &str) -> std::path::PathBuf {
     std::path::Path::new(crate::host::executable())
         .with_file_name(format!("freehands_{name}{}", std::env::consts::EXE_SUFFIX))
@@ -20,6 +106,12 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
             r#"let () = close_out (open_out "not-run");;"#,
             true,
         ),
+        (
+            "sql",
+            "COPY (SELECT 1) TO 'not-run'; SELECT * FROM missing_table",
+            true,
+        ),
+        ("sql", "CREATE TABLE t(x INT); SELECT '界' WHERE )", false),
         ("ocaml", "let x = ;;", false),
         ("ocaml", "let π =", false),
         ("ocaml", r"let x = '\π';;", false),

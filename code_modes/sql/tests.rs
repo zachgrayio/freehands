@@ -19,7 +19,9 @@ fn financial_analysis() -> Result<()> {
     assert!(
         db.catalog()?
             .iter()
-            .any(|(group, name, _)| group == "Values" && name == "payments")
+            .any(|(group, name, detail)| group == "Values"
+                && name == "payments"
+                && detail.contains("country VARCHAR"))
     );
     assert!(db.preview("SELECT bad FROM payments").is_err());
     assert!(Database::open()?.preview("FROM payments").is_err());
@@ -42,11 +44,9 @@ fn batch_and_catalog() -> Result<()> {
             .iter()
             .any(|(group, name, _)| group == "Functions" && name == "twice")
     );
-    assert!(
-        items
-            .iter()
-            .any(|(group, name, _)| group == "Values" && name == "x")
-    );
+    assert!(items.iter().any(|(group, name, detail)| group == "Values"
+        && name == "x"
+        && detail.ends_with(" = 21")));
     Ok(())
 }
 
@@ -80,5 +80,57 @@ fn offline_extensions() -> Result<()> {
         "SELECT amount, hour(local_time) AS h FROM read_parquet('{path}')"
     ))?;
     assert_eq!(result, "amount\th\n42\t7\n");
+    Ok(())
+}
+
+#[test]
+fn live_grid_preserves_field_boundaries_and_limits() -> Result<()> {
+    let db = Database::open()?;
+    let (_, table) = db.query(
+        "SELECT 'a\tb\nc' AS note, NULL AS missing, 'NULL' AS literal FROM range(75)",
+        true,
+    )?;
+    let grid = table.context("grid")?;
+    assert!(grid.is_valid());
+    assert_eq!(grid.total_rows, 75);
+    assert_eq!(grid.rows.len(), MAX_ROWS);
+    assert_eq!(
+        grid.rows[0],
+        [Some("a\tb\nc".into()), None, Some("NULL".into())]
+    );
+    let (_, empty) = db.query("SELECT 1 AS n WHERE false", true)?;
+    assert_eq!(empty.context("empty grid")?.columns, ["n"]);
+    assert!(db.query("SELECT 42", false)?.1.is_none());
+    Ok(())
+}
+
+#[test]
+fn draft_check_parses_batches_without_running_or_binding() -> Result<()> {
+    let db = Database::open()?;
+    let draft = "CREATE TABLE t(x INT); SELECT '界' WHERE )";
+    let errors = db.diagnostics(draft)?;
+    assert_eq!(errors.len(), 1);
+    assert_eq!(&draft[errors[0].start..errors[0].end], ")");
+    assert!(
+        db.diagnostics("CREATE TABLE t(x INT); SELECT * FROM absent")?
+            .is_empty()
+    );
+    assert!(db.diagnostics("SELECT * FROM absent")?.is_empty());
+    assert!(db.catalog()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn widths_include_late_batches_and_wide_characters() -> Result<()> {
+    let db = Database::open()?;
+    let cache = tempfile::NamedTempFile::new()?;
+    let (_, table) = db.run(
+        "SELECT IF(i=9999,repeat('界',12),'x') AS note, NULL AS v FROM range(10000) t(i)",
+        true,
+        cache.path().to_str(),
+    )?;
+    let table = table.context("table")?;
+    assert_eq!(table.widths, [24, 4]);
+    assert_eq!(table.rows.len(), 50);
     Ok(())
 }

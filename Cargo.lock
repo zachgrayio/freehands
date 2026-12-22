@@ -2889,6 +2889,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]

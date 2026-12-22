@@ -39,7 +39,7 @@ Every build includes the terminal, desktop, Bash, C++, JavaScript, OCaml, Starla
 | Goal | Command |
 |---|---|
 | Build without installing | `bazel build -c opt //:freehands` |
-| Run from source | `bazel run -c opt //:freehands` |
+| Run in the current directory (optimized by default) | `bazel run //:freehands` |
 | Run the desktop | `bazel run -c opt //:freehands -- --gui` |
 
 After installation, add `~/.cargo/bin` to `PATH` if needed and run `freehands login`. Check the installed providers with `freehands code_mode list`.
