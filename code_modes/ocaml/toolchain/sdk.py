@@ -62,8 +62,12 @@ def main(bootstrap, sdk, headers, *archives):
         parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         root = Path(tmp).resolve()
-        subprocess.run([bash, bootstrap.as_posix(), "--prepare"], check=True,
-                       env=dict(os.environ, OPAMROOT=root.as_posix()))
+        env = dict(os.environ, OPAMROOT=root.as_posix())
+        if WINDOWS:
+            # Python uppercases Windows environment keys. Cygwin's msvs-detect
+            # uses case-sensitive printenv to locate Visual Studio's vswhere.exe.
+            env["ProgramFiles(x86)"] = env.pop("PROGRAMFILES(X86)")
+        subprocess.run([bash, bootstrap.as_posix(), "--prepare"], check=True, env=env)
         export(root / ("win" if WINDOWS else "5.3.0"), sdk, headers, archives)
 
 

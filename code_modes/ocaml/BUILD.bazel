@@ -57,6 +57,12 @@ cc_library(
     name = "ocaml_runtime",
     srcs = [":runtime"],
     hdrs = [":headers"],
+    # The Unix compiler can enable compressed marshaling. Link Bazel's zstd,
+    # not the system library that opam detected when building libcamlrun.
+    deps = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@zstd//:zstd"],
+    }),
     includes = ["runtime"],
     tags = ["manual"],
 )
