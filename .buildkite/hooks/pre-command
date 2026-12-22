@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Run on the host before Docker mounts the checkout. Only Bazel jobs need the key.
-case "${BUILDKITE_STEP_KEY:-}" in
-    bazel-linux|bench-modes|package-linux|build-cpp-linux|cpp-linux|build-windows|cpp-windows|check-macos) ;;
+case ${BUILDKITE_STEP_KEY:-} in
+    linux|macos|windows) ;;
     *) exit 0 ;;
 esac
 

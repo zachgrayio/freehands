@@ -1,8 +1,0 @@
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -5,3 +5,4 @@
- fn cargo_manifest_dir() -> &'static Path {
--    Path::new(env!("CARGO_MANIFEST_DIR"))
-+    // The Bazel BEP build script gets a declared PROTOC instead.
-+    Path::new(".")
- }

@@ -6,12 +6,9 @@ import sys
 from contextlib import contextmanager
 import secrets
 import shutil
-# Bazel uses a runfiles manifest. The portable test archive has real paths.
-if Path(sys.argv[1]).is_absolute():
-    exe = sys.argv[1]
-else:
-    from python.runfiles import runfiles
-    exe = runfiles.Create().Rlocation(sys.argv[1], source_repo="")
+from python.runfiles import runfiles
+
+exe = runfiles.Create().Rlocation(sys.argv[1], source_repo="")
 
 if not exe or not Path(exe).is_file():
     sys.exit(f'Missing test executable: {sys.argv[1]}')

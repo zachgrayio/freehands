@@ -1,7 +1,0 @@
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -44,2 +44,3 @@
- const OUTPUT_PREFIX: &str = "[OUTPUT]";
--const OUT_DIR: &str = env!("OUT_DIR");
-+// Cargo's build directory does not exist under Bazel. Use the action cwd.
-+const OUT_DIR: &str = "build/crabtime/out";

@@ -1,6 +1,3 @@
-load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
-load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
-load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
@@ -15,7 +12,7 @@ platform(
     constraint_values = ["@llvm//constraints/windows/abi:msvc"],
 )
 
-exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Cargo.lock", ".buildkite/pipeline.yml", ".cargo/config.toml", "rust-toolchain.toml"])
+exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Cargo.lock"])
 
 exports_files(["icons/capture.rs", "icons/mark.rs", "icons/freehands.png", "icons/sidebar.png"])
 
@@ -62,38 +59,6 @@ genrule(
 # Match the Cargo distribution layout next to the host executable.
 _PROVIDERS = ["bash", "starlark", "javascript", "ocaml"]
 
-# The Windows runner supplies the native OCaml worker before running tests.
-bool_flag(name = "defer_ocaml", build_setting_default = False)
-config_setting(
-    name = "windows_bundle",
-    constraint_values = ["@platforms//os:windows"],
-    flag_values = {":defer_ocaml": "true"},
-)
-
-bool_flag(name = "use_prebuilt_cpp", build_setting_default = False)
-
-config_setting(
-    name = "prebuilt_cpp",
-    constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
-    flag_values = {":use_prebuilt_cpp": "true"},
-)
-
-config_setting(
-    name = "prebuilt_linux_cpp",
-    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
-    flag_values = {":use_prebuilt_cpp": "true"},
-)
-
-alias(
-    name = "cpp_worker",
-    actual = select({
-        ":prebuilt_cpp": "@windows_cpp//:freehands_cpp.exe",
-        ":prebuilt_linux_cpp": ":freehands_cpp",
-        "//conditions:default": "//code_modes/cpp:freehands_cpp",
-    }),
-    tags = ["manual"],
-)
-
 # LLVM is large. Only stage C++ on explicit request.
 _COPIES = [("dist", mode) for mode in _PROVIDERS] + [
     ("cpp_dist", mode) for mode in _PROVIDERS + ["cpp"]
@@ -101,7 +66,7 @@ _COPIES = [("dist", mode) for mode in _PROVIDERS] + [
 
 [copy_file(
     name = folder + mode + "_worker" + suffix,
-    src = ":cpp_worker" if mode == "cpp" else "//code_modes/%s:freehands_%s" % (mode, mode),
+    src = "//code_modes/%s:freehands_%s" % (mode, mode),
     out = folder + "/freehands_" + mode + suffix,
     is_executable = True,
     tags = ["manual"],
@@ -200,7 +165,6 @@ alias(
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
     data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
-        ":windows_bundle": [":" + folder + mode + "_worker.exe" for mode in modes if mode != "ocaml"],
         "@platforms//os:windows": [":" + folder + mode + "_worker.exe" for mode in modes],
         "//conditions:default": [":" + folder + mode + "_worker" for mode in modes],
     }),
@@ -218,6 +182,7 @@ alias(
 rust_test(
     name = "dist/core_test",
     crate = ":core",
+    tags = ["direct_host"],
     data = [":freehands"],
     env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
     deps = all_crate_deps(normal_dev = True),
@@ -227,6 +192,7 @@ rust_test(
 [rust_test(
     name = "dist/" + suite + "_integration",
     crate_name = suite,
+    tags = ["direct_host"],
     crate_root = "tests/mcp.rs" if suite == "mcp" else "tests/" + suite + "/main.rs",
     srcs = ["//bazel:runfiles.rs"] + glob(["tests/common/*.rs", "tests/" + suite + "/**/*.rs"], allow_empty = True) + (["tests/mcp.rs"] if suite == "mcp" else []),
     compile_data = REQUEST_TEMPLATES + [
@@ -248,6 +214,7 @@ rust_test(
 rust_test(
     name = "dist/cli_test",
     crate = ":dist/freehands",
+    tags = ["direct_host"],
     data = [":freehands"],
     env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH"],
     deps = all_crate_deps(normal_dev = True),
@@ -264,7 +231,7 @@ _HOST_TESTS = ["dist/core_test", "dist/cli_test"] + ["dist/" + suite + "_integra
     data = [":" + target, ":freehands"],
     deps = ["@rules_python//python/runfiles"],
     env_inherit = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"],
-    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
 ) for target in _HOST_TESTS]
 
 test_suite(
@@ -276,47 +243,4 @@ test_suite(
     name = "host_tests_windows",
     tags = ["manual"],
     tests = [":" + target + "_windows" for target in _HOST_TESTS],
-)
-
-# Use the same hermetic Python as the Bazel smoke and plugin tests.
-pkg_files(
-    name = "windows_python",
-    srcs = ["@python_3_11//:files"],
-    strip_prefix = strip_prefix.from_root(),
-    prefix = "python",
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:windows"],
-)
-
-# Ship only declared outputs, never a host-specific runfiles tree or stale binaries.
-pkg_tar(
-    name = "windows_tests",
-    testonly = True,
-    extension = "tar.gz",
-    strip_prefix = ".",
-    srcs = [
-        ":freehands",
-        ":windows_python",
-        "//xtask:standard",
-        "//xtask:package_test",
-        "//code_modes/ocaml:bootstrap",
-        "//gui:gui_test",
-        "//code_modes/protocol:protocol_test",
-        "//code_modes/bash:freehands_bash_test",
-        "//code_modes/starlark:freehands_starlark_test",
-        "//code_modes/javascript:freehands_javascript_test",
-    ] + [":" + target for target in _HOST_TESTS] + [
-        ":dist" + mode + "_manifest" for mode in _PROVIDERS
-    ] + [":dist" + mode + "_worker.exe" for mode in _PROVIDERS if mode != "ocaml"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:windows"],
-)
-
-pkg_tar(
-    name = "windows_cpp_tests",
-    extension = "tar.gz",
-    strip_prefix = ".",
-    srcs = [":staged_cpp", ":cpp_distcpp_manifest", ":clang_headers"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:windows"],
 )

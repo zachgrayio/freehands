@@ -26,6 +26,11 @@ bazel run //:freehands -- code_mode check ocaml # Build and verify with the host
 
 For a Cargo-only build, use `cargo build --locked -p freehands_ocaml`. Both build systems prepare a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
 
+Bazel caches the standalone worker, not the mutable opam switch. A cache hit
+needs no opam install. On a miss the action runs on the native host outside
+the sandbox. Its inputs include the bootstrap, lock, patches, worker sources,
+prompts and shared Bash fallback. CI does not restore a separate worker archive.
+
 ## Toolchain and dependency updates
 
 [freehands.opam](toolchain/freehands.opam) declares the direct dependencies. [freehands.opam.locked](toolchain/freehands.opam.locked) pins the dependency closure, with MSVC packages filtered to Windows. The [bootstrap](toolchain/bootstrap.sh) verifies the opam binary and source archives for the pinned [Shexp snapshot](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patched Windows packages. The [Windows patch](toolchain/windows.patch) fixes Shexp's pipe handling and executable lookup, a GCC-only attribute in Base and a missing Posixat stub. Opam's private Cygwin installation is build-time only.

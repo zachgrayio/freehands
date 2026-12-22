@@ -1,4 +1,4 @@
-"""Pass native bootstrap settings only to the local OCaml action."""
+"""Build the standalone OCaml worker with a host-native opam switch."""
 
 def _environment(ctx):
     env = {}
@@ -7,8 +7,11 @@ def _environment(ctx):
         if value:
             env[key] = value
     if ctx.os.name.startswith("windows"):
-        # Git Bash on Buildkite exports COMSPEC, while Bazel's repository
-        # environment lookup is case-sensitive and opam needs ComSpec.
+        # The private Cygwin install uses these to find Windows and MSVC.
+        for key in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]:
+            value = ctx.getenv(key) or ctx.getenv(key.upper())
+            if value:
+                env[key] = value
         env["ComSpec"] = ctx.getenv("COMSPEC") or ctx.getenv("ComSpec") or ctx.getenv("SYSTEMROOT", "C:\\Windows") + "\\System32\\cmd.exe"
     ctx.file("BUILD.bazel", "")
     ctx.file("env.bzl", "OPAM_ENV = " + repr(env))
@@ -22,7 +25,9 @@ def _worker(ctx):
         arguments = ["--bazel", output.path],
         inputs = ctx.files.srcs,
         outputs = [output],
-        execution_requirements = {"local": "1"},
+        # opam needs a writable host switch on a miss. Unlike "local", these
+        # restrictions still let Bazel cache and restore the standalone worker.
+        execution_requirements = {"no-remote-exec": "1", "no-sandbox": "1"},
         use_default_shell_env = True,
         env = ctx.attr.environment,
         mnemonic = "OcamlNotebook",

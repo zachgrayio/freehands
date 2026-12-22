@@ -69,43 +69,17 @@ the worker as usual. The worker never retries a cell with another linker.
 ## Tests and benchmarks
 
 ```sh
-bazel test //:host_tests //xtask:package_test  # Windows: use //:host_tests_windows
-bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
-bazel run //tools/ci:gen_ci_pipeline
-cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
+bazel test //...                       # Standard tests on the current platform
+bazel test --config=checks //...       # Also run Clippy and Rustfmt
 bazel run -c opt //tools/worker_bench:helpers -- --bench
 ```
 
-The generator uses the rust-buildkite Bazel DSL with runtime target patterns:
-Buildkite generates the pipeline with Cargo **before** Bazel is installed.
-The Linux image supplies Bazelisk. `--config=ci_linux` selects the disk and
-repository caches on `/cache/bkcache`. Hosted macOS uses `--config=ci_macos`
-with its persistent volume mounted outside the checkout at `/Users/Shared/freehands-cache`. Local builds never select hosted cache paths.
-
-- `[windows]` and release tags run **two** jobs. Linux cross-compiles `//:windows_tests`
-  in opt mode using `--config=ci_windows_cross` and the `freehands-windows-msvc`
-  volume. Windows extracts that build's archive, runs the native test binaries and
-  verifies the distribution with the bundled xtask. No approval step or native Rust build.
-- `[windows-cpp]` also builds `//:windows_cpp_tests` on Linux, using the separate
-  `freehands-windows-cross` volume. The archive contains the worker, manifest and
-  matching Clang headers. The worker embeds the COFF runtime.
-  Windows runs `smoke.py` for filesystem, typed catch, rethrow,
-  destructor and diagnostic checks before verifying the provider handshake.
-- `[macos]`, manual approval or a tag runs macOS. `[cpp]` requests Linux Clang
-  checks. `[all-platforms]` enables all platforms including C++.
-
-Windows restores the standalone OCaml worker from Buildkite Packages. Its key
-covers the pinned toolchain digest, OCaml sources, prompts, fallback script and
-build inputs. Only HTTP 404 triggers native compilation with the bundled bootstrap
-and verified opam switch. The worker must pass its handshake before publication.
-The archive test runs on both hits and misses. A cold Buildkite disk volume may
-rebuild Linux actions; it does not invalidate the OCaml package.
-
-To test another build
-locally on Windows, set `FREEHANDS_WINDOWS_CPP` to the absolute path of its
-executable and run `bazel test --config=prebuilt_cpp //code_modes/cpp:smoke`.
-Without this flag the worker builds from source. `[bench-modes]`
-requests Criterion, with reports under `/cache/bkcache/criterion`.
+[Buildkite](../.buildkite/README.md) runs the tests natively on Linux, macOS
+and Windows. Its `ci_linux`, `ci_macos` and `ci_windows` configs inherit `ci`.
+Only the hosted jobs add BuildBuddy credentials. Linux and macOS keep fetched
+repositories on a cache volume, not a second action cache. Windows runs the host
+suites through `//:host_tests_windows` wrappers for short IPC paths and process
+isolation. The experimental C++ smoke test remains explicit.
 
 See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the
 fixture format and worker performance results on Windows and Linux.
