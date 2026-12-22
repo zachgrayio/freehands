@@ -20,6 +20,8 @@ ARMS = ('self', 'codex')
 
 
 def arms_for(checks):
+    if 'dabstep' in checks:
+        return ARMS if 'codex_version' in checks else ('self',)
     return (*ARMS, 'python') if 'python_freehand_version' in checks else ARMS
 
 
@@ -51,8 +53,15 @@ def codex_version(folder, trial):
     return versions.pop()
 
 
-def extract(root, *, partial=False):
-    checks = json.loads((root / 'extended-checks.json').read_text())
+def task_names(checks):
+    if 'dabstep' in checks:
+        from . import dabstep
+
+        dabstep.validate(checks['dabstep'])
+        if checks['dataset'] != dabstep.DATASET:
+            raise ValueError('Unexpected DABstep dataset')
+        return {key: f'adyen/{key}' for key in checks['dabstep']}
+
     matrix = checks.get('matrix', False)
     draw = Path(__file__).with_name('matrix.json' if matrix else 'selection.json').read_bytes()
     if hashlib.sha256(draw).hexdigest() != checks['selection_sha256']:
@@ -60,7 +69,19 @@ def extract(root, *, partial=False):
     tasks = json.loads(draw)
     if not matrix:
         tasks = [x for suite in tasks['suites'].values() for x in suite['candidates']]
-    names = {x['id']: x['task'] for x in tasks}
+    return {x['id']: x['task'] for x in tasks}
+
+
+def valid_checksum(checks, key, checksum):
+    if 'dabstep' in checks:
+        return checks['dabstep'][key]['checksum'] == checksum
+    return all(c['status'] == 'ok' and c['checksum'] == checksum for c in checks['controls'][key].values())
+
+
+def extract(root, *, partial=False):
+    checks = json.loads((root / 'extended-checks.json').read_text())
+    names = task_names(checks)
+    dabstep = checks.get('dabstep')
     usage = [json.loads(line) for line in (root / 'usage.jsonl').read_text().splitlines()]
     plan = checks.get('auth') == 'chatgpt'
     if any((r.get('auth') == 'chatgpt') != plan for r in usage):
@@ -89,10 +110,7 @@ def extract(root, *, partial=False):
                 or trial['exception_info']
                 or not trial['reward_valid']
                 or any(x['exception_info'] for x in parts)
-                or any(
-                    c['status'] != 'ok' or c['checksum'] != trial['task_checksum']
-                    for c in checks['controls'][key].values()
-                )
+                or not valid_checksum(checks, key, trial['task_checksum'])
             ):
                 raise ValueError(f'Invalid trial: {job}')
             calls = [r for r in usage if r['job'] == job]
@@ -123,7 +141,8 @@ def extract(root, *, partial=False):
             rows.append(
                 dict(
                     id=key,
-                    suite=SUITES[key[0]],
+                    suite='DABstep' if dabstep else SUITES[key[0]],
+                    **({'difficulty': dabstep[key]['difficulty']} if dabstep else {}),
                     task=names[key],
                     arm=arm,
                     **({'auth': 'chatgpt', 'usd_basis': 'api_equivalent'} if plan else {}),
@@ -160,6 +179,16 @@ def extract(root, *, partial=False):
 
 def summarize(rows):
     arms = list(dict.fromkeys(r['arm'] for r in rows))
+    if rows and rows[0]['suite'] == 'DABstep':
+        for arm in arms:
+            trials = [r for r in rows if r['arm'] == arm]
+            label = trials[0]['tool'] or arm
+            for level in ('all', 'easy', 'hard'):
+                scores = [r['score'] for r in trials if level == 'all' or r['difficulty'] == level]
+                if scores:
+                    print(f'DABstep {label} {level}: {sum(scores):g}/{len(scores)} ({mean(scores):.1%})',
+                          file=sys.stderr)
+        return
     for suite in [None, *SUITES.values()]:
         for arm in arms:
             x = [r for r in rows if r['arm'] == arm and (not suite or r['suite'] == suite)]

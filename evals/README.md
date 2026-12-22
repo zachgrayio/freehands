@@ -6,7 +6,7 @@
 | Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [18 groups](results/peerbench-code-modes.csv) |
 | Peering on vs off | [CooperBench pairs](../docs/peering.md#benchmark-details) | [20 groups](results/peering.csv) |
 
-For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
+For SQL data analysis, use [DABstep](#dabstep-with-sql). For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
 
 ## Setup
 
@@ -21,11 +21,31 @@ mkdir -p "$RUNS"
 bazel build -c opt //:evals
 ```
 
-Both suites default to the optimized Bazel bundle: a headless host, five workers and Clang's builtin headers. C++ also needs standard C++ development headers in the task image (for example, `g++` on Ubuntu). The first build compiles LLVM. The host-only login helper is never copied to a task.
+Both suites default to the optimized Bazel bundle: a headless host, six workers and Clang's builtin headers. C++ also needs standard C++ development headers in the task image (for example, `g++` on Ubuntu). The first build compiles LLVM. The host-only login helper is never copied to a task.
 
 Use `--binary PATH` or `FREEHANDS_BINARY` to override the host. Keep the workers and manifests beside it. A standard install without `cpp.toml` runs the original four modes. An explicit `--tool cpp` never falls back to another mode.
 
-Set `CODEX_VENDOR` to `vendor/x86_64-unknown-linux-musl` from `@openai/codex@0.178.0-linux-x64`. Both suites [verify](distribution.py) the CLI, code-mode host and `rg` against pinned hashes, even for a single Freehands mode.
+Set `CODEX_VENDOR` to `vendor/x86_64-unknown-linux-musl` from `@openai/codex@0.178.0-linux-x64`. Both suites [verify](distribution.py) the CLI, code-mode host and `rg` against pinned hashes when running a comparison with Codex.
+
+## DABstep with SQL
+
+[Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) asks questions about payment data. This runs Freehands with the [DuckDB notebook](../code_modes/sql/README.md) on Harbor's [pinned default split](harbor/dabstep.py): 72 easy and 378 hard tasks. Harbor grades `/app/answer.txt` with its original verifier. By default only Freehands runs. To compare against Codex, add `--codex "$CODEX_VENDOR"` to the command below. Both agents get identical data checks and share the budget.
+
+```bash
+SQL=$(mktemp -d "$RUNS/sql-XXXXXX")
+dab=(python -m evals.harbor.runner --dabstep --tasks "$SQL/tasks")
+"${dab[@]}" --fetch             # download and validate all 450 tasks, no inference
+"${dab[@]}" --only 1 178        # preflight one easy and one hard task
+```
+
+The first Docker build needs internet access. The adapter checks all seven input files before inference. For a **paid** smoke run, set `OPENAI_API_KEY` or add `--chatgpt-helper "$helper"` for [host login](#optional-host-chatgpt-login):
+
+```bash
+"${dab[@]}" --only 1 178 --run "$SQL/smoke" --budget 5 &&
+    python -m evals.harbor.export "$SQL/smoke" > "$SQL/smoke/results.csv"
+```
+
+`--only` takes original numeric task IDs. Omit it for the full split in a new run directory with a suitable budget. The [budget and resume rules](#live-trials-and-accounting) apply. The exporter reports overall, easy and hard accuracy per agent and writes one row per trial.
 
 ## Published Harbor matrix
 

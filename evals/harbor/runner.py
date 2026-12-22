@@ -24,9 +24,13 @@ REPO = HERE.parents[1]
 HARBOR = Path(sys.executable).with_name('harbor')
 
 
-def check_tasks(args, checks):
+def check_harbor():
     if harbor.__version__ != '0.28.0' or not HARBOR.is_file():
         raise SystemExit('Use the Harbor 0.28.0 virtualenv')
+
+
+def check_tasks(args, checks):
+    check_harbor()
     if args.only:
         if not set(args.only) <= set(checks['selected']):
             raise SystemExit('Unknown or ineligible task ID')
@@ -53,14 +57,26 @@ def check_helper(args, checks):
 
 
 def preflight(args, checks=None):
-    if checks is None:
-        checks = json.loads((HERE / 'controls.json').read_text())
-        if digest(HERE / 'selection.json') != checks['selection_sha256']:
-            raise SystemExit('Frozen selection changed')
-    check_tasks(args, checks)
-    for name, expected in CODEX_FILES.items():
-        if digest(args.codex / name) != expected:
-            raise SystemExit(f'Wrong Codex distribution: {name}')
+    is_dabstep = getattr(args, 'dabstep', False)
+    if is_dabstep:
+        from . import dabstep
+
+        check_harbor()
+        if args.tasks.resolve().is_relative_to(REPO):
+            raise SystemExit('Keep downloaded tasks outside the checkout')
+        checks = dabstep.prepare(args.tasks, args.only, fetch=args.fetch, harbor=HARBOR)
+    else:
+        if checks is None:
+            checks = json.loads((HERE / 'controls.json').read_text())
+            if digest(HERE / 'selection.json') != checks['selection_sha256']:
+                raise SystemExit('Frozen selection changed')
+        check_tasks(args, checks)
+    if not is_dabstep or args.codex:
+        for name, expected in CODEX_FILES.items():
+            if digest(args.codex / name) != expected:
+                raise SystemExit(f'Wrong Codex distribution: {name}')
+        if is_dabstep:
+            checks['codex_version'] = '0.178.0'
     try:
         files = distribution_files(args.binary, args.tool)
     except (OSError, ValueError) as exc:
@@ -71,13 +87,17 @@ def preflight(args, checks=None):
     checks['override_cpus'] = args.override_cpus
     check_helper(args, checks)
     bridge = gateway()
-    print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) vs Codex 0.178.0, Docker bridge {bridge}')
+    comparison = 'vs Codex 0.178.0' if args.codex else ''
+    if is_dabstep:
+        comparison = (comparison + ' on DABstep').strip()
+    print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) {comparison}, Docker bridge {bridge}')
     if args.include_python:
         from .pinned_freehand import VERSION
 
         checks['python_freehand_version'] = VERSION
         print('Including Python Freehand', VERSION)
-    print(len(checks['selected']), 'tasks:', *checks['selected'], flush=True)
+    selected = checks['selected']
+    print(len(selected), 'tasks:', *selected[:30], '...' if len(selected) > 30 else '', flush=True)
     return checks, bridge
 
 
@@ -100,10 +120,13 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
             'OPENAI_API_KEY': meter.token,
             'OPENAI_BASE_URL': f'http://{bridge}:{port}/v1',
         }
+        is_dabstep = getattr(args, 'dabstep', False)
+        tasks = args.tasks / 'dabstep' if is_dabstep else args.tasks
         if arm == 'self':
             env['FREEHANDS_BINARY'] = str(args.binary.resolve())
             env['FREEHANDS_SELF_CONTINUATION'] = '1' if args.self_continuation else '0'
-            agent = ['evals.harbor.agent:RustAgent', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
+            adapter = 'dabstep:DABstepAgent' if is_dabstep else 'agent:RustAgent'
+            agent = [f'evals.harbor.{adapter}', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
         elif arm == 'python':
             import freehand
 
@@ -113,12 +136,13 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
                 agent += ['--ak', 'stream=true', '--ak', 'prompt_cache_key=true']
         else:
             env['PILOT_CODEX'] = str(args.codex.resolve())
-            agent = ['evals.harbor.pinned_codex:PinnedCodex']
+            adapter = 'dabstep:DABstepCodex' if is_dabstep else 'pinned_codex:PinnedCodex'
+            agent = [f'evals.harbor.{adapter}']
         cmd = [
             HARBOR,
             'run',
             '-p',
-            (args.tasks / task).resolve(),
+            (tasks / task).resolve(),
             '-n',
             '1',
             '-r',
@@ -209,18 +233,18 @@ async def run(args, checks, bridge, key):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tasks', type=Path, required=True, help='Directory containing task ID links or dabstep/')
+    parser.add_argument('--dabstep', action='store_true', help='Run DABstep with optional Codex (default tool: sql)')
+    parser.add_argument('--fetch', action='store_true', help='Download DABstep into a new --tasks path')
     parser.add_argument(
-        '--tasks', type=Path, required=True, help='Directory containing task ID links'
-    )
-    parser.add_argument(
-        '--codex', type=Path, required=True, help='Codex vendor/x86_64-unknown-linux-musl directory'
+        '--codex', type=Path, help='Codex vendor/x86_64-unknown-linux-musl directory'
     )
     parser.add_argument('--include-python', action='store_true', help='Add freehand-ai 0.1.6 to each task')
     parser.add_argument(
         '--chatgpt-helper', type=Path, metavar='PATH',
         help='Use a trusted host pilot_plan binary and shared ChatGPT quota instead of an API key',
     )
-    parser.add_argument('--tool', default='ocaml', help='Bundled code mode ID (default: ocaml)')
+    parser.add_argument('--tool', help='Bundled code mode ID (default: ocaml, or sql for DABstep)')
     parser.add_argument(
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',
@@ -233,6 +257,11 @@ def main():
         '--budget', type=float, help='Estimated USD stop threshold for the whole run'
     )
     args = parser.parse_args()
+    if args.dabstep and args.include_python:
+        parser.error('--include-python is not supported on DABstep')
+    if not args.dabstep and (args.fetch or not args.codex):
+        parser.error('Paired runs require --codex; --fetch is only for --dabstep')
+    args.tool = args.tool or ('sql' if args.dabstep else 'ocaml')
     if args.override_cpus is not None and args.override_cpus < 1:
         parser.error('--override-cpus must be positive')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
