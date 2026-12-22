@@ -1,3 +1,5 @@
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
@@ -51,6 +53,14 @@ genrule(
 
 # Match the Cargo distribution layout next to the host executable.
 _PROVIDERS = ["bash", "starlark", "javascript", "ocaml"]
+
+# The Windows runner supplies the native OCaml worker before running tests.
+bool_flag(name = "defer_ocaml", build_setting_default = False)
+config_setting(
+    name = "windows_bundle",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":defer_ocaml": "true"},
+)
 
 bool_flag(name = "use_prebuilt_cpp", build_setting_default = False)
 
@@ -142,6 +152,7 @@ alias(
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
     data = ([":clang_headers"] if folder == "cpp_dist" else []) + [":" + folder + mode + "_manifest" for mode in modes] + select({
+        ":windows_bundle": [":" + folder + mode + "_worker.exe" for mode in modes if mode != "ocaml"],
         "@platforms//os:windows": [":" + folder + mode + "_worker.exe" for mode in modes],
         "//conditions:default": [":" + folder + mode + "_worker" for mode in modes],
     }),
@@ -218,4 +229,47 @@ test_suite(
     name = "host_tests_windows",
     tags = ["manual"],
     tests = [":" + target + "_windows" for target in _HOST_TESTS],
+)
+
+# Use the same hermetic Python as the Bazel smoke and plugin tests.
+pkg_files(
+    name = "windows_python",
+    srcs = ["@python_3_11//:files"],
+    strip_prefix = strip_prefix.from_root(),
+    prefix = "python",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+# Ship only declared outputs, never a host-specific runfiles tree or stale binaries.
+pkg_tar(
+    name = "windows_tests",
+    testonly = True,
+    extension = "tar.gz",
+    strip_prefix = ".",
+    srcs = [
+        ":freehands",
+        ":windows_python",
+        "//xtask:standard",
+        "//xtask:package_test",
+        "//code_modes/ocaml:bootstrap",
+        "//gui:gui_test",
+        "//code_modes/protocol:protocol_test",
+        "//code_modes/bash:freehands_bash_test",
+        "//code_modes/starlark:freehands_starlark_test",
+        "//code_modes/javascript:freehands_javascript_test",
+    ] + [":" + target for target in _HOST_TESTS] + [
+        ":dist" + mode + "_manifest" for mode in _PROVIDERS
+    ] + [":dist" + mode + "_worker.exe" for mode in _PROVIDERS if mode != "ocaml"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+pkg_tar(
+    name = "windows_cpp_tests",
+    extension = "tar.gz",
+    strip_prefix = ".",
+    srcs = [":staged_cpp", ":cpp_distcpp_manifest", ":clang_headers"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
 )

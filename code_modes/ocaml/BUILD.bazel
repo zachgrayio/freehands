@@ -12,6 +12,7 @@ exports_files(["plugin.toml"])
 
 rust_binary(
     name = "bootstrap",
+    visibility = ["//:__pkg__"],
     crate_root = "build.rs",
     srcs = ["build.rs", "//code_modes:bundle.rs"],
     rustc_env = {"CARGO_PKG_NAME": "freehands_ocaml"},

@@ -17,6 +17,7 @@ exports_files(["rg.bash"])
 
 rust_test(
     name = "protocol_test",
+    visibility = ["//:__pkg__"],
     crate = ":protocol",
     deps = all_crate_deps(normal_dev = True),
 )

@@ -15,6 +15,7 @@ exports_files(["plugin.toml", "prompt.txt"])
 
 rust_test(
     name = "freehands_bash_test",
+    visibility = ["//:__pkg__"],
     crate = ":freehands_bash",
     env_inherit = ["PATH"],
     deps = all_crate_deps(normal_dev = True),

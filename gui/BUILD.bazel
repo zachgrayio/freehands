@@ -14,6 +14,7 @@ rust_library(
 
 rust_test(
     name = "gui_test",
+    visibility = ["//:__pkg__"],
     crate = ":gui",
     deps = all_crate_deps(normal_dev = True),
 )

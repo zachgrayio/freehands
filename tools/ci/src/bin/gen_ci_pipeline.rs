@@ -1,8 +1,9 @@
 //! Buildkite calls this from the checkout root. Only pipeline YAML goes to stdout.
-use anyhow::{Context, Result};
+#[cfg(test)]
+use anyhow::Context;
+use anyhow::Result;
 use rust_buildkite::pipeline;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 fn main() -> Result<()> {
@@ -15,33 +16,26 @@ fn main() -> Result<()> {
 const MAC_INPUTS: &str = "f6bcc3d45ad250f1e03bf733f72a4b3b22da9e29275fe82b125194faba1bb8a9";
 const WINDOWS_INPUTS: &str = "e30206f155b12c9eef456001aa6344b41ba44c99e890a9c6c5d39e724df33813";
 
-fn fingerprint(job: &serde_yaml::Value) -> Result<String> {
-    // Embed only the exact producer inputs, so Cargo and Bazel runfiles agree.
-    macro_rules! input {
-        ($path:expr, $($name:literal),+) => {
-            match $path {
-                $($name => include_str!(concat!("../../../../", $name)),)+
-                other => anyhow::bail!("undeclared toolchain input {other}"),
-            }
-        };
-    }
-    let paths: Vec<String> = serde_yaml::from_value(job["if_changed"].clone())?;
+fn fingerprint(windows: bool) -> String {
     let mut hash = Sha256::new();
-    for path in paths {
-        let input = input!(
-            path.as_str(),
-            "rust-toolchain.toml",
-            "code_modes/ocaml/toolchain/bootstrap.sh",
-            "code_modes/ocaml/toolchain/freehands.opam",
-            "code_modes/ocaml/toolchain/freehands.opam.locked",
-            "code_modes/ocaml/toolchain/windows.patch",
-            "tools/ci/native-toolchain.sh",
-            "tools/ci/native-windows.ps1"
-        );
-        hash.update(input.replace("\r\n", "\n"));
-        hash.update([0]);
+    macro_rules! inputs {
+        ($($name:literal),+) => { $(
+            hash.update(include_str!(concat!("../../../../", $name)).replace("\r\n", "\n"));
+            hash.update([0]);
+        )+ };
     }
-    Ok(hex::encode(hash.finalize()))
+    inputs!(
+        "rust-toolchain.toml",
+        "code_modes/ocaml/toolchain/bootstrap.sh",
+        "code_modes/ocaml/toolchain/freehands.opam",
+        "code_modes/ocaml/toolchain/freehands.opam.locked",
+        "code_modes/ocaml/toolchain/windows.patch",
+        "tools/ci/native-toolchain.sh"
+    );
+    if windows {
+        inputs!("tools/ci/native-windows.ps1");
+    }
+    hex::encode(hash.finalize())
 }
 
 fn generate() -> Result<String> {
@@ -51,6 +45,10 @@ fn generate() -> Result<String> {
 // Buildkite interpolates $ during upload. $$ preserves the regex end anchor.
 const RELEASE_IF: &str =
     r#"build.tag != null && build.tag =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/"#;
+
+// Keep producer and consumer eligibility identical, including release tags.
+const WINDOWS_IF: &str =
+    r#"env('BUILDKITE_TAG') != '' || build.message =~ /\[(windows|windows-cpp|all-platforms)\]/i"#;
 
 fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
     let pipeline = pipeline! {
@@ -65,6 +63,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             RUST_BACKTRACE: "1"
         },
         default_plugins: [
+            { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
             {
                 "docker-login#v3.1.0": {
                     server: "packages.buildkite.com/zachgray/freehands-ci",
@@ -94,30 +93,34 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
         steps: [
             // Standalone native toolchain producers. Do not inherit Linux Docker,
             // registry credentials, linker flags or cache paths.
-            command {
-                key: "toolchain-macos",
-                label: ":apple: macOS arm64 toolchain",
-                agents: { queue: "macos-medium" },
-                no_default_plugins: true,
-                timeout_in_minutes: 90,
-                if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
-                             "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
-                             "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh"],
-                commands: [cmd!("bash tools/ci/native-toolchain.sh")],
-                env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64" }
+            if fingerprint(false) != mac_inputs {
+                command {
+                    key: "toolchain-macos",
+                    label: ":apple: macOS arm64 toolchain",
+                    agents: { queue: "macos-medium" },
+                    no_default_plugins: true,
+                    timeout_in_minutes: 90,
+                    if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
+                                 "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
+                                 "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh"],
+                    commands: [cmd!("bash tools/ci/native-toolchain.sh")],
+                    env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-macos-arm64" }
+                }
             },
-            command {
-                key: "toolchain-windows",
-                label: ":windows: Windows x64 MSVC toolchain",
-                agents: { queue: "windows-medium" },
-                no_default_plugins: true,
-                timeout_in_minutes: 120,
-                if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
-                             "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
-                             "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh",
-                             "tools/ci/native-windows.ps1"],
-                commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1")],
-                env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc" }
+            if fingerprint(true) != windows_inputs {
+                command {
+                    key: "toolchain-windows",
+                    label: ":windows: Windows x64 MSVC toolchain",
+                    agents: { queue: "windows-medium" },
+                    no_default_plugins: true,
+                    timeout_in_minutes: 120,
+                    if_changed: ["rust-toolchain.toml", "code_modes/ocaml/toolchain/bootstrap.sh",
+                                 "code_modes/ocaml/toolchain/freehands.opam", "code_modes/ocaml/toolchain/freehands.opam.locked",
+                                 "code_modes/ocaml/toolchain/windows.patch", "tools/ci/native-toolchain.sh",
+                                 "tools/ci/native-windows.ps1"],
+                    commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1")],
+                    env: { TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc" }
+                }
             },
             // This job needs the host builder, not the image it's about to publish.
             command {
@@ -180,6 +183,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             },
             command {
                 key: "cpp-linux",
+                extra_plugins: [{ "artifacts#v1.9.4": { download: "freehands_cpp", step: "build-cpp-linux" } }],
                 label: ":bazel: Clang interpreter",
                 preset: "linux",
                 depends_on: ["bazel-linux", "build-cpp-linux"],
@@ -189,6 +193,19 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                     bazel_test { target_patterns: runtime!("//code_modes/cpp:smoke"), config: "ci_linux_prebuilt" },
                     bazel_run { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux_prebuilt", args: ["code_mode", "check", "cpp"] }
                 ]
+            },
+            command {
+                key: "build-windows",
+                label: ":bazel: Cross-build Windows tests and distribution",
+                cache: { name: "freehands-windows-msvc", paths: ["/tmp/freehands-bazel-cache"], size: "100g" },
+                timeout_in_minutes: 90,
+                depends_on: ["publish"],
+                r#if: runtime!(WINDOWS_IF),
+                commands: [
+                    bazel_build { target_patterns: runtime!("//:windows_tests"), config: "ci_windows_cross", compilation_mode: "opt" },
+                    cmd!("cp bazel-bin/windows_tests.tar.gz windows_tests.tar.gz")
+                ],
+                artifact_paths: ["windows_tests.tar.gz"]
             },
             // The container's bazel-bin symlink doesn't resolve on the agent.
             // Export only the final executable, not the cache or runfiles tree.
@@ -202,13 +219,12 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish"],
                 r#if: r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#,
                 commands: [
-                    bazel_build { target_patterns: runtime!("//code_modes/cpp:freehands_cpp"), config: "ci_windows_cross" },
-                    cmd!("cp bazel-bin/code_modes/cpp/freehands_cpp.exe freehands_cpp.exe")
+                    bazel_build { target_patterns: runtime!("//:windows_cpp_tests"), config: "ci_windows_cross" },
+                    cmd!("cp bazel-bin/windows_cpp_tests.tar.gz windows_cpp_tests.tar.gz")
                 ],
-                artifact_paths: ["freehands_cpp.exe"]
+                artifact_paths: ["windows_cpp_tests.tar.gz"]
             },
-            // Independent gates, not a global wait. Skipped gates on tags or
-            // explicit commit markers satisfy the corresponding dependency.
+            // Keep manual macOS approval independent of the Windows artifact chain.
             block {
                 key: "run-macos",
                 block: ":apple: Run macOS checks",
@@ -232,20 +248,14 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 },
                 commands: [cmd!("bash tools/ci/native-check.sh")]
             },
-            block {
-                key: "run-windows",
-                block: ":windows: Run Windows checks",
-                depends_on: [],
-                blocked_state: "passed",
-                r#if: r#"env('BUILDKITE_TAG') == '' && build.message !~ /\[(windows|windows-cpp|all-platforms)\]/i"#
-            },
             command {
                 key: "check-windows",
-                label: ":windows: Windows x64 MSVC build and tests",
+                label: ":windows: Test Windows artifacts",
                 agents: { queue: "windows-medium" },
                 no_default_plugins: true,
-                depends_on: ["run-windows", "cpp-windows"],
-                timeout_in_minutes: 120,
+                r#if: runtime!(WINDOWS_IF),
+                depends_on: ["build-windows", "cpp-windows"],
+                timeout_in_minutes: 45,
                 env: {
                     TOOLCHAIN_PACKAGE: "freehands-toolchain-windows-x64-msvc",
                     TOOLCHAIN_COMMIT: "d6d656c2ec1801f782bc36951f997dd20953ddea",
@@ -264,45 +274,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
             }
         ]
     };
-    // The pinned DSL only supports pipeline-wide secrets. Scope registry
-    // access to jobs using the Docker login plugin, not the native hosts.
-    let mut yaml = serde_yaml::to_value(pipeline)?;
-    let steps = yaml["steps"].as_sequence_mut().expect("pipeline steps");
-    for (key, pin) in [
-        ("toolchain-macos", mac_inputs),
-        ("toolchain-windows", windows_inputs),
-    ] {
-        let job = steps
-            .iter()
-            .find(|job| job["key"] == key)
-            .context("missing producer")?;
-        let current = fingerprint(job)?;
-        if current == pin {
-            steps.retain(|step| step["key"] != key);
-        } else {
-            eprintln!("{key} candidate inputs: {current}");
-        }
-    }
-    for step in steps {
-        if !step["plugins"][0]["docker-login#v3.1.0"].is_null() {
-            step["secrets"]["DOCKER_LOGIN_PASSWORD"] = "PACKAGES_TOKEN".into();
-            // An explicit plugins list in the DSL replaces both Docker plugins.
-            // Download on the agent before Docker mounts the checkout.
-            if step["key"] == "cpp-linux" {
-                step["plugins"]
-                    .as_sequence_mut()
-                    .context("Linux plugins")?
-                    .push(serde_yaml::to_value(BTreeMap::from([(
-                        "artifacts#v1.9.4",
-                        BTreeMap::from([
-                            ("download", "freehands_cpp"),
-                            ("step", "build-cpp-linux"),
-                        ]),
-                    )]))?);
-            }
-        }
-    }
-    Ok(serde_yaml::to_string(&yaml)?)
+    Ok(serde_yaml::to_string(&pipeline)?)
 }
 
 #[cfg(test)]
@@ -429,16 +401,20 @@ mod tests {
             "build-cpp-linux",
             "cpp-linux",
             "cpp-windows",
+            "build-windows",
             "package-linux",
         ] {
             let job = step(&yaml, key)?;
-            assert_eq!(job["secrets"]["DOCKER_LOGIN_PASSWORD"], "PACKAGES_TOKEN");
+            assert_eq!(
+                job["plugins"][0]["secrets#v2.7.0"]["variables"]["DOCKER_LOGIN_PASSWORD"],
+                "PACKAGES_TOKEN"
+            );
             let plugins = &job["plugins"];
             assert_eq!(
-                plugins[0]["docker-login#v3.1.0"]["password-env"],
+                plugins[1]["docker-login#v3.1.0"]["password-env"],
                 "DOCKER_LOGIN_PASSWORD"
             );
-            let docker = &plugins[1]["docker#v5.14.0"];
+            let docker = &plugins[2]["docker#v5.14.0"];
             let image = docker["image"].as_str().unwrap_or_default();
             assert!(image.contains(&format!("toolchain:{rust}-")));
             assert!(build.contains(&format!("manifest inspect {image} ")));
@@ -450,6 +426,8 @@ mod tests {
             );
             let cache = if key == "cpp-windows" {
                 "freehands-windows-cross"
+            } else if key == "build-windows" {
+                "freehands-windows-msvc"
             } else if key == "build-cpp-linux" {
                 "freehands-linux-llvm"
             } else {
@@ -470,7 +448,7 @@ mod tests {
         assert_eq!(build["depends_on"][0], "publish");
         assert_eq!(test["depends_on"][1], build["key"]);
         assert_eq!(
-            test["plugins"][2]["artifacts#v1.9.4"]["download"],
+            test["plugins"][3]["artifacts#v1.9.4"]["download"],
             build["artifact_paths"][0]
         );
         assert!(
@@ -490,18 +468,26 @@ mod tests {
             producer["if"],
             r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#
         );
-        assert_eq!(producer["artifact_paths"][0], "freehands_cpp.exe");
+        assert_eq!(producer["artifact_paths"][0], "windows_cpp_tests.tar.gz");
         assert!(
             producer["commands"][0]
                 .as_str()
                 .context("cross build")?
                 .starts_with("bazel build --config=ci_windows_cross ")
         );
+        assert!(step(&yaml, "run-windows").is_err());
+        let build = step(&yaml, "build-windows")?;
+        let check = step(&yaml, "check-windows")?;
+        assert_eq!(build["if"], WINDOWS_IF);
+        assert_eq!(check["if"], WINDOWS_IF);
+        assert_eq!(build["artifact_paths"][0], "windows_tests.tar.gz");
+        assert_eq!(build["depends_on"][0], "publish");
+        assert_ne!(build["cache"]["name"], producer["cache"]["name"]);
         assert!(
-            step(&yaml, "run-windows")?["if"]
+            build["commands"][0]
                 .as_str()
-                .context("Windows gate")?
-                .contains("windows-cpp")
+                .context("cross build")?
+                .contains("//:windows_tests")
         );
         Ok(())
     }
@@ -553,22 +539,26 @@ mod tests {
     #[test]
     fn matching_inputs_skip_producers_but_keep_independent_native_checks() -> Result<()> {
         let all: Value = serde_yaml::from_str(&generate_with("", "")?)?;
-        let mac = fingerprint(step(&all, "toolchain-macos")?)?;
-        let windows = fingerprint(step(&all, "toolchain-windows")?)?;
+        let mac = fingerprint(false);
+        let windows = fingerprint(true);
         let yaml: Value = serde_yaml::from_str(&generate_with(&mac, &windows)?)?;
         for os in ["macos", "windows"] {
             let producer = format!("toolchain-{os}");
             assert!(step(&yaml, &producer).is_err());
-            let gate = format!("run-{os}");
-            let block = step(&yaml, &gate)?;
-            assert_eq!(block["blocked_state"], "passed");
-            assert_eq!(block["depends_on"], Value::Sequence(vec![]));
-            assert!(
-                block["if"]
-                    .as_str()
-                    .context("expected a pipeline string")?
-                    .contains(&format!("({os}|"))
-            );
+            let dependencies = if os == "macos" {
+                let block = step(&yaml, "run-macos")?;
+                assert_eq!(block["blocked_state"], "passed");
+                assert_eq!(block["depends_on"], Value::Sequence(vec![]));
+                assert!(
+                    block["if"]
+                        .as_str()
+                        .context("macOS gate")?
+                        .contains("(macos|")
+                );
+                vec!["run-macos"]
+            } else {
+                vec!["build-windows", "cpp-windows"]
+            };
             let job = step(&yaml, &format!("check-{os}"))?;
             if os == "macos" {
                 assert_eq!(job["cache"]["name"], "freehands-macos");
@@ -579,10 +569,6 @@ mod tests {
                 );
             } else {
                 assert!(job["cache"].is_null());
-            }
-            let mut dependencies = vec![gate];
-            if os == "windows" {
-                dependencies.push("cpp-windows".into());
             }
             assert_eq!(job["depends_on"], serde_yaml::to_value(dependencies)?);
             assert_eq!(job["agents"]["queue"], format!("{os}-medium"));

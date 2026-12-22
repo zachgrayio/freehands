@@ -12,6 +12,7 @@ genrule(
 
 rust_binary(
     name = "standard",
+    visibility = ["//:__pkg__"],
     srcs = glob(["src/*.rs"]) + ["//bazel:runfiles.rs"],
     crate_features = ["bazel"],
     crate_root = "src/main.rs",
@@ -44,5 +45,6 @@ rust_binary(
 
 rust_test(
     name = "package_test",
+    visibility = ["//:__pkg__"],
     crate = ":standard",
 )

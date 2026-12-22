@@ -1,5 +1,7 @@
 module(name = "freehands")
 
+bazel_dep(name = "rules_pkg", version = "1.0.1")
+
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 
 bazel_dep(name = "bazel_lib", version = "3.2.2")
@@ -224,7 +226,9 @@ crate.annotation(
     crate = "v8",
     patches = ["//bazel:v8.patch"],
     patch_args = ["-p1"],
-    build_script_tools = ["//bazel:v8_archive", "@llvm//tools:llvm-objcopy"],
+    # Archive follows the target platform, objcopy follows the execution platform.
+    build_script_data = ["//bazel:v8_archive"],
+    build_script_tools = ["@llvm//tools:llvm-objcopy"],
     build_script_env = {
         "RUSTY_V8_ARCHIVE": "$(execpath @@//bazel:v8_archive)",
         "LLVM_OBJCOPY": "$(execpath @llvm//tools:llvm-objcopy)",

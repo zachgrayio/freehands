@@ -16,6 +16,7 @@ exports_files(["src/main.rs"], visibility = ["//tools/worker_bench:__pkg__"])
 
 rust_test(
     name = "freehands_starlark_test",
+    visibility = ["//:__pkg__"],
     crate = ":freehands_starlark",
 
     env_inherit = ["PATH"],

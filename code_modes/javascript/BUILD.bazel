@@ -22,6 +22,7 @@ exports_files(["plugin.toml"])
 
 rust_test(
     name = "freehands_javascript_test",
+    visibility = ["//:__pkg__"],
     crate = ":freehands_javascript",
     rustc_flags = _FLAGS,
     env_inherit = ["PATH"],
