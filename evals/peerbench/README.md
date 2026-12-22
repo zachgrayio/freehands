@@ -4,11 +4,13 @@ Each agent receives a different ticket. All agents edit one working tree, and th
 
 | Mode | What shares the checkout |
 |---|---|
-| `peered` | Freehands ACP sessions sharing `FREEHANDS_HOME` for peer discovery |
-| `isolated` | Freehands ACP sessions with separate homes (unpeered) |
-| `codex` | Independent Codex processes |
+| `peered` | `freehands exec --peer` processes sharing `FREEHANDS_HOME` for peer discovery |
+| `isolated` | `freehands exec` processes with separate homes (unpeered) |
+| `codex` | Independent `codex exec` processes |
 
-See the [peering comparison](../../docs/peering.md#benchmark-details) and [code modes vs Codex](../../docs/benchmarks.md#peerbench) for results. Use the [scripted smoke test](#scripted-smoke-test) to check stale writes without Docker or model access.
+The runner uses `freehands exec --json --sync` for both Freehands arms. Each process prints `{"ready":true}` after setup and, if peered, workspace registration. Once all are ready, the runner sends each ticket as one JSON string line on stdin. It records the normal JSON result (or `{"failed":true}` on a turn error) and closes stdin only after the last handoff. This keeps early finishers visible to their peers. Ordinary `exec --json` needs no handshake.
+
+The published Freehands runs used ACP, not `exec`. Compare new runs using the same launcher on both sides. See the [peering comparison](../../docs/peering.md#benchmark-details) and [code modes vs Codex](../../docs/benchmarks.md#peerbench) for results. Use the [scripted smoke test](#scripted-smoke-test) to check stale writes without Docker or model access.
 
 ## Docker trials
 
@@ -21,7 +23,7 @@ root=$(mktemp -d /tmp/pb-XXXXXX)
 
 The [runner](runner.py) uses a local response fixture unless you pass **`--paid`**. Probes check startup, tool selection and peer visibility; they do not produce a candidate. Use a new `--output` directory per trial.
 
-If startup fails with `Cannot join workspace`, check whether Docker blocks `unshare(CLONE_FS)`. The Linux peer worker uses it in every code mode. If needed, add `--seccomp /path/to/profile.json` to the `box` arguments below. Use a reviewed profile allowing only that additional call (`flags == 512`); keep the other restrictions in place.
+If peered startup fails during workspace registration, check whether Docker blocks `unshare(CLONE_FS)`. The Linux peer worker uses it in every code mode. If needed, add `--seccomp /path/to/profile.json` to the `box` arguments below. Use a reviewed profile allowing only that additional call (`flags == 512`); keep the other restrictions in place.
 
 For live trials, set `OPENAI_API_KEY` on the host or add [the host login helper](../README.md#optional-host-chatgpt-login). `--ticket-budget` is an estimated USD stop threshold **per agent**, not a hard cap. It defaults to $2. The published code-mode comparison used $8. Agents can reach the host meter through a local relay but have no external network. They are not isolated from each other.
 
@@ -119,4 +121,4 @@ git clone --depth 1 --branch 2.5.0 https://github.com/urllib3/urllib3.git "$work
 python -m evals.peerbench.smoke "$work/urllib3" --all-orders
 ```
 
-Three ACP processes modify the same `Retry` implementation. With sequential reads all features survive. When all read before any write, the last unpeered write overwrites the others. Peering rejects two stale edits, and the script rereads and reapplies them. This tests a controlled schedule, not model performance.
+Three `freehands exec` processes modify the same `Retry` implementation. With sequential reads all features survive. When all read before any write, the last unpeered write overwrites the others. Peering rejects two stale edits, and the script rereads and reapplies them. This tests a controlled schedule, not model performance.

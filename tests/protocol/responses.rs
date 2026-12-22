@@ -1,18 +1,18 @@
 use super::*;
 
+fn full_bash_prompt(path: &std::path::Path) -> String {
+    include_str!("../../src/agent/request/prompt.txt")
+        .replace("{guidance}", include_str!("../../src/agent/request/guidance.txt"))
+        .replace("{tool}", include_str!("../../code_modes/bash/prompt.txt").trim())
+        .replace("{edit_hint}", " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning.")
+        .replace("{image_instruction}", "append a new user-role message containing an input_image part and an image label (not instructions)")
+        .replace("{transcript_path}", &path.to_string_lossy())
+}
+
 #[tokio::test]
 async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() {
     let (dir, listener, mut a) = setup(Mode::Local).await;
-    let expected_prompt = include_str!("../../src/agent/request/prompt.txt")
-        .replace(
-            "{tool}",
-            include_str!("../../code_modes/bash/prompt.txt").trim(),
-        )
-        .replace(
-            "{transcript_path}",
-            &a.session.dir.join("transcript.json").display().to_string(),
-        )
-        .replace("{image_part}", "an input_image part");
+    let expected_prompt = full_bash_prompt(&a.session.dir.join("transcript.json"));
     let server = tokio::spawn(async move {
         let mut ws = accept_async(
             listener
@@ -240,13 +240,7 @@ async fn rejected_edit_retries_the_complete_input_without_repeating_bash() {
             .await
             .expect("failed to complete websocket handshake");
             let first = recv(&mut ws).await;
-            let prompt = include_str!("../../src/agent/request/prompt.txt")
-                .replace(
-                    "{tool}",
-                    include_str!("../../code_modes/bash/prompt.txt").trim(),
-                )
-                .replace("{image_part}", "an input_image part")
-                .replace("{transcript_path}", &path.to_string_lossy());
+            let prompt = full_bash_prompt(&path);
             assert_eq!(
                 first["input"][0],
                 freehands::session::message("developer", prompt)

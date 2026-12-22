@@ -60,6 +60,7 @@ struct Plugin {
     startup_timeout_s: Option<u64>,
     label: Option<String>,
     description: Option<String>,
+    command_description: Option<String>,
     #[serde(default)]
     turn_scoped: bool,
     #[serde(default)]
@@ -202,6 +203,12 @@ impl Plugin {
             "Oversized editor metadata"
         );
         let c = plugin.capabilities;
+        if let Some(description) = &plugin.command_description {
+            ensure!(
+                !c.persistent && plugin.terminator.is_empty() && !description.trim().is_empty(),
+                "Command providers must run complete commands in fresh shells"
+            );
+        }
         ensure!(
             !(plugin.turn_scoped && c.persistent),
             "Turn-scoped workers cannot be persistent"
@@ -391,6 +398,9 @@ impl ToolMode {
     }
     pub(crate) fn turn_scoped(self) -> bool {
         self.plugin().is_some_and(|p| p.turn_scoped)
+    }
+    pub(crate) fn command_description(self) -> Option<&'static str> {
+        self.plugin()?.command_description.as_deref()
     }
     pub(crate) fn description(self) -> Option<&'static str> {
         self.plugin()?.description.as_deref()

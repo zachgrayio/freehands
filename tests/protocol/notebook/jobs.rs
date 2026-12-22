@@ -98,7 +98,7 @@ async fn tree(mode: &str) -> Result<()> {
             .replace('\\', "/")
             .replace('\'', "'\\''");
         let command = format!("'{path}' --ignored --exact notebook::jobs::tree_fixture");
-        let args = json!({"action":"eval","code":command});
+        let args = json!({"command":command});
         let calls = json!([{"type":"function_call","name":"bash","call_id":"launch","arguments":args.to_string()}]);
         send(&mut ws, done("launch", calls)).await;
     } else if matches!(mode, "starlark" | "javascript") {
@@ -263,13 +263,7 @@ async fn solo_bash_background_work_spans_fresh_shells_and_stops_at_turn_end() ->
     let (dir, _home, mut child, mut ws) = job_session("bash").await?;
     let launch = r#"export ONLY_HERE=1
 nohup bash -c 'while ! test -e go; do sleep 0.05; done; echo ready; exec sleep 30' </dev/null >log 2>&1 & echo $! >pid"#;
-    let output = call_mode(
-        &mut ws,
-        "bash",
-        "start",
-        json!({"action":"eval","code":launch}),
-    )
-    .await?;
+    let output = call_mode(&mut ws, "bash", "start", json!({"command":launch})).await?;
     ensure!(output.contains("[eval 0]"), "{output}");
     let check = r#"test -z "$ONLY_HERE" || exit 1
 : >go
@@ -279,7 +273,7 @@ cat log"#;
         &mut ws,
         "bash",
         "check",
-        json!({"action":"eval","code":check,"timeout_s":5}),
+        json!({"command":check,"timeout_s":5}),
     )
     .await?;
     ensure!(

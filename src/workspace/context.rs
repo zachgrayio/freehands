@@ -54,27 +54,50 @@ impl Project {
     }
     /// Render environment and MCP guidance without changing user instructions.
     pub fn context_for(&self, home: &Path, cwd: &Path, mode: ToolMode) -> Result<Context> {
+        self.build_context(home, cwd, mode, false)
+    }
+    /// Solo commands need the working directory, not notebook discovery hints.
+    pub fn solo_exec_context(&self, home: &Path, cwd: &Path, mode: ToolMode) -> Result<Context> {
+        self.build_context(home, cwd, mode, mode.command_description().is_some())
+    }
+    fn build_context(
+        &self,
+        home: &Path,
+        cwd: &Path,
+        mode: ToolMode,
+        compact: bool,
+    ) -> Result<Context> {
         let canonical = crate::session::undo::resolved(cwd)?;
         let cwd = canonical.as_path();
         let project = self.root.as_path();
         let trusted = self.trusted == Some(true);
         anyhow::ensure!(cwd.starts_with(project), "Workspace root changed");
-        let mut ctx = Context::default();
-        let shell = format!(
-            "tool: {} {}\n{}",
-            mode.label(),
-            if mode.is_notebook() {
-                "notebook"
-            } else {
-                "(stateless)"
-            },
-            Context::notebook_environment(cwd)
-        );
-        ctx.block = format!(
-            "<context>\n<environment>cwd: {}\nos: {}\n{shell}</environment>\n",
-            cwd.display(),
-            std::env::consts::OS
-        );
+        let block = if compact {
+            format!(
+                "<context>\n<environment>cwd: {}</environment>\n",
+                cwd.display()
+            )
+        } else {
+            let shell = format!(
+                "tool: {} {}\n{}",
+                mode.label(),
+                if mode.is_notebook() {
+                    "notebook"
+                } else {
+                    "(stateless)"
+                },
+                Context::notebook_environment(cwd)
+            );
+            format!(
+                "<context>\n<environment>cwd: {}\nos: {}\n{shell}</environment>\n",
+                cwd.display(),
+                std::env::consts::OS
+            )
+        };
+        let mut ctx = Context {
+            block,
+            ..Context::default()
+        };
         if let Some(text) = read(&home.join("AGENTS.md"), 32000) {
             ctx.block
                 .push_str(&format!("<user_instructions>{text}</user_instructions>\n"));

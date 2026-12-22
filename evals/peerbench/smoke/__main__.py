@@ -1,4 +1,4 @@
-"""Controlled stale-read interleaving using real ACP processes and a scripted model."""
+"""Controlled stale-read interleaving using real exec processes and a scripted model."""
 
 import argparse
 import asyncio
@@ -15,6 +15,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve
 
 from ...distribution import installed_binary
+from ..execution import synchronized
 from .reference import READ, edit
 from .retry import COMMON, REVISION, TARGET, TASKS
 
@@ -41,21 +42,8 @@ def grade(cwd):
     return json.loads(result.stdout)
 
 
-async def rpc(proc, number, method, params):
-    request = {'jsonrpc': '2.0', 'id': number, 'method': method, 'params': params}
-    proc.stdin.write((json.dumps(request) + '\n').encode())
-    await proc.stdin.drain()
-    while line := await proc.stdout.readline():
-        reply = json.loads(line)
-        if reply.get('id') == number:
-            if 'error' in reply:
-                raise RuntimeError(reply['error'])
-            return reply['result']
-    raise RuntimeError(f'ACP closed during {method}')
-
-
 @asynccontextmanager
-async def participant(binary, cwd, home, task):
+async def participant(binary, cwd, home, task, peered):
     connected = asyncio.get_running_loop().create_future()
 
     async def accept(ws):
@@ -65,13 +53,11 @@ async def participant(binary, cwd, home, task):
     async with serve(accept, '127.0.0.1', 0) as server:
         port = server.sockets[0].getsockname()[1]
         home.mkdir(exist_ok=True)
-        proc = await asyncio.create_subprocess_exec(
-            binary,
-            '--auth',
-            'api',
-            '--tool',
-            'ocaml',
-            'acp',
+        command = [binary, '--auth', 'api', '--tool', 'ocaml', 'exec', '--json', '--sync']
+        if peered:
+            command.append('--peer')
+        async with synchronized(
+            command,
             cwd=cwd,
             env={
                 'PATH': os.environ['PATH'],
@@ -80,33 +66,17 @@ async def participant(binary, cwd, home, task):
                 'OPENAI_BASE_URL': f'http://127.0.0.1:{port}/v1',
                 'OPENAI_API_KEY': 'fixture',
             },
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            limit=1 << 20,
-        )
-        try:
-            await rpc(proc, 1, 'initialize', {'protocolVersion': 1})
-            session = await rpc(proc, 2, 'session/new', {'cwd': str(cwd), 'mcpServers': []})
-            prompt = {
-                'sessionId': session['sessionId'],
-                'prompt': [{'type': 'text', 'text': COMMON + TASKS[task]}],
-            }
-            async with asyncio.TaskGroup() as group:
-                # Start only after all three sessions have joined the workspace.
-                async def start():
-                    reply = group.create_task(rpc(proc, 3, 'session/prompt', prompt))
-                    ws = await connected
-                    await ws.recv()  # initial model request
-                    return ws, reply
+        ) as submit, asyncio.TaskGroup() as group:
+            # Start only after all three sessions have joined the workspace.
+            async def start():
+                reply = group.create_task(submit(COMMON + TASKS[task]))
+                ws = await connected
+                request = json.loads(await ws.recv())
+                props = request['tools'][0]['parameters']['properties']
+                assert 'description' not in props and ('editing' in props) == peered
+                return ws, reply
 
-                yield start
-        finally:
-            proc.stdin.close()
-            try:
-                await asyncio.wait_for(proc.wait(), 3)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
+            yield start
 
 
 async def respond(ws, item):
@@ -114,14 +84,11 @@ async def respond(ws, item):
     await ws.send(json.dumps({'type': 'response.completed', 'response': response}))
 
 
-async def cell(ws, code, editing=False):
+async def cell(ws, code, peered, editing=False):
     call = uuid.uuid4().hex
-    args = {
-        'action': 'eval',
-        'code': code,
-        'description': 'Apply feature' if editing else 'Read Retry',
-        'editing': [TARGET] if editing else [],
-    }
+    args = {'action': 'eval', 'code': code}
+    if peered:
+        args['editing'] = [TARGET] if editing else []
     await respond(
         ws,
         {'type': 'function_call', 'name': 'ocaml', 'call_id': call, 'arguments': json.dumps(args)},
@@ -152,29 +119,29 @@ async def trial(binary, source, mode, order):
             for task in order:
                 home = root / ('shared' if peered else task)
                 participants[task] = await stack.enter_async_context(
-                    participant(binary, cwd, home, task)
+                    participant(binary, cwd, home, task, peered)
                 )
             sessions = {}
             if mode != 'sequential':
                 active = await asyncio.gather(*(start() for start in participants.values()))
                 sessions = dict(zip(order, active, strict=True))
                 # All three have read the old file AND submitted the next model request.
-                await asyncio.gather(*(cell(ws, READ) for ws, _ in active))
+                await asyncio.gather(*(cell(ws, READ, peered) for ws, _ in active))
             conflicts = 0
             snapshots = {}
             for task in order:
                 if mode == 'sequential':
                     ws, reply = await participants[task]()
-                    await cell(ws, READ)
+                    await cell(ws, READ, peered)
                 else:
                     ws, reply = sessions[task]
                 # Finish in a known order. No sleeps and no artificial lock contention.
                 prior = (cwd / TARGET).read_bytes()
-                if not await cell(ws, edit(task), editing=True):
+                if not await cell(ws, edit(task), peered, editing=True):
                     assert (cwd / TARGET).read_bytes() == prior, 'Rejected write changed the file'
                     conflicts += 1
-                    await cell(ws, READ)
-                    if not await cell(ws, edit(task), editing=True):
+                    await cell(ws, READ, peered)
+                    if not await cell(ws, edit(task), peered, editing=True):
                         raise RuntimeError('Second stale proposal after reread')
                 await respond(
                     ws,
@@ -184,7 +151,7 @@ async def trial(binary, source, mode, order):
                         'content': [{'type': 'output_text', 'text': 'Done'}],
                     },
                 )
-                await reply
+                assert (await reply)['answer'] == 'Done'
                 snapshots[task] = grade(cwd)
                 assert snapshots[task]['baseline'] and snapshots[task][task], snapshots
             final = grade(cwd)
