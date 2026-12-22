@@ -200,3 +200,7 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 ## Providers and Integrations
 
 - Currently supports OpenAI via API Key or ChatGPT OAuth. PRs are welcome.
+
+## License
+
+Freehands is licensed under the [MIT License](LICENSE). Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
