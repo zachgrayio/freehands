@@ -38,14 +38,6 @@ pub struct Text {
     command: usize,
 }
 
-// A failed transformation must not feed an empty result into a later write.
-static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fh_take_error() -> bool {
-    FAILED.swap(false, std::sync::atomic::Ordering::Relaxed)
-}
-
 #[cfg(unix)]
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_drain() -> bool {
@@ -69,13 +61,6 @@ pub unsafe extern "C" fn fh_call(
 ) -> bool {
     let emit = |code, s: &str| sink(ctx, code, s.as_ptr(), s.len());
     let run = || -> Result<(), String> {
-        if op == 8 {
-            emit(0, if fh_take_error() { "1" } else { "0" });
-            return Ok(());
-        }
-        if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err("skipped after a previous helper failure".into());
-        }
         if len > 65536 || (len != 0 && (args.is_null() || !args.is_aligned())) {
             return Err("invalid argument array".into());
         }
@@ -196,6 +181,5 @@ pub unsafe extern "C" fn fh_call(
         Ok(Err(e)) => emit(-1, &e),
         Err(_) => emit(-1, "worker helper panicked"),
     }
-    FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
     false
 }

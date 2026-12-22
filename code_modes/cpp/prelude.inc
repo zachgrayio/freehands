@@ -4,6 +4,7 @@ R"cpp(
 #include <cstdio>
 #include <iostream>
 #include <new>
+#include <stdexcept>
 #include <utility>
 #include <string>
 #include <string_view>
@@ -51,9 +52,13 @@ inline results call(unsigned op, const std::vector<view> &args, int first = 0, i
   bool ok = fh_call(op, args.data(), args.size(), first, count, &out, fh_prelude_emit);
   if (out.failed) throw std::bad_alloc();
   if (!ok) {
-    const auto message = out.values.empty() ? std::string("helper failure") : out.values.back().output;
-    std::fprintf(stderr, "fh: %s\n", message.c_str());
-    if (op == 7 && count > 0 && count <= 8) return results(count, result{-1, message});
+    // Throw only after the Rust bridge has returned.
+    const char *message = out.values.empty() ? "helper failure" : out.values.back().output.c_str();
+#ifdef _WIN32
+    // The Windows host catches JIT exceptions with catch (...) and cannot print what().
+    std::fprintf(stderr, "fh: %s\n", message);
+#endif
+    throw std::runtime_error(message);
   }
   return std::move(out.values);
 }
@@ -80,7 +85,6 @@ inline std::string one(results r) {
   return r.empty() || r.front().code ? std::string() : std::move(r.front().output);
 }
 }
-inline bool take_error() { return detail::one(detail::call(8, {})) == "1"; }
 inline std::string read(text path) { return detail::one(detail::call(0, {path})); }
 inline bool write(text path, text content) { return detail::call(1, {path, content}).empty(); }
 inline std::string read_lines(text path, int start, int count) {
