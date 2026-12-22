@@ -1,23 +1,19 @@
-load("@opam_host//:env.bzl", "OPAM_ENV")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
-load("//bazel:opam.bzl", "ocaml_bytecode", "ocaml_sdk")
+load("//bazel:ocaml_sdk.bzl", "ocaml_bytecode")
 
 exports_files([
     "plugin.toml",
     "NOTICES.md",
     "PCRE2-LICENCE.md",
     "sdk.BUILD.bazel",
-    "toolchain/cygwin.sh",
-    "toolchain/cygwin.sha256",
 ])
 
-[py_binary(
-    name = tool,
-    srcs = ["toolchain/" + tool + ".py"],
+py_binary(
+    name = "bytecode",
+    srcs = ["toolchain/bytecode.py"],
     tags = ["manual"],
-) for tool in ["sdk", "bytecode"]]
+)
 
 py_test(
     name = "sdk_test",
@@ -25,69 +21,11 @@ py_test(
     main = "toolchain/test_sdk.py",
 )
 
-# Bytecode runtime and the C stubs for the locked OCaml packages.
-_LIBS = [
-    "base_internalhash_types_stubs",
-    "base_stubs",
-    "ocaml_intrinsics_kernel_stubs",
-    "posixat_stubs",
-    "shexp_bigstring_io_stubs",
-    "shexp_bigstring_stubs",
-    "spawn_stubs",
-    "threads",
-    "unixbyt",
-    "camlrun",
-]
-
-ocaml_sdk(
-    name = "compiler",
-    builder = ":sdk",
-    bootstrap = "toolchain/bootstrap.sh",
-    lock = ["toolchain/freehands.opam", "toolchain/freehands.opam.locked", "toolchain/windows.patch"],
-    environment = OPAM_ENV,
-    cygwin = select({
-        "@platforms//os:windows": "@opam_cygwin//:root/etc/setup/installed.db",
-        "//conditions:default": None,
-    }),
-    archives = select({
-        "@platforms//os:windows": ["lib" + lib + ".lib" for lib in _LIBS] + ["flexdll_msvc64.obj"],
-        "//conditions:default": ["lib" + lib + ".a" for lib in _LIBS],
-    }),
-    tags = ["manual"],
-)
-
-filegroup(
-    name = "runtime",
-    srcs = [":compiler"],
-    output_group = "runtime",
-    tags = ["manual"],
-)
-
-filegroup(
-    name = "headers",
-    srcs = [":compiler"],
-    output_group = "headers",
-    tags = ["manual"],
-)
-
-cc_library(
-    name = "ocaml_runtime",
-    srcs = [":runtime"],
-    hdrs = [":headers"],
-    # The Unix compiler can enable compressed marshaling. Link Bazel's zstd,
-    # not the system library that opam detected when building libcamlrun.
-    deps = select({
-        "@platforms//os:windows": [],
-        "//conditions:default": ["@zstd//:zstd"],
-    }),
-    includes = ["runtime"],
-    tags = ["manual"],
-)
-
 ocaml_bytecode(
     name = "notebook",
     compiler = ":bytecode",
-    sdk = ":compiler",
+    runtime_txt = "@ocaml_sdk//:ocaml_sdk/runtime.txt",
+    sdk_files = "@ocaml_sdk//:sdk_files",
     srcs = [
         "src/notebook.ml",
         "src/pack.ml",
@@ -102,7 +40,7 @@ ocaml_bytecode(
 cc_binary(
     name = "freehands_ocaml",
     srcs = [":notebook", "src/redirect.c", "src/startup.c"],
-    deps = [":ocaml_runtime"],
+    deps = ["@ocaml_sdk//:runtime"],
     linkopts = select({
         "@platforms//os:windows": [
             "/STACK:8388608",

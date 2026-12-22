@@ -42,6 +42,30 @@ fetch() {
     mv "$file.tmp" "$file"
 }
 
+setup_cygwin() {
+    local tools=$1 sha file
+    mkdir -p "$tools/cache" "$tools/tmp"
+    read -r sha file < "$root/cygwin.sha256"
+    fetch "https://cygwin.com/setup/$file" "$tools/setup-x86_64.exe" "$sha"
+    # Opam's --cygwin-internal-install uses noinput, which still displays
+    # setup's progress window. Use hidden instead.
+    (
+        cd "$tools"
+        export TEMP=$(cygpath -w "$PWD/tmp")
+        export TMP=$TEMP
+        ./setup-x86_64.exe --quiet-mode hidden --no-admin --no-write-registry \
+            --no-desktop --no-shortcuts --no-startmenu --no-replaceonreboot --no-version-check \
+            --root "$(cygpath -w "$PWD/root")" --local-package-dir "$(cygpath -w "$PWD/cache")" \
+            --only-site --site https://cygwin.mirror.constant.com/ --packages make,tar,unzip,rsync
+        # Match opam's private Cygwin mount policy. Don't rewrite Windows file ACLs.
+        sed -i 's/ binary,/ noacl,binary,/' root/etc/fstab
+        for tool in cygcheck make tar unzip rsync; do
+            test -f "root/bin/$tool.exe" || { echo "Missing Cygwin tool: $tool" >&2; exit 1; }
+        done
+        rm -rf cache tmp setup-x86_64.exe
+    )
+}
+
 opam="$cache/opam-2.6.1-$platform"
 prepare() {
     if [[ ! -x $opam ]]; then
@@ -50,19 +74,9 @@ prepare() {
     fi
     if [[ ! -f $cache/config ]]; then
         if [[ $switch == win ]]; then
-            if [[ -n ${FREEHANDS_CYGWIN:-} ]]; then
-                # Bazel provides a separate repository, never a system install.
-                cygwin=$FREEHANDS_CYGWIN
-            else
-                # Standalone SDK builds use the same hidden Cygwin setup.
-                local tools="$cache/.cygwin" sha file
-                mkdir -p "$tools"
-                read -r sha file < "$root/cygwin.sha256"
-                fetch "https://cygwin.com/setup/$file" "$tools/setup-x86_64.exe" "$sha"
-                bash "$root/cygwin.sh" "$tools"
-                cygwin=$(cygpath -w "$tools/root")
-            fi
-            init+=(--cygwin-location="$cygwin")
+            local tools="$cache/.cygwin"
+            setup_cygwin "$tools"
+            init+=(--cygwin-location="$(cygpath -w "$tools/root")")
         fi
         "$opam" init "${init[@]}"
     fi

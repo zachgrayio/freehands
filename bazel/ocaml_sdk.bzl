@@ -121,3 +121,27 @@ ocaml_sdk = module_extension(
         "local": _local_tag,
     },
 )
+
+def _bytecode(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".c")
+    ctx.actions.run(
+        executable = ctx.attr.compiler[DefaultInfo].files_to_run,
+        inputs = depset(
+            [ctx.file.runtime_txt] + ctx.files.srcs,
+            transitive = [ctx.attr.sdk_files[DefaultInfo].files],
+        ),
+        arguments = [ctx.file.runtime_txt.path, output.path] + [s.path for s in ctx.files.srcs],
+        outputs = [output],
+        mnemonic = "OcamlBytecode",
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+ocaml_bytecode = rule(
+    implementation = _bytecode,
+    attrs = {
+        "compiler": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "runtime_txt": attr.label(allow_single_file = True, mandatory = True),
+        "sdk_files": attr.label(mandatory = True),
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
+    },
+)
