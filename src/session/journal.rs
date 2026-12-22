@@ -77,8 +77,8 @@ pub fn tool_title(text: &str) -> impl Iterator<Item = char> + '_ {
         .take(120)
 }
 
-const JOURNAL: &str = "journal.jsonl";
-const MAX_LINE: usize = 32 << 20;
+pub(super) const JOURNAL: &str = "journal.jsonl";
+pub(super) const MAX_LINE: usize = 32 << 20;
 
 // A JSON byte expands to at most six bytes. Only unusually large rows
 // need an exact count before opening the append-only file.

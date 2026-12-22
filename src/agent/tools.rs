@@ -65,7 +65,11 @@ impl<R: shell::Runner> Agent<R> {
                     path: self
                         .session
                         .dir
-                        .join(format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)),
+                        .join(if self.session.meta.forked_from.is_some() {
+                            format!("outputs/tool-{}.txt", uuid::Uuid::new_v4())
+                        } else {
+                            format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)
+                        }),
                     id,
                     args,
                 }),
