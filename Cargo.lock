@@ -2876,10 +2876,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "freehands_ocaml"
-version = "0.1.0"
-
-[[package]]
 name = "freehands_sql"
 version = "0.1.0"
 dependencies = [

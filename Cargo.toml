@@ -6,7 +6,6 @@ members = [
     "tools/worker_bench",
     "code_modes/protocol",
     "code_modes/bash",
-    "code_modes/ocaml",
     "code_modes/starlark",
     "code_modes/sql",
     "code_modes/javascript",
@@ -15,7 +14,6 @@ default-members = [
     ".",
     "code_modes/bash",
     "code_modes/javascript",
-    "code_modes/ocaml",
     "code_modes/sql",
     "code_modes/starlark",
 ]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Private native toolchain for Bazel and Cargo. Never change the user's opam switch.
+# Private native OCaml 5.3 toolchain for Bazel and standalone SDK builds.
+# Never change the user's opam switch.
 set -euo pipefail
 unset MSYSTEM OPAMSWITCH OPAM_SWITCH_PREFIX
 export OPAMYES=1 OPAMNOENVNOTICE=1 OPAMASSUMEDEPEXTS=1
@@ -43,10 +44,6 @@ fetch() {
 
 opam="$cache/opam-2.6.1-$platform"
 prepare() {
-    if [[ ${CARGO_NET_OFFLINE:-false} == true ]]; then
-        echo 'OCaml build cache is missing or out of date. Run cargo build once with networking enabled.' >&2
-        exit 1
-    fi
     if [[ ! -x $opam ]]; then
         fetch "https://github.com/ocaml/opam/releases/download/2.6.1/${opam##*/}" "$opam" "$digest"
         chmod +x "$opam"
@@ -57,7 +54,7 @@ prepare() {
                 # Bazel provides a separate repository, never a system install.
                 cygwin=$FREEHANDS_CYGWIN
             else
-                # Standalone builds (Cargo or package_sdk.py) use the same hidden Cygwin setup.
+                # Standalone SDK builds use the same hidden Cygwin setup.
                 local tools="$cache/.cygwin" sha file
                 mkdir -p "$tools"
                 read -r sha file < "$root/cygwin.sha256"
@@ -102,9 +99,6 @@ unpack() {
 # updated switch, even if another branch switches back to the previous lock.
 if [[ ! -x $opam || ! -f $stamp || $(cat "$stamp") != "$key" ]]; then
     echo 'Preparing cached OCaml 5.3 build tools. The first build may take several minutes.' >&2
-    (prepare "$@") >&2
+    (prepare) >&2
     echo "$key" > "$stamp"
 fi
-# Bazel exports a standalone SDK; only Cargo re-enters its build script.
-if [[ ${1:-} == --prepare ]]; then exit 0; fi
-exec "$opam" exec --switch="$switch" -- "$FREEHANDS_BUILD_SCRIPT" --compile-notebook

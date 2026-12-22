@@ -69,7 +69,7 @@ def main(bootstrap, sdk, headers, *archives):
             scratch = root / "tmp"
             scratch.mkdir()
             env.update(TEMP=str(scratch), TMP=str(scratch))
-        subprocess.run([bash, bootstrap.as_posix(), "--prepare"], check=True, env=env)
+        subprocess.run([bash, bootstrap.as_posix()], check=True, env=env)
         export(root / ("win" if WINDOWS else "5.3.0"), sdk, headers, archives)
 
 

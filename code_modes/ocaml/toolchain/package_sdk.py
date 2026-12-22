@@ -228,7 +228,7 @@ def build_into(stage: Path) -> None:
             scratch.mkdir()
             env.update(TEMP=str(scratch), TMP=str(scratch))
 
-        subprocess.run([str(bash), bootstrap.as_posix(), "--prepare"], check=True, env=env)
+        subprocess.run([str(bash), bootstrap.as_posix()], check=True, env=env)
         switch_dir = opam_root / ("win" if WINDOWS else "5.3.0")
         archives = [stage / "runtime" / name for name in runtime_archive_names()]
         sdk_export.export(switch_dir, stage / "ocaml_sdk", stage / "runtime/caml", archives)
