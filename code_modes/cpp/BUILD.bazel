@@ -140,13 +140,15 @@ cc_binary(
     }),
     tags = ["manual"],
     visibility = ["//visibility:public"],
-    deps = [
+    # Resolve libc++ from the whole archives before the Rust staticlib.
+    # Otherwise lld can extract duplicate libc++ members from libprelude.a.
+    deps = select({
+        ":bundled_linux": [":" + lib + "_jit" for lib in _LINUX_RUNTIME],
+        "//conditions:default": [],
+    }) + [
         ":prelude",
         "@llvm-project//clang:frontend",
         "@llvm-project//clang:interpreter",
         "@llvm-project//llvm:Support",
-    ] + select({
-        ":bundled_linux": [":" + lib + "_jit" for lib in _LINUX_RUNTIME],
-        "//conditions:default": [],
-    }),
+    ],
 )
