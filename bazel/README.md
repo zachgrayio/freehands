@@ -56,9 +56,30 @@ native C++20 with your permissions. A crash can discard all bindings.
 It does not offer rollback, binding previews, draft checking or managed jobs.
 
 The build toolchain is not a runtime SDK. To include standard headers you
-need a compatible local C++ development environment: GCC's libstdc++ development headers and `libstdc++.so.6` on Linux, Xcode Command Line Tools on macOS, or MSVC and a Windows SDK on Windows. Native symbol resolution depends on the platform runtime;
-not all libraries or language features work in the JIT. Windows RTDyld can misreport locally thrown values in typed catch handlers. Use status returns instead. Tested on Windows
-x86-64, not yet validated on Linux or macOS.
+need a compatible local C++ development environment: GCC's libstdc++ development
+headers and `libstdc++.so.6` on Linux, Xcode Command Line Tools on macOS, or
+MSVC and a Windows SDK on Windows. Native symbol resolution depends on the
+platform runtime; not all libraries or language features work in the JIT.
+
+### Windows x64 JITLink
+
+Use the opt-in native COFF linker for `<filesystem>` and typed C++ exceptions:
+
+```powershell
+bazel test -c opt --//code_modes/cpp:jitlink //code_modes/cpp:smoke
+bazel run -c opt --//code_modes/cpp:jitlink //:freehands_cpp_dist -- --tool cpp
+```
+
+The worker embeds the ORC runtime. No `orc_rt.lib` sidecar or developer shell
+is required. Install the MSVC x64 C++ build tools and Windows SDK on the
+machine running the notebook. ORC locates `vcruntime.lib`, `msvcrt.lib`,
+`msvcprt.lib` and `ucrt.lib` there at startup. Keep `clang_resources` next to
+the worker as usual. For a cross-build, pass the same flag to the Linux build
+and to the Windows prebuilt smoke test.
+
+Omitting the flag selects the RTDyld baseline, which can fail to link
+`<filesystem>` and misreport locally thrown values in typed catch handlers.
+The worker never retries a cell with another linker.
 
 ## Tests and benchmarks
 

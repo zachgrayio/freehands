@@ -1,0 +1,59 @@
+--- a/llvm/include/llvm/ExecutionEngine/JITLink/JITLink.h
++++ b/llvm/include/llvm/ExecutionEngine/JITLink/JITLink.h
+@@ -1893,3 +1893,6 @@
+   /// Notable use cases: Testing and validation.
+   LinkGraphPassList PostFixupPasses;
++
++  /// COFF platforms with an import generator can supply their own IAT slots.
++  bool SynthesizeCOFFImports = false;
+ };
+--- a/llvm/lib/ExecutionEngine/JITLink/COFF_x86_64.cpp
++++ b/llvm/lib/ExecutionEngine/JITLink/COFF_x86_64.cpp
+@@ -379,4 +379,4 @@
+     // Synthesize __imp_X IAT entries for dllimport references, like the GOT/PLT
+     // builders for ELF/Mach-O. Runs in PostPrune (before external-symbol
+     // lookup) so the X targets it introduces are resolved normally.
+-    Config.PostPrunePasses.push_back(synthesizeIATEntries_COFF_x86_64);
++    Config.SynthesizeCOFFImports = true;
+@@ -388,2 +388,6 @@
+   if (auto Err = Ctx->modifyPassConfig(*G, Config))
+     return Ctx->notifyFailed(std::move(Err));
++
++  if (Config.SynthesizeCOFFImports)
++    Config.PostPrunePasses.insert(Config.PostPrunePasses.begin(),
++                                   synthesizeIATEntries_COFF_x86_64);
+--- a/llvm/lib/ExecutionEngine/Orc/COFFPlatform.cpp
++++ b/llvm/lib/ExecutionEngine/Orc/COFFPlatform.cpp
+@@ -750,3 +750,7 @@
+ void COFFPlatform::COFFPlatformPlugin::modifyPassConfig(
+     MaterializationResponsibility &MR, jitlink::LinkGraph &LG,
+     jitlink::PassConfiguration &Config) {
++  // DLLImportDefinitionGenerator already supplies __imp_X. Looking up X
++  // instead gives data imports (including the JIT dispatch context) the
++  // address of an executable jump stub rather than the imported object.
++  Config.SynthesizeCOFFImports = false;
+--- a/compiler-rt/lib/orc/coff_platform.cpp
++++ b/compiler-rt/lib/orc/coff_platform.cpp
+@@ -245,9 +245,12 @@
+ void COFFPlatformRuntimeState::XtorSection::RunAllNewAndFlush() {
+   for (auto &Subsection : SubsectionsNew) {
+-    for (auto &XtorGroup : Subsection)
++    // A notebook initializer can throw. Consume it before invocation so a
++    // subsequent dlupdate never replays the failed cell or its side effects.
++    decltype(SubsectionsNew)::value_type Pending;
++    Pending.swap(Subsection);
++    for (auto &XtorGroup : Pending)
+       for (auto &Xtor : XtorGroup)
+         if (Xtor)
+           Xtor();
+-    Subsection.clear();
+   }
+ }
+@@ -769,4 +772,6 @@
+   constexpr uint32_t EH_MAGIC_NUMBER1 = 0x19930520;
++  // MSVC represents a rethrow with null object and ThrowInfo pointers.
++  // The frame handler retrieves the active exception from the current catch.
+   auto BaseAddr = COFFPlatformRuntimeState::get().findJITDylibBaseByPC(
+       reinterpret_cast<uint64_t>(pThrowInfo));
+-  if (!BaseAddr) {
++  if (!BaseAddr && (pExceptionObject || pThrowInfo)) {
