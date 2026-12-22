@@ -10,6 +10,13 @@ build:ci_macos --config=ci --disk_cache=/Users/Shared/freehands-cache/actions --
 build:ci_windows --config=ci --repository_cache= --nokeep_going
 build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
 
+# The Buildkite pre-command hook enables this config alongside its headers.
+build:buildbuddy --bes_results_url=https://freehands.buildbuddy.io/invocation/
+build:buildbuddy --bes_backend=grpcs://freehands.buildbuddy.io
+common:buildbuddy --remote_cache=grpcs://freehands.buildbuddy.io
+common:buildbuddy --remote_download_toplevel
+common:buildbuddy --remote_timeout=10m
+
 # Check first-party crates as part of the same build graph as the tests.
 build:checks --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect
 build:checks --output_groups=+clippy_checks,+rustfmt_checks

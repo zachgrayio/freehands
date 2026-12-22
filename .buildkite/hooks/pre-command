@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run on the host before Docker mounts the checkout. Only Bazel jobs need the key.
+case "${BUILDKITE_STEP_KEY:-}" in
+    bazel-linux|bench-modes|package-linux|build-cpp-linux|cpp-linux|build-windows|cpp-windows|check-macos) ;;
+    *) exit 0 ;;
+esac
+
+set +x
+key=$(buildkite-agent secret get BB_API_KEY)
+: "${key:?Empty BB_API_KEY}"
+(
+    umask 077
+    set -C
+    {
+        echo 'build:ci --config=buildbuddy'
+        printf 'common:ci --remote_header=x-buildbuddy-api-key=%s\n' "$key"
+        printf 'common:ci --bes_header=x-buildbuddy-api-key=%s\n' "$key"
+    } > .bazelrc.buildbuddy
+)
