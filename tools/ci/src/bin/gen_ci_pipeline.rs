@@ -219,7 +219,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 depends_on: ["publish"],
                 r#if: r#"build.message =~ /\[(windows-cpp|all-platforms)\]/i"#,
                 commands: [
-                    bazel_build { target_patterns: runtime!("//:windows_cpp_tests"), config: "ci_windows_cross" },
+                    bazel_build { target_patterns: runtime!("//:windows_cpp_tests"), config: "ci_windows_jitlink" },
                     cmd!("cp bazel-bin/windows_cpp_tests.tar.gz windows_cpp_tests.tar.gz")
                 ],
                 artifact_paths: ["windows_cpp_tests.tar.gz"]
@@ -473,7 +473,7 @@ mod tests {
             producer["commands"][0]
                 .as_str()
                 .context("cross build")?
-                .starts_with("bazel build --config=ci_windows_cross ")
+                .starts_with("bazel build --config=ci_windows_jitlink ")
         );
         assert!(step(&yaml, "run-windows").is_err());
         let build = step(&yaml, "build-windows")?;

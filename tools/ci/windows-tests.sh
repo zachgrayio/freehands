@@ -69,6 +69,6 @@ if [[ ${BUILDKITE_MESSAGE:-} =~ \[(windows-cpp|all-platforms)\] ]]; then
     buildkite-agent artifact download windows_cpp_tests.tar.gz "$prefix" --step cpp-windows
     "$unpack" -xzf "$root/windows_cpp_tests.tar.gz" -C "$root"
     cp "$root/dist/freehands.exe" "$root/cpp_dist/"
-    "$PYTHON3" code_modes/cpp/smoke.py "$prefix/cpp_dist/freehands_cpp.exe"
+    "$PYTHON3" code_modes/cpp/smoke.py "$prefix/cpp_dist/freehands_cpp.exe" --jitlink
     "$root/cpp_dist/freehands.exe" code_mode check cpp
 fi

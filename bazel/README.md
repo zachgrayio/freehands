@@ -105,7 +105,9 @@ with its persistent volume mounted outside the checkout at `/Users/Shared/freeha
   verifies the distribution with the bundled xtask. No approval step or native Rust build.
 - `[windows-cpp]` also builds `//:windows_cpp_tests` on Linux, using the separate
   `freehands-windows-cross` volume. The archive contains the worker, manifest and
-  matching Clang headers. Windows runs the smoke test and checks the provider.
+  matching Clang headers. `--config=ci_windows_jitlink` embeds the COFF runtime.
+  Windows runs `smoke.py` with `--jitlink` for filesystem, typed catch, rethrow,
+  destructor and diagnostic checks before verifying the provider handshake.
 - `[macos]`, manual approval or a tag runs macOS. `[cpp]` requests Linux Clang
   checks. `[all-platforms]` enables all platforms including C++.
 
