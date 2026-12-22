@@ -21,7 +21,7 @@ pub fn lookup(manifest: &str, relative: &str) -> Option<String> {
 #[test]
 fn escaped_output_root() {
     assert_eq!(
-        lookup(r" _main/dist/test C:\bProgram\sFiles\btest", "dist/test").as_deref(),
+        lookup(r" _main/src/test C:\bProgram\sFiles\btest", "src/test").as_deref(),
         Some(r"C:\Program Files\test")
     );
 }

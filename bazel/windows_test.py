@@ -44,7 +44,7 @@ with short_temp() as root:
         sys.exit(subprocess.run([exe, *sys.argv[3:]], env=env).returncode)
 
     # iceoryx tracks nodes per process. Isolate the crash/roster fixtures
-    # as Nextest does without reducing parallelism across independent cases.
+    # without reducing parallelism across independent cases.
     from concurrent.futures import ThreadPoolExecutor
 
     listing = subprocess.check_output([exe, "--list", "--format=terse"], text=True, env=env)

@@ -15,7 +15,7 @@ so the generator can select packaging and optional checks.
 To test and inspect the generator locally:
 
 ```sh
-cargo nt --manifest-path tools/ci/Cargo.toml
+cargo test --locked --manifest-path tools/ci/Cargo.toml
 cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
 
@@ -49,9 +49,8 @@ storage. No job needs another job's build outputs to run its tests.
 
 Each build uses one profile on all platforms. Pull requests use `fastbuild`
 for tests and package verification, including optional checks. Pushes to `main`
-and release tags use `opt` throughout and produce archives. `[cpp]` or `[all-platforms]`
-adds native Clang smoke checks, `[windows-cpp]` requests them on Windows only,
-and `[bench-modes]` publishes Linux Criterion reports as artifacts.
+and release tags use `opt` throughout and produce archives. C++ smoke tests run on all platforms.
+`[bench-modes]` publishes Linux Criterion reports as artifacts.
 
 ## GitHub releases
 

@@ -2,9 +2,6 @@
 # Keep host artifacts under target/<host>, including the Buildkite generator.
 target = "host-tuple"
 
-[alias]
-nt = "nextest run --locked"
-
 [env]
 # Keep the linked rg CLI independent of host libpcre2 at runtime.
 PCRE2_SYS_STATIC = "1"

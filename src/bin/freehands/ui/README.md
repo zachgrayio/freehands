@@ -33,5 +33,5 @@ The GUI runs one chat worker per open session. It does not launch a terminal.
 Run the relevant [Bazel checks](../../../../docs/getting-started.md#development):
 
 ```sh
-bazel test -c opt //:dist/cli_test //gui:gui_test //:dist/protocol_integration
+bazel test //src/bin:cli_test //gui:gui_test //tests:protocol
 ```
