@@ -1059,3 +1059,86 @@ async fn fork_picker_cancel_does_not_create_a_session() -> anyhow::Result<()> {
     assert_eq!(freehands::session::all(home.path())?.len(), 1);
     Ok(())
 }
+
+// Neither conversation is seeded: start both through real terminal commands.
+// Hold the second parent response until the child sends its own first request.
+#[tokio::test]
+async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    #[cfg(not(unix))]
+    let dir = tempfile::tempdir()?;
+    // Keep picker scope identical to the child's current_dir (macOS /var aliases).
+    #[cfg(unix)]
+    let root = std::env::temp_dir().canonicalize()?;
+    #[cfg(unix)]
+    let dir = tempfile::tempdir_in(root)?;
+    let (home, dir) = (home.path(), dir.path());
+    let (server, mut parent) = launch(dir, home).await?;
+    parent.type_keys("SharedQuestion\r");
+    let mut ws = connect(&server).await?;
+    assert!(recv(&mut ws).await.to_string().contains("SharedQuestion"));
+    send(&mut ws, done("first", say("SharedAnswer"))).await;
+    parent.until("Worked for").await;
+    let source = freehands::session::all(home)?.remove(0);
+    parent.type_keys("ParentOnlyQuestion\r");
+    assert!(
+        recv(&mut ws)
+            .await
+            .to_string()
+            .contains("ParentOnlyQuestion")
+    );
+
+    let (child_server, mut child) =
+        super::pty::launch_terminal(dir, home, &["fork", "--tool", "bash"]).await?;
+    child.until("SharedQuestion").await;
+    child.type_keys("\r");
+    child.until("Forked from").await;
+    child.type_keys("ChildOnlyQuestion\r");
+    let mut child_ws = connect(&child_server).await?;
+    let child_input = recv(&mut child_ws).await["input"].to_string();
+    for text in ["SharedQuestion", "SharedAnswer", "ChildOnlyQuestion"] {
+        assert!(child_input.contains(text), "Missing {text}");
+    }
+    assert!(!child_input.contains("ParentOnlyQuestion"));
+    send(&mut child_ws, done("fork", say("ChildOnlyAnswer"))).await;
+    child.until("Worked for").await;
+    send(&mut ws, done("second", say("ParentOnlyAnswer"))).await;
+    parent.until("ParentOnlyAnswer").await;
+    child.type_keys("/quit\r");
+    parent.type_keys("/quit\r");
+    wait_for_exit(&mut child).await?;
+    wait_for_exit(&mut parent).await?;
+    let rows = freehands::session::all(home)?;
+    assert_eq!(rows.len(), 2);
+    let fork = rows
+        .iter()
+        .find(|m| m.forked_from.as_ref() == Some(&source.id))
+        .expect("child session");
+    assert_eq!(fork.calls, 1);
+    assert_eq!(freehands::session::resolve(home, &source.id)?.calls, 2);
+    let journal =
+        |id: &str| fs::read_to_string(home.join("sessions").join(id).join("journal.jsonl"));
+    assert!(!journal(&source.id)?.contains("ChildOnly"));
+    assert!(!journal(&fork.id)?.contains("ParentOnly"));
+    freehands::session::remove(home, &source.id)?;
+    let (server, mut resumed) =
+        super::pty::launch_terminal(dir, home, &["--resume", &fork.id, "--tool", "bash"]).await?;
+    resumed.until("ChildOnlyAnswer").await;
+    resumed.type_keys("AfterRemoval\r");
+    let mut ws = connect(&server).await?;
+    let input = recv(&mut ws).await["input"].to_string();
+    for text in [
+        "SharedQuestion",
+        "SharedAnswer",
+        "ChildOnlyQuestion",
+        "ChildOnlyAnswer",
+        "AfterRemoval",
+    ] {
+        assert!(input.contains(text), "Missing {text} after resume");
+    }
+    assert!(!input.contains("ParentOnly"));
+    send(&mut ws, done("third", say("StillIndependent"))).await;
+    resumed.until("StillIndependent").await;
+    resumed.type_keys("/quit\r");
+    wait_for_exit(&mut resumed).await
+}
