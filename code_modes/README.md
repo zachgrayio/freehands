@@ -42,8 +42,10 @@ Optimized build, single inspection, Criterion point estimates (10 samples). The 
 |---|---:|---:|---:|---:|
 | C++ | 529.07 ms | 25.14 ms | 7.29 | 7.27 |
 | OCaml | 157.65 ms | 5.05 ms | 24.37 | 24.46 |
+| JavaScript | 19.67 ms | 3.77 ms | 178.70 | 180.63 |
+| Starlark | 15.03 ms | 1.58 ms | 205.71 | 215.08 |
 
-Pooling moves initialization into the gap between tool batches. The first request still starts cold, and the continuous run shows no meaningful throughput improvement.
+JavaScript and Starlark were measured in a separate run. Including startup and cleanup, median single-inspection wall time across ten paired trials was 20.22 → 19.15 ms for JavaScript and 14.27 → 15.85 ms for Starlark. Pooling moves initialization into the gap between tool batches. The first request still starts cold, and the continuous run shows no meaningful throughput improvement.
 
 ## Protocol benchmarks
 
