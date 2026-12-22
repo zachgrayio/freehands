@@ -7,15 +7,13 @@ This test checks [peer coordination](../../docs/peering.md) across real processe
 From the repository root with Bash, Git and [Bazel](../../docs/getting-started.md#development):
 
 ```sh
-bazel test -c opt //:dist/peer_stress_integration   # 12 participants by default
+bazel test //tests:peer_stress   # 12 participants by default
 ```
 
-For repeated capacity and rollover trials in Bash:
+On Windows use `//tests:peer_stress_windows`. For the extra 16/12/16 capacity trials on Unix, run:
 
 ```sh
-for n in 12 16 12 16; do
-  bazel test -c opt --nocache_test_results --test_env=FREEHANDS_STRESS_COUNT=$n //:dist/peer_stress_integration || exit 1
-done
+bazel test //tests:peer_stress --nocache_test_results --test_arg=--ignored --test_arg=--exact --test_arg=capacity_rollover
 ```
 
 ## What the test verifies

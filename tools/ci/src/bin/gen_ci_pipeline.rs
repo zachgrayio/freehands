@@ -34,23 +34,18 @@ fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
         };
     }
 
-    let tests = if platform == "linux" {
-        // Include the manual Rust targets in the same Clippy and Rustfmt graph.
-        ci!(bazel_test! {
-            target_patterns: runtime!("//... //src/bin:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers")
-        })
+    // Check the manual Rust helpers in the same Linux Clippy and rustfmt graph.
+    let targets = if platform == "linux" {
+        "//... //src/bin:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers"
     } else {
-        ci!(bazel_test! { target_patterns: runtime!("//...") })
+        "//..."
     };
-    let mut steps = vec![tests];
+    let mut steps = vec![ci!(bazel_test! { target_patterns: runtime!(targets) })];
     if platform != "windows" {
-        for n in [16, 12, 16] {
-            steps.push(ci!(bazel_test! {
-                flags: ["--nocache_test_results", runtime!(format!("--test_env=FREEHANDS_STRESS_COUNT={n}")),
-                        "--test_arg=--exact", "--test_arg=concurrent_agents"],
-                target_patterns: runtime!("//tests:peer_stress")
-            }));
-        }
+        steps.push(ci!(bazel_test! {
+            flags: ["--nocache_test_results", "--test_arg=--ignored", "--test_arg=--exact", "--test_arg=capacity_rollover"],
+            target_patterns: runtime!("//tests:peer_stress")
+        }));
     }
     steps.push(if optimized {
         ci!(bazel_run! { target_patterns: runtime!("//tools/distribution:package") })
@@ -142,9 +137,9 @@ mod tests {
     fn every_bazel_invocation_enables_ci_once() -> Result<()> {
         for (branch, tag, message) in [
             ("pr", "", ""),
-            ("pr", "", "[postmerge] [all-platforms] [bench-modes]"),
+            ("pr", "", "[bench-modes]"),
             ("main", "", ""),
-            ("main", "v1.2.3", "[all-platforms] [bench-modes]"),
+            ("release", "v1.2.3", "[bench-modes]"),
         ] {
             let yaml: Value = serde_yaml::from_str(&generate(branch, tag, message)?)?;
             let steps = yaml["steps"].as_sequence().expect("steps");
@@ -156,6 +151,14 @@ mod tests {
                     assert!(step["artifact_paths"].is_null());
                 }
                 let commands: Vec<String> = serde_yaml::from_value(step["commands"].clone())?;
+                let stress = commands
+                    .iter()
+                    .find(|cmd| cmd.ends_with("//tests:peer_stress"));
+                assert_eq!(stress.is_some(), os != "windows");
+                if let Some(stress) = stress {
+                    assert!(stress.contains("--test_arg=capacity_rollover"));
+                    assert!(stress.contains("--nocache_test_results"));
+                }
                 let mut bazel = commands
                     .iter()
                     .filter(|cmd| cmd.starts_with("bazel "))

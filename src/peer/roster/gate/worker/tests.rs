@@ -312,7 +312,17 @@ async fn overflow_repairs_only_public_state_without_blocking_local_server() -> R
     let mut other = c.view().await?;
     b.observe().await?;
     let wait = Duration::from_secs(5);
-    timeout(wait, other.wait_for(|v| v.peers.len() == 2)).await??;
+    // Roster membership can be ready before the bus introductions. Establish
+    // a baseline on both subscribers before deliberately overflowing them.
+    a.update(Update::Activity("ready".into())).await?;
+    for v in [&mut view, &mut other] {
+        timeout(
+            wait,
+            v.wait_for(|v| v.peers.len() == 2 && v.peers.iter().any(|p| p.phase == "ready")),
+        )
+        .await
+        .context("peer introductions before overflow")??;
+    }
     a.update(Update::Burst("keep codec_core".into())).await?;
     for v in [&mut view, &mut other] {
         timeout(
@@ -323,7 +333,8 @@ async fn overflow_repairs_only_public_state_without_blocking_local_server() -> R
                     .any(|p| p.phase == "burst-47" && p.markdown == "keep codec_core")
             }),
         )
-        .await??;
+        .await
+        .context("public snapshot repair after overflow")??;
         assert!(!format!("{:?}", v.borrow()).contains("private"));
     }
     let b_id = other
@@ -352,7 +363,8 @@ async fn overflow_repairs_only_public_state_without_blocking_local_server() -> R
                     .any(|p| p.notes.last().is_some_and(|n| n == "everyone"))
             }),
         )
-        .await??;
+        .await
+        .context("delivery after snapshot repair")??;
         let sender = seen
             .peers
             .iter()
