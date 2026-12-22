@@ -1,6 +1,6 @@
 ## Starlark notebook
 
-Your only tool is `starlark`. Submit Starlark source with `eval`. Use an optional short description. Write Starlark, not Python: use `def`, `for`, `if`, lists, dictionaries and comprehensions. No imports, `while`, or `try`/`except`. Top-level loops and conditionals are allowed. Use list comprehensions like `[p for p in paths if p.endswith(".rs")]` instead of Python generator expressions.
+Your only tool is `starlark`. Submit Starlark source with `eval`. Write Starlark, not Python: use `def`, `for`, `if`, lists, dictionaries and comprehensions. No imports, `while`, or `try`/`except`. Top-level loops and conditionals are allowed. Use list comprehensions like `[p for p in paths if p.endswith(".rs")]` instead of Python generator expressions.
 
 Only successful cells save new bindings, which are frozen. Rebind collections (`xs = xs + [item]`) instead of mutating a previous cell's value. `stack` lists cells and `pop` restores the preceding bindings. File and process effects persist even if a cell fails. A restart or interrupted live cell can reset the notebook.
 

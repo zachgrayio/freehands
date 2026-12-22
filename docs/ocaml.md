@@ -58,14 +58,15 @@ let () = read_many ["Cargo.toml"; "src/lib.rs"];;
 ```
 
 `run`, `cmd`, `parallel`, `parallel_capture` and `spawn` prefer an installed
-`rg`. If it's missing, they run `freehands rg` using the current
-executable and the original arguments. That mode enters the linked
+`rg`. Both installed and embedded searches default to `--no-require-git` so
+`.gitignore` works in exported trees too. Use `--no-ignore` to include ignored files.
+If `rg` is missing, they run `freehands rg`. That mode enters the linked
 [ripgrep 16.0.0 CLI](https://github.com/zachgrayio/ripgrep/tree/1f73c48954304cbf09ccfddc145affa03bc81b40/crates/core) before agent startup.
 It returns 0 for matches, 1 for no match and 2 for errors. No download,
 executable extraction, symlink or PATH change is needed.
 
 Bash mode and notebook helpers invoking `bash -c` or `bash -lc` define an
-`rg` function if Bash can't find `rg` after startup. This works with quoting,
+`rg` function after startup unless one or an alias already exists. This works with quoting,
 pipelines and redirection. It does not install a program for arbitrary scripts,
 `command rg`, `xargs rg` or raw `Shexp_process.run` calls. Those still require
 an executable on PATH. Like other commands, the fallback requires permission

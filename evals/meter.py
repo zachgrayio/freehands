@@ -129,8 +129,9 @@ def prepare_plan(obj, codex, python=False):
 class PlanSocket:
     """One host-only, fixed-origin Responses WebSocket per client connection."""
 
-    def __init__(self, proc):
+    def __init__(self, proc, supports_ping):
         self.proc = proc
+        self.supports_ping = supports_ping
 
     async def send_str(self, payload):
         self.proc.stdin.write(payload.encode() + b'\n')
@@ -139,6 +140,32 @@ class PlanSocket:
     async def __aiter__(self):
         while data := await asyncio.wait_for(self.proc.stdout.readline(), 600):
             yield data.decode().rstrip('\n')
+
+
+async def probe(upstream):
+    # Only between requests. A local pong alone would hide a dead provider
+    # until after submission, when retrying would no longer be safe.
+    try:
+        async with asyncio.timeout(2):
+            if isinstance(upstream, PlanSocket):
+                if not upstream.supports_ping:
+                    return False
+                await upstream.send_str('ping')
+                return await upstream.proc.stdout.readline() == b'pong\n'
+            nonce = secrets.token_bytes(16)
+            await upstream.ping(nonce)
+            for _ in range(8):
+                msg = await upstream.receive()
+                if msg.type == WSMsgType.PING:
+                    await upstream.pong(msg.data)
+                elif msg.type == WSMsgType.PONG:
+                    if msg.data == nonce:
+                        return True
+                else:
+                    break
+    except (aiohttp.ClientError, OSError, ValueError):
+        pass
+    return False
 
 
 @asynccontextmanager
@@ -150,9 +177,10 @@ async def plan_socket(helper):
         limit=LIMIT, env=plan_env(),
     )
     try:
-        if await asyncio.wait_for(proc.stdout.readline(), 90) != b'ready\n':
+        ready = await asyncio.wait_for(proc.stdout.readline(), 90)
+        if ready not in (b'ready\n', b'ready ping\n'):
             raise web.HTTPBadGateway(text='ChatGPT plan connection failed')
-        yield PlanSocket(proc)
+        yield PlanSocket(proc, ready == b'ready ping\n')
     finally:
         proc.stdin.close()
         try:
@@ -307,6 +335,11 @@ class Meter:
         async for m in upstream:
             if isinstance(m, str):
                 data = m
+            elif m.type == WSMsgType.PING:
+                await upstream.pong(m.data)
+                continue
+            elif m.type == WSMsgType.PONG:
+                continue
             elif m.type in (WSMsgType.TEXT, WSMsgType.BINARY):
                 data = m.data if isinstance(m.data, str) else m.data.decode()
             else:
@@ -340,7 +373,9 @@ class Meter:
         received = time.monotonic()
         async with self.lock:
             payload = self.prepare(obj)
-            if self.relay is None or time.monotonic() - self.last_use >= 60:
+            if self.relay is None or (
+                time.monotonic() - self.last_use >= 25 and not await probe(self.relay)
+            ):
                 await self.relay_stack.aclose()
                 self.relay = await self.relay_stack.enter_async_context(plan_socket(self.plan_helper))
             response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
@@ -360,7 +395,7 @@ class Meter:
             return response
 
     async def websocket(self, req, upstream):
-        ws = web.WebSocketResponse(max_msg_size=LIMIT, compress=False)
+        ws = web.WebSocketResponse(max_msg_size=LIMIT, compress=False, autoping=False)
         await ws.prepare(req)
         parent = None
         first_request = True
@@ -368,6 +403,14 @@ class Meter:
         # After upgrade, never let aiohttp send an HTTP error as WebSocket bytes.
         try:
             async for msg in ws:
+                if msg.type == WSMsgType.PING:
+                    if not await probe(upstream):
+                        await ws.close(code=1011)
+                        break
+                    await ws.pong(msg.data)
+                    continue
+                if msg.type == WSMsgType.PONG:
+                    continue
                 obj = json.loads(msg.data)
                 if not isinstance(obj, dict) or obj.get('type') != 'response.create':
                     break
@@ -435,6 +478,7 @@ class Meter:
                     URL,
                     headers=headers,
                     max_msg_size=LIMIT,
+                    autoping=False,
                     timeout=aiohttp.ClientWSTimeout(ws_receive=600),
                 ) as upstream:
                     return await self.websocket(req, upstream)

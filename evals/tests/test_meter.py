@@ -306,8 +306,11 @@ for n, line in enumerate(sys.stdin):
         helper.write_text('''#!/usr/bin/env python3
 import json, os, sys
 assert 'OPENAI_API_KEY' not in os.environ
-print('ready', flush=True)
+print('ready ping', flush=True)
 for n, line in enumerate(sys.stdin):
+    if line.strip() == 'ping':
+        print('pong', flush=True)
+        continue
     obj = json.loads(line)
     assert obj['type'] == 'response.create' and obj['instructions'] == 'fixture'
     assert 'stream' not in obj and 'max_output_tokens' not in obj
@@ -329,10 +332,11 @@ for n, line in enumerate(sys.stdin):
                     self.assertEqual(res.status, 400)
             self.assertFalse(meter.pending.exists())
             for i in range(2):
+                meter.last_use -= 102
                 async with client.post(url, headers=headers, json=body) as res:
                     self.assertEqual(res.content_type, 'text/event-stream')
                     event = json.loads((await res.text()).removeprefix('data: '))
-                    self.assertEqual(event['response']['id'], str(i))
+                    self.assertEqual(event['response']['id'], str(i * 2))  # ping between POSTs
         rows = [json.loads(line) for line in meter.ledger.read_text().splitlines()]
         self.assertEqual([r['auth'] for r in rows], ['chatgpt', 'chatgpt'])
         self.assertNotIn('fixture', meter.ledger.read_text())
@@ -343,8 +347,14 @@ for n, line in enumerate(sys.stdin):
 import json, os, sys
 assert 'OPENAI_API_KEY' not in os.environ
 assert sys.argv[1:] == ['--relay']
-print('ready', flush=True)
+print('ready ping', flush=True)
+pinged = False
 for line in sys.stdin:
+    if line.strip() == 'ping':
+        pinged = True
+        print('pong', flush=True)
+        continue
+    assert ('previous_response_id' in line) == pinged
     obj = json.loads(line)
     assert 'stream_id' not in obj and 'max_output_tokens' not in obj
     print(json.dumps({'type':'response.completed', 'response':{'id':'local',
@@ -360,9 +370,13 @@ for line in sys.stdin:
         async with aiohttp.ClientSession() as client:
             async with client.post(url, headers=headers) as response:
                 self.assertEqual(response.status, 400)
-            async with client.ws_connect(url, headers=headers) as ws:
+            async with client.ws_connect(url, headers=headers, autoping=False) as ws:
                 await ws.send_json(request)
                 self.assertEqual((await ws.receive_json())['response']['id'], 'local')
+                await ws.ping(b'idle')
+                pong = await ws.receive(timeout=3)
+                self.assertEqual((pong.type, pong.data), (aiohttp.WSMsgType.PONG, b'idle'))
+                self.assertFalse(meter.pending.exists())
                 await ws.send_json(request | {'previous_response_id': 'local'})
                 self.assertEqual((await ws.receive_json())['response']['id'], 'local')
                 await ws.send_json(request | {'previous_response_id': 'other'})
@@ -374,6 +388,31 @@ for line in sys.stdin:
         self.assertEqual(rows[0]['usd_basis'], 'api_equivalent')
         self.assertFalse(rows[0]['cache_write_reported'])
         self.assertIsNone(rows[0]['output_cap'])
+
+    async def test_proxy_does_not_acknowledge_a_dead_provider(self):
+        async def upstream(req):
+            ws = web.WebSocketResponse(autoping=False)
+            await ws.prepare(req)
+            await ws.receive()
+            await ws.close()
+            return ws
+
+        app = web.Application()
+        app.router.add_get('/responses', upstream)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        port = await self.meter.start('127.0.0.1')
+        self.addAsyncCleanup(self.meter.runner.cleanup)
+        url = f'http://127.0.0.1:{port}/v1/responses'
+        headers = {'Authorization': 'Bearer ' + self.meter.token}
+        with patch('evals.meter.URL', str(server.make_url('/responses'))):
+            async with aiohttp.ClientSession() as client:
+                async with client.ws_connect(url, headers=headers, autoping=False) as ws:
+                    await ws.ping(b'idle')
+                    self.assertEqual((await ws.receive(timeout=3)).type, aiohttp.WSMsgType.CLOSE)
+        self.assertFalse(self.meter.pending.exists())
+        self.assertFalse(self.meter.ledger.exists())
 
     async def test_proxy(self):
         received = []
@@ -409,7 +448,9 @@ for line in sys.stdin:
             with patch('evals.meter.URL', str(server.make_url('/responses'))):
                 async with client.get(url) as denied:
                     self.assertEqual(denied.status, 401)
-                async with client.ws_connect(url, headers=headers) as ws:
+                async with client.ws_connect(url, headers=headers, autoping=False) as ws:
+                    await ws.ping(b'idle')
+                    self.assertEqual((await ws.receive(timeout=3)).data, b'idle')
                     await ws.send_json(REQUEST | {'generate': False})
                     await ws.receive_json()
                     self.assertFalse(self.meter.ledger.exists())

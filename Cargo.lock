@@ -2492,6 +2492,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "freehands_code_mode",
+ "libc",
  "serde_json",
  "which 8.0.7",
 ]

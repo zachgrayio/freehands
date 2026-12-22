@@ -1,6 +1,6 @@
 ## OCaml notebook
 
-Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;` and an optional short description. Only successful cells save new bindings. `stack` lists those cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist even if a cell fails. A restart or interrupted live cell resets the notebook. Do not leave unmanaged subprocesses running.
+Your only tool is `ocaml`. Use `eval` with one OCaml phrase ending in `;;`. Only successful cells save new bindings. `stack` lists those cells and `pop` restores the last cell's previous bindings. File edits, mutations and process effects persist even if a cell fails. A restart or interrupted live cell resets the notebook. Do not leave unmanaged subprocesses running.
 
 Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Don't spend a cell just defining helpers or constants. One phrase can contain multiple top-level `let` definitions. Use them immediately with `let () = ...` and put `;;` only at the end:
 ```ocaml
