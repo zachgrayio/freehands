@@ -9,12 +9,25 @@ R"cpp(
 #include <string>
 #include <string_view>
 #include <vector>
+#ifdef __MINGW32__
+static bool fh_failed = false;
+extern "C" void fh_guard(void (*init)()) noexcept {
+  if (fh_failed) return;
+  try { init(); }
+  catch (...) { std::fputs("C++ exception\n", stderr); fh_failed = true; }
+}
+#endif
 // On Windows the JIT and host have distinct C++ stream objects.
-extern "C" void fh_finish_streams() {
+extern "C" bool fh_finish_streams() {
   std::cout.flush();
   std::cerr.flush();
   std::cout.clear();
   std::cerr.clear();
+#ifdef __MINGW32__
+  return std::exchange(fh_failed, false);
+#else
+  return false;
+#endif
 }
 namespace fh {
 using text = std::string_view;

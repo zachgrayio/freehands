@@ -50,7 +50,7 @@ class RustAgent(BaseAgent):
         for name, path in files.items():
             tmp = f'/tmp/freehands-{uuid4().hex}'
             if path.is_dir():
-                # Transfer the validated builtin headers in one upload, not one per header.
+                # Transfer each validated header or license tree in one upload.
                 with tempfile.TemporaryDirectory() as folder:
                     archive = Path(folder) / 'headers.tar'
                     with tarfile.open(archive, 'w') as tar:

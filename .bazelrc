@@ -15,6 +15,8 @@ test --flaky_test_attempts=2
 common:windows --host_platform=//:windows_msvc
 common:windows --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1
 common:windows --repo_env=BAZEL_WINDOWS_SDK_EULA=1
+# Match native Windows builds on developer machines and Buildkite.
+build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
 # Run host tests via the short-TEMP Python wrappers on Windows, not twice.
 test:windows --test_env=PATHEXT --test_tag_filters=-direct_host
 

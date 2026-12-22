@@ -57,3 +57,14 @@
        reinterpret_cast<uint64_t>(pThrowInfo));
 -  if (!BaseAddr) {
 +  if (!BaseAddr && (pExceptionObject || pThrowInfo)) {
+--- a/llvm/lib/ExecutionEngine/Orc/COFFVCRuntimeSupport.cpp
++++ b/llvm/lib/ExecutionEngine/Orc/COFFVCRuntimeSupport.cpp
+@@ -52,3 +52,8 @@
+ COFFVCRuntimeBootstrapper::loadDynamicVCRuntime(JITDylib &JD,
+                                                 bool DebugVersion) {
++  // The embedded runtime uses the worker's CRT exports and loaded DLLs.
++  // Only the MinGW notebook opts in; regular MSVC clients still use .libs.
++  if (RuntimePath == ":process:")
++    return std::vector<std::string>{"ntdll.dll", "Kernel32.dll", "ucrtbase.dll",
++                                    "vcruntime140.dll"};
+   StringRef VCLibs[] = {"vcruntime.lib", "msvcrt.lib", "msvcprt.lib"};

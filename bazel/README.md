@@ -38,26 +38,11 @@ files and other effects of code that already ran are not rolled back.
 C++ supports [managed jobs](../docs/collaborative-notebooks.md#c-managed-jobs)
 in solo `exec`. The worker does not offer binding previews or draft checking.
 
-The build toolchain is not a runtime SDK. To include standard headers you
-need a compatible local C++ development environment: GCC's libstdc++ development
-headers and `libstdc++.so.6` on Linux, Xcode Command Line Tools on macOS, or
-MSVC and a Windows SDK on Windows. Native symbol resolution depends on the
-platform runtime; not all libraries or language features work in the JIT.
-
-### Windows x64 JITLink
-
-Windows x64 builds always use JITLink for `<filesystem>` and typed C++ exceptions:
-
-```powershell
-bazel test -c opt //code_modes/cpp:smoke
-bazel run -c opt //:freehands -- --tool cpp
-```
-
-The worker embeds the ORC runtime. No `orc_rt.lib` sidecar or developer shell
-is required. Install the MSVC x64 C++ build tools and Windows SDK on the
-machine running the notebook. ORC locates `vcruntime.lib`, `msvcrt.lib`,
-`msvcprt.lib` and `ucrt.lib` there at startup. Keep `clang_resources` next to
-the worker as usual. The worker never retries a cell with another linker.
+The worker always uses its [bundled SDK](../code_modes/cpp/README.md#bundled-sdk).
+Building Freehands requires native tools; running cells does not require an
+installed compiler, standard library headers or SDK. On Windows the embedded
+ORC runtime still needs the Visual C++ runtime. Keep all of `clang_resources`
+with the worker, including the sysroot and licenses.
 
 ## Tests and benchmarks
 
