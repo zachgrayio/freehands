@@ -1021,6 +1021,16 @@ async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result
     })
     .await??;
     term.until(&next.id[..8]).await;
+    // The loopback server hasn't answered model discovery. The saved choice
+    // must be usable immediately, even on this second-generation fork.
+    term.type_keys("/model\r");
+    term.until("Current model").await;
+    term.type_keys("\r");
+    term.until("Set model to model").await;
+    term.type_keys("/effort high\r");
+    term.until("Set effort to high").await;
+    term.type_keys("/usage\r");
+    term.until("0 calls · model · high").await;
     term.type_keys("/rename Grandchild\r");
     term.until("Renamed:").await;
     term.type_keys("/quit\r");
@@ -1033,6 +1043,8 @@ async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result
         .expect("slash fork");
     assert_eq!(grandchild.forked_from.as_ref(), Some(&child.id));
     assert_eq!(grandchild.calls, 0);
+    assert_eq!(grandchild.effort, "high");
+    assert_eq!(child.effort, "low");
     assert_eq!(parent.meta.calls, 0);
     Ok(())
 }

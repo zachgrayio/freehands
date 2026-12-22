@@ -125,6 +125,7 @@ impl Ui {
         self.plan = a.settings.plan_async(m.mode).await?;
         self.http = self.plan && !a.chatgpt_uses_websocket();
         self.model = ModelLabel::new(&m.model, &m.effort);
+        self.prompt.current_model.clone_from(&self.model.name);
         self.api_context = m.mode == freehands::session::Mode::Api;
         self.window = a.context_window();
         self.context.limits = m.context_limits(self.window);
@@ -239,7 +240,7 @@ impl Ui {
                         match response {
                             Ok(list) => {
                                 self.prompt.models = list;
-                                if self.prompt.area.lines()[0].starts_with("/model ") {self.prompt.suggest()}
+                                if self.prompt.area.lines()[0].starts_with("/model ") && !self.prompt.menu.is_empty() { self.prompt.suggest() }
                             }
                             Err(e) => self.feed.line(format!("Cannot load models: {e}")),
                         }
@@ -301,6 +302,7 @@ impl Ui {
                     let id = a.session.meta.id.clone();
                     let mode = a.session.meta.mode;
                     self.prompt.set("/model ");
+                    self.prompt.suggest();
                     models.abort_all();
                     models.spawn(async move { (id, settings.models(mode).await) });
                 }

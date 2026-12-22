@@ -255,16 +255,16 @@ impl Browser {
                 if let Some((i, c)) = path.char_indices().rev().nth(39) {
                     path.replace_range(..i + c.len_utf8(), "…");
                 }
-                format!("{path} · ")
+                format!(" · {path}")
             } else {
                 String::new()
             };
             let detail = format!(
-                "  {folder}{} · {} calls{cost} · {} · {}",
-                date(m),
-                m.calls,
+                "  {} · {} · {} calls{cost} · {}{folder}",
                 single(&m.model),
-                &m.id[..8]
+                &m.id[..8],
+                m.calls,
+                date(m)
             );
             let lines = vec![
                 Line::from(if selected {

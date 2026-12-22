@@ -76,3 +76,18 @@ fn escape_closes_menu_before_interrupting() {
     assert!(matches!(p.input(key(Key::Esc)), Input::None));
     assert!(matches!(p.input(key(Key::Esc)), Input::Cancel));
 }
+
+#[test]
+fn model_picker_keeps_current_model_before_and_after_discovery() {
+    let mut p = Prompt {
+        current_model: "custom".into(),
+        ..Default::default()
+    };
+    p.set("/model ");
+    p.suggest();
+    assert_eq!(p.menu, ["/model custom"]);
+    p.models = vec!["second".into(), "custom".into()];
+    p.suggest();
+    assert_eq!(p.menu, ["/model custom", "/model second"]);
+    assert!(p.describe(&p.menu[0]).contains("Current model"));
+}

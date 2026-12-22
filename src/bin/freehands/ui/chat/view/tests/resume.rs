@@ -315,3 +315,16 @@ async fn git_update_loads_on_first_visible_frame_and_expands_read_only() -> anyh
     );
     Ok(())
 }
+
+#[test]
+fn narrow_fork_divider_keeps_model_before_zero_call_count() {
+    let mut ui = Ui::default();
+    ui.feed
+        .resumed(ModelLabel::new("gpt-6.3-astra", "low"), 0, 42);
+    let text = snapshot(&mut ui, 40, 24);
+    assert!(
+        text.lines()
+            .any(|row| row.contains("Resumed · gpt-6.3-astra")),
+        "{text}"
+    );
+}

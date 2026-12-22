@@ -101,6 +101,7 @@ pub struct Prompt {
     pub commands: BTreeMap<String, String>,
     pub files: Vec<Candidate>,
     pub(super) layout: Option<(u16, usize)>,
+    pub current_model: String,
     pub models: Vec<String>,
     pub code_modes: Vec<freehands::shell::ToolMode>,
     pub menu: Vec<String>,
@@ -188,7 +189,17 @@ impl Prompt {
                         "code" => self.code_modes.iter().for_each(|mode| add(mode.name())),
                         "mode" => ["self", "api"].into_iter().for_each(add),
                         "effort" => EFFORTS.into_iter().for_each(add),
-                        "model" => self.models.iter().for_each(|s| add(s)),
+                        "model" => {
+                            // Discovery is optional and may still be in flight after a fork.
+                            if !self.current_model.is_empty() {
+                                add(&self.current_model);
+                            }
+                            for model in &self.models {
+                                if *model != self.current_model {
+                                    add(model);
+                                }
+                            }
+                        }
                         "trust" => ["on", "off"].into_iter().for_each(add),
                         "diff" => ["all", "git"].into_iter().for_each(add),
                         _ => (),
@@ -207,6 +218,9 @@ impl Prompt {
         let Some(name) = item.strip_prefix('/') else {
             return "";
         };
+        if name.strip_prefix("model ") == Some(&self.current_model) {
+            return "  Current model";
+        }
         if name.starts_with("code ") {
             return "Switch session · resets live bindings";
         }
