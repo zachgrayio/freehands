@@ -3,7 +3,6 @@
 target = "host-tuple"
 
 [alias]
-xtask = "run --locked --quiet --package xtask --"
 nt = "nextest run --locked"
 
 [env]

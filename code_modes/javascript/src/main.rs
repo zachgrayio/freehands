@@ -63,6 +63,7 @@ fn main() -> Result<()> {
                 description,
                 output,
                 env,
+                ..
             } => {
                 let Some(live) = &mut book else {
                     bail!("Expected live initialization")
@@ -105,6 +106,7 @@ fn main() -> Result<()> {
                 }
                 out.flush()?;
                 Worker::Completed {
+                    table: None,
                     status: i32::from(result.is_err()),
                     depth: book.depth(),
                     // Never re-enter a discarded inspection isolate.

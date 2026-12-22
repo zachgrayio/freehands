@@ -9,7 +9,7 @@ common:ci --remote_accept_cached --remote_upload_local_results
 common:ci --remote_download_toplevel --remote_timeout=10m
 
 # The generator pairs --config=ci with one native platform config.
-build:ci_linux --platforms=@llvm//platforms:linux_x86_64_gnu.2.36 --extra_execution_platforms=@llvm//platforms:linux_x86_64_gnu.2.36
+build:ci_linux --config=checks --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
 build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
 build:ci_macos --repository_cache=/Users/Shared/freehands-repos
 build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always

@@ -170,6 +170,7 @@ impl Ui {
             self.prompt.set("");
             self.prompt.commands.clear();
             self.show_workspace(dest);
+            self.feed.relocate(dest);
             self.trusted = false;
             a.context.clear();
             self.trusted = workspace::trust(&home, dest)?.unwrap_or(false);

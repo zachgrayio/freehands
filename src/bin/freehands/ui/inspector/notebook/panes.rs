@@ -1,5 +1,5 @@
 //! Environment filtering and visible worksheet cell rendering.
-use super::{Book, Syntax, clean};
+use super::{Book, Syntax, clean, grid};
 use crate::ui::shared::theme::Palette;
 use freehands::shell::NotebookState;
 use ratatui::{
@@ -86,10 +86,17 @@ impl Book {
         buf: &mut Buffer,
     ) {
         self.headers.clear();
+        self.controls.clear();
         if area.is_empty() {
             return;
         }
         if self.last != state.cells.len() {
+            self.pages.retain(|&i, v| {
+                state
+                    .cells
+                    .get(i)
+                    .is_some_and(|cell| Arc::ptr_eq(cell, &v.cell))
+            });
             self.folded.retain(|&i| i < state.depth);
             self.last = state.cells.len();
         }
@@ -141,6 +148,7 @@ impl Book {
                 format!("  {} ms", cell.elapsed.as_millis()).fg(p.muted),
             ]);
             let mut lines = Vec::new();
+            let mut table = grid::Grid::default();
             if !closed {
                 // Reuse token boundaries across keystrokes. A pop can replace
                 // the cell at the same index, so compare identity as well.
@@ -155,7 +163,19 @@ impl Book {
                     });
                 lines.extend(entry.1.lines(p));
                 self.visible_code.insert(i, entry);
-                if !cell.output.trim().is_empty() {
+                if let Some(result) = &cell.table
+                    && width >= 12
+                {
+                    let update = self.pages.get(&i).filter(|v| Arc::ptr_eq(&v.cell, cell));
+                    let page = update.map(|v| v.page).unwrap_or_default();
+                    table = grid::render(
+                        result,
+                        page,
+                        update.map(|v| v.rows.as_slice()),
+                        width.into(),
+                        p,
+                    );
+                } else if !cell.output.trim().is_empty() {
                     lines.push(Line::default());
                     lines.extend(clean(&cell.output).lines().map(|s| {
                         Line::raw(s.to_owned()).fg(if cell.failed { p.error } else { p.muted })
@@ -164,15 +184,15 @@ impl Book {
             }
             let text = Paragraph::new(lines).wrap(Wrap { trim: false });
             let count = if closed { 0 } else { text.line_count(width) };
-            let block_height = 1 + count + usize::from(!closed);
+            let block_height = 1 + count + table.height() + usize::from(!closed);
             height += block_height;
-            blocks.push((i, height, header, text, count));
+            blocks.push((i, height, header, text, count, table));
         }
         self.limit = height.saturating_sub(visible_rows);
         self.offset = self.offset.min(self.limit);
         let start = self.limit - self.offset;
         let end = start + visible_rows;
-        for (i, bottom, header, text, count) in blocks.into_iter().rev() {
+        for (i, bottom, header, text, count, table) in blocks.into_iter().rev() {
             let top = height - bottom;
             if top >= end {
                 break;
@@ -181,6 +201,43 @@ impl Book {
                 let y = area.y + (top - start) as u16;
                 self.headers.push((y, i));
                 header.render(Rect::new(area.x, y, area.width, 1), buf);
+            }
+            // Paint the table separately: paragraph wrapping would shift columns.
+            let origin = top + count + 1;
+            let first = origin.max(start);
+            let table_end = origin + table.height();
+            let last = table_end.min(end);
+            if first < last {
+                let rect = Rect::new(
+                    area.x + 3,
+                    area.y + (first - start) as u16,
+                    width,
+                    (last - first) as u16,
+                );
+                let skip = first - origin;
+                for (mut hit, action) in table.controls {
+                    if (skip..skip + usize::from(rect.height)).contains(&usize::from(hit.y)) {
+                        hit.x += rect.x;
+                        hit.y = rect.y + (hit.y - skip as u16);
+                        self.controls.push((hit, i, action));
+                    }
+                }
+                Widget::render(
+                    ratatui::widgets::Table::new(table.rows.into_iter().skip(skip), table.widths)
+                        .column_spacing(0),
+                    rect,
+                    buf,
+                );
+                let status = table_end - table.footer.len();
+                for (offset, line) in table.footer.into_iter().enumerate() {
+                    let y = status + offset;
+                    if (first..last).contains(&y) {
+                        line.render(
+                            Rect::new(rect.x, rect.y + (y - first) as u16, width, 1),
+                            buf,
+                        );
+                    }
+                }
             }
             let first = (top + 1).max(start);
             let last = (top + 1 + count).min(end);

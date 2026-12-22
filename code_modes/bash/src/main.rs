@@ -109,6 +109,7 @@ fn main() -> Result<()> {
                     }
                 };
                 Worker::Completed {
+                    table: None,
                     status,
                     depth: 0,
                     bindings: vec![],

@@ -236,7 +236,9 @@ impl<R: shell::Runner> Agent<R> {
     /// Create an agent with a custom command runner.
     pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
         let mut notes = Vec::new();
-        if settings.tool.is_notebook() && session.meta.calls > 0 {
+        if settings.tool.is_notebook()
+            && (session.meta.calls > 0 || session.meta.forked_from.is_some())
+        {
             notes.push(reset_note(settings.tool));
         }
         Self {
@@ -362,6 +364,7 @@ impl<R: shell::Runner> Agent<R> {
         c: &Control,
     ) -> Result<Outcome> {
         ensure!(!self.needs_join, "Reopen the session before running a turn");
+        let _boundary = self.session.fork_boundary().await?;
         if let Some(p) = &mut self.peer {
             p.phase(&self.session, "running", Some("")).await?;
         }

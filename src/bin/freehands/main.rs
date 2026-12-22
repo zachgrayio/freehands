@@ -67,6 +67,10 @@ struct Options {
     /// Browse sessions or resume a unique ID prefix.
     #[arg(long, global = true, value_name = "ID")]
     resume: Option<Option<String>>,
+    #[arg(skip)]
+    fork: bool,
+    #[arg(skip)]
+    initial_prompt: Option<String>,
     #[arg(
         long,
         env = "FREEHANDS_MEMORY",
@@ -124,6 +128,12 @@ enum Action {
     },
     /// Start the interactive terminal (default).
     Tui,
+    /// Fork a saved conversation by ID prefix, or choose one interactively.
+    Fork {
+        id: Option<String>,
+        /// Send this prompt in the new session.
+        prompt: Option<String>,
+    },
     /// Run one unsandboxed task in the current directory and print the final answer.
     Exec(exec::Args),
     /// Serve Agent Client Protocol v1 over stdio (unsandboxed).
@@ -179,7 +189,18 @@ fn main() -> Result<std::process::ExitCode> {
 }
 
 async fn start() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Some(Action::Fork { id, prompt }) = &mut cli.command {
+        let o = &mut cli.options;
+        anyhow::ensure!(
+            !o.latest && o.resume.is_none() && o.worktree.is_none(),
+            "fork cannot be combined with --continue, --resume or --worktree"
+        );
+        o.resume = Some(id.take());
+        o.fork = true;
+        o.initial_prompt = prompt.take();
+        cli.command = Some(Action::Tui);
+    }
     // Include startup diagnostics (such as legacy import warnings) and
     // shutdown work, without redirecting CLI or protocol commands.
     #[cfg(feature = "gui")]
@@ -240,7 +261,10 @@ async fn start() -> Result<()> {
     s.custom_continuation = o.self_continuation == Some(true);
     match cli.command.unwrap_or(Action::Tui) {
         Action::Login { logout } => s.login(logout).await,
-        Action::CodeMode { .. } | Action::Sessions(_) | Action::Worktree(_) => unreachable!(),
+        Action::Fork { .. }
+        | Action::CodeMode { .. }
+        | Action::Sessions(_)
+        | Action::Worktree(_) => unreachable!(),
         Action::Doctor => {
             let models = s.models(o.memory).await?;
             println!(

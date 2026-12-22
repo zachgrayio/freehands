@@ -4,16 +4,11 @@ Use Bazelisk from the repository root. `.bazelversion` pins Bazel. On Windows,
 `.bazelrc` enables the Microsoft SDK and runtime downloads and sets their EULA
 acceptance flags. Review those terms before building.
 
-Start with the [standard and full command table](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). Bazel supplies the Rust tools. Run `bazel run -c opt //xtask:install` for the standard distribution or `bazel run -c opt //xtask:install_full` to include C++. Both commands build, verify and install in one step.
+See the [build commands](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). `bazel build -c opt //:freehands` stages the host, all six workers and runtime resources in `bazel-bin/dist/`.
 
-| Distribution | Run target | Build output | Create a verified release archive |
-|---|---|---|---|
-| Standard | `//:freehands` | `bazel-bin/src/bin/` | `bazel run -c opt //xtask:standard -- package` |
-| Full | `//src/bin/full:freehands` | `bazel-bin/src/bin/full/` | `bazel run -c opt //xtask:full -- package` |
+Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run //:freehands` opens the directory where you invoked Bazel, including subdirectories of this checkout. The workspace `.bazelrc` sets `--run_in_cwd` and defaults `bazel run` to `-c opt`. Use `--norun_in_cwd` or `-c fastbuild` to override these defaults. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 
-Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run` starts the app inside the runfiles tree. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
-
-Installation and release packaging require `-c opt`. For a disposable debug archive use `bazel run //xtask:standard -- package --check` or substitute `//xtask:full`. See [installation paths](../docs/getting-started.md#build-from-source) for `--root` and `PATH`.
+Use `bazel run -c opt //:install` to [install](../docs/getting-started.md#build-from-source) or `bazel run -c opt //:package` to create a verified archive. Append `-- --check` to the packaging command to discard the archive.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
 The patches here are Bazel-only: use declared native tools, keep build-root
@@ -23,13 +18,12 @@ across isolated build actions. Recheck them when updating affected crates.
 ## Experimental C++ notebook
 
 ```sh
-bazel build //src/bin/full:freehands
+bazel build //:freehands
 bazel test //code_modes/cpp:smoke
-bazel-bin/src/bin/full/freehands --tool cpp
+bazel-bin/dist/freehands --tool cpp
 ```
 
-On Windows use `bazel-bin\src\bin\full\freehands.exe --tool cpp`. This separate
-layout includes all four standard providers, the C++ worker and Clang builtin headers.
+On Windows use `bazel-bin\dist\freehands.exe --tool cpp`.
 Keep `clang_resources` beside the worker. The first build compiles LLVM from
 source. The upstream CLI is a separate target (`bazel build
 @llvm-project//clang:clang-repl`); the worker embeds the interpreter directly.
@@ -57,7 +51,7 @@ Windows x64 builds always use JITLink for `<filesystem>` and typed C++ exception
 
 ```powershell
 bazel test -c opt //code_modes/cpp:smoke
-bazel run -c opt //src/bin/full:freehands -- --tool cpp
+bazel run -c opt //:freehands -- --tool cpp
 ```
 
 The worker embeds the ORC runtime. No `orc_rt.lib` sidecar or developer shell
@@ -69,24 +63,37 @@ the worker as usual. The worker never retries a cell with another linker.
 ## Tests and benchmarks
 
 ```sh
-bazel test //...                       # Standard tests on the current platform
-bazel test //tests:peer_stress         # One integration suite
-bazel test //src:core_test //src/bin:cli_test
-bazel test --config=checks //...       # Also run Clippy and Rustfmt
+bazel test //:host_tests //:package_test  # Windows: use //:host_tests_windows
+bazel test //tools/ci:pipeline_test //gui:gui_test //code_modes/...
+bazel run //tools/ci:gen_ci_pipeline
+cargo run --locked --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 bazel run -c opt //tools/worker_bench:helpers -- --bench
 ```
 
-[Buildkite](../.buildkite/README.md) runs the tests natively on Linux, macOS
-and Windows. Each invocation selects `ci` plus `ci_linux`, `ci_macos` or `ci_windows`.
-Only the hosted jobs add BuildBuddy credentials. Linux and macOS keep fetched
-repositories on a cache volume, not a second action cache. Windows runs the host
-suites through per-target `_windows` wrappers for short IPC paths and process
-isolation. The experimental C++ smoke test remains explicit.
+The generator uses the rust-buildkite Bazel DSL with runtime target patterns:
+Buildkite generates the pipeline with Cargo **before** Bazel is installed.
+The Linux image supplies Bazelisk. `--config=ci_linux` selects the disk and
+repository caches on `/cache/bkcache`. Hosted macOS uses `--config=ci_macos`
+with its persistent volume mounted outside the checkout at `/Users/Shared/freehands-cache`. Local builds never select hosted cache paths.
+
+- `[windows]` and release tags run **two** jobs. Linux cross-compiles `//:windows_tests`
+  in opt mode using `--config=ci_windows_cross` and the `freehands-windows-msvc`
+  volume. Windows extracts that build's archive, runs the native test binaries and
+  verifies the distribution with the bundled archive tool. No approval step or native Rust build.
+- `[macos]`, manual approval or a tag runs macOS. `[all-platforms]` enables both native platforms. C++ smoke tests run on each selected platform.
+
+Windows restores the standalone OCaml worker from Buildkite Packages. Its key
+covers the pinned toolchain digest, OCaml sources, prompts, fallback script and
+build inputs. Only HTTP 404 triggers native compilation with the bundled bootstrap
+and verified opam switch. The worker must pass its handshake before publication.
+The archive test runs on both hits and misses. A cold Buildkite disk volume may
+rebuild Linux actions; it does not invalidate the OCaml package.
+
+`[bench-modes]` requests Criterion, with reports under `/cache/bkcache/criterion`.
 
 See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the
 fixture format and worker performance results on Windows and Linux.
 
 Bazel caches Rust test binaries per target via `rust_test` (libtest).
 The Windows suite runs the core IPC fixtures in independent processes.
-CI runs the peer stress repetitions uncached on Unix;
-`cargo nt --workspace --exclude worker_bench` is the local Cargo path.
+CI runs the peer stress repetitions uncached on Unix.

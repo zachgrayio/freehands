@@ -1,0 +1,90 @@
+--- a/src/inner_connection.rs
++++ b/src/inner_connection.rs
+@@ -139,7 +139,7 @@
+         }
+     }
+ 
+-    pub fn prepare<'a>(&mut self, conn: &'a Connection, sql: &str) -> Result<Statement<'a>> {
++    fn extract(&self, sql: &str) -> Result<(ExtractedStatementsGuard, ffi::idx_t)> {
+         let c_str = CString::new(sql)?;
+ 
+         // Extract statements (handles both single and multi-statement queries)
+@@ -148,8 +148,12 @@
+             unsafe { ffi::duckdb_extract_statements(self.con, c_str.as_ptr() as *const c_char, &mut extracted) };
+         result_from_duckdb_extract(num_stmts, extracted)?;
+ 
+-        // Auto-cleanup on drop
+-        let _guard = ExtractedStatementsGuard(extracted);
++        Ok((ExtractedStatementsGuard(extracted), num_stmts))
++    }
++
++    pub fn prepare<'a>(&mut self, conn: &'a Connection, sql: &str) -> Result<Statement<'a>> {
++        let (guard, num_stmts) = self.extract(sql)?;
++        let extracted = guard.0;
+ 
+         // Execute all intermediate statements
+         for i in 0..num_stmts - 1 {
+@@ -266,6 +270,24 @@
+     }
+ }
+ 
++impl Connection {
++    /// Parse the entire batch first, then prepare each statement on demand.
++    /// Execute each statement before advancing so the next can reference its effects.
++    pub fn prepare_batch(&self, sql: &str) -> Result<impl ExactSizeIterator<Item = Result<Statement<'_>>>> {
++        let (guard, count) = self.db.borrow().extract(sql)?;
++        // Capture the owning guard, not just its Copy pointer.
++        Ok((0..count as usize).map(move |index| guard.prepare(self, index)))
++    }
++}
++
++impl ExtractedStatementsGuard {
++    fn prepare<'a>(&self, conn: &'a Connection, index: usize) -> Result<Statement<'a>> {
++        let stmt = conn.db.borrow().prepare_extracted_statement(self.0, index as ffi::idx_t)?;
++        // SAFETY: preparation transferred a new handle to this statement.
++        Ok(Statement::new(conn, unsafe { RawStatement::new(stmt) }))
++    }
++}
++
+ struct ExtractedStatementsGuard(ffi::duckdb_extracted_statements);
+ 
+ impl Drop for ExtractedStatementsGuard {
+--- a/src/raw_statement.rs
++++ b/src/raw_statement.rs
+@@ -140,7 +140,7 @@
+     }
+ 
+     #[inline]
+-    fn executed(&self) -> &ExecutedResult {
++    pub(crate) fn executed(&self) -> &ExecutedResult {
+         self.result.as_ref().expect("The statement was not executed yet")
+     }
+ 
+--- a/src/executed_result.rs
++++ b/src/executed_result.rs
+@@ -76,6 +76,11 @@
+         })
+     }
+ 
++    pub(crate) fn is_query_result(&self) -> bool {
++        // SAFETY: self owns the live result; DuckDB only reads its return type.
++        unsafe { ffi::duckdb_result_return_type(*self.result.as_mut_ptr()) == ffi::duckdb_result_type_DUCKDB_RESULT_TYPE_QUERY_RESULT }
++    }
++
+     pub(crate) fn row_count(&self) -> usize {
+         unsafe { ffi::duckdb_row_count(self.result.as_mut_ptr()) as usize }
+     }
+--- a/src/arrow_batch.rs
++++ b/src/arrow_batch.rs
+@@ -62,6 +62,11 @@
+ 
+ #[allow(clippy::needless_lifetimes)]
+ impl<'stmt> ArrowStream<'stmt> {
++    /// True for result sets, including empty ones and DML with RETURNING.
++    pub fn is_query_result(&self) -> bool {
++        self.stmt.stmt.executed().is_query_result()
++    }
++
+     #[inline]
+     pub(crate) fn new(stmt: &'stmt Statement<'stmt>) -> Self {
+         ArrowStream { stmt, done: false }

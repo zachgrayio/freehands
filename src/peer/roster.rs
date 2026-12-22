@@ -95,19 +95,38 @@ fn short_root() -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+#[cfg(unix)]
+fn wake_root(_: &str) -> Result<std::path::PathBuf> {
+    short_root()
+}
+
 #[cfg(windows)]
-fn short_root() -> Result<std::path::PathBuf> {
+fn wake_root(hash: &str) -> Result<std::path::PathBuf> {
     use std::os::windows::fs::MetadataExt;
     let path = std::env::home_dir()
         .context("Missing Windows user profile")?
         .join(".fh-wake");
-    std::fs::create_dir_all(&path)?;
-    let m = path.symlink_metadata()?;
-    ensure!(
-        m.is_dir() && m.file_attributes() & 0x400 == 0,
-        "Invalid wake directory: {}",
-        path.display()
-    );
+    fn prepare(path: &FsPath) -> Result<()> {
+        std::fs::create_dir_all(path)?;
+        let m = path.symlink_metadata()?;
+        ensure!(
+            m.is_dir() && m.file_attributes() & 0x400 == 0,
+            "Invalid wake directory: {}",
+            path.display()
+        );
+        Ok(())
+    }
+    prepare(&path)?;
+    // Opening and closing a node scans every Windows file-backed monitor.
+    // Avoid scanning unrelated homes when the socket path budget permits.
+    let scoped = path.join(&hash[..12]);
+    if scoped
+        .to_str()
+        .is_some_and(|p| p.len() <= SOCKET_ROOT_LIMIT)
+    {
+        prepare(&scoped)?;
+        return Ok(scoped);
+    }
     Ok(path)
 }
 
@@ -135,7 +154,7 @@ pub(super) fn node_config(home: &FsPath, wake: bool) -> Result<Config> {
     let alias;
     let alternate;
     let path = if short {
-        alternate = short_root()?;
+        alternate = wake_root(&hash)?;
         let dir = alternate.to_str().context("Wake directory is not UTF-8")?;
         ensure!(
             dir.len() <= SOCKET_ROOT_LIMIT,

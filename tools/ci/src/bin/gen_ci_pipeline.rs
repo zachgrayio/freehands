@@ -37,7 +37,6 @@ fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
     let tests = if platform == "linux" {
         // Include the manual Rust targets in the same Clippy and Rustfmt graph.
         ci!(bazel_test! {
-            config: "checks",
             target_patterns: runtime!("//... //src/bin:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers")
         })
     } else {
@@ -54,22 +53,13 @@ fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
         }
     }
     steps.push(if optimized {
-        ci!(bazel_run! { target_patterns: runtime!("//xtask:standard"), args: ["package"] })
+        ci!(bazel_run! { target_patterns: runtime!("//tools/distribution:package") })
     } else {
-        ci!(bazel_run! { target_patterns: runtime!("//xtask:standard"), args: ["package", "--check"] })
+        ci!(bazel_run! { target_patterns: runtime!("//tools/distribution:package"), args: ["--check"] })
     });
-    if message.contains("[cpp]")
-        || message.contains("[all-platforms]")
-        || (platform == "windows" && message.contains("[windows-cpp]"))
-    {
-        steps.push(ci!(
-            bazel_test! { target_patterns: runtime!("//code_modes/cpp:smoke") }
-        ));
-        steps.push(ci!(bazel_run! { target_patterns: runtime!("//src/bin/full:freehands"), args: ["code_mode", "check", "cpp"] }));
-    }
     if platform == "linux" && message.contains("[bench-modes]") {
         steps.push(ci!(
-            bazel_build! { target_patterns: runtime!("//src/bin/full:freehands") }
+            bazel_build! { target_patterns: runtime!("//src/bin:freehands") }
         ));
         for target in ["protocol", "inspectors", "helpers"] {
             steps.push(ci!(bazel_run! {
@@ -174,9 +164,9 @@ mod tests {
                 assert!(test.starts_with("bazel test ") && test.contains("//..."));
                 assert!(commands.iter().any(|cmd| cmd.ends_with(
                     if branch != "main" && tag.is_empty() {
-                        "//xtask:standard -- package --check"
+                        "//tools/distribution:package -- --check"
                     } else {
-                        "//xtask:standard -- package"
+                        "//tools/distribution:package"
                     }
                 )));
                 for cmd in bazel {

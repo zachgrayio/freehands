@@ -108,6 +108,15 @@ pub(super) fn workspace_paths(
     paths
 }
 
+// Remove worktree requires an empty checkout, including every subfolder.
+// Otherwise offer Delete folder, which previews the affected sessions.
+pub(super) fn empty_worktree(groups: &[Workspace], path: &std::path::Path) -> bool {
+    groups.iter().any(|w| w.path == path && w.managed)
+        && !groups
+            .iter()
+            .any(|w| w.path.starts_with(path) && !w.sessions.is_empty())
+}
+
 fn workspace_group(
     nav: Navigation,
     path: PathBuf,
@@ -205,14 +214,18 @@ fn workspace_group(
         nav.request(Action::NewIn(path));
     });
     // Never infer emptiness from the filtered session preview.
-    let removable = move || {
+    let has_sessions = move || {
         nav.state.with(|s| {
             target.with(|path| {
                 s.workspaces
                     .iter()
-                    .any(|w| &w.path == path && w.managed && w.sessions.is_empty())
+                    .any(|w| &w.path == path && !w.sessions.is_empty())
             })
         })
+    };
+    let removable = move || {
+        nav.state
+            .with(|s| target.with(|path| empty_worktree(&s.workspaces, path)))
     };
     view! {
         SidebarMenuItem(class="folder",class:hidden=hidden) {
@@ -257,16 +270,17 @@ fn workspace_group(
                     MenuItem(disabled=disabled,on_select=new_session) {"New session"}
                     MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
                     MenuSeparator()
-                    MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
-                        nav.request(Action::InspectSessions(target.get_untracked()));
-                    })) {"Delete sessions…"}
-                    MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
-                        nav.request(Action::InspectFolder(target.get_untracked()));
-                    })) {"Delete folder…"}
                     if removable {
                         MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
                             nav.request(Action::InspectWorktree(target.get_untracked()));
                         })) {"Remove worktree…"}
+                    } else {
+                        MenuItem(disabled=Signal::derive_local(move || disabled.get() || !has_sessions()),destructive=true,on_select=UnsyncCallback::new(move |()| {
+                            nav.request(Action::InspectSessions(target.get_untracked()));
+                        })) {"Delete sessions…"}
+                        MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
+                            nav.request(Action::InspectFolder(target.get_untracked()));
+                        })) {"Delete folder…"}
                     }
                 }
             }
@@ -328,6 +342,11 @@ fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -
                             nav.renaming.set(true);
                         }
                     })) {"Rename session…"}
+                    MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row) = entry.get_untracked() {
+                            nav.request(Action::Fork(row.id));
+                        }
+                    })) {"Fork session"}
                     MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
                         if let Some(row) = entry.get_untracked() {
                             nav.request(if local() { Action::Stop(row.id) } else { Action::Resume(row.id) });

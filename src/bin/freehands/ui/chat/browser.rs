@@ -5,7 +5,10 @@ use anyhow::Result;
 use crossterm::event::{
     Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton, MouseEventKind,
 };
-use freehands::session::{self, Meta};
+use freehands::{
+    session::{self, Meta},
+    workspace::Deletion,
+};
 use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Paragraph},
@@ -32,6 +35,7 @@ enum Action {
     Open,
     Rename(String),
     Trash,
+    Workspace { folder: bool },
 }
 
 impl Browser {
@@ -74,7 +78,7 @@ impl Browser {
     fn row(&self) -> Option<&Meta> {
         self.hits.get(self.selected).map(|i| &self.rows[*i])
     }
-    fn input(&mut self, event: Event, cwd: &Path) -> Option<Action> {
+    fn input(&mut self, event: Event, cwd: &Path, fork: bool) -> Option<Action> {
         if let Some(dialog) = &mut self.confirm {
             if let Some(yes) = dialog.input(event) {
                 self.confirm = None;
@@ -150,6 +154,9 @@ impl Browser {
                     self.rename = Some(editor);
                 }
             }
+            Key::Char(c @ ('w' | 'f')) if !fork && ctrl && key.kind == KeyEventKind::Press => {
+                return self.row().map(|_| Action::Workspace { folder: c == 'f' });
+            }
             Key::Char('d') if ctrl => {
                 if let Some(m) = self.row() {
                     self.confirm = Some(Dialog::trash(&m.id, &title(m)));
@@ -171,7 +178,43 @@ impl Browser {
         }
         None
     }
-    fn draw(&mut self, f: &mut Frame, p: Palette, startup: bool) {
+    async fn cleanup(
+        &mut self,
+        home: &Path,
+        current: Option<&str>,
+        folder: bool,
+        theme: Theme,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<bool> {
+        let Some(row) = self.row() else {
+            return Ok(false);
+        };
+        let launch = std::env::current_dir()?;
+        let plan = Deletion::inspect(home, &launch, row.cwd.clone(), folder, [])?;
+        anyhow::ensure!(
+            !current.is_some_and(|id| plan.contains(id)),
+            "Switch out of this workspace before deleting it"
+        );
+        let mut dialog = Dialog::workspace(&plan.summary(), folder);
+        loop {
+            term.draw(|f| {
+                self.draw(f, theme.palette(), current.is_none(), false);
+                dialog.draw(f, theme.palette());
+            })?;
+            let Some(event) = next_event(keys).await else {
+                anyhow::bail!("Terminal closed")
+            };
+            match dialog.input(event?) {
+                Some(true) => break,
+                Some(false) => return Ok(false),
+                None => (),
+            }
+        }
+        plan.execute(&launch).await?;
+        Ok(true)
+    }
+    fn draw(&mut self, f: &mut Frame, p: Palette, startup: bool, fork: bool) {
         let screen = f.area();
         f.render_widget(Block::default().bg(p.base), screen);
         let area = screen.inner(Margin::new(2, 1));
@@ -180,19 +223,21 @@ impl Browser {
         } else {
             "this folder"
         };
+        let verb = if fork { "Fork" } else { "Resume" };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .fg(p.edge)
             .title(
-                format!(" Resume a session · {scope} · {} ", self.hits.len())
+                format!(" {verb} a session · {scope} · {} ", self.hits.len())
                     .fg(p.accent)
                     .bold(),
             );
         let inner = block.inner(area).inner(Margin::new(1, 0));
         f.render_widget(block, area);
-        let [field, list, notice, help] = Layout::vertical([
+        let [field, list, notice, help, workspace] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(0),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
@@ -254,16 +299,16 @@ impl Browser {
                 if let Some((i, c)) = path.char_indices().rev().nth(39) {
                     path.replace_range(..i + c.len_utf8(), "…");
                 }
-                format!("{path} · ")
+                format!(" · {path}")
             } else {
                 String::new()
             };
             let detail = format!(
-                "  {folder}{} · {} calls{cost} · {} · {}",
-                date(m),
-                m.calls,
+                "  {} · {} · {} calls{cost} · {}{folder}",
                 single(&m.model),
-                &m.id[..8]
+                &m.id[..8],
+                m.calls,
+                date(m)
             );
             let lines = vec![
                 Line::from(if selected {
@@ -294,13 +339,28 @@ impl Browser {
         } else {
             "all folders"
         };
-        let esc = if startup { "new session" } else { "back" };
+        let esc = if fork {
+            "cancel"
+        } else if startup {
+            "new session"
+        } else {
+            "back"
+        };
         if !editing {
+            let enter = if fork { "fork" } else { "open" };
             f.render_widget(
-                format!("Ctrl+A {scope} · Ctrl+R rename · Ctrl+D delete · Enter open · Esc {esc}")
-                    .fg(p.accent),
+                format!(
+                    "Ctrl+A {scope} · Ctrl+R rename · Ctrl+D delete · Enter {enter} · Esc {esc}"
+                )
+                .fg(p.accent),
                 help,
             );
+            if !fork {
+                f.render_widget(
+                    "Workspace: Ctrl+W delete sessions · Ctrl+F delete folder".fg(p.muted),
+                    workspace,
+                );
+            }
         }
         if let Some(dialog) = &mut self.confirm {
             dialog.draw(f, p);
@@ -312,6 +372,7 @@ pub(super) async fn pick(
     home: &Path,
     cwd: &Path,
     current: Option<&str>,
+    fork: bool,
     theme: Theme,
     keys: &mut EventStream,
     term: &mut Terminal,
@@ -319,6 +380,7 @@ pub(super) async fn pick(
     let root = home.to_owned();
     let mut rows = tokio::task::spawn_blocking(move || session::browse(&root, None)).await??;
     rows.retain(|m| Some(m.id.as_str()) != current);
+    anyhow::ensure!(!fork || !rows.is_empty(), "No saved sessions to fork");
     if rows.is_empty() && current.is_none() {
         return Ok(None);
     }
@@ -326,11 +388,11 @@ pub(super) async fn pick(
     picker.branches = crate::sessions::siblings(cwd);
     picker.refresh(cwd);
     loop {
-        term.draw(|f| picker.draw(f, theme.palette(), current.is_none()))?;
+        term.draw(|f| picker.draw(f, theme.palette(), current.is_none(), fork))?;
         let Some(event) = next_event(keys).await else {
             anyhow::bail!("Terminal closed")
         };
-        let Some(action) = picker.input(event?, cwd) else {
+        let Some(action) = picker.input(event?, cwd, fork) else {
             continue;
         };
         let result = match action {
@@ -342,6 +404,27 @@ pub(super) async fn pick(
                     picker.rename = None;
                     row.title = name;
                 })
+            }
+            Action::Workspace { folder } => {
+                match picker
+                    .cleanup(home, current, folder, theme, keys, term)
+                    .await
+                {
+                    Ok(true) => {
+                        picker.rows = session::browse(home, None)?;
+                        picker.rows.retain(|m| Some(m.id.as_str()) != current);
+                        picker.branches = crate::sessions::siblings(cwd);
+                        picker.notice = if folder {
+                            "Folder deleted"
+                        } else {
+                            "Sessions moved to trash"
+                        }
+                        .into();
+                        Ok(())
+                    }
+                    Ok(false) => Ok(()),
+                    Err(e) => Err(e),
+                }
             }
             Action::Trash => {
                 let at = picker.hits[picker.selected];

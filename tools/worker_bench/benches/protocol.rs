@@ -65,6 +65,7 @@ impl Process {
             action,
             code: code.into(),
             description: "benchmark".into(),
+            table_path: None,
             output: output.to_str().expect("UTF-8 output path").into(),
             env: vec![],
         });
@@ -165,7 +166,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("../.."));
     let dirs = env::var_os("FREEHANDS_BENCH_DIRS")
-        .unwrap_or_else(|| root.join("bazel-bin/src/bin/full").into_os_string());
+        .unwrap_or_else(|| root.join("bazel-bin/src/bin").into_os_string());
     let mut found = 0;
     for entry in fs::read_dir(root.join("code_modes")).expect("list providers") {
         let path = entry.expect("read provider entry").path();

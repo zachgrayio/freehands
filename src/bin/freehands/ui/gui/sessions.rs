@@ -39,7 +39,7 @@ impl Desktop {
             self.model.clone(),
             self.effort.clone(),
         );
-        let opening = options.resume.clone().flatten();
+        let opening = options.resume.clone().flatten().filter(|_| !options.fork);
         let job = self.jobs.spawn_local(async move {
             ensure!(
                 options.resume.is_some()
@@ -101,16 +101,23 @@ impl Desktop {
         let mut options = self.options.clone();
         options.latest = false;
         options.resume = None;
+        options.fork = false;
+        options.initial_prompt = None;
         options.worktree = None;
         if matches!(
             action,
-            Action::Resume(_) | Action::NewIn(_) | Action::Worktree(..)
+            Action::Resume(_) | Action::Fork(_) | Action::NewIn(_) | Action::Worktree(..)
         ) {
             self.view(Tab::Chat);
         }
         match action {
             Action::Settings => self.preferences.open(&self.settings.home),
             Action::View(tab) => self.view(tab),
+            Action::Fork(session) => {
+                options.fork = true;
+                options.resume = Some(Some(session));
+                self.start(self.launch.clone(), options, None);
+            }
             Action::Resume(session) => {
                 if let Some(id) = self.find(&session) {
                     self.selected = Some(id);

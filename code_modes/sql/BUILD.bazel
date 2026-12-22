@@ -1,0 +1,26 @@
+load("@crates//freehands_sql:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+# Patched duckdb-rs exposes parsed statements individually in Bazel builds.
+_BATCH_FLAGS = ["--cfg=duckdb_batch"]
+
+rust_binary(
+    name = "freehands_sql",
+    srcs = ["main.rs", "tests.rs"],
+    edition = "2024",
+    compile_data = ["prompt.txt"],
+    rustc_flags = _BATCH_FLAGS,
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True) + ["@duckdb//:duckdb"],
+)
+
+exports_files(["plugin.toml"])
+
+rust_test(
+    name = "sql_test",
+    crate = ":freehands_sql",
+    rustc_flags = _BATCH_FLAGS,
+    visibility = ["//:__pkg__"],
+    deps = all_crate_deps(normal_dev = True),
+)

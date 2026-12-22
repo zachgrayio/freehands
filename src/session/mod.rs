@@ -4,6 +4,7 @@ mod discovery;
 mod document;
 mod environment;
 mod events;
+mod fork;
 mod input;
 pub mod journal;
 mod metadata;
