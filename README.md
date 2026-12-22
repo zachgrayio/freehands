@@ -17,7 +17,7 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
-Freehands extends the single-tool approach to other programming languages through multiple code-modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
+Freehands extends the single-tool approach to other programming languages through multiple code-modes, allowing the agent to select the most suitable language for a given task, such as SQL (DuckDB) for analytics tasks, directly emitting code which the runtime evaluates without the need to install tools and write wrapper programs and then invoke them with bash. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
 ## Novel Contributions
 
