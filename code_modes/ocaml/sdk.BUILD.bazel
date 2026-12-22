@@ -20,9 +20,5 @@ cc_library(
     ),
     hdrs = glob(["runtime/caml/**"]),
     includes = ["runtime"],
-    deps = select({
-        "@platforms//os:windows": [],
-        "//conditions:default": ["@zstd//:zstd"],
-    }),
     visibility = ["//visibility:public"],
 )

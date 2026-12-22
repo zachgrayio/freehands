@@ -1,7 +1,6 @@
 module(name = "freehands")
 
 bazel_dep(name = "bazel_lib", version = "3.2.2")
-bazel_dep(name = "zstd", version = "1.5.7.bcr.1")
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "llvm", version = "0.8.28")
 
@@ -272,11 +271,20 @@ crate.annotation(
     },
 )
 
-opam_environment = use_repo_rule("//bazel:opam.bzl", "opam_environment")
-opam_environment(name = "opam_host")
-
-cygwin = use_repo_rule("//bazel:cygwin.bzl", "cygwin")
-cygwin(name = "opam_cygwin")
+ocaml_sdk = use_extension("//bazel:ocaml_sdk.bzl", "ocaml_sdk")
+ocaml_sdk.prebuilt(
+    urls = {
+        "x86_64-unknown-linux-gnu": "https://github.com/zachgrayio/freehands/releases/download/ocaml-sdk-v1/ocaml-sdk-x86_64-unknown-linux-gnu.tar.gz",
+        "aarch64-apple-darwin": "https://github.com/zachgrayio/freehands/releases/download/ocaml-sdk-v1/ocaml-sdk-aarch64-apple-darwin.tar.gz",
+        "x86_64-pc-windows-msvc": "https://github.com/zachgrayio/freehands/releases/download/ocaml-sdk-v1/ocaml-sdk-x86_64-pc-windows-msvc.zip",
+    },
+    sha256s = {
+        "x86_64-unknown-linux-gnu": "5f15ffb184b08885214c610eec122345c7784c27f2d4ee0d11341a28d6bc9ef4",
+        "aarch64-apple-darwin": "ef32af2fa46f8bd2591e14d4448dbf67dcaf288ba21d3a0ce4f5b0d062f76f6c",
+        "x86_64-pc-windows-msvc": "2dbbd1dfa3dfb268e51f49548e4ea3430c2f79650db147ebf89c1b85a87bc50c",
+    },
+)
+use_repo(ocaml_sdk, "ocaml_sdk")
 
 # Keep host pkg-config directories out of the hermetic link action.
 crate.annotation(crate = "libz-sys", crate_features = ["static"])

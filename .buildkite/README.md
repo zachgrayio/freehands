@@ -53,8 +53,7 @@ See [native prerequisites](../docs/getting-started.md#build-from-source).
 
 Every Bazel command selects `ci` explicitly. It enables remote reads, uploads and
 build events, and requires the hook's `buildbuddy_auth` config. Missing headers
-fail the job instead of silently leaving the cache disabled. BuildBuddy caches the
-OCaml SDK separately from bytecode compilation and linking. The Linux and macOS
+fail the job instead of silently leaving the cache disabled. The Linux and macOS
 Bazel jobs mount only `--repository_cache` on hosted volumes. Windows uses job-local
 storage. No job needs another job's build outputs to run its tests.
 
