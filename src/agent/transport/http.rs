@@ -122,7 +122,7 @@ impl Transport {
                     let mut e = decode(data).await?;
                     correlate(&e, &mut active)?;
                     let initial = std::mem::take(&mut first_event);
-                    if progress(&e) {
+                    if progress(&e).is_some() {
                         deadline = Instant::now() + PROGRESS;
                     }
                     delta(&mut e, c, start, &mut self.ttft, &mut self.streamed_text).await;
