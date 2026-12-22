@@ -159,7 +159,16 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 
 ### SQL data analysis: DABstep
 
-On nine selected [DABstep questions](docs/benchmarks.md#dabstep) about payment data, all three agents passed the same eight. Freehands SQL used **18.4% less time than Codex** and **5.8% less than Python Freehand**. Times are in seconds. Bold marks the fastest passing run. `F` means failed grading. Totals include all nine attempts.
+We compared three agents on nine [DABstep](docs/benchmarks.md#dabstep) questions about payment volumes and fees.
+
+| Agent | Pass rate | Total time | Model calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Codex | 8/9 (88.9%) | 306.5 s | 53 | 761,628 | $1.27 |
+| Freehand (Python) | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | **$0.95** |
+| Freehands SQL | 8/9 (88.9%) | **250.0 s** | **46** | 236,683 | $0.97 |
+
+<details>
+<summary>Results by problem (seconds; F = failed grading)</summary>
 
 | Benchmark | Problem | Codex | Freehand (Python) | Freehands SQL |
 |---|---|---:|---:|---:|
@@ -172,12 +181,8 @@ On nine selected [DABstep questions](docs/benchmarks.md#dabstep) about payment d
 | DABstep | 1702: Applicable fee IDs on day 200 | 48.0 | 35.4 | **32.6** |
 | DABstep | 1819: September fee total | 43.8 | **41.2** | 65.3 |
 | DABstep | 2528: Annual fee change after reclassification | 70.9 | 51.7 | **49.4** |
-|  | **Pass rate** | 8/9 (88.9%) | 8/9 (88.9%) | 8/9 (88.9%) |
-|  | **Total time** | 306.5 s | 265.3 s | **250.0 s** |
-|  | **Model calls** | 53 | 53 | **46** |
-|  | **Estimated cost** | $1.274 | **$0.947** | $0.971 |
 
-[Session guide](docs/getting-started.md) | [Notebooks](docs/collaborative-notebooks.md) | [Provider protocol](docs/code-mode-protocol.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)
+</details>
 
 ## Known Issues
 
