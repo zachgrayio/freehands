@@ -306,6 +306,37 @@ async fn inspector_budget_cancellation_and_failed_launch_backoff() -> Result<()>
     first.prepare_inspections(mode, dir, dir, 0, &cancel).await;
     reaped(idle).await?;
     first.finish_turn().await?;
+    // A narrower follow-up batch should use the untouched half of the
+    // previous pool rather than paying for two more handshakes.
+    let mut shrinking = Local::new(4);
+    shrinking
+        .prepare_inspections(mode, dir, dir, 4, &cancel)
+        .await;
+    let mut sockets = Vec::new();
+    for _ in 0..4 {
+        sockets.push(launch(&control, b"y").await?);
+    }
+    shrinking.wait_for_inspectors().await;
+    for i in 0..4 {
+        if i == 2 {
+            shrinking
+                .prepare_inspections(mode, dir, dir, 2, &cancel)
+                .await;
+            assert_eq!(
+                shrinking.inspection_stats().launched,
+                4,
+                "replaced unused workers"
+            );
+        }
+        let (text, status) = shrinking.execute(&args, dir, dir, &path, &cancel).await?;
+        ensure!(status == 0 && text.contains("123"), "{text}");
+    }
+    assert_eq!(shrinking.inspection_stats().ready, 4);
+    shrinking.finish_turn().await?;
+    for socket in sockets {
+        reaped(socket).await?;
+    }
+
     Ok(())
 }
 

@@ -35,6 +35,12 @@ struct Context {
     session: PathBuf,
 }
 
+impl Context {
+    fn matches(&self, mode: ToolMode, cwd: &Path, session: &Path) -> bool {
+        self.mode == mode && self.cwd == cwd && self.session == session
+    }
+}
+
 #[derive(Default)]
 pub(in crate::shell) struct Pool {
     context: Option<Arc<Context>>,
@@ -127,21 +133,36 @@ impl Pool {
         }
     }
 
-    async fn drain(&mut self) {
-        for slot in &self.slots {
-            slot.state.stop.cancel();
-        }
-        let mut slots = std::mem::take(&mut self.slots);
+    async fn trim(&mut self, mut keep: usize) {
+        // Retain unused launches (including pending ones) in arrival order.
+        let mut slots: Vec<_> = self
+            .slots
+            .extract_if(.., |slot| {
+                if keep > 0
+                    && !slot.claimed.load(Relaxed)
+                    && !slot.state.stop.is_cancelled()
+                    && !slot.task.is_finished()
+                {
+                    keep -= 1;
+                    false
+                } else {
+                    slot.state.stop.cancel();
+                    true
+                }
+            })
+            .collect();
         for result in join_all(slots.iter_mut().map(|s| &mut s.task)).await {
             if let Err(error) = result {
                 eprintln!("Inspector startup task: {error}");
             }
         }
-        self.context = None;
+        if self.slots.is_empty() {
+            self.context = None;
+        }
     }
 
     pub(super) async fn finish(&mut self) {
-        self.drain().await;
+        self.trim(0).await;
         *self = Self::default();
     }
 
@@ -153,20 +174,29 @@ impl Pool {
         demand: usize,
         cancel: &CancellationToken,
     ) {
-        self.drain().await;
-        if demand == 0
-            || !mode.prewarm_inspect()
+        let demand = demand.min(MAX_IDLE);
+        let eligible = demand > 0 && mode.prewarm_inspect() && !cancel.is_cancelled();
+        let reuse = eligible
+            && self
+                .context
+                .as_ref()
+                .is_some_and(|c| c.matches(mode, cwd, session));
+        self.trim(if reuse { demand } else { 0 }).await;
+        if !eligible
+            || self.slots.len() == demand
             || cancel.is_cancelled()
             || self.failed.load(Relaxed)
         {
             return;
         }
-        let context = Arc::new(Context {
-            mode,
-            cwd: cwd.into(),
-            session: session.into(),
+        let context = self.context.get_or_insert_with(|| {
+            Arc::new(Context {
+                mode,
+                cwd: cwd.into(),
+                session: session.into(),
+            })
         });
-        for _ in 0..demand.min(MAX_IDLE) {
+        for _ in self.slots.len()..demand {
             let Ok(permit) = BUDGET.try_acquire() else {
                 break;
             };
@@ -193,7 +223,6 @@ impl Pool {
                 task,
             });
         }
-        self.context = Some(context);
     }
 
     pub(super) async fn take(
@@ -205,11 +234,7 @@ impl Pool {
         deadline: tokio::time::Instant,
     ) -> Option<Worker> {
         let context = self.context.as_ref()?;
-        if context.mode != mode
-            || context.cwd != cwd
-            || context.session != session
-            || super::super::writers::has_reservation()
-        {
+        if !context.matches(mode, cwd, session) || super::super::writers::has_reservation() {
             return None;
         }
         // Claim synchronously, prefer ready slots. Keep the task in the pool
@@ -244,6 +269,14 @@ impl Pool {
                 };
                 if !matches!(worker.child.inner_mut().try_wait(), Ok(None)) {
                     self.failed.store(true, Relaxed);
+                    continue;
+                }
+                // Cancellation may have raced the handshake or lock acquisition.
+                // Leave ownership with serve() so it can drain the supervisor.
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                if state.stop.is_cancelled() {
                     continue;
                 }
                 let count = if pending { &self.pending } else { &self.ready };
