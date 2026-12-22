@@ -1,6 +1,6 @@
 # Collaborative notebooks
 
-In OCaml, JavaScript and Starlark, you and the agent share a live interpreter. Open **Code** (`/code` in the terminal) to follow the agent's work or run your own cells between turns without a model request.
+In OCaml, JavaScript, Starlark, C++ and SQL, you and the agent share a live interpreter. Open **Code** (`/code` in the terminal) to follow the agent's work or run your own cells between turns without a model request.
 
 **Code runs as your user, without a sandbox.** Only use trusted projects and providers.
 
@@ -53,7 +53,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [OCaml](ocaml.md) (default) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
-| [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | In-memory tables, views, variables and macros. No Pop. | — |
+| [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
 | C++ (experimental) | `/code cpp` | Persistent C++20 interpreter. See [local SDK requirements](../bazel/README.md). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
@@ -108,7 +108,7 @@ Both modes provide these helpers. See the [JavaScript](../code_modes/javascript/
 | Run independent commands | `parallel` prints results in order, up to eight commands at a time. `parallel_capture` returns exit codes and combined output. |
 | Manage jobs | In unpeered `eval` cells without declared edits, use `spawn`, `poll`, `wait` and `cancel`. Collect jobs before the turn ends. |
 
-Bundled modes fall back to [freehands rg](ocaml.md#batch-file-discovery) if `rg` is missing.
+JavaScript and Starlark fall back to [freehands rg](ocaml.md#batch-file-discovery) if `rg` is missing.
 
 **JavaScript** runs in V8, not Node.js or a browser. Use `print`, `console.log` or the final expression for output. Helpers are synchronous. Promises must settle through microtasks; a pending promise resets the notebook. Unhandled rejections fail the cell.
 
