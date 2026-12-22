@@ -120,6 +120,7 @@ struct Submission<'a> {
     session: String,
     body: String,
     parent: Option<String>,
+    replayable: bool,
     start: std::time::Instant,
 }
 
@@ -241,6 +242,9 @@ impl Transport {
             }
         }
         let use_socket = prefer_ws && !(plan && self.http_fallback);
+        // Check before selecting a socket-local delta. The request loop retains
+        // the full local input, including any prepared peer tail, across attempts.
+        let replayable = body.history.full_len().is_some();
         if use_socket {
             self.incremental = self.select_input(settings, &mut body);
         } else {
@@ -333,6 +337,7 @@ impl Transport {
             url,
             token,
             session,
+            replayable,
             parent,
             body,
             start,
