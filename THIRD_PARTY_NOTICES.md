@@ -1,5 +1,11 @@
 # Third-party notices
 
+Third-party code, headers, libraries and other materials retain their own
+copyrights and license terms. The Freehands project license does not replace
+those terms. Keep the applicable notices with redistributed copies.
+
+See the [C++ notebook notices](code_modes/cpp/NOTICES.md) for LLVM, Clang and the optional platform SDK.
+
 See [JavaScript provider notices](code_modes/javascript/NOTICES.md) for V8, rusty_v8 and Oxc.
 
 See [SQL provider notices](code_modes/sql/NOTICES.md) for DuckDB, Unicode data and bundled components.

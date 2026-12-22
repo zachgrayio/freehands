@@ -111,8 +111,18 @@ def failed_cell_recovery(cell):
 
 
 # Windows uses a manifest instead of a runfiles directory.
-worker = pathlib.Path(Runfiles.Create().Rlocation(sys.argv[1], source_repo=''))
-bundled = '--bundled' in sys.argv[2:]
+runfiles = Runfiles.Create()
+worker = pathlib.Path(runfiles.Rlocation(sys.argv[1], source_repo=''))
+inventory = pathlib.Path(runfiles.Rlocation(sys.argv[2], source_repo=''))
+licenses = json.loads(inventory.read_text(encoding='utf-8'))
+bundled = '--bundled' in sys.argv[3:]
+platform = {'linux': 'linux', 'darwin': 'macos', 'win32': 'windows'}[sys.platform]
+resources = worker.parent / 'clang_resources'
+assert (resources / 'sysroot').is_dir() == bundled
+for name in licenses['common'] + (licenses[platform] if bundled else []):
+    notice = resources / 'licenses' / name
+    assert notice.is_file() and notice.stat().st_size, f'Missing or empty C++ notice: {notice}'
+
 if bundled:
     # A developer SDK must not be needed on the target machine.
     for key in ('INCLUDE', 'LIB', 'CPATH', 'CPLUS_INCLUDE_PATH', 'VCINSTALLDIR', 'WindowsSdkDir'):

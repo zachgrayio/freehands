@@ -21,7 +21,8 @@ bazel test -c opt --//:bundled_cpp //code_modes/cpp:smoke
 bazel run -c opt --//:bundled_cpp //:freehands -- --tool cpp
 ```
 
-Keep the entire `clang_resources` directory next to `freehands_cpp`. The flag
+Keep the entire `clang_resources` directory next to `freehands_cpp`, including
+the [third-party notices](NOTICES.md) and license texts in `licenses/`. The flag
 stages `sysroot` alongside Clang's builtin `include` tree. The embedded Clang
 uses explicit include paths with `-nostdinc`; it does not launch Zig or fall
 back to the host SDK. The flag does not change Freehands' build toolchains.

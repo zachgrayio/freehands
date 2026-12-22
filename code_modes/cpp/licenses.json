@@ -1,0 +1,16 @@
+{
+    "common": [
+        "NOTICES.md", "LLVM.txt", "BLAKE3.txt", "Clang.txt", "compiler-rt.txt",
+        "libcxx.txt", "libcxxabi.txt", "libunwind.txt"
+    ],
+    "linux": [
+        "Zig.txt", "glibc-LICENSES.txt", "LGPL-2.1.txt", "GPL-2.0.txt",
+        "Linux-syscall-note.txt", "MIT.txt", "BSD-3-Clause.txt"
+    ],
+    "macos": ["Zig.txt", "APSL-2.0.txt"],
+    "windows": [
+        "LLVM-MinGW.txt", "LGPL-2.1.txt", "GPL-2.0.txt", "COPYING",
+        "COPYING.MinGW-w64.txt", "COPYING.MinGW-w64-runtime.txt",
+        "COPYING.winpthreads.txt", "COPYING.winstorecompat.txt"
+    ]
+}

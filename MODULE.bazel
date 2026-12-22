@@ -22,11 +22,15 @@ http_archive(
     build_file_content = """
 filegroup(
     name = "sysroot",
-    srcs = glob(["include/**", "x86_64-w64-mingw32/share/mingw32/COPYING*"]) + [
+    srcs = glob(["include/**"]) + [
         "bin/libc++.dll",
         "bin/libunwind.dll",
-        "LICENSE.TXT",
     ],
+    visibility = ["//visibility:public"],
+)
+filegroup(
+    name = "notices",
+    srcs = ["LICENSE.TXT"] + glob(["x86_64-w64-mingw32/share/mingw32/COPYING*"]),
     visibility = ["//visibility:public"],
 )
 """,
@@ -71,6 +75,30 @@ llvm.configure(
     ],
 )
 use_repo(llvm, "llvm-project")
+
+# Read the actual source trees. Do not fetch a second copy of either compiler.
+notices = use_repo_rule("//bazel:cpp_licenses.bzl", "notices")
+notices(
+    name = "cpp_llvm_notices",
+    root = "@llvm-project//:BUILD.bazel",
+    files = {
+        "LLVM.txt": "llvm/LICENSE.TXT",
+        "BLAKE3.txt": "llvm/lib/Support/BLAKE3/LICENSE",
+        "Clang.txt": "clang/LICENSE.TXT",
+        "compiler-rt.txt": "compiler-rt/LICENSE.TXT",
+        "libcxx.txt": "libcxx/LICENSE.TXT",
+        "libcxxabi.txt": "libcxxabi/LICENSE.TXT",
+        "libunwind.txt": "libunwind/LICENSE.TXT",
+    },
+)
+notices(
+    name = "cpp_zig_notices",
+    root = "@zig_config//:BUILD",
+    files = {
+        "Zig.txt": "LICENSE",
+        "glibc-LICENSES.txt": "lib/libc/glibc/LICENSES",
+    },
+)
 
 # This tag replaces the minimal SDK selection. Keep its defaults alongside
 # the frameworks linked by winit, the renderer and the clipboard backend.

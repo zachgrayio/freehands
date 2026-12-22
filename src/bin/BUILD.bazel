@@ -47,10 +47,62 @@ copy_to_directory(
     tags = ["manual"],
 )
 
+# Keep the license tree separate from header search paths. The default build
+# needs LLVM notices, but must not download a Zig or LLVM-MinGW SDK.
+copy_to_directory(
+    name = "cpp_sdk_licenses",
+    srcs = select({
+        "//bazel:windows_x86_64": [
+            "@cpp_mingw//:notices",
+            "//code_modes/cpp:licenses/GPL-2.0.txt",
+            "//code_modes/cpp:licenses/LGPL-2.1.txt",
+        ],
+        "//bazel:linux_x86_64": [
+            "@cpp_zig_notices//:Zig.txt",
+            "@cpp_zig_notices//:glibc-LICENSES.txt",
+            "//code_modes/cpp:licenses/GPL-2.0.txt",
+            "//code_modes/cpp:licenses/LGPL-2.1.txt",
+            "//code_modes/cpp:licenses/Linux-syscall-note.txt",
+            "//code_modes/cpp:licenses/MIT.txt",
+            "//code_modes/cpp:licenses/BSD-3-Clause.txt",
+        ],
+        "//bazel:macos_aarch64": [
+            "@cpp_zig_notices//:Zig.txt",
+            "//code_modes/cpp:licenses/APSL-2.0.txt",
+        ],
+    }),
+    root_paths = ["code_modes/cpp/licenses", "x86_64-w64-mingw32/share/mingw32"],
+    include_external_repositories = ["**"],
+    replace_prefixes = {"LICENSE.TXT": "LLVM-MinGW.txt"},
+    out = "sdk_licenses",
+    tags = ["manual"],
+)
+
+copy_to_directory(
+    name = "cpp_licenses",
+    srcs = [
+        "//code_modes/cpp:NOTICES.md",
+        "@cpp_llvm_notices//:LLVM.txt",
+        "@cpp_llvm_notices//:Clang.txt",
+        "@cpp_llvm_notices//:BLAKE3.txt",
+        "@cpp_llvm_notices//:compiler-rt.txt",
+        "@cpp_llvm_notices//:libcxx.txt",
+        "@cpp_llvm_notices//:libcxxabi.txt",
+        "@cpp_llvm_notices//:libunwind.txt",
+    ] + select({
+        "//:bundled_cpp_enabled": [":cpp_sdk_licenses"],
+        "//conditions:default": [],
+    }),
+    root_paths = ["code_modes/cpp", "src/bin/sdk_licenses"],
+    include_external_repositories = ["**"],
+    out = "licenses",
+    tags = ["manual"],
+)
+
 # One tree artifact so disabling the flag cannot leave a stale SDK next to the worker.
 copy_to_directory(
     name = "clang_headers",
-    srcs = ["@llvm-project//clang:builtin_headers_files"] + select({
+    srcs = [":cpp_licenses", "@llvm-project//clang:builtin_headers_files"] + select({
         "//:bundled_cpp_enabled": [":cpp_sysroot"],
         "//conditions:default": [],
     }),

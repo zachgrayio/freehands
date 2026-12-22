@@ -36,6 +36,7 @@ pub fn package(check: bool) -> Result<()> {
     dist.stage(&stage)?;
     let repo = env::current_dir()?;
     let notices = [
+        "code_modes/cpp/NOTICES.md",
         "code_modes/sql/NOTICES.md",
         "THIRD_PARTY_NOTICES.md",
         "code_modes/javascript/NOTICES.md",
