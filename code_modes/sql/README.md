@@ -29,6 +29,8 @@ flowchart LR
 
 [main.rs](main.rs) implements the [worker protocol](../../docs/code-mode-protocol.md) with `duckdb-rs`. You and the agent share one in-memory database for live cells. Inspections and draft checks never see its tables. Draft checks pass the source as a parameter to DuckDB's `json_serialize_sql`; they do not prepare or execute the draft. See [prompt.txt](prompt.txt) for the agent instructions.
 
+DuckDB uses a 512 MB memory limit and up to four threads (one for draft checks). Disk spilling is disabled so temporary query data cannot land in the workspace. A large query may fail instead of spilling. Configuration is locked, including `memory_limit`, `threads` and `temp_directory`; use smaller inputs or process data in batches. SQL variables are still available. If a transaction aborts, **Environment** retains the last readable catalog until you run `ROLLBACK;`.
+
 ## From a query to a table
 
 ```mermaid

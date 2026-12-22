@@ -2810,7 +2810,6 @@ dependencies = [
  "unicode-width 0.2.3",
  "uuid",
  "vt100",
- "vte 0.14.1",
  "webbrowser",
  "which 8.0.7",
  "windows-sys 0.61.2",
@@ -2855,6 +2854,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simdutf8",
+ "vte 0.14.1",
  "which 8.0.7",
 ]
 

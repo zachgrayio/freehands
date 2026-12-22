@@ -47,7 +47,15 @@ pub(super) struct Book {
 
 impl Inspector {
     pub fn attach(&mut self, runtime: NotebookView) {
-        self.book.runtime = runtime;
+        if !self.book.runtime.same_runtime(&runtime) {
+            // A desktop refresh often reattaches the same view. Only a different
+            // view invalidates cell references, diagnostics and the grid job queue.
+            self.book = Book {
+                runtime,
+                ..Default::default()
+            };
+            self.notice.clear();
+        }
     }
 
     fn grid_action(&mut self, index: usize, action: grid::Action) {
@@ -67,7 +75,16 @@ impl Inspector {
             .map(|v| v.page)
             .unwrap_or_default();
         match action {
-            grid::Action::Move(key) => page.step(key, table),
+            grid::Action::Move(key) => {
+                page.step(key, table);
+                if let Some(update) = b.pages.get_mut(&index)
+                    && Arc::ptr_eq(&update.cell, &cell)
+                    && update.page.same_rows(page)
+                {
+                    update.page = page;
+                    return;
+                }
+            }
             grid::Action::Sort(column) => page.sort(column),
             grid::Action::Export => (),
         }
@@ -89,6 +106,17 @@ impl Inspector {
         result: Result<anyhow::Result<GridUpdate>, tokio::task::JoinError>,
     ) {
         match result.map_err(anyhow::Error::from).and_then(|r| r) {
+            Ok(update)
+                if !self
+                    .book
+                    .runtime
+                    .shared_snapshot()
+                    .cells
+                    .get(update.index)
+                    .is_some_and(|cell| Arc::ptr_eq(cell, &update.cell)) =>
+            {
+                self.notice.clear()
+            }
             Ok(update) if update.notice.is_empty() => {
                 self.book.pages.insert(update.index, update);
                 self.notice.clear();
@@ -200,11 +228,14 @@ impl Inspector {
                 | Key::Down
                 | Key::Home
                 | Key::End
-                | Key::Char('e')
-                    if k.modifiers == KeyModifiers::ALT && !b.controls.is_empty() =>
+                | Key::Char('e' | 'E')
+                    if (k.modifiers == KeyModifiers::ALT
+                        || (matches!(k.code, Key::Char('e' | 'E'))
+                            && k.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT))
+                        && !b.controls.is_empty() =>
                 {
                     if let Some(&(_, index, _)) = b.controls.last() {
-                        let action = if k.code == Key::Char('e') {
+                        let action = if matches!(k.code, Key::Char('e' | 'E')) {
                             grid::Action::Export
                         } else {
                             grid::Action::Move(k.code)
@@ -259,5 +290,33 @@ impl Inspector {
         self.book.history = true;
         self.tail = true;
         Some(Intent::Refresh)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reattach_preserves_same_runtime_but_retires_previous_session_jobs() {
+        let mode = "sql".parse().expect("provider id");
+        let first = NotebookView::empty(mode);
+        let mut view = Inspector::default();
+        view.attach(first.clone());
+        view.book.last = 1;
+        view.book.folded.insert(0);
+        view.notice = "Reading result…".into();
+        view.book
+            .jobs
+            .spawn(async { anyhow::bail!("previous session") });
+        tokio::task::yield_now().await;
+        view.attach(first);
+        assert_eq!(view.book.jobs.len(), 1);
+        assert_eq!(view.book.last, 1);
+        view.attach(NotebookView::empty(mode));
+        assert!(view.book.jobs.is_empty());
+        assert!(view.book.folded.is_empty());
+        assert_eq!(view.book.last, 0);
+        assert!(view.notice.is_empty());
     }
 }

@@ -71,27 +71,38 @@ impl Page {
         rows
     }
 
-    fn csv(self, grid: &TablePreview) -> String {
+    pub(super) fn same_rows(self, other: Self) -> bool {
+        self.row == other.row && self.sort == other.sort
+    }
+
+    fn csv(self, grid: &TablePreview, out: &mut impl std::io::Write) -> std::io::Result<()> {
         // Quote every non-null value, including empty strings. A bare empty field is NULL.
-        fn record<'a>(out: &mut String, fields: impl Iterator<Item = Option<&'a str>>) {
+        fn record<'a>(
+            out: &mut impl std::io::Write,
+            fields: impl Iterator<Item = Option<&'a str>>,
+        ) -> std::io::Result<()> {
             for (index, field) in fields.enumerate() {
                 if index != 0 {
-                    out.push(',');
+                    out.write_all(b",")?;
                 }
                 if let Some(value) = field {
-                    out.push('"');
-                    out.push_str(&value.replace('"', "\"\""));
-                    out.push('"');
+                    out.write_all(b"\"")?;
+                    for (i, part) in value.split('"').enumerate() {
+                        if i != 0 {
+                            out.write_all(b"\"\"")?;
+                        }
+                        out.write_all(part.as_bytes())?;
+                    }
+                    out.write_all(b"\"")?;
                 }
             }
-            out.push_str("\r\n");
+            out.write_all(b"\r\n")
         }
-        let mut out = String::new();
-        record(&mut out, grid.columns.iter().map(|s| Some(s.as_str())));
+        record(out, grid.columns.iter().map(|s| Some(s.as_str())))?;
         for row in self.ordered(grid) {
-            record(&mut out, row.iter().map(Option::as_deref));
+            record(out, row.iter().map(Option::as_deref))?;
         }
-        out
+        Ok(())
     }
 
     pub(super) fn export(self, grid: &TablePreview) -> std::io::Result<std::path::PathBuf> {
@@ -106,7 +117,11 @@ impl Page {
         );
         let path = dir.join(name);
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(self.csv(grid).as_bytes())?;
+        {
+            let mut out = std::io::BufWriter::new(&mut tmp);
+            self.csv(grid, &mut out)?;
+            out.flush()?;
+        }
         tmp.persist_noclobber(&path)?;
         Ok(path)
     }
@@ -200,6 +215,11 @@ fn compare_numbers(a: &str, b: &str) -> std::cmp::Ordering {
     if let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
         let cmp = x.total_cmp(&y);
         if cmp.is_eq()
+            && let (Ok(x), Ok(y)) = (a.parse::<u128>(), b.parse::<u128>())
+        {
+            return x.cmp(&y);
+        }
+        if cmp.is_eq()
             && a.split_once('.').map(|(_, s)| s.len()) == b.split_once('.').map(|(_, s)| s.len())
             && let (Ok(x), Ok(y)) = (fixed(a), fixed(b))
         {
@@ -269,6 +289,16 @@ pub(super) fn render(
             .map(|row| row[index].as_deref().map(plain))
             .collect();
         let numeric = grid.numeric.get(index) == Some(&true);
+        let indicator = match page.sort {
+            Some((i, desc)) if i == index => {
+                if desc {
+                    "↓"
+                } else {
+                    "↑"
+                }
+            }
+            _ => "",
+        };
         let natural = grid
             .widths
             .get(index)
@@ -280,7 +310,7 @@ pub(super) fn render(
                     .max()
                     .unwrap_or(0)
             })
-            .max(label.width())
+            .max(label.width() + indicator.width())
             .max(3);
         if index != start {
             if left < 3 + natural.min(8) {
@@ -297,16 +327,6 @@ pub(super) fn render(
             Rect::new((width - left) as u16, 0, size as u16, 1),
             Action::Sort(index),
         ));
-        let indicator = match page.sort {
-            Some((i, desc)) if i == index => {
-                if desc {
-                    "↓"
-                } else {
-                    "↑"
-                }
-            }
-            _ => "",
-        };
         let title = format!(
             "{indicator}{}",
             fit(&label, size - indicator.width(), false)
@@ -332,7 +352,7 @@ pub(super) fn render(
             break;
         }
     }
-    let range = if last == 0 {
+    let range = if rows.is_empty() {
         "0 rows".into()
     } else {
         format!("{}–{last}/{} rows", first + 1, grid.total_rows)
@@ -401,6 +421,32 @@ pub(super) fn render(
 mod tests {
     use super::*;
     use crossterm::event::KeyCode as Key;
+
+    #[test]
+    fn sorted_columns_reuse_rows_reserve_header_space_and_never_invert_ranges() {
+        let grid = TablePreview {
+            columns: vec!["note".into(), "id".into()],
+            rows: vec![vec![Some("x".into()), None]; 7],
+            total_columns: 2,
+            total_rows: 7,
+            ..Default::default()
+        };
+        let p = crate::ui::shared::theme::Theme::Light.palette();
+        let mut page = Page::default();
+        page.sort(0);
+        assert_eq!(
+            render(&grid, page, None, 40, p).widths[0],
+            Constraint::Length(5)
+        );
+        let sorted = page;
+        page.step(Key::Right, &grid);
+        assert!(page.same_rows(sorted));
+        page.step(Key::Down, &grid);
+        assert!(!page.same_rows(sorted));
+        let empty = render(&grid, page, Some(&[]), 40, p);
+        assert!(empty.footer[0].to_string().starts_with("0 rows"));
+        assert!(compare_numbers(&(u128::MAX - 1).to_string(), &u128::MAX.to_string()).is_lt());
+    }
 
     #[test]
     fn column_width_is_stable_when_the_longest_value_is_on_another_page() {
@@ -537,8 +583,10 @@ mod tests {
         };
         let mut page = Page::default();
         page.sort(0);
+        let mut csv = Vec::new();
+        page.csv(&grid, &mut csv).expect("stream CSV");
         assert_eq!(
-            page.csv(&grid),
+            std::str::from_utf8(&csv).expect("UTF-8"),
             "\"id\",\"note\"\r\n\"2\",\r\n\"10\",\"a,\"\"b\"\"\nc\"\r\n,\"\"\r\n"
         );
         page.sort(0);

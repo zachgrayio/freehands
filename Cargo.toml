@@ -200,7 +200,6 @@ tui-markdown.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 uuid.workspace = true
-vte.workspace = true
 webbrowser.workspace = true
 which.workspace = true
 
