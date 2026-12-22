@@ -56,7 +56,7 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
             .expect("instructions should be a string")
             .contains("[editor]")
     );
-    assert!(first["input"].to_string().contains("[editor]"));
+    assert!(first["input"][1].to_string().contains("[editor]"));
     assert!(!first.to_string().contains("NO_EXPANSION"));
     let command = format!("{} mcp tools editor", cli());
     bash(
@@ -65,12 +65,11 @@ async fn editor_stdio_servers_are_literal_private_reusable_and_not_restored() {
     )
     .await;
     let next = request(&mut ws).await;
-    let result = next["input"]
-        .as_array()
-        .expect("request input should be a JSON array")
-        .iter()
-        .find(|v| v["type"] == "function_call_output")
-        .expect("request input should include function_call_output")["output"]
+    assert!(next["previous_response_id"].is_string());
+    let input = next["input"].as_array().expect("request input");
+    assert!(!input.contains(&first["input"][1]));
+    assert_eq!(input[0]["type"], "function_call_output");
+    let result = input[0]["output"]
         .as_str()
         .expect("function_call_output should have string output");
     assert!(result.starts_with("editor"), "{result}");

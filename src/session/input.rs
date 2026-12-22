@@ -72,10 +72,11 @@ impl Session {
 }
 
 impl ModelInput {
-    pub(crate) fn developer_prefix(&self) -> Option<&Value> {
+    // Both developer messages precede the transcript and must match the parent.
+    pub(crate) fn continuation_prefix(&self) -> [Option<&Value>; 2] {
         match &self.input {
-            Items::History(h) => h.developer_prefix.as_ref(),
-            Items::Standalone(_) => None,
+            Items::History(h) => [h.developer_prefix.as_ref(), h.runner_context.as_deref()],
+            Items::Standalone(_) => [None, None],
         }
     }
     pub(crate) fn peer_tail(&mut self, text: &str) {
@@ -100,7 +101,7 @@ impl ModelInput {
         (self.prompt_cache_key, self.previous_response_id)
     }
     pub(crate) fn can_resume(&self) -> bool {
-        matches!(&self.input,Items::History(h) if h.local && h.runner_context.is_none() && h.peer_context.is_none() && h.results.is_none())
+        matches!(&self.input,Items::History(h) if h.local && h.peer_context.is_none() && h.results.is_none())
     }
     pub(crate) fn resume(&mut self, anchor: uuid::Uuid, through: usize, id: String) -> bool {
         let Items::History(h) = &mut self.input else {
@@ -111,6 +112,7 @@ impl ModelInput {
         }
         // The parent already contains the prefix. `through` counts only transcript items.
         h.developer_prefix = None;
+        h.runner_context = None;
         h.start = through;
         self.previous_response_id = Some(id);
         true
