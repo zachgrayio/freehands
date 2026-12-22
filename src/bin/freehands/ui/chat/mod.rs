@@ -1,4 +1,5 @@
 //! One chat session. Neither rendering nor the event loop owns the host window.
+mod branch;
 mod browser;
 mod commands;
 mod context;
@@ -56,6 +57,8 @@ pub(super) struct Ui {
     followups: std::collections::VecDeque<String>,
     host: String,
     project: String,
+    branch: Option<branch::BranchWatch>,
+    refresh_workspace: bool,
     folder: String,
     last_title: String,
     interaction: Interaction,
@@ -217,6 +220,10 @@ impl Ui {
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.git_loaded()=>continue,
+                ()=branch::BranchWatch::changed(&mut self.branch)=>{
+                    self.show_workspace(&cwd);
+                    continue;
+                }
                 (title, patch) = self.peer_turns.next() => {
                     if let Err(e) = freehands::session::journal::record_diff(
                         "peer_diff", &a.session, title.clone(), patch.clone(), Default::default()

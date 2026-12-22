@@ -172,7 +172,12 @@ impl Ui {
         self.folder =
             super::feed::clean(&cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy());
         self.project = super::feed::clean(&cwd.display().to_string());
-        if let Ok(layout) = workspace::worktree::Layout::discover(cwd) {
+        let layout = workspace::worktree::Layout::discover(cwd).ok();
+        super::branch::BranchWatch::follow(
+            &mut self.branch,
+            layout.as_ref().map(|l| l.current.as_path()),
+        );
+        if let Some(layout) = layout {
             let kind = if layout.current == layout.main {
                 ""
             } else {

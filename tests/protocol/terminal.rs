@@ -613,6 +613,65 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
 }
 
 #[tokio::test]
+async fn branch_footer_updates_while_model_command_is_still_running() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    init_worktree_repo(repo.path())?;
+    let (server, mut term) = launch(repo.path(), home.path()).await?;
+    term.type_keys("switch branches\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    // Split the name so the echoed command cannot satisfy the footer assertion.
+    run_tool(
+        &mut ws,
+        "switch",
+        r#"git checkout -qb live'branch' && : >ready
+while [[ ! -e release ]]; do sleep 0.05; done"#,
+    )
+    .await;
+    wait_for_file(&repo.path().join("ready")).await?;
+    term.until(" · livebranch").await;
+    fs::write(repo.path().join("release"), "")?;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Worked for").await;
+    // Git replaces HEAD atomically. Subsequent external changes must also wake idle chat.
+    git(repo.path(), &["checkout", "-q", "--detach"])?;
+    term.until(" · detached").await;
+    git(repo.path(), &["checkout", "-q", "trunk"])?;
+    term.until(" · trunk").await;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_branch_footer_follows_the_linked_head_then_returns() -> anyhow::Result<()> {
+    use freehands::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    init_worktree_repo(repo.path())?;
+    let layout = Layout::discover(repo.path())?;
+    let (_server, mut term) = launch(&layout.main, home.path()).await?;
+    term.type_keys("/worktree initial\r");
+    term.until("wt: initial").await;
+    let linked = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "initial")
+        .expect("linked checkout")
+        .0;
+    git(&linked, &["checkout", "-qb", "alternate"])?;
+    term.until("wt: alternate").await;
+    term.type_keys("/worktree finish\r");
+    term.until("Merged alternate into trunk").await;
+    assert!(!linked.exists());
+    git(&layout.main, &["checkout", "-qb", "backhome"])?;
+    term.until(" · backhome").await;
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Result<()> {
     use freehands::workspace::worktree::Layout;
     let home = tempfile::tempdir()?;
