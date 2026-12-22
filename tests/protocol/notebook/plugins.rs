@@ -91,6 +91,101 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
     assert!(!cli(home.path(), &["list"])?.contains("python"));
     Ok(())
 }
+#[tokio::test]
+async fn prewarmed_inspectors_are_consumed_once_and_refilled_after_a_wave() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+        .replace("\r\n", "\n")
+        .replace("name=\"python\"", "name=\"warm\"")
+        .replace(
+            "\"persistent\": True",
+            "\"inspect\": True, \"persistent\": True",
+        )
+        .replace(
+            "request[\"action\"] != \"eval\"",
+            "request[\"action\"] != \"inspect\"",
+        )
+        .replace(
+            "        continue\n    if request[\"type\"] == \"check\"",
+            r#"        marker = str(os.getpid()) + '-' + os.urandom(8).hex()
+        namespace['__marker'] = marker
+        open(os.path.join(os.path.dirname(__file__), marker), 'w').close()
+        continue
+    if request["type"] == "check""#,
+        );
+    install(home.path(), &worker)?;
+    let registry = home.path().join("code_modes");
+    let spec = fs::read_to_string(registry.join("python.toml"))?
+        .replace("name = \"python\"", "name = \"warm\"")
+        .replace("prewarm_inspect = false", "prewarm_inspect = true")
+        .replace("inspect = false", "inspect = true");
+    fs::write(registry.join("warm.toml"), spec)?;
+    let (_dir, home, mut child, mut ws) = start_session("warm", home).await?;
+    let initialized = async |count| -> Result<Vec<String>> {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let mut pids = Vec::new();
+                for entry in fs::read_dir(home.path().join("example plugin"))? {
+                    let name = entry?.file_name().to_string_lossy().into_owned();
+                    if name.contains('-') {
+                        pids.push(name);
+                    }
+                }
+                if pids.len() >= count {
+                    return Ok(pids);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    };
+    // Observe actual handshakes before sending any model code. No timing
+    // threshold on inspection latency is needed to prove the pool was used.
+    let first = initialized(2).await?;
+    assert_eq!(first.len(), 2);
+    let args = json!({"action":"inspect", "code":"assert 'used' not in globals(); used=True; print(__marker)"});
+    let calls = (0..4)
+        .map(|i| {
+            json!({
+                "type":"function_call", "name":"warm", "call_id":format!("warm{i}"),
+                "arguments":args.to_string()
+            })
+        })
+        .collect();
+    send(&mut ws, done("wave", Value::Array(calls))).await;
+    let reply = recv(&mut ws).await;
+    let results: Vec<_> = reply["input"]
+        .as_array()
+        .context("results")?
+        .iter()
+        .filter_map(|item| item["output"].as_str())
+        .collect();
+    assert_eq!(results.len(), 4, "{results:?}");
+    for pid in first {
+        assert_eq!(
+            results
+                .iter()
+                .filter(|s| s.lines().next() == Some(pid.as_str()))
+                .count(),
+            1,
+            "{results:?}"
+        );
+    }
+    assert!(
+        results.iter().all(|s| s.contains("[inspect 0]")),
+        "{results:?}"
+    );
+    // Four consumed workers and four fresh replacements.
+    assert_eq!(initialized(8).await?.len(), 8);
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(10), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
 #[test]
 fn worker_rejects_invalid_or_oversized_greetings() -> Result<()> {
     for (script, expected) in [

@@ -1,6 +1,7 @@
 //! One persistent worker per runner; independent inspections use disposable workers. No interpreter state in the TUI.
 mod jobs;
 pub(super) mod login;
+pub(crate) mod pool;
 pub(super) mod process;
 #[cfg(windows)]
 use super::command;
@@ -331,6 +332,12 @@ impl Worker {
         self.ready = true;
         Ok(())
     }
+    async fn handshake(&mut self) -> Result<()> {
+        tokio::time::timeout(self.mode.startup_timeout(), self.initialize(false))
+            .await
+            .context("Code mode handshake timed out")?
+    }
+
     async fn submit(
         &mut self,
         request: &Host<'_>,
@@ -338,9 +345,7 @@ impl Worker {
         allow_spawn: Option<&CancellationToken>,
     ) -> Result<(i32, usize, Vec<protocol::Binding>)> {
         if !self.ready {
-            tokio::time::timeout(self.mode.startup_timeout(), self.initialize(false))
-                .await
-                .context("Code mode handshake timed out")??;
+            self.handshake().await?;
         }
         #[cfg(target_os = "macos")]
         {
@@ -587,12 +592,7 @@ pub async fn check_draft(mode: ToolMode, code: &str) -> Result<Vec<protocol::Dia
 
 /// Start a disposable worker and verify its protocol and declared capabilities.
 pub async fn check_worker(mode: ToolMode) -> Result<()> {
-    probe(mode, async |worker| {
-        tokio::time::timeout(mode.startup_timeout(), worker.initialize(false))
-            .await
-            .context("Code mode handshake timed out")?
-    })
-    .await?;
+    probe(mode, async |worker| worker.handshake().await).await?;
     if mode.capabilities().diagnostics {
         tokio::time::timeout(Duration::from_secs(10), check_draft(mode, ""))
             .await
@@ -701,6 +701,18 @@ impl Notebook {
             (&mut *live, self.view.clone())
         };
         ensure!(!cancel.is_cancelled(), "Interrupted");
+        let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
+        let deadline = tokio::time::Instant::now() + duration;
+        if inspect {
+            slot.worker = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
+                _ = tokio::time::sleep_until(deadline) => {
+                    return Ok(("\n[Timeout; inspect worker discarded 124]".into(), 124));
+                }
+                result = pool::take(args.tool(), cwd, session) => result?,
+            };
+        }
         let fresh = slot.worker.is_none();
         // Taking ownership loses the worker on cancellation, including if
         // this future is dropped. Only a valid reply can put it back.
@@ -722,7 +734,12 @@ impl Notebook {
         if notebook && let Ok(mut view) = view.0.write() {
             Arc::make_mut(&mut view).running = Some((title.chars().take(256).collect(), started));
         }
-        let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
+        // Inspection time includes any remaining speculative startup.
+        let deadline = if inspect {
+            deadline
+        } else {
+            tokio::time::Instant::now() + duration
+        };
         let status = {
             let observe = monitor::observe(
                 monitor,
@@ -736,7 +753,7 @@ impl Notebook {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(anyhow::anyhow!("Interrupted")),
-                _ = tokio::time::sleep(duration) => Err(anyhow::anyhow!("Timeout")),
+                _ = tokio::time::sleep_until(deadline) => Err(anyhow::anyhow!("Timeout")),
                 result = worker.submit(&request, path, allow_spawn) => result,
                 never = observe => match never {},
             }

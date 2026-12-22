@@ -52,6 +52,7 @@ diagnostics = true
 | `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH`. |
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
+| `prewarm_inspect` | Opt in to speculative initialization for slow inspectors (default false). Initialization must be side-effect free and must not cache workspace contents. The host starts up to two unused workers per active turn, growing on demand to the lesser of four and the read limit. Each runs at most one inspection. |
 | `startup_timeout_s` | Execution worker handshake timeout in seconds. Default 10, clamped to 1–60. Does not extend the prompt or draft-check deadlines. |
 | `turn_scoped` | Reuse the worker for unpeered evaluations within one turn. Defaults to false. Requires a nonpersistent provider. |
 | `command_description` | Opt into the compact command schema for solo `exec`. Requires a nonpersistent provider with no terminator. |

@@ -58,6 +58,8 @@ struct Plugin {
     #[serde(default)]
     args: Vec<String>,
     startup_timeout_s: Option<u64>,
+    #[serde(default)]
+    prewarm_inspect: bool,
     label: Option<String>,
     description: Option<String>,
     command_description: Option<String>,
@@ -382,6 +384,10 @@ impl ToolMode {
     /// Operations declared by the manifest and checked on worker startup.
     pub fn capabilities(self) -> Capabilities {
         self.plugin().map(|p| p.capabilities).unwrap_or_default()
+    }
+    pub(crate) fn prewarm_inspect(self) -> bool {
+        self.plugin()
+            .is_some_and(|p| p.prewarm_inspect && p.capabilities.inspect)
     }
     pub(super) fn startup_timeout(self) -> std::time::Duration {
         let seconds = self

@@ -73,6 +73,11 @@ pub(super) fn coordinated() -> bool {
     ACTIVE.try_with(|_| ()).is_ok()
 }
 
+// A prestarted process cannot inherit a command's writer group.
+pub(super) fn has_reservation() -> bool {
+    ACTIVE.try_with(|groups| !groups.is_empty()).unwrap_or(false)
+}
+
 pub(super) fn attach(cmd: &mut CommandWrap) {
     let _ = ACTIVE.try_with(|groups| os::attach(cmd, groups));
 }

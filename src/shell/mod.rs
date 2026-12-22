@@ -10,6 +10,7 @@ pub use cell::Cell;
 mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;
+pub(crate) use notebook::pool;
 pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
 
 mod plugin;
@@ -66,6 +67,10 @@ pub trait Runner: Sync {
     fn max_concurrency(&self) -> usize {
         1
     }
+    /// Whether inspections run on local workers in the calling turn task.
+    fn local_inspections(&self) -> bool {
+        false
+    }
     /// Stop and join outstanding work before returning control to the user.
     fn finish_turn(&mut self) -> impl Future<Output = Result<()>> + Send {
         std::future::ready(Ok(()))
@@ -102,6 +107,9 @@ pub struct Local {
 }
 
 impl Runner for Local {
+    fn local_inspections(&self) -> bool {
+        true
+    }
     async fn finish_turn(&mut self) -> Result<()> {
         self.notebook.finish_turn().await
     }

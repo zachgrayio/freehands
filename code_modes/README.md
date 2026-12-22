@@ -59,7 +59,7 @@ Criterion point estimates in **milliseconds per operation** (10 samples, 54 case
 | Inspect (including startup) | 30.602 | 562.527 | 10.627 | 146.850 | 7.317 |
 | Draft check (including startup) | NA | NA | 8.642 | 55.716 | 6.977 |
 
-Method timing starts **after** `ready` and ends when the client receives and decodes the response. Even with a live notebook, each `inspect` runs in a separate, disposable worker without the session's bindings. Both inspection rows use fresh workers; only the timer start differs. The benchmark reuses a persistent `eval` worker for up to 128 calls per batch. Bash still launches a shell inside the method. File timings include compiling or interpreting the cell.
+Method timing starts **after** `ready` and ends when the client receives and decodes the response. Even with a live notebook, each `inspect` runs in a separate, disposable worker without the session's bindings. Both inspection rows use fresh workers; only the timer start differs. These direct protocol benchmarks bypass the host's [turn-scoped inspector pool](../docs/collaborative-notebooks.md). The benchmark reuses a persistent `eval` worker for up to 128 calls per batch. Bash still launches a shell inside the method. File timings include compiling or interpreting the cell.
 
 Startup measures launch through `ready`. Rows marked `including startup` start before launch and include initialization. Prompt is a first-frame request, not a method on an initialized worker. Each row is sampled independently; do not subtract rows to estimate method costs. None includes shutdown or output verification.
 

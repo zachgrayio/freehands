@@ -351,6 +351,9 @@ pub(super) struct Editor {
     pub local: shell::Local,
 }
 impl shell::Runner for Editor {
+    fn local_inspections(&self) -> bool {
+        true
+    }
     async fn finish_turn(&mut self) -> anyhow::Result<()> {
         self.local.finish_turn().await
     }

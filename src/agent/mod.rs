@@ -370,8 +370,26 @@ impl<R: shell::Runner> Agent<R> {
         let mut turn = c.clone();
         turn.cancel = c.cancel.child_token();
         let _guard = turn.cancel.clone().drop_guard();
-        let r = self.run(text, images, &turn).await;
-        let cleanup = self.runner.finish_turn().await;
+        let mode = self.settings.tool;
+        let (r, inspectors) = if self.runner.local_inspections()
+            && mode.prewarm_inspect()
+            && !turn.cancel.is_cancelled()
+            && self.peer.as_ref().is_none_or(|p| p.is_read(&[], &turn))
+        {
+            shell::pool::during(
+                mode,
+                self.session.meta.cwd.clone(),
+                self.session.dir.clone(),
+                self.runner.max_concurrency(),
+                &turn.cancel,
+                // Keep the large agent state machine out of the task-local wrapper.
+                Box::pin(self.run(text, images, &turn)),
+            )
+            .await
+        } else {
+            (self.run(text, images, &turn).await, Ok(()))
+        };
+        let cleanup = self.runner.finish_turn().await.and(inspectors);
         if let Err(error) = &cleanup
             && let Err(e) = self
                 .session

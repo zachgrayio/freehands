@@ -103,6 +103,7 @@ impl<R: shell::Runner> Agent<R> {
             let args = &wave[0].args;
             // A reservation controls concurrency, not authorship. Even alone,
             // an empty declaration must never claim incidental workspace edits.
+            let inspecting = matches!(args.action, Some(shell::cell::Action::Inspect));
             let serial = !wave[0].read;
             let declared = args.editing.clone();
             let no_edits = self.peer.as_ref().is_some_and(|p| p.is_read(&declared, c));
@@ -174,6 +175,9 @@ impl<R: shell::Runner> Agent<R> {
                 Some(w) => w.during(run, c, commands, Some(&declared)).await,
                 None => run.await,
             };
+            if inspecting && !c.cancel.is_cancelled() {
+                shell::pool::replenish(commands);
+            }
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
             let verified = match live.as_deref_mut() {
