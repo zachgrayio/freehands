@@ -404,6 +404,66 @@ async fn job_session(
 )> {
     start_session(tool, tempfile::tempdir()?).await
 }
+
+#[tokio::test]
+async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        .args([
+            "exec", "--peer", "--json", "--sync", "--tool", "bash", "--auth", "api",
+        ])
+        .env("FREEHANDS_HOME", home.path())
+        .env("OPENAI_API_KEY", "test-key")
+        .env(
+            "OPENAI_BASE_URL",
+            format!("http://{}/v1", server.local_addr()?),
+        )
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
+    let wait = Duration::from_secs(10);
+    let ready = timeout(wait, lines.next_line()).await??.context("ready")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&ready)?,
+        json!({"ready":true})
+    );
+    let prompt = "first line\nsecond \"quoted\" line";
+    child
+        .stdin
+        .as_mut()
+        .context("stdin")?
+        .write_all(format!("{}\n", json!(prompt)).as_bytes())
+        .await?;
+    let (stream, _) = timeout(wait, server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    let first = recv(&mut ws).await;
+    assert!(
+        first["input"]
+            .to_string()
+            .contains(&json!(prompt).to_string())
+    );
+    send(&mut ws, done("reply", say("finished"))).await;
+    let line = timeout(wait, lines.next_line()).await??.context("answer")?;
+    assert_eq!(serde_json::from_str::<Value>(&line)?["answer"], "finished");
+    // Child::wait would close stdin and release the session itself.
+    assert!(
+        timeout(Duration::from_millis(100), lines.next_line())
+            .await
+            .is_err()
+    );
+    drop(child.stdin.take());
+    assert!(timeout(wait, child.wait()).await??.success());
+    Ok(())
+}
+
 async fn start_session(
     tool: &str,
     home: tempfile::TempDir,

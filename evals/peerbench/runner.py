@@ -16,6 +16,7 @@ from aiohttp import web
 
 from ..distribution import CODEX_FILES, distribution_files, installed_binary
 from ..meter import EFFORT, LIMIT, MODEL, OUTPUT_CAP, Meter, check_plan, spent
+from .execution import synchronized
 from .scenarios import SCENARIOS
 
 HERE = Path(__file__).resolve().parent
@@ -132,65 +133,27 @@ async def agent(client, ticket, meter, barrier, done, out, prompt):
     folder = out / ticket
     (folder / 'prompt.txt').write_text(prompt)
     with (folder / 'events.jsonl').open('wb') as events, (folder / 'stderr').open('wb') as err:
-        proc = await asyncio.create_subprocess_exec(
-            *client,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=err,
-            limit=8 << 20,
-        )
-
-        async def rpc(num, method, params):
-            msg = {'id': num, 'jsonrpc': '2.0', 'method': method, 'params': params}
-            proc.stdin.write((json.dumps(msg) + '\n').encode())
-            await proc.stdin.drain()
-            while line := await proc.stdout.readline():
-                events.write(line)
-                events.flush()
-                reply = json.loads(line)
-                if reply.get('id') == num:
-                    if 'error' in reply:
-                        raise RuntimeError(reply['error'])
-                    return reply['result']
-            raise RuntimeError(f'{ticket}: ACP closed during {method}')
-
-        if client[-1] == 'acp':
-            await rpc(1, 'initialize', {'protocolVersion': 1})
-            session = await rpc(2, 'session/new', {'cwd': WORK, 'mcpServers': []})
-            await barrier.wait()
-            try:
-                result = await rpc(
-                    3,
-                    'session/prompt',
-                    {
-                        'sessionId': session['sessionId'],
-                        'prompt': [{'type': 'text', 'text': prompt}],
-                    },
+        async with AsyncExitStack() as stack:
+            if meter.codex:
+                proc = await asyncio.create_subprocess_exec(
+                    *client, stdin=asyncio.subprocess.PIPE, stdout=events, stderr=err,
                 )
-                if result['stopReason'] != 'end_turn':
-                    raise RuntimeError(result)
-            except RuntimeError:
-                if not meter.budget_stopped:
-                    raise
-        else:
-            await barrier.wait()
-            proc.stdin.write(prompt.encode())
-            await proc.stdin.drain()
-            proc.stdin.close()
-            while line := await proc.stdout.readline():
-                events.write(line)
-                events.flush()
-            if await proc.wait() and not meter.budget_stopped:
-                raise RuntimeError(f'{ticket}: Codex exited nonzero')
-        if meter.pending.exists() or not meter.ledger.exists():
-            raise RuntimeError(f'{ticket}: unresolved usage')
-        await done(ticket, meter.budget_stopped)
-        if client[-1] == 'acp':
-            # Keep all sessions alive until the last handoff.
-            await barrier.wait()
-            proc.stdin.close()
-            if await asyncio.wait_for(proc.wait(), 15):
-                raise RuntimeError(f'{ticket}: ACP shutdown failed')
+                await barrier.wait()
+                await proc.communicate(prompt.encode())
+                failed = proc.returncode != 0
+            else:
+                submit = await stack.enter_async_context(synchronized(client, events=events, stderr=err))
+                await barrier.wait()
+                result = await submit(prompt)
+                failed = result.get('failed', False)
+            if failed and not meter.budget_stopped:
+                raise RuntimeError(f'{ticket}: exec failed; check stderr')
+            if meter.pending.exists() or not meter.ledger.exists():
+                raise RuntimeError(f'{ticket}: unresolved usage')
+            await done(ticket, meter.budget_stopped)
+            if not meter.codex:
+                # Hold the complete roster, including budget stops, through the last handoff.
+                await barrier.wait()
 
 
 def client_command(mode, base, port, ticket, token, tool):
@@ -246,7 +209,10 @@ p=Path(os.environ['CODEX_HOME']);p.mkdir(parents=True,exist_ok=True)
         EFFORT,
         '--tool',
         tool,
-        'acp',
+        'exec',
+        '--json',
+        '--sync',
+        *(['--peer'] if mode == 'peered' else []),
     ]
 
 
@@ -280,6 +246,7 @@ async def trial(args, scenario=None):
     out.mkdir()
     metadata = {
         'mode': args.mode,
+        'transport': 'exec',
         'tool': tool,
         'ticket_budget': args.ticket_budget,
         'api_output_cap': None if helper else args.api_output_cap,
@@ -399,7 +366,10 @@ async def trial(args, scenario=None):
             raise
         for _, ticket, _ in clients:
             rows = (out / ticket / 'wire.jsonl').read_text().splitlines()
-            if any(json.loads(row)['peer_digest'] for row in rows) != (args.mode == 'peered'):
+            # Later incremental requests need not repeat the initial roster.
+            visible = [json.loads(row)['peer_digest'] for row in rows]
+            expected = args.mode == 'peered'
+            if not visible or visible[0] != expected or (not expected and any(visible)):
                 raise RuntimeError(f'Unexpected peer visibility: {ticket}')
         if args.paid:
             await capture(archive, out / 'final.tar')
