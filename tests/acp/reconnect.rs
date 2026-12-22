@@ -84,7 +84,7 @@ async fn replacing_editor_respects_locks_and_reopens_after_exit() {
         root.path(),
         &root.path().join("home"),
         &server,
-        &[],
+        &["--tool", "bash"],
         std::fs::File::create(&log).expect("recovery log").into(),
     );
     fresh.init().await;

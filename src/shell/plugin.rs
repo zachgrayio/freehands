@@ -253,8 +253,33 @@ impl ToolMode {
         BUNDLED.iter().map(|(mode, _)| *mode)
     }
 
-    // Startup tolerates unavailable defaults. Explicit lists from the CLI and
-    // live updates must never silently change the requested set of providers.
+    fn is_bundled_cpp(self) -> bool {
+        self.name() == "cpp" && Self::bundled().any(|mode| mode == self)
+    }
+
+    // The bundled C++ worker can answer Prompt without a usable system SDK.
+    // Share one disposable initialization across Auto sessions, not live cells.
+    async fn auto_probe(self, home: &Path) -> Result<()> {
+        self.register(home).await?;
+        if self.is_bundled_cpp() {
+            static CPP: tokio::sync::OnceCell<Result<(), String>> =
+                tokio::sync::OnceCell::const_new();
+            let result = CPP
+                .get_or_init(|| async {
+                    super::notebook::check_worker(self)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            if let Err(reason) = result {
+                anyhow::bail!("{reason}");
+            }
+        }
+        Ok(())
+    }
+
+    // Explicit lists still reject typos and missing providers. Only the bundled
+    // C++ runtime is optional when a usable alternative remains.
     pub(crate) async fn auto_providers(
         home: &Path,
         mut candidates: Vec<Self>,
@@ -275,15 +300,22 @@ impl ToolMode {
         }
         use futures_util::{StreamExt, stream};
         let mut failures = Vec::new();
+        let mut unavailable_cpp = None;
         let mut providers = Vec::new();
         let mut probes = stream::iter(candidates)
-            .map(|mode| async move { (mode, mode.register(home).await) })
+            .map(|mode| async move { (mode, mode.auto_probe(home).await) })
             .buffered(4);
         while let Some((mode, result)) = probes.next().await {
             match result {
                 Ok(()) => providers.push(mode),
+                Err(e) if mode.is_bundled_cpp() => {
+                    unavailable_cpp = Some(format!("cpp: {e:#}"));
+                }
                 Err(e) => failures.push(format!("{}: {e:#}", mode.name())),
             }
+        }
+        if providers.is_empty() {
+            failures.extend(unavailable_cpp);
         }
         ensure!(
             !providers.is_empty(),

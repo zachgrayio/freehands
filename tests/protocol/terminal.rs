@@ -248,7 +248,8 @@ async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
 async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -322,7 +323,8 @@ async fn busy_inspector_ctrl_c_interrupts_instead_of_copying() -> anyhow::Result
 async fn live_inspector_completes_and_checks_drafts_in_the_tui() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (_server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -873,7 +875,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     drop(blank);
     let branch = "feat/empty";
     let (_server, mut term) =
-        super::pty::launch_terminal(&main, home, &["--worktree", branch]).await?;
+        super::pty::launch_terminal(&main, home, &["--worktree", branch, "--tool", "bash"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -1004,7 +1006,8 @@ async fn resumed_peer_shutdown_does_not_chmod_wake_sockets() -> anyhow::Result<(
     session.save().await?;
     let id = session.meta.id.clone();
     drop(session);
-    let (_server_b, mut b) = super::pty::launch_terminal(dir, home, &["--resume", &id]).await?;
+    let (_server_b, mut b) =
+        super::pty::launch_terminal(dir, home, &["--resume", &id, "--tool", "bash"]).await?;
     b.until("Resumed").await;
     let roster = || -> anyhow::Result<Vec<Value>> {
         let list = freehands::peer::run(home, dir, freehands::peer::Command::List)?;
