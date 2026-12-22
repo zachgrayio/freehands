@@ -106,14 +106,18 @@ impl<R: shell::Runner> Agent<R> {
                 "",
             ),
         };
-        Request::turn(
+        let mut body = Request::turn(
             s,
             instructions,
             context,
             self.context_window(),
             self.settings.providers(),
             self.interface(),
-        )
+        );
+        if self.settings.base != crate::auth::BASE && s.meta.model.contains("claude") {
+            body.history.late_developer_as_user();
+        }
+        body
     }
     pub(super) async fn credentials(
         &self,
