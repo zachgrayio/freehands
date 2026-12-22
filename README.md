@@ -17,14 +17,14 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
-Freehands extends the single-tool approach to other programming languages through code modes. With [auto mode](docs/collaborative-notebooks.md#auto-mode) (the default), the agent can choose a language per call and keep several notebooks live. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
+Freehands extends the single-tool approach to other programming languages through multiple code-modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
 ## Novel Contributions
 
 - **[Peering](docs/peering.md)** coordinates edits through path reservations and change tracking. Freehands rejects stale writes so agents can revise their plans against the latest files.
 - **[Collaborative Notebooks](docs/collaborative-notebooks.md)** give the agent a persistent interpreter for writing and running code. You can follow its work or run your own cells using the variables and functions it defined.
 - **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets developers add a new interpreter as a standalone executable without modifying the agent runtime.
-- **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and remove selected items without changing the chat history.
+- **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript surgically edit items without changing the chat history.
 
 ## Getting started
 
