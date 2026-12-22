@@ -12,6 +12,35 @@ bazel run -c opt //:freehands -- --tool cpp
 
 In **Code** (`/code`), submit `int x = 21;` and then `x * 2` as separate cells. The second prints `42`. Use top-level statements, not `main()`. Omit the last semicolon to display a scalar result. Include headers you need, such as `<filesystem>`.
 
+## Experimental bundled SDK
+
+To test a worker that needs no installed C++ development tools **at runtime**:
+
+```sh
+bazel test -c opt --//:bundled_cpp //code_modes/cpp:smoke
+bazel run -c opt --//:bundled_cpp //:freehands -- --tool cpp
+```
+
+Keep the entire `clang_resources` directory next to `freehands_cpp`. The flag
+stages `sysroot` alongside Clang's builtin `include` tree. The embedded Clang
+uses explicit include paths with `-nostdinc`; it does not launch Zig or fall
+back to the host SDK. The flag does not change Freehands' build toolchains.
+
+- **Windows x64:** LLVM-MinGW UCRT headers, libc++ and libunwind DLLs. The
+  worker still needs the Visual C++ runtime, not the SDK or import libraries.
+  Clang emits MinGW ABI IR; the native COFF backend keeps ORC initializer and
+  unwind sections. [mingw_jit.h](mingw_jit.h) binds DLL data and wraps cell
+  initializers so exceptions don't escape into the MSVC host. This is not a
+  general MinGW linker; not all CRT functions or Windows libraries are exposed.
+- **Linux x64:** Zig's glibc and kernel headers (glibc 2.36 baseline), with
+  LLVM-project libc++, libc++abi and libunwind linked into the worker.
+- **macOS arm64:** Zig's Darwin C headers and LLVM-project libc++ headers.
+  Symbols come from the OS runtimes. This is not the Apple framework SDK.
+
+This is a spike, off by default. Before shipping, run the full smoke suite
+on native Linux and macOS runners and check redistribution notices for the
+bundled headers and libraries. The SDK requirements below apply to the default build.
+
 ## What runs where
 
 ```mermaid

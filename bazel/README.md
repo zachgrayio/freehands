@@ -38,7 +38,9 @@ files and other effects of code that already ran are not rolled back.
 C++ supports [managed jobs](../docs/collaborative-notebooks.md#c-managed-jobs)
 in solo `exec`. The worker does not offer binding previews or draft checking.
 
-The build toolchain is not a runtime SDK. To include standard headers you
+For the opt-in `--//:bundled_cpp` experiment, see [bundled SDK](../code_modes/cpp/README.md#experimental-bundled-sdk).
+
+By default the build toolchain is not a runtime SDK. To include standard headers you
 need a compatible local C++ development environment: GCC's libstdc++ development
 headers and `libstdc++.so.6` on Linux, Xcode Command Line Tools on macOS, or
 MSVC and a Windows SDK on Windows. Native symbol resolution depends on the
