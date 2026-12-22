@@ -14,6 +14,74 @@ def worker_exit(code):
     return f'exit {code} (0x{code & 0xffffffff:08x})'
 
 
+def template_recovery(cell):
+    # Keep these in one live notebook. In particular, don't exercise string
+    # concatenation before the invalid lambda: it masks the missing symbol.
+    cell('std::string word = "world";', '')
+    cell('auto bad = [&]() { return word + word; };', 'error:', 1)
+    cell('std::string both = word + word;', '')
+    cell('word = "hello " + word; std::cout << word;', 'hello world')
+
+    # LLVM #146770: correcting a typo must emit the previously discarded pow.
+    cell('#include <cmath>', '')
+    cell('(10-) * std::pow(2, 2);', 'error:', 1)
+    cell('std::cout << "power=" << (10-1) * std::pow(2, 2);', 'power=36')
+
+    # Force first use from an ill-formed function, then actually call a valid
+    # one. Merely parsing the second definition doesn't force JIT linkage.
+    cell('template<class T> T twice(T x) { return x + x; }', '')
+    cell('double broken_twice(double x) { return twice(x) + missing; }', 'error:', 1)
+    cell('double valid_twice(double x) { return twice(x); }', '')
+    cell('std::cout << "twice=" << valid_twice(21);', 'twice=42')
+    cell('template<class T> struct Holder { static T value; }; '
+         'template<class T> T Holder<T>::value = T(7);', '')
+    cell('int bad_holder() { return Holder<int>::value + missing; }', 'error:', 1)
+    cell('std::cout << "value=" << Holder<int>::value;', 'value=7')
+
+    # An invalid overload must not stay bound to a template across retries.
+    cell('struct Tag {}; template<class T> int lookup(T t) { return resolve(t); }', '')
+    cell('int resolve(Tag) { return missing; } int bad_lookup() { return lookup(Tag{}); }',
+         'error:', 1)
+    cell('int still_bad() { return lookup(Tag{}); }', 'error:', 1)
+    cell('int resolve(const Tag &) { return 8; }', '')
+    cell('std::cout << "lookup=" << lookup(Tag{});', 'lookup=8')
+    cell('std::cout << word << ":" << both;', 'hello world:worldworld')
+
+
+def failed_cell_recovery(cell):
+    # Neither global initializers nor top-level statements from a rejected
+    # cell should run with the next valid input. Earlier lazy code must live.
+    cell('int counter = 0; inline int previous() { return 17; }', '')
+    cell('int rejected = ++counter + previous(); int bad_init = missing;', 'error:', 1)
+    cell('++counter; missing;', 'error:', 1)
+    cell('std::cout << "count=" << counter;', 'count=0')
+    cell('int retry() { return 1; } int bad_fn() { return missing; }', 'error:', 1)
+    cell('int retry() { return 2; }', '')
+    cell('std::cout << "retry=" << retry();', 'retry=2')
+
+    # Rejected out-of-line definitions must not hide the original declaration.
+    cell('struct Example { static int member(); };', '')
+    cell('inline int Example::member() { return 1; } int rejected_member = missing;',
+         'error:', 1)
+    cell('inline int Example::member() { return 2; }', '')
+    cell('std::cout << "member=" << Example::member();', 'member=2')
+
+    if sys.platform.startswith('linux'):
+        # An undefined ELF alias fails during CodeGen, after vtable emission.
+        cell('struct Virtual { virtual int key(); };', '')
+        cell('int Virtual::key() { return 1; } '
+             'extern "C" int bad_alias() __attribute__((alias("no_target")));',
+             'error:', 1)
+        cell('int Virtual::key() { return 2; }', '')
+        cell('std::cout << "virtual=" << Virtual().key();', 'virtual=2')
+
+    # A deferred diagnostic arrives after the call has emitted IR.
+    cell('template<class T> int narrow(T x) { static_assert(sizeof(T) == 1); return 42; }', '')
+    cell('narrow(3.14);', 'error:', 1)
+    cell('std::cout << "previous=" << previous();', 'previous=17')
+    cell('std::cout << "narrow=" << narrow(char{});', 'narrow=42')
+
+
 worker = pathlib.Path(sys.argv[1]).absolute()
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -86,6 +154,8 @@ with tempfile.TemporaryDirectory() as tmp:
             return text
 
         assert send(type='initialize', protocol=1)['type'] == 'ready'
+        template_recovery(cell)
+        failed_cell_recovery(cell)
         if sys.platform == 'win32':
             listing = cell('''#include <filesystem>
 #include <set>

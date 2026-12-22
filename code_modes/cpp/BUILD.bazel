@@ -39,6 +39,7 @@ exports_files(["plugin.toml"])
 cc_binary(
     name = "freehands_cpp",
     srcs = ["main.cpp", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
+    additional_compiler_inputs = ["prompt.txt"],
     additional_linker_inputs = select({
         "@platforms//os:windows": [":runtime_resource"],
         "//conditions:default": [],

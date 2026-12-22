@@ -37,7 +37,12 @@ source. The upstream CLI is a separate target (`bazel build
 Select `/code cpp` between turns. Try `int x = 21;` in one cell and `x * 2`
 in the next. Use `inspect` for fresh, independent reads. The worker runs
 native C++20 with your permissions. A crash can discard all bindings.
-It does not offer rollback, binding previews, draft checking or managed jobs.
+The `clang_repl_*` patches in `MODULE.bazel` let later cells retry failed
+compilations without reusing discarded template definitions or executing
+rejected code. When updating LLVM, run `bazel test -c opt //code_modes/cpp:smoke`
+before removing these backports. This is compiler error recovery, not undo:
+files and other effects of code that already ran are not rolled back.
+The worker does not offer binding previews, draft checking or managed jobs.
 
 The build toolchain is not a runtime SDK. To include standard headers you
 need a compatible local C++ development environment: GCC's libstdc++ development

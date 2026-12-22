@@ -39,6 +39,9 @@ llvm.configure(
     targets = [],
     patches = [
         "//bazel:clang_repl_cleanups.patch",
+        "//bazel:clang_repl_template_recovery.patch",
+        "//bazel:clang_repl_drop_failed_ir.patch",
+        "//bazel:clang_repl_member_lookup.patch",
         "//bazel:llvm_orc_libunwind.patch",
         "//bazel:llvm_coff.patch",
     ],

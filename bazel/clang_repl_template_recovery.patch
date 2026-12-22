@@ -1,0 +1,303 @@
+Backport of https://github.com/llvm/llvm-project/pull/226253
+(9f885a367ec1f3fc738cc63e162f5e49eae47597; Apache-2.0 WITH LLVM-exception).
+Reset failed implicit instantiations, including static data and deduced returns.
+Remove once the LLVM pin passes code_modes/cpp/smoke.py without this patch.
+
+--- a/clang/include/clang/AST/DeclTemplate.h
++++ b/clang/include/clang/AST/DeclTemplate.h
+@@ -2733,10 +2733,12 @@
+   }
+
++  /// An invalid location means that no instantiation was requested yet.
+   void setPointOfInstantiation(SourceLocation Loc) {
+-    assert(Loc.isValid() && "point of instantiation must be valid!");
+     PointOfInstantiation = Loc;
+   }
+
+-  void setCompleteDefinition() { IsCompleteDefinition = true; }
++  void setCompleteDefinition(bool Complete = true) {
++    IsCompleteDefinition = Complete;
++  }
+
+   /// If this variable template specialization is an instantiation of
+--- a/clang/lib/Interpreter/IncrementalAction.cpp
++++ b/clang/lib/Interpreter/IncrementalAction.cpp
+@@ -59,15 +59,18 @@
+ IncrementalAction::CreateASTConsumer(CompilerInstance & /*CI*/,
+                                      StringRef InFile) {
+-  std::unique_ptr<ASTConsumer> C =
+-      WrapperFrontendAction::CreateASTConsumer(this->CI, InFile);
+-
+-  if (Consumer) {
+-    std::vector<std::unique_ptr<ASTConsumer>> Cs;
++  std::vector<std::unique_ptr<ASTConsumer>> Cs;
++  bool HasCustomConsumer = Consumer != nullptr;
++  if (HasCustomConsumer)
+     Cs.push_back(std::move(Consumer));
+-    Cs.push_back(std::move(C));
++  Cs.push_back(WrapperFrontendAction::CreateASTConsumer(this->CI, InFile));
++
++  auto Recorder = std::make_unique<ImplicitInstantiationRecorder>();
++  Instantiations = Recorder.get();
++  Cs.push_back(std::move(Recorder));
++
++  if (HasCustomConsumer)
+     return std::make_unique<MultiplexConsumer>(std::move(Cs));
+-  }
+
+-  return std::make_unique<InProcessPrintingASTConsumer>(std::move(C), Interp);
++  return std::make_unique<InProcessPrintingASTConsumer>(std::move(Cs), Interp);
+ }
+
+@@ -129,6 +132,6 @@
+
+ InProcessPrintingASTConsumer::InProcessPrintingASTConsumer(
+-    std::unique_ptr<ASTConsumer> C, Interpreter &I)
+-    : MultiplexConsumer(std::move(C)), Interp(I) {}
++    std::vector<std::unique_ptr<ASTConsumer>> Cs, Interpreter &I)
++    : MultiplexConsumer(std::move(Cs)), Interp(I) {}
+
+ bool InProcessPrintingASTConsumer::HandleTopLevelDecl(DeclGroupRef DGR) {
+--- a/clang/lib/Interpreter/IncrementalAction.h
++++ b/clang/lib/Interpreter/IncrementalAction.h
+@@ -10,6 +10,10 @@
+ #define LLVM_CLANG_INTERPRETER_INCREMENTALACTION_H
+
++#include "clang/AST/ASTConsumer.h"
++#include "clang/AST/ASTMutationListener.h"
+ #include "clang/Frontend/FrontendActions.h"
+ #include "clang/Frontend/MultiplexConsumer.h"
++#include "llvm/ADT/SetVector.h"
++#include "llvm/ADT/SmallPtrSet.h"
+
+ namespace llvm {
+@@ -22,4 +26,43 @@
+ class CodeGenerator;
+
++/// Records the implicit instantiations of the current input. If the input
++/// fails, \p IncrementalParser resets them, and the next use instantiates them
++/// again.
++class ImplicitInstantiationRecorder : public ASTConsumer,
++                                      public ASTMutationListener {
++public:
++  /// Specializations that got a point of instantiation.
++  llvm::SmallSetVector<ValueDecl *, 8> Requested;
++  /// Functions that got an instantiated definition.
++  llvm::SmallSetVector<FunctionDecl *, 8> Functions;
++  /// Variables that got an instantiated definition or initializer.
++  llvm::SmallSetVector<VarDecl *, 8> Variables;
++  /// Functions whose return type was deduced from the instantiated definition.
++  llvm::SmallPtrSet<const FunctionDecl *, 8> DeducedReturnTypes;
++
++  ASTMutationListener *GetASTMutationListener() override { return this; }
++
++  // The listener gets const decls. The reset changes them.
++  void InstantiationRequested(const ValueDecl *D) override {
++    Requested.insert(const_cast<ValueDecl *>(D));
++  }
++  void FunctionDefinitionInstantiated(const FunctionDecl *D) override {
++    Functions.insert(const_cast<FunctionDecl *>(D));
++  }
++  void VariableDefinitionInstantiated(const VarDecl *D) override {
++    Variables.insert(const_cast<VarDecl *>(D));
++  }
++  void DeducedReturnType(const FunctionDecl *FD, QualType ReturnType) override {
++    DeducedReturnTypes.insert(FD);
++  }
++
++  void clear() {
++    Requested.clear();
++    Functions.clear();
++    Variables.clear();
++    DeducedReturnTypes.clear();
++  }
++};
++
+ /// A custom action enabling the incremental processing functionality.
+ ///
+@@ -38,4 +81,7 @@
+   std::unique_ptr<ASTConsumer> Consumer;
+
++  /// Owned by the consumer chain of the CompilerInstance.
++  ImplicitInstantiationRecorder *Instantiations = nullptr;
++
+   /// When CodeGen is created the first llvm::Module gets cached in many places
+   /// and we must keep it alive.
+@@ -73,4 +119,9 @@
+   CodeGenerator *getCodeGen() const;
+
++  /// The implicit instantiations of the current input.
++  ImplicitInstantiationRecorder &getImplicitInstantiations() {
++    return *Instantiations;
++  }
++
+   /// Generate an LLVM module for the most recent parsed input.
+   std::unique_ptr<llvm::Module> GenModule();
+@@ -81,5 +132,6 @@
+
+ public:
+-  InProcessPrintingASTConsumer(std::unique_ptr<ASTConsumer> C, Interpreter &I);
++  InProcessPrintingASTConsumer(std::vector<std::unique_ptr<ASTConsumer>> Cs,
++                               Interpreter &I);
+
+   bool HandleTopLevelDecl(DeclGroupRef DGR) override;
+--- a/clang/lib/Interpreter/IncrementalParser.cpp
++++ b/clang/lib/Interpreter/IncrementalParser.cpp
+@@ -64,4 +64,5 @@
+   ASTContext &C = S.getASTContext();
+   C.addTranslationUnitDecl();
++  Act->getImplicitInstantiations().clear();
+
+   // Skip previous eof due to last incremental input.
+@@ -89,4 +90,5 @@
+   DiagnosticsEngine &Diags = S.getDiagnostics();
+   if (Diags.hasErrorOccurred()) {
++    resetImplicitInstantiations(C.getTranslationUnitDecl());
+     CleanUpPTU(C.getTranslationUnitDecl());
+
+@@ -323,6 +325,106 @@
+
+   void VisitTranslationUnitDecl(TranslationUnitDecl *D) { VisitDeclContext(D); }
++
++  /// Withdraw a redeclaration that the discarded PTU added to a context that
++  /// survives, such as the instantiated definition of a static data member.
++  void withdrawRedeclaration(VarDecl *D) {
++    VarDecl *Prev = D->getPreviousDecl();
++    assert(Prev && "not a redeclaration");
++    unlinkRedeclChain(S.getASTContext(), D, Prev);
++
++    // removeDecl also drops D from the lookup table of its context.
++    DeclContext *LexicalDC = D->getLexicalDeclContext();
++    if (LexicalDC->containsDecl(D))
++      LexicalDC->removeDecl(D);
++    removeFromLookups(D);
++    D->getDeclContext()->getPrimaryContext()->makeDeclVisibleInContext(Prev);
++  }
+ };
+
++/// An implicit instantiation. An explicit instantiation declaration still
++/// instantiates inline functions and constant variables implicitly.
++static bool isImplicitlyInstantiated(TemplateSpecializationKind TSK) {
++  return TSK == TSK_ImplicitInstantiation ||
++         TSK == TSK_ExplicitInstantiationDeclaration;
++}
++
++static void resetPointOfInstantiation(FunctionDecl *FD) {
++  if (auto *Info = FD->getTemplateSpecializationInfo())
++    Info->setPointOfInstantiation(SourceLocation());
++  else if (auto *MSI = FD->getMemberSpecializationInfo())
++    MSI->setPointOfInstantiation(SourceLocation());
++  FD->setInstantiationIsPending(false);
++}
++
++static void resetPointOfInstantiation(VarDecl *VD) {
++  if (auto *Spec = dyn_cast<VarTemplateSpecializationDecl>(VD))
++    Spec->setPointOfInstantiation(SourceLocation());
++  else if (auto *MSI = VD->getMemberSpecializationInfo())
++    MSI->setPointOfInstantiation(SourceLocation());
++}
++
++void IncrementalParser::resetImplicitInstantiations(
++    TranslationUnitDecl *FailedTU) {
++  ImplicitInstantiationRecorder &R = Act->getImplicitInstantiations();
++  ASTContext &C = S.getASTContext();
++  ASTDeclUnmerger Unmerger(S, FailedTU);
++
++  for (FunctionDecl *FD : R.Functions) {
++    if (!isImplicitlyInstantiated(
++            FD->getTemplateSpecializationKindForInstantiation()) ||
++        FD->isDefaulted())
++      continue;
++    FD->setBody(nullptr);
++    FD->setWillHaveBody(false);
++    FD->setInvalidDecl(false);
++    if (R.DeducedReturnTypes.contains(FD))
++      C.adjustDeducedFunctionResultType(FD, FD->getDeclaredReturnType());
++    resetPointOfInstantiation(FD);
++    // The first use of a vtable instantiates its virtual functions. Forget the
++    // use, so the next one instantiates them again.
++    if (auto *MD = dyn_cast<CXXMethodDecl>(FD); MD && MD->isVirtual())
++      S.VTablesUsed.erase(MD->getParent()->getCanonicalDecl());
++  }
++
++  for (VarDecl *VD : R.Variables) {
++    // Skip the local variables of instantiated functions.
++    if (!VD->isStaticDataMember() && !isa<VarTemplateSpecializationDecl>(VD))
++      continue;
++    if (!isImplicitlyInstantiated(
++            VD->getTemplateSpecializationKindForInstantiation()))
++      continue;
++    // An out-of-line definition is a new declaration.
++    if (VarDecl *Decl = VD->getPreviousDecl()) {
++      Unmerger.withdrawRedeclaration(VD);
++      resetPointOfInstantiation(Decl);
++      continue;
++    }
++    VD->setInit(nullptr);
++    // Undo a type deduced or completed by the initializer.
++    if (TypeSourceInfo *TSI = VD->getTypeSourceInfo())
++      VD->setType(TSI->getType());
++    if (auto *Spec = dyn_cast<VarTemplateSpecializationDecl>(VD))
++      Spec->setCompleteDefinition(false);
++    VD->setInvalidDecl(false);
++    resetPointOfInstantiation(VD);
++  }
++
++  // A request with no definition yet (a template declared, not defined) must
++  // come again too.
++  for (ValueDecl *D : R.Requested) {
++    if (auto *FD = dyn_cast<FunctionDecl>(D)) {
++      if (isImplicitlyInstantiated(
++              FD->getTemplateSpecializationKindForInstantiation()))
++        resetPointOfInstantiation(FD);
++    } else if (auto *VD = dyn_cast<VarDecl>(D)) {
++      if (isImplicitlyInstantiated(
++              VD->getTemplateSpecializationKindForInstantiation()))
++        resetPointOfInstantiation(VD);
++    }
++  }
++
++  R.clear();
++}
++
+ void IncrementalParser::CleanUpPTU(TranslationUnitDecl *MostRecentTU) {
+   ASTDeclUnmerger(S, MostRecentTU).Visit(MostRecentTU);
+--- a/clang/lib/Interpreter/IncrementalParser.h
++++ b/clang/lib/Interpreter/IncrementalParser.h
+@@ -74,4 +74,8 @@
+   /// making its predecessor the current unit again.
+   void withdrawMostRecentTU(TranslationUnitDecl *MostRecentTU);
++
++  /// Reset the implicit instantiations of the failed unit \p FailedTU, so the
++  /// next use instantiates them again.
++  void resetImplicitInstantiations(TranslationUnitDecl *FailedTU);
+ };
+ } // end namespace clang
+--- a/clang/lib/Sema/SemaExpr.cpp
++++ b/clang/lib/Sema/SemaExpr.cpp
+@@ -19092,8 +19092,9 @@
+         if (FirstInstantiation) {
+           PointOfInstantiation = Loc;
+-          if (auto *MSI = Func->getMemberSpecializationInfo())
++          if (auto *MSI = Func->getMemberSpecializationInfo()) {
+             MSI->setPointOfInstantiation(Loc);
+-            // FIXME: Notify listener.
+-          else
++            if (ASTMutationListener *L = getASTMutationListener())
++              L->InstantiationRequested(Func);
++          } else
+             Func->setTemplateSpecializationKind(TSK, PointOfInstantiation);
+         } else if (TSK != TSK_ImplicitInstantiation) {
+@@ -20679,8 +20680,9 @@
+       if (FirstInstantiation) {
+         PointOfInstantiation = Loc;
+-        if (MSI)
++        if (MSI) {
+           MSI->setPointOfInstantiation(PointOfInstantiation);
+-          // FIXME: Notify listener.
+-        else
++          if (ASTMutationListener *L = SemaRef.getASTMutationListener())
++            L->InstantiationRequested(Var);
++        } else
+           Var->setTemplateSpecializationKind(TSK, PointOfInstantiation);
+       }

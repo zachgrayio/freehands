@@ -1,0 +1,199 @@
+Backport of https://github.com/llvm/llvm-project/pull/226285
+(00f5ba02d85466a39339161303353d355e787790; Apache-2.0 WITH LLVM-exception).
+Discard failed cells' generated code, retaining prior deferred definitions.
+Adapted to LLVM 23's WeakTopLevelDecls and the template recovery patch's
+recorder instead of the newer upstream translation-unit tracker.
+
+--- a/clang/include/clang/CodeGen/ModuleBuilder.h
++++ b/clang/include/clang/CodeGen/ModuleBuilder.h
+@@ -16,4 +16,5 @@
+ #include "clang/AST/ASTConsumer.h"
+ #include "clang/Basic/LLVM.h"
++#include "llvm/ADT/STLFunctionalExtras.h"
+ #include "llvm/ADT/StringRef.h"
+
+@@ -93,4 +94,8 @@
+   const Decl *GetDeclForMangledName(llvm::StringRef MangledName);
+
++  /// Forget the deferred decls, vtables and manglings for which \p Pred is
++  /// true, so that no later module emits or looks them up.
++  void forgetDecls(llvm::function_ref<bool(const Decl *)> Pred);
++
+   /// Given a global declaration, return a mangled name for this declaration
+   /// which has been added to this code generator via a Handle method.
+--- a/clang/lib/CodeGen/CGVTables.cpp
++++ b/clang/lib/CodeGen/CGVTables.cpp
+@@ -1226,4 +1226,6 @@
+   VTables.GenerateClassData(theClass);
+   EmittedVTables.insert(theClass);
++  if (Context.getLangOpts().IncrementalExtensions)
++    EmittedVTablesInModule.push_back(theClass);
+ }
+
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -1012,10 +1012,27 @@
+ void CodeGenModule::clear() {
+   DeferredDeclsToEmit.clear();
++  if (Context.getLangOpts().IncrementalExtensions) {
++    // The next input starts a new module, which can still emit what this
++    // module emitted.
++    DeferredDecls.insert_range(EmittedDeferredDecls);
++    for (const CXXRecordDecl *RD : EmittedVTablesInModule)
++      EmittedVTables.erase(RD);
++    EmittedVTablesInModule.clear();
++  }
+   EmittedDeferredDecls.clear();
+   DeferredAnnotations.clear();
++  GlobalTopLevelStmtBlockInFlight = {nullptr, nullptr};
+   if (OpenMPRuntime)
+     OpenMPRuntime->clear();
+ }
+
++void CodeGenModule::forgetDecls(llvm::function_ref<bool(const Decl *)> Pred) {
++  DeferredDecls.remove_if(
++      [&](const auto &Entry) { return Pred(Entry.second.getDecl()); });
++  llvm::erase_if(DeferredVTables, Pred);
++  Manglings.remove_if(
++      [&](const auto &Entry) { return Pred(Entry.second.getDecl()); });
++}
++
+ void InstrProfStats::reportDiagnostics(DiagnosticsEngine &Diags,
+                                        StringRef MainFile) {
+--- a/clang/lib/CodeGen/CodeGenModule.h
++++ b/clang/lib/CodeGen/CodeGenModule.h
+@@ -484,4 +484,8 @@
+   llvm::SmallPtrSet<const CXXRecordDecl *, 8> EmittedVTables;
+
++  /// In incremental compilation, the vtable classes emitted into this module.
++  /// clear() forgets them if the module is dropped.
++  llvm::SmallVector<const CXXRecordDecl *, 4> EmittedVTablesInModule;
++
+   /// A queue of (optional) vtables that may be emitted opportunistically.
+   std::vector<const CXXRecordDecl *> OpportunisticVTables;
+@@ -741,4 +745,8 @@
+   void clear();
+
++  /// Forget the deferred decls, vtables and manglings for which \p Pred is
++  /// true.
++  void forgetDecls(llvm::function_ref<bool(const Decl *)> Pred);
++
+   /// Finalize LLVM code generation.
+   void Release();
+--- a/clang/lib/CodeGen/ModuleBuilder.cpp
++++ b/clang/lib/CodeGen/ModuleBuilder.cpp
+@@ -320,4 +320,5 @@
+         if (Builder)
+           Builder->clear();
++        DeferredInlineMemberFuncDefs.clear();
+         M.reset();
+       }
+@@ -371,4 +372,8 @@
+ }
+
++void CodeGenerator::forgetDecls(llvm::function_ref<bool(const Decl *)> Pred) {
++  CGM().forgetDecls(Pred);
++}
++
+ const Decl *CodeGenerator::GetDeclForMangledName(llvm::StringRef name) {
+   return static_cast<CodeGeneratorImpl*>(this)->GetDeclForMangledName(name);
+--- a/clang/lib/Interpreter/IncrementalAction.cpp
++++ b/clang/lib/Interpreter/IncrementalAction.cpp
+@@ -54,5 +54,6 @@
+         return Act;
+       }()),
+-      Interp(I), CI(Instance), Consumer(std::move(Consumer)) {}
++      Interp(I), CI(Instance), LLVMCtx(LLVMCtx), Consumer(std::move(Consumer)) {
++}
+
+ std::unique_ptr<ASTConsumer>
+@@ -117,6 +118,7 @@
+              CachedInCodeGenModule->ifunc_empty())) &&
+            "CodeGen wrote to a readonly module");
++    // M is null after a failed input: CodeGen dropped that module.
+     std::unique_ptr<llvm::Module> M(CG->ReleaseModule());
+-    CG->StartModule("incr_module_" + std::to_string(ID++), M->getContext());
++    CG->StartModule("incr_module_" + std::to_string(ID++), LLVMCtx);
+     return M;
+   }
+--- a/clang/lib/Interpreter/IncrementalAction.h
++++ b/clang/lib/Interpreter/IncrementalAction.h
+@@ -79,4 +79,5 @@
+   Interpreter &Interp;
+   [[maybe_unused]] CompilerInstance &CI;
++  llvm::LLVMContext &LLVMCtx;
+   std::unique_ptr<ASTConsumer> Consumer;
+
+--- a/clang/lib/Interpreter/IncrementalParser.cpp
++++ b/clang/lib/Interpreter/IncrementalParser.cpp
+@@ -20,4 +20,5 @@
+ #include "clang/AST/DeclTemplate.h"
+ #include "clang/AST/DeclVisitor.h"
++#include "clang/CodeGen/ModuleBuilder.h"
+ #include "clang/Frontend/CompilerInstance.h"
+ #include "clang/Interpreter/PartialTranslationUnit.h"
+@@ -89,7 +90,40 @@
+
+   DiagnosticsEngine &Diags = S.getDiagnostics();
++  if (!Diags.hasErrorOccurred()) {
++    // Process any TopLevelDecls generated by #pragma weak.
++    for (Decl *D : S.WeakTopLevelDecls()) {
++      DeclGroupRef DGR(D);
++      Consumer->HandleTopLevelDecl(DGR);
++    }
++    LocalInstantiations.perform();
++    GlobalInstantiations.perform();
++  }
++
++  // Finish even a rejected unit: CodeGen drops the module on errors and
++  // can itself diagnose the first error while finishing the unit.
++  Consumer->HandleTranslationUnit(C);
+   if (Diags.hasErrorOccurred()) {
+-    resetImplicitInstantiations(C.getTranslationUnitDecl());
+-    CleanUpPTU(C.getTranslationUnitDecl());
++    auto *TU = C.getTranslationUnitDecl();
++    if (CodeGenerator *CG = Act->getCodeGen()) {
++      // An instantiation can belong to an earlier template's context even
++      // though this is the first input to give it a definition.
++      auto &R = Act->getImplicitInstantiations();
++      CG->forgetDecls([&](const Decl *D) {
++        // Out-of-line definitions may have an older semantic context.
++        const DeclContext *DC = D->getLexicalDeclContext();
++        while (DC && !DC->isTranslationUnit())
++          DC = DC->getLexicalParent();
++        if (DC == TU)
++          return true;
++        if (auto *FD = dyn_cast<FunctionDecl>(D))
++          return R.Functions.contains(FD);
++        if (auto *VD = dyn_cast<VarDecl>(D))
++          return R.Variables.contains(VD);
++        return false;
++      });
++    }
++    resetImplicitInstantiations(TU);
++    CleanUpPTU(TU);
++    Act->GenModule();
+
+     Diags.Reset(/*soft=*/true);
+@@ -99,15 +133,4 @@
+   }
+
+-  // Process any TopLevelDecls generated by #pragma weak.
+-  for (Decl *D : S.WeakTopLevelDecls()) {
+-    DeclGroupRef DGR(D);
+-    Consumer->HandleTopLevelDecl(DGR);
+-  }
+-
+-  LocalInstantiations.perform();
+-  GlobalInstantiations.perform();
+-
+-  Consumer->HandleTranslationUnit(C);
+-
+   return C.getTranslationUnitDecl();
+ }
+@@ -157,4 +180,4 @@
+
+   auto PTU = ParseOrWrapTopLevelDecl();
+-  if (!PTU)
++  if (!PTU && !PP.getLangOpts().DelayedTemplateParsing)
+     return PTU.takeError();
