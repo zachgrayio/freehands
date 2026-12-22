@@ -12,7 +12,14 @@ members = [
     "code_modes/sql",
     "code_modes/javascript",
 ]
-default-members = ["."]
+default-members = [
+    ".",
+    "code_modes/bash",
+    "code_modes/javascript",
+    "code_modes/ocaml",
+    "code_modes/sql",
+    "code_modes/starlark",
+]
 exclude = ["tools/ci", "code_modes/examples"]
 
 [workspace.package]
@@ -34,7 +41,7 @@ clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 crossterm = { version = "0.29", default-features = false }
 dotenvy = "0.15"
-duckdb = { version = "=1.20001.0", default-features = false }
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled-icu", "json", "parquet"] }
 embed-resource = "3"
 fastrand = "2"
 freehands-gui = { path = "gui" }
@@ -134,6 +141,7 @@ strip = "none"
 
 [package]
 name = "freehands"
+default-run = "freehands"
 version.workspace = true
 edition.workspace = true
 

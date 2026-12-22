@@ -1,5 +1,6 @@
 """Shared packaging and installation targets."""
 
+load("//code_modes:providers.bzl", "FULL_PROVIDERS", "STANDARD_PROVIDERS")
 load("@crates//xtask:data.bzl", "all_crate_deps")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 
@@ -17,7 +18,7 @@ def distribution(name, full = False, install = False):
             "FH_PROFILE": "$(COMPILATION_MODE)",
             "CARGO": "cargo",
             "FH_BAZEL_DIST": "cpp_dist" if full else "dist",
-            "FH_BAZEL_MODES": "bash,starlark,javascript,ocaml" + (",cpp" if full else ""),
+            "FH_BAZEL_MODES": ",".join(FULL_PROVIDERS if full else STANDARD_PROVIDERS),
         },
         tags = ["manual"],
         deps = all_crate_deps(normal = True),

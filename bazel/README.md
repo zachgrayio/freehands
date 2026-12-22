@@ -29,7 +29,7 @@ bazel-bin/cpp_dist/freehands --tool cpp
 ```
 
 On Windows use `bazel-bin\cpp_dist\freehands.exe --tool cpp`. This separate
-layout includes all four standard providers, the C++ worker and Clang builtin headers.
+layout includes all five standard providers, the C++ worker and Clang builtin headers.
 Keep `clang_resources` beside the worker. The first build compiles LLVM from
 source. The upstream CLI is a separate target (`bazel build
 @llvm-project//clang:clang-repl`); the worker embeds the interpreter directly.

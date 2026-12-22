@@ -53,6 +53,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [OCaml](ocaml.md) (default) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
+| [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | In-memory tables, views, variables and macros. No Pop. | — |
 | C++ (experimental) | `/code cpp` | Persistent C++20 interpreter. Requires the [full Bazel build](../bazel/README.md). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 

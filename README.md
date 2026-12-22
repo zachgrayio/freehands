@@ -28,7 +28,7 @@ Freehands extends the single-tool approach to other programming languages throug
 
 ## Getting started
 
-Bazel is required for building the c++ code mode (and likely others in future) but the rest can be built with cargo.
+Choose Bazel or Cargo. Both standard builds include Bash, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md). DuckDB is built from source and linked into the SQL worker. Only the optional C++ mode requires Bazel.
 
 Note: you probably want to ask your agent to set up `--disk_cache` for you in `~/.bazelrc` if you plan to do repeated builds with bazel.
 

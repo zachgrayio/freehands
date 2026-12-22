@@ -1,3 +1,4 @@
+load("//code_modes:providers.bzl", "FULL_PROVIDERS", "STANDARD_PROVIDERS")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
@@ -54,9 +55,6 @@ genrule(
     tags = ["manual"],
 )
 
-# Match the Cargo distribution layout next to the host executable.
-_PROVIDERS = ["bash", "starlark", "javascript", "ocaml"]
-
 # The Windows runner supplies the native OCaml worker before running tests.
 bool_flag(name = "defer_ocaml", build_setting_default = False)
 config_setting(
@@ -90,8 +88,8 @@ alias(
 )
 
 # LLVM is large. Only stage C++ on explicit request.
-_COPIES = [("dist", mode) for mode in _PROVIDERS] + [
-    ("cpp_dist", mode) for mode in _PROVIDERS + ["cpp"]
+_COPIES = [("dist", mode) for mode in STANDARD_PROVIDERS] + [
+    ("cpp_dist", mode) for mode in FULL_PROVIDERS
 ]
 
 [copy_file(
@@ -177,8 +175,8 @@ alias(
     }),
     version = "0.1.0",
 ) for folder, modes, tags in [
-    ("dist", _PROVIDERS, []),
-    ("cpp_dist", _PROVIDERS + ["cpp"], ["manual"]),
+    ("dist", STANDARD_PROVIDERS, []),
+    ("cpp_dist", FULL_PROVIDERS, ["manual"]),
 ]]
 
 rust_test(
@@ -271,9 +269,10 @@ pkg_tar(
         "//code_modes/bash:freehands_bash_test",
         "//code_modes/starlark:freehands_starlark_test",
         "//code_modes/javascript:freehands_javascript_test",
+        "//code_modes/sql:sql_test",
     ] + [":" + target for target in _HOST_TESTS] + [
-        ":dist" + mode + "_manifest" for mode in _PROVIDERS
-    ] + [":dist" + mode + "_worker.exe" for mode in _PROVIDERS if mode != "ocaml"],
+        ":dist" + mode + "_manifest" for mode in STANDARD_PROVIDERS
+    ] + [":dist" + mode + "_worker.exe" for mode in STANDARD_PROVIDERS if mode != "ocaml"],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:windows"],
 )

@@ -90,7 +90,7 @@ SELF uses `store: false`. On the same live WebSocket it can send just new input.
 
 Use [Bazel](../bazel/README.md#tests-and-benchmarks) to match CI or build C++. **Cargo is an alternative**, not a step before or after Bazel. Install [Rust through rustup](https://rustup.rs/) (MSVC on Windows), the native prerequisites above and Python 3 for desktop builds. The repository [pins Rust](../rust-toolchain.toml). For Cargo tests, install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later.
 
-Run these from the repository root. Cargo builds the four standard providers only.
+Run these from the repository root. Cargo builds all five standard providers, including SQL. Building DuckDB from source requires a C++17 toolchain.
 
 | Goal | Command |
 |---|---|
@@ -104,4 +104,4 @@ Run these from the repository root. Cargo builds the four standard providers onl
 | Verify a disposable debug archive | `cargo xtask package --check` |
 | Create and verify a native release archive | `cargo xtask package` |
 
-Plain `cargo install --path .` installs only the host. `cargo build --locked` builds the host, not the complete distribution. Both packaging commands verify the extracted distribution and each provider in isolation. To verify the [V8](https://github.com/denoland/rusty_v8) download against the release checksums, run `bash tools/ci/v8.sh cargo xtask build` on a supported target. `cargo fetch` alone does not fetch the native archive.
+Plain `cargo install --path .` installs only the host. `cargo build --locked` builds the host and standard providers; use `cargo xtask install` to verify and install them together. Both packaging commands verify the extracted distribution and each provider in isolation. To verify the [V8](https://github.com/denoland/rusty_v8) download against the release checksums, run `bash tools/ci/v8.sh cargo xtask build` on a supported target. `cargo fetch` alone does not fetch the native archive.
