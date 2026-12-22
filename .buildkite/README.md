@@ -88,3 +88,20 @@ those jobs' release archives, verifies the tag still identifies the tested
 commit and creates a **draft** with generated notes and `SHA256SUMS`.
 It refuses to replace an existing release or draft. Review it before publishing;
 the binaries are not code-signed or notarized.
+
+## OCaml SDK releases
+
+To publish prebuilt per-platform OCaml 5.3 SDK archives (Linux x64, macOS
+arm64 and Windows x64) after updating `code_modes/ocaml/toolchain/`:
+
+1. Protect `ocaml-sdk-v*` tags in GitHub alongside `v*` and allow them to
+   access `GITHUB_RELEASE_TOKEN` in Buildkite secret policy.
+2. Push an annotated or signed tag such as `ocaml-sdk-v1` (pattern
+   `ocaml-sdk-vN`, no leading zero).
+
+[gen_ci_pipeline.rs](../tools/ci/src/bin/gen_ci_pipeline.rs) detects
+`ocaml-sdk-v*` tags and runs only the three native `sdk.py` builders
+plus [github-ocaml-sdk-release.sh](../tools/ci/github-ocaml-sdk-release.sh).
+The release step verifies the commit and tag, publishes a non-latest prerelease
+with the three archives and `SHA256SUMS`, and prints the ready-to-paste
+`MODULE.bazel` `ocaml_sdk.prebuilt(...)` block with all three SHA-256 hashes.

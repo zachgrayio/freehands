@@ -1,0 +1,28 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["ocaml_sdk/runtime.txt"])
+
+filegroup(
+    name = "sdk_files",
+    srcs = glob(["ocaml_sdk/**"]),
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "runtime",
+    srcs = glob(
+        [
+            "runtime/*.a",
+            "runtime/*.lib",
+            "runtime/*.obj",
+        ],
+        allow_empty = True,
+    ),
+    hdrs = glob(["runtime/caml/**"]),
+    includes = ["runtime"],
+    deps = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@zstd//:zstd"],
+    }),
+    visibility = ["//visibility:public"],
+)

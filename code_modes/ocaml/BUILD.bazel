@@ -1,13 +1,14 @@
 load("@opam_host//:env.bzl", "OPAM_ENV")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//bazel:opam.bzl", "ocaml_bytecode", "ocaml_sdk")
 
 exports_files([
     "plugin.toml",
     "NOTICES.md",
     "PCRE2-LICENCE.md",
+    "sdk.BUILD.bazel",
     "toolchain/cygwin.sh",
     "toolchain/cygwin.sha256",
 ])
@@ -17,6 +18,12 @@ exports_files([
     srcs = ["toolchain/" + tool + ".py"],
     tags = ["manual"],
 ) for tool in ["sdk", "bytecode"]]
+
+py_test(
+    name = "sdk_test",
+    srcs = ["toolchain/test_sdk.py", "toolchain/sdk.py"],
+    main = "toolchain/test_sdk.py",
+)
 
 # Bytecode runtime and the C stubs for the locked OCaml packages.
 _LIBS = [

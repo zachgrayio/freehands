@@ -26,16 +26,14 @@ bazel run //:freehands -- code_mode check ocaml # Build and verify with the host
 
 Bazel builds a cacheable SDK from the locked opam packages. Only an SDK miss
 needs native bootstrap tools and network access. The temporary switch is deleted
-after export; no user OCaml installation, Cargo or `build.rs` is used. Bazel then
-runs the SDK compiler in a separate action to generate C from the embedded
-bytecode. `cc_binary` compiles and links it with the runtime and redirect stubs
-using the registered LLVM toolchain (clang-cl and lld-link on Windows). Editing
-notebook sources or prompts does not invalidate the SDK.
+after export; no user OCaml installation is used. Bazel then runs the SDK
+compiler in a separate action to generate C from the embedded bytecode.
+`cc_binary` compiles and links it with the runtime and redirect stubs using the
+registered LLVM toolchain (clang-cl and lld-link on Windows). Editing notebook
+sources or prompts does not invalidate the SDK.
 
-For a Cargo-only build, use `cargo build --locked -p freehands_ocaml`. Cargo's
-build script keeps its private switch in `~/fhopam` on Windows or
-`~/.cache/freehands/opam` on Unix. Set `CARGO_NET_OFFLINE=true` to require a
-matching Cargo-side cache.
+See [full source build](../../bazel/README.md#full-source-build-ocaml-sdk) to
+run `code_modes/ocaml/toolchain/sdk.py` locally.
 
 ## Toolchain and dependency updates
 
