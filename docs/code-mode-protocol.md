@@ -52,6 +52,7 @@ diagnostics = true
 | `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH`. |
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
+| `command_description` | Opt into a fresh shell per command with a turn-scoped supervisor. Supplies the tool description for solo `exec`. Requires a nonpersistent provider with no terminator. |
 | `terminator` | Required suffix for submitted source, such as `;;` in OCaml. |
 | `priority` | 0-255, default 0. Only bundled modes participate in automatic selection. |
 | `[editor]` | `extension`, `example` and `keywords` allow 32, 1,024 and 16,384 bytes respectively. See [draft checks](#editor-and-draft-checks). |
@@ -76,7 +77,7 @@ sequenceDiagram
     end
 ```
 
-Only persistent workers repeat the loop. Inspections and draft checks never use the live interpreter.
+Persistent workers repeat the loop across turns. Command providers may repeat it within one unpeered turn. Inspections and draft checks always use disposable workers.
 
 ### Framing
 
@@ -108,7 +109,7 @@ The host uses the manifest to build a schema before any code runs. Each new work
 
 | Flag | Contract |
 |---|---|
-| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call. |
+| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call unless `command_description` opts into turn-scoped reuse. |
 | `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
 | `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
 | `bindings` | Return the current binding snapshot with each result. |
@@ -151,6 +152,12 @@ Actions: `eval`, `inspect`, `stack`, `pop`. The last two have empty code. `env` 
 Return `status` zero on success, nonzero on evaluation failure. `depth` is the number of successful evaluations still on the stack (required for `stack` or `pop`; otherwise the host counts successful cells). Return at most 512 `[group,name,detail]` rows; groups are `Values`, `Functions`, `Modules`, `Types`. Limit names to 1,024 UTF-8 bytes and details to 4,096 bytes, within the overall frame limit. Omit `bindings` if unsupported. Do not serialize whole objects or invoke user printers when generating previews.
 
 A fatal worker error is `{"type":"error","message":"..."}`. An invalid frame, lost worker or timeout discards the affected worker. Freehands never replays the cell. Stop all foreground helpers before completion. On Unix, if a census finds survivors the host can send `{"type":"drain"}`. Reap them and reply `{"type":"drained"}`; otherwise report a fatal error. The host verifies cleanup again and can discard the worker.
+
+### Command providers
+
+For solo `exec`, a provider with `command_description` (such as Bash) gets a shorter prompt and a model schema with `command` and optional `timeout_s`. The host sends `command` as `code` with `action: "eval"`. Interactive and peered calls keep the full schema.
+
+Each command starts a fresh shell. Unpeered `eval` calls without declared edits can share a supervisor so redirected background jobs survive between calls. Cancellation, a timeout or the end of the turn stops them. Peered calls and inspections drain descendants before returning.
 
 ### Managed jobs
 

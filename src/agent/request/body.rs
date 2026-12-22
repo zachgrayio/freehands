@@ -11,7 +11,19 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::LazyLock;
 
-fn worker_tools(mode: shell::ToolMode) -> [Tool; 1] {
+fn worker_tools(mode: shell::ToolMode, command_only: bool) -> [Tool; 1] {
+    if command_only {
+        return [Tool::Function(FunctionTool {
+            name: mode.name().into(),
+            description: mode.command_description().map(str::to_owned),
+            parameters: Some(
+                shell::cell::Command::json_schema(&mut schemars::SchemaGenerator::default())
+                    .to_value(),
+            ),
+            strict: Some(false),
+            ..Default::default()
+        })];
+    }
     use shell::cell::Action;
     let caps = mode.capabilities();
     let mut params = shell::Cell::json_schema(&mut schemars::SchemaGenerator::default()).to_value();
@@ -81,15 +93,15 @@ struct WorkerTools {
     base: [Tool; 1],
     schema: serde_json::Value,
 }
-fn worker(mode: shell::ToolMode) -> std::sync::Arc<WorkerTools> {
+fn worker(mode: shell::ToolMode, command_only: bool) -> std::sync::Arc<WorkerTools> {
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
     };
-    static CACHE: LazyLock<Mutex<HashMap<shell::ToolMode, Arc<WorkerTools>>>> =
-        LazyLock::new(Default::default);
+    type Cache = HashMap<(shell::ToolMode, bool), Arc<WorkerTools>>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
     let build = || {
-        let advisory = worker_tools(mode);
+        let advisory = worker_tools(mode, command_only);
         let base = without_editing(advisory.clone());
         let schema = serde_json::to_value(&base).expect("Worker schema");
         Arc::new(WorkerTools {
@@ -104,20 +116,12 @@ fn worker(mode: shell::ToolMode) -> std::sync::Arc<WorkerTools> {
     CACHE
         .lock()
         .expect("Code mode schema cache")
-        .entry(mode)
+        .entry((mode, command_only))
         .or_insert_with(build)
         .clone()
 }
-pub(super) fn schema(mode: shell::ToolMode) -> serde_json::Value {
-    worker(mode).schema.clone()
-}
-fn tools(mode: shell::ToolMode, editing: bool) -> Vec<Tool> {
-    let w = worker(mode);
-    if editing {
-        w.advisory.to_vec()
-    } else {
-        w.base.to_vec()
-    }
+pub(super) fn schema(mode: shell::ToolMode, command_only: bool) -> serde_json::Value {
+    worker(mode, command_only).schema.clone()
 }
 
 fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
@@ -187,7 +191,7 @@ impl Request {
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
         if advertise_editing {
-            self.tools = tools(self.mode, true);
+            self.tools = worker(self.mode, false).advisory.to_vec();
         }
         self.history.peer_tail(tail);
     }
@@ -197,6 +201,7 @@ impl Request {
         runner_context: &str,
         window: u64,
         mode: shell::ToolMode,
+        command_only: bool,
     ) -> Self {
         let m = &session.meta;
         // Keep the stable SELF prompt in the cacheable history. Stored Responses
@@ -215,7 +220,7 @@ impl Request {
             },
             text: m.verbosity().map(|verbosity| Text { verbosity }),
             mode,
-            tools: tools(mode, false),
+            tools: worker(mode, command_only).base.to_vec(),
             max_output_tokens: None,
             parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
@@ -257,20 +262,24 @@ mod schema_tests {
     #[test]
     fn missing_provider_does_not_pin_a_placeholder_schema() {
         let mode = "not_installed".parse().expect("valid mode");
-        let params = &schema(mode)[0]["parameters"];
+        let params = &schema(mode, false)[0]["parameters"];
         assert_eq!(
             params["properties"]["action"]["enum"],
             serde_json::json!(["eval"])
         );
         assert!(!params.to_string().contains("inspect"));
         assert!(!params.to_string().contains("reset the notebook"));
-        assert!(!std::sync::Arc::ptr_eq(&worker(mode), &worker(mode)));
+        assert!(!std::sync::Arc::ptr_eq(
+            &worker(mode, false),
+            &worker(mode, false)
+        ));
     }
     #[test]
     fn workspace_schema_adds_editing_and_descriptions_are_optional() {
         let mode = shell::ToolMode::command_mode();
-        let base = schema(mode);
-        let mut advisory = serde_json::to_value(tools(mode, true)).expect("advisory schema");
+        let base = schema(mode, false);
+        let mut advisory =
+            serde_json::to_value(&worker(mode, false).advisory).expect("advisory schema");
         let parameters = &mut advisory[0]["parameters"];
         let editing = parameters["properties"]
             .as_object_mut()
@@ -286,7 +295,10 @@ mod schema_tests {
             serde_json::json!(["eval", "inspect"])
         );
         assert_eq!(
-            schema("ocaml".parse::<shell::ToolMode>().expect("provider ID"))[0]["parameters"]["required"],
+            schema(
+                "ocaml".parse::<shell::ToolMode>().expect("provider ID"),
+                false
+            )[0]["parameters"]["required"],
             serde_json::json!(["action"])
         );
         assert_eq!(advisory, base);
@@ -343,6 +355,7 @@ mod tests {
                     "",
                     s.meta.window(),
                     "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                    false,
                 ))?;
                 assert_eq!(body["reasoning"]["effort"], "high");
                 assert!(body["reasoning"].get("summary").is_none());
@@ -384,6 +397,7 @@ mod tests {
                 runner,
                 100000,
                 "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                false,
             )
         };
         let first = request("rules", "");
@@ -424,6 +438,7 @@ mod tests {
                     "",
                     100000,
                     "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                    false,
                 )
             };
             let base = to_value(request())?;

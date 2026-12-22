@@ -37,6 +37,8 @@ Run `freehands` in your project directory. Try asking, "Where does this applicat
 
 Interactive sessions in the same directory [coordinate edits](peering.md#try-it). To opt in for a one-shot task, use `freehands exec --peer`.
 
+With `freehands --tool bash exec`, each command runs in a fresh shell. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
+
 ## Shared context
 
 In SELF mode (the default), you and the agent can edit the working transcript without changing the chat history. For example, ask the agent to keep a failing test and its diagnosis but remove the build log.

@@ -10,12 +10,15 @@ pub use batch::{capture_pipe, parallel, parallel_capture, read_lines, read_many,
 // Resolve both foreground commands and host-owned jobs the same way. Bash
 // must check its own PATH after startup files, not the worker's PATH.
 pub fn resolve(program: &str, mut args: Vec<String>) -> Result<(String, Vec<String>)> {
-    if program == "rg" && which::which(program).is_err() {
-        args.insert(0, "rg".into());
-        return Ok((
-            std::env::var("FREEHANDS_EXE").context("Missing Freehands path")?,
-            args,
-        ));
+    if program == "rg" {
+        if which::which(program).is_err() {
+            args.insert(0, "rg".into());
+            return Ok((
+                std::env::var("FREEHANDS_EXE").context("Missing Freehands path")?,
+                args,
+            ));
+        }
+        args.insert(0, "--no-require-git".into());
     }
     if let [flag, script, ..] = args.as_mut_slice()
         && matches!(flag.as_str(), "-c" | "-lc" | "-cl")

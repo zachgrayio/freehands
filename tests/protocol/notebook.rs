@@ -280,6 +280,27 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
 }
 
 #[test]
+fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join(".gitignore"), "target/\n")?;
+    std::fs::create_dir(dir.path().join("target"))?;
+    std::fs::write(dir.path().join("target/diagnostic"), "generated")?;
+    std::fs::write(dir.path().join("source"), "source")?;
+    for (flags, expected) in [(&[][..], false), (&["--no-ignore"][..], true)] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+            .current_dir(dir.path())
+            .env_remove("RIPGREP_CONFIG_PATH")
+            .args(["rg", "--files"])
+            .args(flags)
+            .output()?;
+        let files = String::from_utf8(output.stdout)?;
+        assert!(output.status.success() && files.contains("source"));
+        assert_eq!(files.contains("diagnostic"), expected, "{files}");
+    }
+    Ok(())
+}
+
+#[test]
 fn ripgrep_subcommand_owns_flags_and_skips_agent_startup() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut rg = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"));
@@ -320,12 +341,24 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
     let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
-    ensure!(
-        first["tools"][0]["description"]
-            .as_str()
-            .is_some_and(|s| s.contains("freehands rg"))
-    );
-    let args = json!({"action":"eval","code": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
+    let spec = &first["tools"][0];
+    let description = spec["description"]
+        .as_str()
+        .context("Bash tool description")?;
+    assert!(description.contains("freehands rg") && description.contains("nohup"));
+    let params = &spec["parameters"];
+    assert_eq!(params["required"], json!(["command"]));
+    assert!(params.get("description").is_none());
+    let props = params["properties"]
+        .as_object()
+        .context("Bash tool parameters")?;
+    assert_eq!(props.len(), 2);
+    assert_eq!(props["command"]["type"], "string");
+    assert_eq!(props["timeout_s"]["type"], "integer");
+    let prompt = first["input"][0].to_string();
+    assert!(prompt.contains("Tool: bash."));
+    assert!(!prompt.contains("Description field") && !prompt.contains("Bias towards action"));
+    let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
     let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
     send(&mut ws, done("search", calls)).await;
     let next = recv(&mut ws).await;
@@ -368,12 +401,13 @@ async fn start_session(
     tokio::process::Child,
     Socket,
 )> {
-    start_with_path(tool, home, false).await
+    start_exec(tool, home, false, &[]).await
 }
-async fn start_with_path(
+async fn start_exec(
     tool: &str,
     home: tempfile::TempDir,
     empty_path: bool,
+    exec_options: &[&str],
 ) -> Result<(
     tempfile::TempDir,
     tempfile::TempDir,
@@ -402,8 +436,9 @@ async fn start_with_path(
             tool,
             "--self-continuation=true",
             "exec",
-            "run notebook",
         ])
+        .args(exec_options)
+        .arg("run notebook")
         .env("OPENAI_API_KEY", "test-key")
         .env(
             "OPENAI_BASE_URL",
@@ -418,6 +453,12 @@ async fn start_with_path(
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     ensure!(first["tools"][0]["name"] == tool);
+    if tool == "bash" && exec_options.contains(&"--peer") {
+        let params = &first["tools"][0]["parameters"];
+        assert_eq!(params["required"], json!(["action"]));
+        assert_eq!(params["properties"]["description"]["type"], "string");
+        assert!(first["input"][0].to_string().contains("Description field"));
+    }
     if tool == "starlark" {
         let prompt = first["input"][0].to_string();
         ensure!(
@@ -1084,7 +1125,7 @@ async fn notebook_switch_corrects_environment_and_mcp_without_replaying_history(
 #[tokio::test]
 async fn starlark_ripgrep_fallback_in_foreground_and_managed_job() -> Result<()> {
     let (_dir, _home, mut child, mut ws) =
-        start_with_path("starlark", tempfile::tempdir()?, true).await?;
+        start_exec("starlark", tempfile::tempdir()?, true, &[]).await?;
     let code = r#"write("sample file", "x\na b$\n")
 args = ["-nF", "a b$", "sample file"]
 status, out, err = run("rg", args)
@@ -1292,7 +1333,7 @@ async fn javascript_checkpoints_restore_bindings_without_replaying_effects() -> 
 #[tokio::test]
 async fn javascript_ripgrep_fallback_and_pending_continuation_reset() -> Result<()> {
     let (dir, _home, mut child, mut ws) =
-        start_with_path("javascript", tempfile::tempdir()?, true).await?;
+        start_exec("javascript", tempfile::tempdir()?, true, &[]).await?;
     let code = r#"write('sample file', 'x\na b$\n')
 const args = ['-nF', 'a b$', 'sample file']
 print(run('rg',args).stdout.trim())

@@ -10,13 +10,32 @@ use anyhow::{Result, bail};
 pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
-    fn notebook_instructions(&self) -> &'static str {
-        self.settings.tool.instructions(self.peer.is_none())
+    pub(super) fn command_only(&self) -> bool {
+        self.settings.headless
+            && self.peer.is_none()
+            && self.settings.tool.command_description().is_some()
     }
-    // Microsoft Freehand v0.1.5 prompt.md, with the Responses image placeholder.
+    fn notebook_instructions(&self) -> std::borrow::Cow<'static, str> {
+        if self.command_only() {
+            format!("Tool: {}.", self.settings.tool.name()).into()
+        } else {
+            self.settings.tool.instructions(self.peer.is_none()).into()
+        }
+    }
+    // Shared SELF template, with extra guidance for the full cell interface.
     pub(super) fn local_instructions(&self) -> String {
         format!(
             include_str!("prompt.txt"),
+            guidance = if self.command_only() {
+                ""
+            } else {
+                include_str!("guidance.txt")
+            },
+            edit_hint = if self.command_only() {
+                ""
+            } else {
+                " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning."
+            },
             tool = self.notebook_instructions(),
             transcript_path = self.runner.transcript(&self.session.dir).display(),
             image_part = "an input_image part",
@@ -27,7 +46,7 @@ impl<R: shell::Runner> Agent<R> {
             &self.session.meta.model,
             &self.local_instructions(),
             self.runner.instructions(),
-            &body::schema(self.settings.tool),
+            &body::schema(self.settings.tool, self.command_only()),
         )
     }
     fn workspace_body(&self, c: &Control, tail: &str) -> Request {
@@ -57,6 +76,7 @@ impl<R: shell::Runner> Agent<R> {
             context,
             self.context_window(),
             self.settings.tool,
+            self.command_only(),
         )
     }
     pub(super) async fn credentials(

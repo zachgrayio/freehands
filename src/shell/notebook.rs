@@ -618,7 +618,11 @@ impl Notebook {
     }
 
     pub(super) async fn finish_turn(&mut self) -> Result<()> {
-        if let Some(worker) = self.state.get_mut().worker.as_mut() {
+        let state = self.state.get_mut();
+        // The shell supervisor owns every background descendant of this turn.
+        if let Some(mut worker) = state.worker.take_if(|w| !w.mode.is_notebook()) {
+            worker.shutdown().await?;
+        } else if let Some(worker) = state.worker.as_mut() {
             tokio::time::timeout(Duration::from_secs(5), worker.jobs.shutdown())
                 .await
                 .context("Timed out stopping notebook jobs")??;
@@ -681,8 +685,16 @@ impl Notebook {
         // Never share the live interpreter or its view with inspections.
         let mut live;
         let mut isolated = State::default();
-        let disposable = inspect || !args.tool().is_notebook();
-        let (slot, view) = if disposable {
+        // A command provider starts a fresh shell for each eval. Keep its
+        // supervisor (not shell state) until finish_turn so redirected jobs
+        // can run between calls. Never let work escape a peer reservation.
+        let allow_spawn = (matches!(args.action, Some(super::cell::Action::Eval))
+            && args.editing.is_empty()
+            && !super::writers::coordinated())
+        .then_some(cancel);
+        let shell = allow_spawn.is_some() && args.tool().command_description().is_some();
+        let notebook = !inspect && args.tool().is_notebook();
+        let (slot, view) = if !notebook && !shell {
             (&mut isolated, NotebookView::default())
         } else {
             live = self.state.lock().await;
@@ -693,7 +705,7 @@ impl Notebook {
         // Taking ownership loses the worker on cancellation, including if
         // this future is dropped. Only a valid reply can put it back.
         let pending_reset = slot.reset;
-        slot.reset = true;
+        slot.reset = notebook;
         let mut worker = match slot.worker.take() {
             Some(worker) => {
                 ensure!(
@@ -707,14 +719,10 @@ impl Notebook {
             None => Worker::spawn(cwd, session, view.clone(), args.tool(), false).await?,
         };
         let started = Instant::now();
-        if !disposable && let Ok(mut view) = view.0.write() {
+        if notebook && let Ok(mut view) = view.0.write() {
             Arc::make_mut(&mut view).running = Some((title.chars().take(256).collect(), started));
         }
         let duration = Duration::from_secs(args.timeout_s.unwrap_or(120));
-        let allow_spawn = (matches!(args.action, Some(super::cell::Action::Eval))
-            && args.editing.is_empty()
-            && !super::writers::coordinated())
-        .then_some(cancel);
         let status = {
             let observe = monitor::observe(
                 monitor,
@@ -734,9 +742,13 @@ impl Notebook {
             }
         };
         let (code, label, mut text) = match status {
-            Ok((code, _, _)) if disposable => {
-                // Do not release a parallel slot while its worker is still exiting.
-                worker.shutdown().await?;
+            Ok((code, _, _)) if !notebook => {
+                if shell {
+                    slot.worker = Some(worker);
+                } else {
+                    // Drain before releasing a parallel slot or peer reservation.
+                    worker.shutdown().await?;
+                }
                 (
                     code,
                     if inspect { "inspect" } else { "eval" }.to_owned(),
@@ -806,7 +818,9 @@ impl Notebook {
                     124,
                     if inspect {
                         format!("{error}; inspect worker discarded")
-                    } else if disposable {
+                    } else if shell {
+                        format!("{error}; background commands stopped")
+                    } else if !notebook {
                         format!("{error}; worker discarded")
                     } else {
                         format!("{error}; notebook reset, effects may persist")

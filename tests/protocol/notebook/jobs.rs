@@ -98,7 +98,7 @@ async fn tree(mode: &str) -> Result<()> {
             .replace('\\', "/")
             .replace('\'', "'\\''");
         let command = format!("'{path}' --ignored --exact notebook::jobs::tree_fixture");
-        let args = json!({"action":"eval","code":command,"description":"shell process tree"});
+        let args = json!({"command":command});
         let calls = json!([{"type":"function_call","name":"bash","call_id":"launch","arguments":args.to_string()}]);
         send(&mut ws, done("launch", calls)).await;
     } else if matches!(mode, "starlark" | "javascript") {
@@ -257,6 +257,71 @@ async fn starlark_timeout_drains_job_tree_before_reuse() -> Result<()> {
 async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
     tree("finish").await
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn solo_bash_background_work_spans_fresh_shells_and_stops_at_turn_end() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("bash").await?;
+    let launch = r#"export ONLY_HERE=1
+nohup bash -c 'while ! test -e go; do sleep 0.05; done; echo ready; exec sleep 30' </dev/null >log 2>&1 & echo $! >pid"#;
+    let output = call_mode(&mut ws, "bash", "start", json!({"command":launch})).await?;
+    ensure!(output.contains("[eval 0]"), "{output}");
+    let check = r#"test -z "$ONLY_HERE" || exit 1
+: >go
+for i in {1..40}; do grep -q ready log && break; sleep 0.05; done
+cat log"#;
+    let output = call_mode(
+        &mut ws,
+        "bash",
+        "check",
+        json!({"command":check,"timeout_s":5}),
+    )
+    .await?;
+    ensure!(
+        output.contains("ready") && output.contains("[eval 0]"),
+        "{output}"
+    );
+    let pid = fs::read_to_string(dir.path().join("pid"))?
+        .trim()
+        .parse::<i32>()?;
+    ensure!(pid > 1);
+    // SAFETY: signal zero only checks whether the background child still exists.
+    let running = || unsafe { libc::kill(pid, 0) == 0 };
+    ensure!(running());
+    send(&mut ws, done("end", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    ensure!(!running(), "Bash job outlived its turn");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn peered_bash_drains_detached_writers_before_returning() -> Result<()> {
+    let (dir, _home, mut child, mut ws) =
+        start_exec("bash", tempfile::tempdir()?, false, &["--peer"]).await?;
+    let args =
+        json!({"action":"eval", "code":"nohup sleep 30 </dev/null >log 2>&1 & echo $! >pid"});
+    let output = call_mode(&mut ws, "bash", "start", args).await?;
+    ensure!(output.contains("[eval 0]"), "{output}");
+    let pid = fs::read_to_string(dir.path().join("pid"))?
+        .trim()
+        .parse::<u32>()?;
+    ensure!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "Writer survived a peered tool call"
+    );
+    send(&mut ws, done("end", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn parent_death_stops_shell_tree() -> Result<()> {
     tree("bash").await

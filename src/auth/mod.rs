@@ -44,6 +44,8 @@ pub struct Settings {
     rotations: tokio_util::task::TaskTracker,
     /// Explicit override, otherwise use the active session model's window.
     pub context_window: Option<u64>,
+    /// Use the provider's compact command interface for solo headless runs.
+    pub headless: bool,
     /// Model steps per submission. Interactive frontends remove the headless cap.
     pub max_turns: Option<std::num::NonZeroU64>,
     /// Use WebSockets for ChatGPT steering even without incremental history.
@@ -163,6 +165,7 @@ impl Settings {
             auth,
             key: key.filter(|s| !s.is_empty()),
             context_window: None,
+            headless: false,
             max_turns: std::num::NonZeroU64::new(1_000),
             chatgpt_websocket: true,
             self_continuation: true,

@@ -59,6 +59,7 @@ struct Plugin {
     args: Vec<String>,
     label: Option<String>,
     description: Option<String>,
+    command_description: Option<String>,
     #[serde(default)]
     priority: u8,
     #[serde(default)]
@@ -186,6 +187,12 @@ impl Plugin {
             "Oversized editor metadata"
         );
         let c = plugin.capabilities;
+        if let Some(description) = &plugin.command_description {
+            ensure!(
+                !c.persistent && plugin.terminator.is_empty() && !description.trim().is_empty(),
+                "Command providers must run complete commands in fresh shells"
+            );
+        }
         ensure!(
             c.persistent || !(c.bindings || c.pop || c.stack || c.managed_jobs),
             "Bindings, stack, pop and managed jobs require a persistent worker"
@@ -361,6 +368,9 @@ impl ToolMode {
         static PLAIN: std::sync::LazyLock<freehands_code_mode::Editor> =
             std::sync::LazyLock::new(Default::default);
         self.plugin().map_or(&PLAIN, |p| &p.editor)
+    }
+    pub(crate) fn command_description(self) -> Option<&'static str> {
+        self.plugin()?.command_description.as_deref()
     }
     pub(crate) fn description(self) -> Option<&'static str> {
         self.plugin()?.description.as_deref()
