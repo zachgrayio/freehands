@@ -26,11 +26,18 @@ rust_static_library(
     tags = ["manual"],
 )
 
+filegroup(
+    name = "smoke_worker",
+    srcs = ["//src/bin/full:providers"],
+    output_group = "cpp",
+    tags = ["manual"],
+)
+
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(location //:staged_cpp)"],
-    data = ["//:staged_cpp", "//:clang_headers"],
+    args = ["$(location :smoke_worker)"],
+    data = [":smoke_worker", "//src/bin/full:clang_headers"],
     tags = ["manual"],
 )
 

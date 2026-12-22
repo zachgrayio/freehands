@@ -1,0 +1,44 @@
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("//bazel:host_test.bzl", "host_test")
+load(":cli.bzl", "cli")
+
+filegroup(
+    name = "sources",
+    srcs = glob(["freehands/**/*.rs"]),
+    visibility = ["//src/bin/full:__pkg__"],
+)
+
+exports_files(["freehands/main.rs"])
+
+cli()
+
+host_test(
+    name = "cli_test",
+    crate = ":freehands",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_binary(
+    name = "terminal",
+    crate_name = "freehands",
+    crate_root = "freehands/main.rs",
+    srcs = [":sources"],
+    compile_data = ["//:icons/mark.rs", "//gui:src/model.rs"],
+    aliases = aliases(),
+    crate_features = [],
+    version = "0.1.0",
+    deps = ["//src:headless_core", "//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True),
+    visibility = ["//src/bin/full:__pkg__"],
+    tags = ["manual"],
+)
+
+genrule(
+    name = "windows_icon",
+    srcs = ["//:icons/freehands.rc", "//:icons/freehands.ico"],
+    outs = ["freehands.res"],
+    tools = ["@llvm//tools:llvm-rc"],
+    cmd = "$(execpath @llvm//tools:llvm-rc) -no-preprocess -fo $@ $(location //:icons/freehands.rc)",
+    visibility = ["//src/bin/full:__pkg__"],
+    tags = ["manual"],
+)

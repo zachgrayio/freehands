@@ -222,7 +222,7 @@ impl Distribution {
     }
 
     fn resources(&self, bin: &Path) -> Result<()> {
-        if option_env!("FH_BAZEL_DIST") == Some("cpp_dist") {
+        if option_env!("FH_BAZEL_DIST") == Some("src/bin/full") {
             #[cfg(feature = "bazel")]
             copy(
                 &runfile("xtask/LLVM-LICENSE.txt")?,

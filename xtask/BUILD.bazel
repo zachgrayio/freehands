@@ -9,7 +9,6 @@ genrule(
     tags = ["manual"],
 )
 
-# Keep names literal for the Cargo-only pipeline validator.
 distribution(name = "standard")
 
 distribution(name = "full", full = True)

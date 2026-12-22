@@ -8,7 +8,9 @@ import secrets
 import shutil
 from python.runfiles import runfiles
 
-exe = runfiles.Create().Rlocation(sys.argv[1], source_repo="")
+files = runfiles.Create()
+exe = files.Rlocation(sys.argv[1], source_repo="")
+host = files.Rlocation(sys.argv[2], source_repo="")
 
 if not exe or not Path(exe).is_file():
     sys.exit(f'Missing test executable: {sys.argv[1]}')
@@ -17,7 +19,7 @@ if not exe or not Path(exe).is_file():
 # below the 46-byte socket prefix budget even with that extra component.
 @contextmanager
 def short_temp():
-    parent = Path(Path.home().anchor) / "fh"
+    parent = Path(Path(exe).anchor) / "fh"
     try:
         parent.mkdir(exist_ok=True)
     except PermissionError:
@@ -37,9 +39,9 @@ def short_temp():
 
 
 with short_temp() as root:
-    env = dict(os.environ, TMP=root, TEMP=root)
-    if Path(exe).stem != "core_test" or sys.argv[2:]:
-        sys.exit(subprocess.run([exe, *sys.argv[2:]], env=env).returncode)
+    env = dict(os.environ, TMP=root, TEMP=root, FREEHANDS_TEST_HOST=host)
+    if Path(exe).stem != "core_test" or sys.argv[3:]:
+        sys.exit(subprocess.run([exe, *sys.argv[3:]], env=env).returncode)
 
     # iceoryx tracks nodes per process. Isolate the crash/roster fixtures
     # as Nextest does without reducing parallelism across independent cases.

@@ -12,11 +12,11 @@ def distribution(name, full = False, install = False):
         crate_features = ["bazel"],
         crate_root = "src/main.rs",
         args = ["install"] if install else [],
-        data = ["//:freehands_full", ":llvm_license"] if full else ["//:freehands"],
+        data = ["//src/bin/full:freehands", ":llvm_license"] if full else ["//src/bin:freehands"],
         rustc_env = {
             "FH_PROFILE": "$(COMPILATION_MODE)",
             "CARGO": "cargo",
-            "FH_BAZEL_DIST": "cpp_dist" if full else "dist",
+            "FH_BAZEL_DIST": "src/bin/full" if full else "src/bin",
             "FH_BAZEL_MODES": "bash,starlark,javascript,ocaml" + (",cpp" if full else ""),
         },
         tags = ["manual"],

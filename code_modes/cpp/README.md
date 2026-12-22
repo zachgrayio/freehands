@@ -7,7 +7,7 @@
 From the repository root, use the full Bazel distribution. The first build compiles LLVM from source.
 
 ```sh
-bazel run -c opt //:freehands_full -- --tool cpp
+bazel run -c opt //src/bin/full:freehands -- --tool cpp
 ```
 
 In **Code** (`/code`), submit `int x = 21;` and then `x * 2` as separate cells. The second prints `42`. Use top-level statements, not `main()`. Omit the last semicolon to display a scalar result. Include headers you need, such as `<filesystem>`.

@@ -13,8 +13,13 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn commands(platform: &str, package: bool, message: &str) -> Vec<String> {
+fn commands(platform: &str, optimized: bool, message: &str) -> Vec<String> {
     let config = format!("--config=ci_{platform}");
+    let mode = if optimized {
+        "--compilation_mode=opt"
+    } else {
+        "--compilation_mode=fastbuild"
+    };
     // Multiple invocations per job. BuildBuddy owns the BEP, not the host agent.
     macro_rules! ci {
         ($verb:ident ! { $($fields:tt)* }) => {
@@ -23,7 +28,7 @@ fn commands(platform: &str, package: bool, message: &str) -> Vec<String> {
                 set_build_event_binary_file_path: false,
                 set_execution_log_compact_file_path: false,
                 config: "ci",
-                flags: [runtime!(&config)],
+                flags: [runtime!(&config), runtime!(mode)],
                 $($fields)*
             }
         };
@@ -33,7 +38,7 @@ fn commands(platform: &str, package: bool, message: &str) -> Vec<String> {
         // Include the manual Rust targets in the same Clippy and Rustfmt graph.
         ci!(bazel_test! {
             config: "checks",
-            target_patterns: runtime!("//... //:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers")
+            target_patterns: runtime!("//... //src/bin:terminal //code_modes/cpp:prelude //tools/worker_bench:protocol //tools/worker_bench:helpers")
         })
     } else {
         ci!(bazel_test! { target_patterns: runtime!("//...") })
@@ -44,12 +49,12 @@ fn commands(platform: &str, package: bool, message: &str) -> Vec<String> {
             steps.push(ci!(bazel_test! {
                 flags: ["--nocache_test_results", runtime!(format!("--test_env=FREEHANDS_STRESS_COUNT={n}")),
                         "--test_arg=--exact", "--test_arg=concurrent_agents"],
-                target_patterns: runtime!("//:dist/peer_stress_integration")
+                target_patterns: runtime!("//tests:peer_stress")
             }));
         }
     }
-    steps.push(if package {
-        ci!(bazel_run! { target_patterns: runtime!("//xtask:standard"), compilation_mode: "opt", args: ["package"] })
+    steps.push(if optimized {
+        ci!(bazel_run! { target_patterns: runtime!("//xtask:standard"), args: ["package"] })
     } else {
         ci!(bazel_run! { target_patterns: runtime!("//xtask:standard"), args: ["package", "--check"] })
     });
@@ -60,16 +65,16 @@ fn commands(platform: &str, package: bool, message: &str) -> Vec<String> {
         steps.push(ci!(
             bazel_test! { target_patterns: runtime!("//code_modes/cpp:smoke") }
         ));
-        steps.push(ci!(bazel_run! { target_patterns: runtime!("//:freehands_full"), args: ["code_mode", "check", "cpp"] }));
+        steps.push(ci!(bazel_run! { target_patterns: runtime!("//src/bin/full:freehands"), args: ["code_mode", "check", "cpp"] }));
     }
     if platform == "linux" && message.contains("[bench-modes]") {
         steps.push(ci!(
-            bazel_build! { target_patterns: runtime!("//:freehands_full"), compilation_mode: "opt" }
+            bazel_build! { target_patterns: runtime!("//src/bin/full:freehands") }
         ));
         for target in ["protocol", "inspectors", "helpers"] {
             steps.push(ci!(bazel_run! {
                 target_patterns: runtime!(format!("//tools/worker_bench:{target}")),
-                compilation_mode: "opt", args: ["--bench"]
+                args: ["--bench"]
             }));
         }
     }
@@ -77,8 +82,14 @@ fn commands(platform: &str, package: bool, message: &str) -> Vec<String> {
 }
 
 fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
-    let release = !tag.is_empty();
-    let linux_package = release || branch == "main" || message.contains("[postmerge]");
+    // A build uses one graph throughout. Only main and release tags produce archives.
+    let optimized = branch == "main" || !tag.is_empty();
+    let archive =
+        |path: &str| -> Vec<String> { optimized.then(|| path.to_owned()).into_iter().collect() };
+    let mut linux_artifacts = archive("freehands-linux-x86_64.tar.gz");
+    if message.contains("[bench-modes]") {
+        linux_artifacts.push("criterion/**/*".into());
+    }
     let pipeline = pipeline! {
         agents: { queue: "linux-medium" },
         allowed_commands: ["bash", "powershell.exe", "bazel"],
@@ -103,22 +114,22 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
                         volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
                     } }
                 ],
-                commands: runtime!(commands("linux", linux_package, message)),
-                artifact_paths: ["freehands-linux-x86_64.tar.gz", "criterion/**/*"]
+                commands: runtime!(commands("linux", optimized, message)),
+                artifact_paths: runtime!(linux_artifacts)
             },
             command {
                 key: "macos", label: "macOS", agents: { queue: "macos-medium" },
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
-                commands: runtime!(commands("macos", release, message)),
-                artifact_paths: ["freehands-macos-arm64.tar.gz"]
+                commands: runtime!(commands("macos", optimized, message)),
+                artifact_paths: runtime!(archive("freehands-macos-arm64.tar.gz"))
             },
             command {
                 key: "windows", label: "Windows", agents: { queue: "windows-medium" },
                 timeout_in_minutes: 120,
                 commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
-                           ..commands("windows", release, message)],
-                artifact_paths: ["freehands-windows-x64.zip"]
+                           ..commands("windows", optimized, message)],
+                artifact_paths: runtime!(archive("freehands-windows-x64.zip"))
             },
             command {
                 key: "release", label: "Draft release",
@@ -141,6 +152,8 @@ mod tests {
     fn every_bazel_invocation_enables_ci_once() -> Result<()> {
         for (branch, tag, message) in [
             ("pr", "", ""),
+            ("pr", "", "[postmerge] [all-platforms] [bench-modes]"),
+            ("main", "", ""),
             ("main", "v1.2.3", "[all-platforms] [bench-modes]"),
         ] {
             let yaml: Value = serde_yaml::from_str(&generate(branch, tag, message)?)?;
@@ -149,6 +162,9 @@ mod tests {
             for (step, os) in steps.iter().zip(["linux", "macos", "windows"]) {
                 assert_eq!(step["key"], os);
                 assert!(step["depends_on"].is_null());
+                if branch == "pr" && message.is_empty() {
+                    assert!(step["artifact_paths"].is_null());
+                }
                 let commands: Vec<String> = serde_yaml::from_value(step["commands"].clone())?;
                 let mut bazel = commands
                     .iter()
@@ -156,11 +172,13 @@ mod tests {
                     .peekable();
                 let test = bazel.peek().expect("native test");
                 assert!(test.starts_with("bazel test ") && test.contains("//..."));
-                assert!(commands.iter().any(|cmd| cmd.ends_with(if tag.is_empty() {
-                    "//xtask:standard -- package --check"
-                } else {
-                    "//xtask:standard -- package"
-                })));
+                assert!(commands.iter().any(|cmd| cmd.ends_with(
+                    if branch != "main" && tag.is_empty() {
+                        "//xtask:standard -- package --check"
+                    } else {
+                        "//xtask:standard -- package"
+                    }
+                )));
                 for cmd in bazel {
                     for config in ["--config=ci".to_owned(), format!("--config=ci_{os}")] {
                         assert_eq!(
@@ -169,6 +187,19 @@ mod tests {
                             "{cmd}"
                         );
                     }
+                    let modes: Vec<_> = cmd
+                        .split_whitespace()
+                        .filter_map(|arg| arg.strip_prefix("--compilation_mode="))
+                        .collect();
+                    assert_eq!(
+                        modes,
+                        [if branch == "main" || !tag.is_empty() {
+                            "opt"
+                        } else {
+                            "fastbuild"
+                        }],
+                        "{cmd}"
+                    );
                     assert!(!cmd.contains("BUILDKITE_JOB_ID"));
                 }
             }

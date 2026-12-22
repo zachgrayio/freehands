@@ -47,8 +47,9 @@ OCaml SDK separately from bytecode compilation and linking. Linux and macOS
 mount only `--repository_cache` on hosted volumes. Windows uses job-local
 storage. No job needs another job's build outputs to run its tests.
 
-Each platform verifies a package. Tags produce optimized archives; Linux
-also produces one on `main` or `[postmerge]`. `[cpp]` or `[all-platforms]`
+Each build uses one profile on all platforms. Pull requests use `fastbuild`
+for tests and package verification, including optional checks. Pushes to `main`
+and release tags use `opt` throughout and produce archives. `[cpp]` or `[all-platforms]`
 adds native Clang smoke checks, `[windows-cpp]` requests them on Windows only,
 and `[bench-modes]` publishes Linux Criterion reports as artifacts.
 

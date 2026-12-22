@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript', 'cpp')
-BAZEL_BINARY = Path(__file__).resolve().parents[1] / 'bazel-bin/cpp_dist/freehands_headless'
+BAZEL_BINARY = Path(__file__).resolve().parents[1] / 'bazel-bin/src/bin/full/freehands_headless'
 
 # @openai/codex 0.178.0, Linux x86-64
 CODEX_FILES = {

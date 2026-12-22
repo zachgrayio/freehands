@@ -1,0 +1,25 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("//src/bin:cli.bzl", "cli")
+
+# Isolate the optional C++ bundle so standard builds never find stale providers.
+cli(full = True)
+
+copy_to_directory(
+    name = "clang_headers",
+    srcs = ["@llvm-project//clang:builtin_headers_files"],
+    include_external_repositories = ["**"],
+    root_paths = ["clang/lib/Headers"],
+    out = "clang_resources/include",
+    visibility = ["//code_modes/cpp:__pkg__", "//evals:__pkg__"],
+    tags = ["manual"],
+)
+
+copy_file(
+    name = "headless",
+    src = "//src/bin:terminal",
+    out = "freehands_headless",
+    is_executable = True,
+    visibility = ["//evals:__pkg__"],
+    tags = ["manual"],
+)

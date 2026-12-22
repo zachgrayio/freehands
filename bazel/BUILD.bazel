@@ -1,4 +1,4 @@
-exports_files(["runfiles.rs"])
+exports_files(["runfiles.rs", "windows_test.py"])
 exports_files(glob(["*.patch"]))
 
 [config_setting(

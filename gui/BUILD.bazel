@@ -9,7 +9,7 @@ rust_library(
     aliases = aliases(),
     compile_data = glob(["assets/**"]) + ["//:icons/capture.rs", "//:icons/mark.rs", "//:icons/freehands.png", "//:icons/sidebar.png"],
     deps = all_crate_deps(normal = True),
-    visibility = ["//:__pkg__"],
+    visibility = ["//src:__subpackages__", "//tests:__pkg__", "//examples:__pkg__"],
 )
 
 rust_test(

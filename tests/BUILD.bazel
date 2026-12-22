@@ -1,0 +1,18 @@
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel:host_test.bzl", "host_test")
+
+[host_test(
+    name = suite,
+    crate_root = "mcp.rs" if suite == "mcp" else suite + "/main.rs",
+    srcs = ["//bazel:runfiles.rs"] + glob(["common/*.rs"]) + (["mcp.rs"] if suite == "mcp" else glob([suite + "/**/*.rs"])),
+    compile_data = [
+        "//src:request_templates",
+        "//code_modes/bash:prompt.txt",
+        "//code_modes:examples/python/plugin.toml",
+        "//code_modes:examples/python/worker.py",
+    ] if suite == "protocol" else [],
+    rustc_env = {"CARGO_BIN_EXE_freehands": "$(rootpath //src/bin:freehands)"},
+    aliases = aliases(),
+    crate_features = crate_data()["crate_features"],
+    deps = ["//src:core"] + all_crate_deps(normal = True, normal_dev = True),
+) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]

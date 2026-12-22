@@ -16,7 +16,7 @@ Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `baze
 - **macOS:** Install the Xcode command line tools.
 - **Windows x64:** Use Git for Windows, Visual Studio C++ tools and the Windows SDK. Review the [SDK and runtime license settings](../bazel/README.md) before building. Close installed copies of Freehands before reinstalling.
 
-Both installers verify the selected providers before copying files to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. The directory name does not mean Cargo is required. For example, `bazel run -c opt //:install -- --root /absolute/prefix` installs to `/absolute/prefix/bin`. An install replaces matching files but does not remove previously installed extra providers. Use a fresh prefix to keep standard and full separate.
+Both installers verify the selected providers before copying files to `bin/` under `--root DIR`, `CARGO_INSTALL_ROOT`, `CARGO_HOME` or `~/.cargo`, in that order. The directory name does not mean Cargo is required. For example, `bazel run -c opt //xtask:install -- --root /absolute/prefix` installs to `/absolute/prefix/bin`. An install replaces matching files but does not remove previously installed extra providers. Use a fresh prefix to keep standard and full separate.
 
 ## Sign in
 

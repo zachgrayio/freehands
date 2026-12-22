@@ -1,0 +1,11 @@
+load("@crates//freehands:data.bzl", "aliases", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+rust_binary(
+    name = "pilot_plan",
+    srcs = ["pilot_plan.rs"],
+    aliases = aliases(),
+    deps = ["//src:headless_core", "//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True),
+    visibility = ["//evals:__pkg__"],
+    tags = ["manual"],
+)

@@ -4,16 +4,16 @@ Use Bazelisk from the repository root. `.bazelversion` pins Bazel. On Windows,
 `.bazelrc` enables the Microsoft SDK and runtime downloads and sets their EULA
 acceptance flags. Review those terms before building.
 
-Start with the [standard and full command table](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). Bazel supplies the Rust tools. Run `bazel run -c opt //:install` for the standard distribution or `bazel run -c opt //:install_full` to include C++. Both commands build, verify and install in one step.
+Start with the [standard and full command table](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). Bazel supplies the Rust tools. Run `bazel run -c opt //xtask:install` for the standard distribution or `bazel run -c opt //xtask:install_full` to include C++. Both commands build, verify and install in one step.
 
 | Distribution | Run target | Build output | Create a verified release archive |
 |---|---|---|---|
-| Standard | `//:freehands` | `bazel-bin/dist/` | `bazel run -c opt //xtask:standard -- package` |
-| Full | `//:freehands_full` | `bazel-bin/cpp_dist/` | `bazel run -c opt //xtask:full -- package` |
+| Standard | `//:freehands` | `bazel-bin/src/bin/` | `bazel run -c opt //xtask:standard -- package` |
+| Full | `//src/bin/full:freehands` | `bazel-bin/src/bin/full/` | `bazel run -c opt //xtask:full -- package` |
 
 Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run` starts the app inside the runfiles tree. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 
-Installation and release packaging require `-c opt`. For a disposable debug archive use `bazel run //xtask:standard -- package --check` or substitute `//xtask:full`. See [installation paths](../docs/getting-started.md#build-from-source) for `--root` and `PATH`. The old `//:freehands_cpp_dist` label remains an alias for `//:freehands_full`.
+Installation and release packaging require `-c opt`. For a disposable debug archive use `bazel run //xtask:standard -- package --check` or substitute `//xtask:full`. See [installation paths](../docs/getting-started.md#build-from-source) for `--root` and `PATH`.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
 The patches here are Bazel-only: use declared native tools, keep build-root
@@ -23,12 +23,12 @@ across isolated build actions. Recheck them when updating affected crates.
 ## Experimental C++ notebook
 
 ```sh
-bazel build //:freehands_full
+bazel build //src/bin/full:freehands
 bazel test //code_modes/cpp:smoke
-bazel-bin/cpp_dist/freehands --tool cpp
+bazel-bin/src/bin/full/freehands --tool cpp
 ```
 
-On Windows use `bazel-bin\cpp_dist\freehands.exe --tool cpp`. This separate
+On Windows use `bazel-bin\src\bin\full\freehands.exe --tool cpp`. This separate
 layout includes all four standard providers, the C++ worker and Clang builtin headers.
 Keep `clang_resources` beside the worker. The first build compiles LLVM from
 source. The upstream CLI is a separate target (`bazel build
@@ -57,7 +57,7 @@ Windows x64 builds always use JITLink for `<filesystem>` and typed C++ exception
 
 ```powershell
 bazel test -c opt //code_modes/cpp:smoke
-bazel run -c opt //:freehands_full -- --tool cpp
+bazel run -c opt //src/bin/full:freehands -- --tool cpp
 ```
 
 The worker embeds the ORC runtime. No `orc_rt.lib` sidecar or developer shell
@@ -70,6 +70,8 @@ the worker as usual. The worker never retries a cell with another linker.
 
 ```sh
 bazel test //...                       # Standard tests on the current platform
+bazel test //tests:peer_stress         # One integration suite
+bazel test //src:core_test //src/bin:cli_test
 bazel test --config=checks //...       # Also run Clippy and Rustfmt
 bazel run -c opt //tools/worker_bench:helpers -- --bench
 ```
@@ -78,7 +80,7 @@ bazel run -c opt //tools/worker_bench:helpers -- --bench
 and Windows. Each invocation selects `ci` plus `ci_linux`, `ci_macos` or `ci_windows`.
 Only the hosted jobs add BuildBuddy credentials. Linux and macOS keep fetched
 repositories on a cache volume, not a second action cache. Windows runs the host
-suites through `//:host_tests_windows` wrappers for short IPC paths and process
+suites through per-target `_windows` wrappers for short IPC paths and process
 isolation. The experimental C++ smoke test remains explicit.
 
 See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the

@@ -34,12 +34,12 @@ Note: you probably want to ask your agent to set up `--disk_cache` for you in `~
 
 | Goal | Bazel | Cargo |
 |---|---|---|
-| Install standard | `bazel run -c opt //:install` | `cargo xtask install` |
+| Install standard | `bazel run -c opt //xtask:install` | `cargo xtask install` |
 | Build only | `bazel build -c opt //:freehands` | `cargo xtask build --release` |
 | Run without installing | `bazel run -c opt //:freehands` | `cargo xtask run --release` |
 | Run the desktop | `bazel run -c opt //:freehands -- --gui` | `cargo xtask run --release -- --gui` |
 
-**With C++:** Run `bazel run -c opt //:install_full` to install, `bazel build -c opt //:freehands_full` to build only, or `bazel run -c opt //:freehands_full -- --tool cpp` to try it. The first build compiles LLVM from source as it's required for C++, and takes awhile, so it's a separate target.
+**With C++:** Run `bazel run -c opt //xtask:install_full` to install, `bazel build -c opt //src/bin/full:freehands` to build only, or `bazel run -c opt //src/bin/full:freehands -- --tool cpp` to try it. The first build compiles LLVM from source as it's required for C++, and takes awhile, so it's a separate target.
 
 **Without the GUI:** Run `cargo xtask install --no-default-features`. Use `cargo xtask install` rather than `cargo install --path .` to include the providers.
 
