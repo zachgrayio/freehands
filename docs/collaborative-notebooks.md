@@ -65,6 +65,8 @@ New sessions default to **auto**. Enter `/code auto` between turns to switch bac
 
 ![Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes in one session](images/auto.png)
 
+![Code view after that Auto chat showing all six live language tabs, the OCaml cell and its files binding in Environment](images/code-auto.png)
+
 `freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 
 - `/code` opens **Code**. Click a language tab, scroll over the tab strip, press **Alt+1** through **Alt+9**, or cycle with **Ctrl+PageUp** / **Ctrl+PageDown**. `/code view NAME` opens an enabled provider directly, even during a turn (read-only). Switching tabs does not start an interpreter, change the agent's tools, or clear another draft. With one provider the strip is hidden.

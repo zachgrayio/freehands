@@ -50,6 +50,12 @@ Check installed providers with `freehands code_mode list` or verify auth with `f
 
 **Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
 
+### 3. Start chatting
+
+Describe a task in plain language. In [Auto mode](docs/collaborative-notebooks.md#auto-mode) (default), Freehands picks the right code mode for each step—running Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) in one conversation with syntax-highlighted source and live resource meters right in the transcript.
+
+![Midnight theme: one Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes inline](docs/images/auto.png)
+
 ### Build from source
 
 Building from source uses Bazel. Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
@@ -70,13 +76,9 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Collaborative Notebooks
 
-In [Auto mode](docs/collaborative-notebooks.md#auto-mode), the agent picks the best code mode per call within a single chat—combining Bash, [OCaml](docs/images/ocaml.png), JavaScript, [Starlark](docs/images/starlark.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md) with syntax-highlighted source and live resource meters right in the transcript.
+Open **Code** (`/code`) to switch between every live notebook tab (`Alt+1`–`6`), inspect persistent bindings in **Environment**, or run your own cells between turns using the agent's variables and views—across [OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [Bash](docs/images/bash.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md).
 
-![Midnight theme: one Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes inline](docs/images/auto.png)
-
-Open **Code** (`/code`) to follow the agent's live notebooks or run your own cells between turns using its variables and views.
-
-![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
+![Midnight theme: the Code view after the Auto chat above, with all six language tabs active, the agent's OCaml cell and its live files binding in Environment](docs/images/code-auto.png)
 
 ### Pluggable Code Mode Protocol
 
