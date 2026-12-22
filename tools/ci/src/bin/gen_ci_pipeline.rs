@@ -62,7 +62,67 @@ fn commands(platform: &str, mode: &str, tagged: bool, message: &str) -> Vec<Stri
     steps
 }
 
+fn is_ocaml_sdk_tag(tag: &str) -> bool {
+    let Some(num) = tag.strip_prefix("ocaml-sdk-v") else {
+        return false;
+    };
+    !num.is_empty() && !num.starts_with('0') && num.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn generate_ocaml_sdk() -> Result<String> {
+    let pipeline = pipeline! {
+        agents: { queue: "linux-medium" },
+        allowed_commands: ["bash", "powershell.exe", "python3"],
+        env: { GIT_LFS_SKIP_SMUDGE: "1" },
+        default_plugins: [
+            { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
+            { "docker-login#v3.1.0": {
+                server: "packages.buildkite.com/zachgray/freehands-ci",
+                username: "buildkite", "password-env": "DOCKER_LOGIN_PASSWORD"
+            } },
+            { "docker#v5.14.0": {
+                image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3",
+                chown: true, "mount-buildkite-agent": false,
+                "security-opts": ["seccomp=tools/ci/seccomp.json"], "shm-size": "1g"
+            } }
+        ],
+        steps: [
+            command {
+                key: "sdk-linux", label: "OCaml SDK (Linux)",
+                timeout_in_minutes: 60,
+                commands: [cmd!("python3 code_modes/ocaml/toolchain/package_sdk.py")],
+                artifact_paths: ["ocaml-sdk-x86_64-unknown-linux-gnu.tar.gz"]
+            },
+            command {
+                key: "sdk-macos", label: "OCaml SDK (macOS)",
+                no_default_plugins: true, agents: { queue: "macos-medium" },
+                timeout_in_minutes: 60,
+                commands: [cmd!("python3 code_modes/ocaml/toolchain/package_sdk.py")],
+                artifact_paths: ["ocaml-sdk-aarch64-apple-darwin.tar.gz"]
+            },
+            command {
+                key: "sdk-windows", label: "OCaml SDK (Windows)",
+                no_default_plugins: true, agents: { queue: "windows-medium" },
+                timeout_in_minutes: 60,
+                commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/package-ocaml-sdk.ps1")],
+                artifact_paths: ["ocaml-sdk-x86_64-pc-windows-msvc.zip"]
+            },
+            command {
+                key: "sdk-release", label: "Publish OCaml SDK", no_default_plugins: true,
+                depends_on: ["sdk-linux", "sdk-macos", "sdk-windows"],
+                r#if: r#"build.tag =~ /^ocaml-sdk-v[1-9][0-9]*$$/"#,
+                timeout_in_minutes: 15,
+                commands: [cmd!("bash tools/ci/github-ocaml-sdk-release.sh")]
+            }
+        ]
+    };
+    Ok(serde_yaml::to_string(&pipeline)?)
+}
+
 fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
+    if is_ocaml_sdk_tag(tag) {
+        return generate_ocaml_sdk();
+    }
     // Main verifies the optimized package without retaining it in Buildkite.
     let tagged = !tag.is_empty();
     let pre_merge = branch != "main" && !tagged;
@@ -243,6 +303,46 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ocaml_sdk_tags_generate_dedicated_release_pipeline() -> Result<()> {
+        assert!(is_ocaml_sdk_tag("ocaml-sdk-v1"));
+        assert!(is_ocaml_sdk_tag("ocaml-sdk-v12"));
+        assert!(!is_ocaml_sdk_tag("ocaml-sdk-v0"));
+        assert!(!is_ocaml_sdk_tag("ocaml-sdk-v"));
+        assert!(!is_ocaml_sdk_tag("v1.0.0"));
+
+        let yaml: Value = serde_yaml::from_str(&generate("main", "ocaml-sdk-v1", "")?)?;
+        let steps = yaml["steps"].as_sequence().expect("steps");
+        assert_eq!(steps.len(), 4);
+        let keys: Vec<&str> = steps
+            .iter()
+            .map(|step| step["key"].as_str().expect("key"))
+            .collect();
+        assert_eq!(
+            keys,
+            ["sdk-linux", "sdk-macos", "sdk-windows", "sdk-release"]
+        );
+        assert!(steps[0]["plugins"].is_sequence());
+        assert!(steps[1..].iter().all(|step| step["plugins"].is_null()));
+        assert_eq!(
+            steps[3]["depends_on"],
+            serde_yaml::to_value(["sdk-linux", "sdk-macos", "sdk-windows"])?
+        );
+        assert_eq!(
+            steps[0]["artifact_paths"],
+            serde_yaml::to_value(["ocaml-sdk-x86_64-unknown-linux-gnu.tar.gz"])?
+        );
+        assert_eq!(
+            steps[1]["artifact_paths"],
+            serde_yaml::to_value(["ocaml-sdk-aarch64-apple-darwin.tar.gz"])?
+        );
+        assert_eq!(
+            steps[2]["artifact_paths"],
+            serde_yaml::to_value(["ocaml-sdk-x86_64-pc-windows-msvc.zip"])?
+        );
         Ok(())
     }
 }

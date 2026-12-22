@@ -38,3 +38,39 @@ fixture format and worker performance results on Windows and Linux.
 Bazel caches Rust test binaries per target via `rust_test` (libtest).
 The Windows suite runs the core IPC fixtures in independent processes.
 CI runs the peer stress repetitions uncached on Unix.
+
+## Full source build (OCaml SDK)
+
+To build the locked OCaml 5.3 compiler, runtime and opam packages completely
+from source without relying on prebuilt OCaml SDK archives, run the standalone
+packager locally:
+
+```sh
+python3 code_modes/ocaml/toolchain/package_sdk.py --dir /absolute/path/to/ocaml-sdk
+```
+
+This runs [bootstrap.sh](../code_modes/ocaml/toolchain/bootstrap.sh) in a clean
+temporary `OPAMROOT` (using your native C toolchain and opam prerequisites),
+verifies the exported compiler with [bytecode.py](../code_modes/ocaml/toolchain/bytecode.py),
+and writes a relocatable `ocaml_sdk/` + `runtime/` directory.
+
+Point Bazel at that locally built directory using the `//bazel:ocaml_sdk.bzl`
+Bzlmod module extension—either via environment variable (no `MODULE.bazel` edit):
+
+```sh
+bazel build --repo_env=FREEHANDS_OCAML_SDK=/absolute/path/to/ocaml-sdk //...
+```
+
+or by adding a `local` tag in `MODULE.bazel`:
+
+```starlark
+ocaml_sdk = use_extension("//bazel:ocaml_sdk.bzl", "ocaml_sdk")
+ocaml_sdk.local(path = "/absolute/path/to/ocaml-sdk")
+use_repo(ocaml_sdk, "ocaml_sdk")
+```
+
+To build a portable release archive locally instead of an unpacked directory,
+run `python3 code_modes/ocaml/toolchain/package_sdk.py` (writes
+`ocaml-sdk-<triple>.{tar.gz,zip}` and checks dynamic library portability).
+Maintainers can publish archives for all three platforms in CI by pushing a
+protected `ocaml-sdk-vN` tag (see [.buildkite/README.md](../.buildkite/README.md#ocaml-sdk-releases)).

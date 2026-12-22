@@ -53,11 +53,11 @@ prepare() {
     fi
     if [[ ! -f $cache/config ]]; then
         if [[ $switch == win ]]; then
-            if [[ ${1:-} == --prepare ]]; then
+            if [[ -n ${FREEHANDS_CYGWIN:-} ]]; then
                 # Bazel provides a separate repository, never a system install.
-                cygwin=${FREEHANDS_CYGWIN:?Missing Bazel Cygwin repository}
+                cygwin=$FREEHANDS_CYGWIN
             else
-                # Standalone Cargo uses the same hidden setup in its private cache.
+                # Standalone builds (Cargo or package_sdk.py) use the same hidden Cygwin setup.
                 local tools="$cache/.cygwin" sha file
                 mkdir -p "$tools"
                 read -r sha file < "$root/cygwin.sha256"

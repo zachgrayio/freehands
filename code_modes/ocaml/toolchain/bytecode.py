@@ -10,6 +10,8 @@ import tempfile
 
 def main(sdk, output, *sources):
     sdk = sdk.resolve()
+    if sdk.is_file():
+        sdk = sdk.parent
     stdlib = sdk / "ocaml"
     exe = ".exe" if os.name == "nt" else ""
     compiler = sdk / ("ocamlc.opt" + exe)
