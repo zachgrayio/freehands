@@ -107,3 +107,21 @@ async fn sidebar_receives_new_sessions_after_many_window_updates() {
         .with_untracked(|s| assert_eq!(s.workspaces, tx.borrow().workspaces));
     window.unmount();
 }
+
+#[test]
+fn heading_can_reveal_leftover_folders_without_duplicate_workspace_rows() {
+    let active = Workspace {
+        path: "one".into(),
+        managed: false,
+        sessions: vec![],
+    };
+    let leftovers = [PathBuf::from("one"), PathBuf::from("two")];
+    assert_eq!(
+        sidebar::workspace_paths(std::slice::from_ref(&active), &leftovers, false),
+        [PathBuf::from("one")]
+    );
+    assert_eq!(
+        sidebar::workspace_paths(&[active], &leftovers, true),
+        leftovers
+    );
+}

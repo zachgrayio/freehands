@@ -12,7 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from ..distribution import CODE_MODES, installed_binary
+from ..distribution import CODE_MODES, installed_binary, matrix_modes
 from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 from . import runner
 
@@ -64,10 +64,11 @@ def plans(args):
         print(f'{MODEL} {EFFORT}, Python Freehand {VERSION}, Docker bridge {bridge}')
         configs['python'] = checks
     if not args.python_only:
-        for tool in CODE_MODES:
-            args.tool = tool
-            configs[tool], bridge = runner.preflight(args, base.copy())
-        configs['codex'] = configs['ocaml']
+        for tool in matrix_modes(args.binary, args.tool):
+            trial = argparse.Namespace(**(vars(args) | dict(tool=tool)))
+            configs[tool], bridge = runner.preflight(trial, base.copy())
+        if not args.tool:
+            configs['codex'] = configs['ocaml']
     return tasks, configs, bridge
 
 
@@ -143,12 +144,15 @@ def main():
     python = p.add_mutually_exclusive_group()
     python.add_argument('--include-python', action='store_true', help='Add Python Freehand to the matrix')
     python.add_argument('--python-only', action='store_true', help='Run only Python Freehand on the same tasks')
+    p.add_argument('--tool', choices=CODE_MODES, help='Select one Freehands mode instead of all modes and Codex')
     p.add_argument('--binary', type=Path, default=installed_binary())
     p.add_argument('--chatgpt-helper', type=Path)
     p.add_argument('--run', type=Path, help='Enable live execution in a new private directory')
     p.add_argument('--budget', type=float, help='Shared estimated USD threshold across all trials')
     p.set_defaults(self_continuation=True, override_cpus=4)
     args = p.parse_args()
+    if args.tool and args.python_only:
+        p.error('--tool cannot be combined with --python-only')
     if not args.python_only and not args.codex:
         p.error('--codex is required unless using --python-only')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):

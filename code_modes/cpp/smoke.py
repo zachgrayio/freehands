@@ -241,8 +241,14 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
         check = f'puts(fh::run({{{python}, "-c", {script}}}).output.c_str());'
         cell(check, 'cebb 0', env=[['FH_ORIGINAL','λ'], ['FH_EMPTY','']])
         cell(check, 'cf80 0')
-        cell('fh::read("no-such-file"); puts(fh::take_error() ? "handled" : "oops");', 'handled')
-        cell('fh::read("no-such-file"); printf("%zu",fh::parallel_capture(jobs).size());', '2', 1)
+        # Helper failures unwind through ordinary C++ code, not just other helpers.
+        text = cell('fh::read("no-such-file"); puts("unreachable");', 'no-such-file', 1)
+        assert 'unreachable' not in text, text
+        cell('try { fh::read("missing"); } catch (const std::runtime_error &e) { '
+             'if (std::string(e.what()).find("missing") != std::string::npos) '
+             f'std::cout << "recovered:" << fh::read({path}); }}', 'recovered:one\ntwo')
+        cell(f'auto failed = fh::run({{{python}, "-c", "import sys; sys.exit(7)"}}); '
+             'std::cout << "exit=" << failed.code;', 'exit=7')
         cell(f'std::vector<std::string> paths{{{path}}};', '')
         cell('std::cout << "before"; fh::read_many(paths);', 'before')
         cell('for(int i=0;i<4097;++i) printf("%1024s","X");', 'Cell output exceeded', 1)

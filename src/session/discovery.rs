@@ -1,5 +1,6 @@
 //! Session discovery and management. Only validated IDs become path components.
 use super::{Meta, Session, journal};
+use crate::storage::LockGuard;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -229,13 +230,13 @@ fn move_gate_checked(home: &Path, moving: bool, cancel: Cancellation<'_>) -> Res
     Ok(gate)
 }
 
-fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File, PathBuf)> {
+fn locked(home: &Path, id: &str) -> Result<(PathBuf, LockGuard, PathBuf)> {
     ensure!(
         Uuid::parse_str(id)?.to_string() == id,
         "Expected a full session ID"
     );
     let dir = home.join("sessions").join(id);
-    let guard = lock_session(&dir)?;
+    let guard = LockGuard(lock_session(&dir)?);
     let meta = metadata(&dir, None).context("Session changed")?;
     Ok((dir, guard, meta.cwd))
 }
@@ -321,6 +322,10 @@ fn relocate(home: &Path, id: &str) -> Result<(PathBuf, PathBuf)> {
     let (dir, _lock, cwd) = locked(home, id)?;
     #[cfg(windows)]
     drop(_lock);
+    Ok((move_to_trash(home, id, dir)?, cwd))
+}
+
+fn move_to_trash(home: &Path, id: &str, dir: PathBuf) -> Result<PathBuf> {
     let trash = home.join("trash");
     fs::create_dir_all(&trash)?;
     let mut dest = trash.join(id);
@@ -328,7 +333,46 @@ fn relocate(home: &Path, id: &str) -> Result<(PathBuf, PathBuf)> {
         dest = trash.join(format!("{id}-{}", Uuid::new_v4()));
     }
     fs::rename(dir, &dest)?;
-    Ok((dest, cwd))
+    Ok(dest)
+}
+
+// Claim every session before moving even one. Keep all locks across the
+// folder operation. The global Windows move gate is only needed for the
+// handoff, not while Git runs or a directory tree is being removed.
+pub(crate) struct TrashBatch {
+    rows: Vec<(String, PathBuf, LockGuard)>,
+}
+
+impl TrashBatch {
+    pub(crate) fn claim(
+        home: &Path,
+        expected: &std::collections::BTreeMap<String, PathBuf>,
+    ) -> Result<Self> {
+        #[cfg(windows)]
+        let _gate = move_gate(home, false)?;
+        let mut rows = Vec::new();
+        for (id, folder) in expected {
+            let (dir, guard, cwd) = locked(home, id).context("Session changed or still in use")?;
+            ensure!(cwd == *folder, "Session moved; please confirm again");
+            rows.push((id.clone(), dir, guard));
+        }
+        if !rows.is_empty() {
+            fs::create_dir_all(home.join("trash"))?;
+        }
+        Ok(Self { rows })
+    }
+
+    pub(crate) fn commit(self, home: &Path) -> Result<()> {
+        #[cfg(windows)]
+        let _gate = move_gate(home, true)?;
+        for (id, dir, _guard) in self.rows {
+            #[cfg(windows)]
+            drop(_guard);
+            move_to_trash(home, &id, dir)
+                .with_context(|| format!("Could not move session {id} to trash"))?;
+        }
+        Ok(())
+    }
 }
 
 /// Trash a session and return its last saved folder, read under the session lock.
@@ -361,4 +405,32 @@ pub fn browse_paths<'a>(
         .collect();
     rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
     Ok(rows)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn management_lock_releases_even_if_an_unrelated_descriptor_survives() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let mut session = Session::open(
+        home,
+        home,
+        super::Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    session.rename("Mine")?;
+    let id = session.meta.id.clone();
+    drop(session);
+
+    let (dir, guard, _) = locked(home, &id)?;
+    // Simulate a concurrent fork retaining the descriptor until exec.
+    let _descriptor = guard.0.try_clone()?;
+    assert!(trash(home, &id).is_err());
+    write_title(&dir, "Revised", None)?;
+    drop(guard);
+    assert_eq!(resolve(home, &id)?.title, "Revised");
+    trash(home, &id)?;
+    Ok(())
 }

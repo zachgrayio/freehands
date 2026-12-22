@@ -2791,6 +2791,7 @@ dependencies = [
  "ripgrep",
  "rkyv",
  "rmcp",
+ "same-file",
  "schemars 1.2.3",
  "serde",
  "serde_json",

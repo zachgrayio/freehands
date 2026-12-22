@@ -67,7 +67,8 @@ impl Desktop {
             } else {
                 heading
             };
-        self.display.workspaces(groups, heading);
+        self.display
+            .workspaces(groups, heading, &self.catalog.leftovers);
     }
     pub(super) fn view(&mut self, tab: Tab) {
         if self.inspector.tab == tab {

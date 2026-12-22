@@ -78,7 +78,7 @@ We used GPT-6.3-Astra at high reasoning effort for all trials. Each configuratio
 
 ### Code modes vs Codex
 
-We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks. The table distinguishes outcomes from resource use:
+We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks. C++ was measured separately on a [newer build](docs/benchmarks.md#single-agent-tasks).
 
 - **Pass and failure rates** use all 16 attempts per configuration. A timeout or provider refusal counts as an incomplete attempt, not a grading failure.
 - **Time, model calls, input tokens and cost** are totals for the 14 tasks every configuration finished, including runs that failed grading.
@@ -87,65 +87,66 @@ We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and 
 |---|---:|---:|---:|---:|---:|---:|
 | Bash | 10/16 (62.5%) | 2502.3 s | 4/16 (25%) | 221 | **5.78M** | $9.39 |
 | Starlark | 11/16 (68.75%) | 2321.9 s | 4/16 (25%) | 286 | 7.94M | $9.67 |
-| OCaml | **13/16 (81.25%)** | **2138.6 s** | **3/16 (18.75%)** | **211** | 6.14M | **$8.93** |
+| OCaml | **13/16 (81.25%)** | **2138.6 s** | **3/16 (18.75%)** | **211** | 6.14M | $8.93 |
 | JavaScript | 10/16 (62.5%) | 2275.6 s | 4/16 (25%) | 239 | 7.29M | $9.72 |
+| C++ | 10/16 (62.5%) | 2385.9 s | 4/16 (25%) | 252 | 6.53M | **$8.78** |
 | Codex | 10/16 (62.5%) | 2504.8 s | 4/16 (25%) | 339 | 14.22M | $13.29 |
 
-Across the 14 completed tasks, Freehands with OCaml used 38% fewer model calls and cost an estimated 33% less than Codex. OCaml passed 11 of these tasks; the others passed 10. The difference was [a grading issue in Requests](docs/benchmarks.md#grading-notes): all five passed the target tests, but four failed an unrelated check against a stale file.
+Across the 14 completed tasks, Freehands with OCaml used 38% fewer model calls and cost an estimated 33% less than Codex. OCaml passed 11 of these tasks; the others passed 10. The difference was [a grading issue in Requests](docs/benchmarks.md#grading-notes): all six passed the target tests, but five failed an unrelated check against a stale file.
 
 <details>
 <summary>Results by task and totals for the 10 tasks every configuration passed</summary>
 
 Times are in seconds. Bold marks the fastest passing run for each task. `F` indicates a grading failure. The 14-task totals exclude Tauri and Tree-sitter because some runs did not finish.
 
-| Suite | Problem | Bash | Starlark | OCaml | JS | Codex |
-|---|---|---:|---:|---:|---:|---:|
-| SWE-bench Verified | Flask: blueprint names | 34.1 | **33.5** | 40.3 | 36.4 | 40.2 |
-| SWE-bench Verified | Sphinx: enum defaults | 52.0 | 82.2 | 79.8 | **50.9** | 61.0 |
-| SWE-bench Verified | scikit-learn: predictions | 69.3 | **65.2** | 66.9 | 88.1 | 88.5 |
-| SWE-bench Verified | Astropy: SkyCoord errors | **41.4** | 73.3 | 44.0 | 52.2 | 76.7 |
-| SWE-bench Verified | Matplotlib: missing year | 43.3 | 43.1 | **37.4** | 39.1 | 46.9 |
-| SWE-bench Verified | Requests: proxy auth | 279.5 F | 99.9 F | **55.6** | 52.2 F | 153.8 F |
-| SWE-bench Verified | SymPy: matrix printing | 326.9 F | 323.2 F | 277.2 F | 313.9 F | 225.7 F |
-| SWE-bench Verified | Pylint: type hints | 332.6 F | 317.1 F | 227.2 F | 370.3 F | 371.1 F |
-| SWE-Gen Rust | nom: parse errors | 42.1 | 41.0 | 45.5 | **38.4** | 52.0 |
-| SWE-Gen Rust | Rayon: iterators | **237.6** | 241.4 | 243.4 | 247.9 | 281.2 |
-| SWE-Gen Rust | thiserror: macros | 198.4 | 182.8 | 152.8 | **151.2** | 169.5 |
-| SWE-Gen Rust | rustls: negotiation | 242.0 F | 264.7 F | 210.1 F | 223.0 F | 437.2 F |
-| SWE-Gen Rust | mdBook: lazy search | 205.2 | **177.8** | 231.7 | 213.0 | 201.4 |
-| SWE-Gen Rust | Cargo: unused fields | 397.9 | 377.0 | 426.4 | 398.9 | **299.5** |
-| SWE-Gen Rust | Tauri: cookies | Timeout | Timeout | **538.0** | Timeout | Timeout |
-| SWE-Gen Rust | Tree-sitter: WASM realloc | Refused | **286.9** | 329.2 | Refused | Refused |
+| Suite | Problem | Bash | Starlark | OCaml | JS | C++ | Codex |
+|---|---|---:|---:|---:|---:|---:|---:|
+| SWE-bench Verified | Flask: blueprint names | 34.1 | 33.5 | 40.3 | 36.4 | **30.6** | 40.2 |
+| SWE-bench Verified | Sphinx: enum defaults | 52.0 | 82.2 | 79.8 | **50.9** | 56.5 | 61.0 |
+| SWE-bench Verified | scikit-learn: predictions | 69.3 | **65.2** | 66.9 | 88.1 | 70.7 | 88.5 |
+| SWE-bench Verified | Astropy: SkyCoord errors | **41.4** | 73.3 | 44.0 | 52.2 | 49.8 | 76.7 |
+| SWE-bench Verified | Matplotlib: missing year | 43.3 | 43.1 | **37.4** | 39.1 | 39.3 | 46.9 |
+| SWE-bench Verified | Requests: proxy auth | 279.5 F | 99.9 F | **55.6** | 52.2 F | 64.1 F | 153.8 F |
+| SWE-bench Verified | SymPy: matrix printing | 326.9 F | 323.2 F | 277.2 F | 313.9 F | 347.3 F | 225.7 F |
+| SWE-bench Verified | Pylint: type hints | 332.6 F | 317.1 F | 227.2 F | 370.3 F | 323.6 F | 371.1 F |
+| SWE-Gen Rust | nom: parse errors | 42.1 | 41.0 | 45.5 | 38.4 | **36.5** | 52.0 |
+| SWE-Gen Rust | Rayon: iterators | **237.6** | 241.4 | 243.4 | 247.9 | 264.2 | 281.2 |
+| SWE-Gen Rust | thiserror: macros | 198.4 | 182.8 | 152.8 | **151.2** | 185.1 | 169.5 |
+| SWE-Gen Rust | rustls: negotiation | 242.0 F | 264.7 F | 210.1 F | 223.0 F | 251.4 F | 437.2 F |
+| SWE-Gen Rust | mdBook: lazy search | 205.2 | **177.8** | 231.7 | 213.0 | 250.7 | 201.4 |
+| SWE-Gen Rust | Cargo: unused fields | 397.9 | 377.0 | 426.4 | 398.9 | 416.2 | **299.5** |
+| SWE-Gen Rust | Tauri: cookies | Timeout | Timeout | **538.0** | Timeout | Timeout | Timeout |
+| SWE-Gen Rust | Tree-sitter: WASM realloc | Refused | **286.9** | 329.2 | Refused | Refused | Refused |
 
-On the 10 tasks all five configurations passed, total times ranged from 1,316 to 1,368 seconds. Each Freehands mode used fewer model calls and cost less than Codex on this subset.
+On the 10 tasks all six configurations passed, total times ranged from 1,316 to 1,400 seconds. Each Freehands mode used fewer model calls and cost less than Codex on this subset.
 
 | Code mode | Pass rate | Total time | Model calls | Est. cost |
 |---|---:|---:|---:|---:|
-| Bash | 10/10 (100%) | 1321.3 s | **130** | **$5.31** |
+| Bash | 10/10 (100%) | 1321.3 s | **130** | $5.31 |
 | Starlark | 10/10 (100%) | 1317.1 s | 168 | $5.38 |
 | OCaml | 10/10 (100%) | 1368.4 s | 139 | $5.65 |
 | JavaScript | 10/10 (100%) | **1316.2 s** | 149 | $5.64 |
+| C++ | 10/10 (100%) | 1399.5 s | 156 | **$5.19** |
 | Codex | 10/10 (100%) | 1316.9 s | 182 | $7.01 |
 
 </details>
 
 ### Peering on vs off
 
-We ran five PeerBench scenarios with peering enabled and disabled. In both conditions, two agents used the same Freehands build and independent OCaml notebooks to implement different features in one checkout. With peering disabled, the agents still saw each other's changes on disk but did not share plans or reservations.
+Two agents implemented different features in one checkout across five scenarios. With peering off they still saw each other's changes on disk, but shared no plans or reservations. Time is the sum of the five scenario durations, each ending at the last handoff. Tokens and estimated costs include both agents. Bold marks lower totals within each pair.
 
-We graded the combined changes with two feature checks per scenario. Total time is the sum of the five scenario durations. Each scenario ends when the last agent finishes. Token counts and costs include both agents.
+| Code mode | Peering | Checks passed | Total time | Input tokens | Reasoning tokens | Est. cost |
+|---|---|---:|---:|---:|---:|---:|
+| OCaml | Off | 9/10 | 857.58 s | 3,131,284 | 27,560 | $6.86 |
+| OCaml | On | 9/10 | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
+| C++ | Off | 9/10 | **1262.53 s** | **2,959,829** | 28,636 | **$5.70** |
+| C++ | On | 9/10 | 1359.18 s | 3,279,255 | **20,904** | $5.80 |
 
-| Freehands | Check pass rate | Total time | Input tokens | Reasoning tokens | Est. cost |
-|---|---:|---:|---:|---:|---:|
-| Unpeered | 9/10 (90%) | 857.58 s | 3,131,284 | 27,560 | $6.86 |
-| Peered | 9/10 (90%) | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
-| **Savings** | No change | **21.8%** | **29.2%** | **24.5%** | **18.0%** |
-
-Peered pairs finished sooner and cost less in all five scenarios. Both configurations passed the same nine checks. One scenario accounted for half the time saved. The configurations also differed in [how they reused previous model responses](docs/peering.md#peering-benchmark), so the comparison does not isolate the effect of peering alone.
+In the OCaml pilot, peering reduced total time by **21.8%** and estimated cost by **18.0%**. In the later C++ run, peering reduced reasoning tokens by **27.0%**, while total time increased 7.7% and estimated cost increased 1.7%. The runs used different builds and protocols, and [response reuse differed within each pair](docs/peering.md#benchmark-details).
 
 ### PeerBench by code mode vs Codex
 
-A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering. Codex sessions shared only the checkout. Every configuration passed all checks on two scenarios and missed the same check on the third.
+A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering; Codex sessions shared only the checkout. C++ used synchronized `exec` in a later run; the other Freehands modes used ACP. Every configuration passed all checks on two scenarios and missed the same check on the third.
 
 | Code mode | Check pass rate | Total time | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
@@ -153,6 +154,7 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 | Starlark | 9/10 (90%) | 1221.33 s | 251 | 7.64M | $10.52 |
 | OCaml | 9/10 (90%) | 1192.23 s | **207** | **6.85M** | **$10.14** |
 | JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
+| C++ | 9/10 (90%) | 1565.15 s | 304 | 10.61M | $12.06 |
 | Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
 
 [Session guide](docs/getting-started.md) | [Notebooks](docs/collaborative-notebooks.md) | [Provider protocol](docs/code-mode-protocol.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)

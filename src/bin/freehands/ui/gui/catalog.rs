@@ -13,42 +13,43 @@ pub(super) struct Catalog {
     roots: Vec<PathBuf>,
     saved: Vec<Meta>,
     managed: HashSet<PathBuf>,
+    pub(super) leftovers: Vec<PathBuf>,
 }
 
 impl Catalog {
     pub(super) fn load(home: &Path, launch: PathBuf) -> anyhow::Result<Self> {
         let mut roots = vec![launch.clone()];
+        let mut managed = HashSet::new();
+        let mut leftovers = Vec::new();
+        let worktrees = home.join("worktrees");
         if let Some(projects) = freehands::config(home)?["projects"].as_object() {
-            // These are trust decisions, not bookmarks. Removed worktrees can
-            // leave a decision behind. Saved sessions still get their own rows.
-            roots.extend(
-                projects
-                    .keys()
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute() && p.is_dir()),
-            );
+            for path in projects.keys().map(PathBuf::from) {
+                if !path.is_absolute() || !path.is_dir() {
+                    continue;
+                }
+                // Trust records and build files can outlive a linked checkout.
+                // Only infer a row in our worktree store for a real checkout;
+                // launch, saved sessions and live workers have their own rows.
+                if path.parent().and_then(Path::parent) == Some(worktrees.as_path()) {
+                    let valid = freehands::workspace::worktree::Layout::discover(&path).is_ok_and(
+                        |layout| layout.current == path && layout.is_managed(home).unwrap_or(false),
+                    );
+                    if !valid {
+                        leftovers.push(path);
+                        continue;
+                    }
+                    if !launch.starts_with(&path) {
+                        managed.insert(path.clone());
+                    }
+                }
+                roots.push(path);
+            }
         }
         let saved = freehands::session::all(home)?;
-        let managed = roots
-            .iter()
-            .filter(|path| {
-                !launch.starts_with(path)
-                    && path
-                        .parent()
-                        .and_then(Path::parent)
-                        .and_then(Path::file_name)
-                        .is_some_and(|p| p == "worktrees")
-            })
-            .filter(|path| {
-                freehands::workspace::worktree::Layout::discover(path).is_ok_and(|layout| {
-                    layout.current == **path && layout.is_managed(home).unwrap_or(false)
-                })
-            })
-            .cloned()
-            .collect();
         Ok(Self {
             roots,
             managed,
+            leftovers,
             saved,
         })
     }
@@ -210,6 +211,33 @@ mod tests {
         assert_eq!(external_row()?.expect("renamed").title, "new name");
         freehands::session::trash(home, &id)?;
         assert!(external_row()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn leftover_files_do_not_keep_a_removed_worktree_in_the_sidebar() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let launch = home.join("repo");
+        let gone = home.join("worktrees/repo-12345678/newJIT");
+        let ordinary = home.join("other/worktrees/repo/project");
+        for path in [&launch, &gone, &ordinary] {
+            std::fs::create_dir_all(path)?;
+        }
+        let leftover = gone.join("README.md");
+        std::fs::write(&leftover, "keep")?;
+        freehands::configure(home, |config| {
+            for path in [&gone, &ordinary] {
+                config["projects"][path.to_str().expect("test path")] =
+                    serde_json::json!("trusted");
+            }
+        })?;
+        let catalog = Catalog::load(home, launch)?;
+        assert_eq!(catalog.leftovers.as_slice(), std::slice::from_ref(&gone));
+        let (groups, _) = catalog.project(None, std::iter::empty(), &HashSet::new());
+        assert!(!groups.iter().any(|w| w.path == gone));
+        assert!(groups.iter().any(|w| w.path == ordinary));
+        assert_eq!(std::fs::read_to_string(leftover)?, "keep");
         Ok(())
     }
 

@@ -1,11 +1,13 @@
 """Locate an installed Freehands provider and pin the Codex distribution for both suites."""
 
+import hashlib
 import os
 import re
 import tomllib
 from pathlib import Path
 
-CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript')
+CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript', 'cpp')
+BAZEL_BINARY = Path(__file__).resolve().parents[1] / 'bazel-bin/dist/freehands_headless'
 
 # @openai/codex 0.178.0, Linux x86-64
 CODEX_FILES = {
@@ -18,8 +20,20 @@ CODEX_FILES = {
 def installed_binary():
     if binary := os.getenv('FREEHANDS_BINARY'):
         return Path(binary)
+    if BAZEL_BINARY.is_file():
+        return BAZEL_BINARY
     root = os.getenv('CARGO_INSTALL_ROOT') or os.getenv('CARGO_HOME') or Path.home() / '.cargo'
     return Path(root) / 'bin/freehands'
+
+
+def matrix_modes(binary, tool=None):
+    if tool:
+        return (tool,)
+    # A standard (non-LLVM) installation still supports the original matrix.
+    manifests = binary.resolve().parent / 'code_modes'
+    if manifests.is_dir() and not (manifests / 'cpp.toml').exists():
+        return tuple(mode for mode in CODE_MODES if mode != 'cpp')
+    return CODE_MODES
 
 
 def distribution_files(binary, tool):
@@ -40,4 +54,25 @@ def distribution_files(binary, tool):
     for path in (binary, worker):
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
             raise ValueError(f'Expected an installed executable: {path}')
-    return {'freehands': binary, f'code_modes/{manifest.name}': manifest, worker.name: worker}
+    files = {'freehands': binary, f'code_modes/{manifest.name}': manifest, worker.name: worker}
+    if tool == 'cpp':
+        # Only ship Clang's builtin headers, never arbitrary siblings or symlink targets.
+        headers = binary.parent / 'clang_resources/include'
+        if headers.parent.is_symlink() or headers.is_symlink() or not (headers / 'stddef.h').is_file():
+            raise ValueError(f'Missing bundled Clang headers: {headers}')
+        for entry in headers.rglob('*'):
+            if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                raise ValueError(f'Unexpected Clang resource: {entry}')
+        files['clang_resources/include'] = headers
+    return files
+
+
+def digest(path):
+    if not path.is_dir():
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+    tree = hashlib.sha256()
+    for entry in sorted(path.rglob('*')):
+        if entry.is_file():
+            tree.update(bytes(entry.relative_to(path)) + b'\0' + bytes.fromhex(digest(entry)))
+    return tree.hexdigest()
