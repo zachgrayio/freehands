@@ -5,6 +5,7 @@ load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_python//python:defs.bzl", "py_test")
 
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+load("//code_modes:providers.bzl", "cpp_worker")
 
 platform(
     name = "runtime_platform",
@@ -27,10 +28,9 @@ rust_static_library(
     tags = ["manual"],
 )
 
-filegroup(
+cpp_worker(
     name = "smoke_worker",
-    srcs = ["//src/bin:providers"],
-    output_group = "cpp",
+    providers = "//src/bin:providers",
 )
 
 py_test(

@@ -19,6 +19,17 @@ def _providers(ctx):
         OutputGroupInfo(cpp = depset([f for f in files if f.basename in ["freehands_cpp", "freehands_cpp.exe"]])),
     ]
 
+# A native filegroup selects the output group but inherits every worker's
+# runfiles, so even the C++ smoke test bootstraps the private OCaml SDK.
+def _cpp_worker(ctx):
+    files = ctx.attr.providers[OutputGroupInfo].cpp
+    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
+
+cpp_worker = rule(
+    implementation = _cpp_worker,
+    attrs = {"providers": attr.label(mandatory = True)},
+)
+
 providers = rule(
     implementation = _providers,
     attrs = {
