@@ -8,6 +8,8 @@ For the optional native GUI see [ZGUI Gallery and Geist notices](gui/README.md#c
 
 See [embedded OCaml component notices](code_modes/ocaml/NOTICES.md) for the notebook runtime and libraries.
 
+For the C++ provider's embedded Clang and LLVM runtime, see `LLVM-LICENSE.txt` in packaged and installed distributions (Apache-2.0 with LLVM Exception).
+
 The SELF prompt (`src/agent/request/prompt.txt`) and Bash description guidance
 (`code_modes/bash/prompt.txt`) are from [Microsoft Freehand v0.1.5](https://github.com/microsoft/freehand/tree/v0.1.5/src/freehand)
 (`prompt.md` and `runtime/agent.py`), under the Microsoft MIT license below.

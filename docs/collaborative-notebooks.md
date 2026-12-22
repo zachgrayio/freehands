@@ -54,7 +54,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
-| C++ (experimental) | `/code cpp` | Persistent C++20 interpreter. See [local SDK requirements](../bazel/README.md). | — |
+| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 interpreter. See [local SDK requirements](../code_modes/cpp/README.md#linking-and-recovery). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).

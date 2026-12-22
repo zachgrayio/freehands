@@ -18,7 +18,7 @@ rust_binary(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["plugin.toml"])
+exports_files(["plugin.toml", "NOTICES.md"])
 
 rust_test(
     name = "freehands_javascript_test",

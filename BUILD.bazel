@@ -4,7 +4,14 @@ platform(
     constraint_values = ["@llvm//constraints/windows/abi:msvc"],
 )
 
-exports_files(["clippy.toml", "rustfmt.toml", "MODULE.bazel", "Cargo.toml", "Cargo.lock"])
+exports_files([
+    "clippy.toml",
+    "rustfmt.toml",
+    "MODULE.bazel",
+    "Cargo.toml",
+    "Cargo.lock",
+    "THIRD_PARTY_NOTICES.md",
+])
 
 alias(
     name = "freehands",

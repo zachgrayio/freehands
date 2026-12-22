@@ -19,7 +19,7 @@ copy_file(
     name = "llvm_license",
     src = "@llvm-project//llvm:LICENSE.TXT",
     out = "LLVM-LICENSE.txt",
-    visibility = ["//evals:__pkg__"],
+    visibility = ["//evals:__pkg__", "//tools/distribution:__pkg__"],
 )
 
 copy_to_directory(
@@ -28,7 +28,7 @@ copy_to_directory(
     include_external_repositories = ["**"],
     root_paths = ["clang/lib/Headers"],
     out = "clang_resources/include",
-    visibility = ["//code_modes/cpp:__pkg__", "//evals:__pkg__"],
+    visibility = ["//code_modes/cpp:__pkg__", "//evals:__pkg__", "//tools/distribution:__pkg__"],
 )
 
 rust_binary(

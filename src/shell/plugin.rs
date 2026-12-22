@@ -86,6 +86,14 @@ struct Prompt {
 // One trusted user registry per process. Never load a worker from session paths.
 static USER: OnceLock<(PathBuf, Vec<(ToolMode, Plugin)>)> = OnceLock::new();
 
+fn canonicalize_executable(exe: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    if let Ok(resolved) = std::fs::canonicalize(&exe) {
+        return resolved;
+    }
+    exe
+}
+
 // Only the distribution beside the running executable participates in automatic
 // selection. User-installed programs always require an explicit selection.
 pub(super) fn host_executable() -> Result<PathBuf> {
@@ -96,7 +104,7 @@ pub(super) fn host_executable() -> Result<PathBuf> {
     {
         return Ok(PathBuf::from(root).join("_main").join(host));
     }
-    Ok(std::env::current_exe()?)
+    Ok(canonicalize_executable(std::env::current_exe()?))
 }
 fn binary_dir() -> Result<PathBuf> {
     let mut dir = host_executable()?;
@@ -536,5 +544,28 @@ impl ToolMode {
 impl Default for ToolMode {
     fn default() -> Self {
         Self(ArrayString::from("code").expect("short ID"))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::canonicalize_executable;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn canonicalize_executable_resolves_unix_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bundle = dir.path().join("lib/freehands");
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bundle).expect("create bundle dir");
+        fs::create_dir_all(&bin).expect("create bin dir");
+        let target = bundle.join("freehands");
+        fs::write(&target, b"").expect("create target");
+        let link = bin.join("freehands");
+        symlink("../lib/freehands/freehands", &link).expect("create symlink");
+        assert_eq!(
+            canonicalize_executable(link),
+            fs::canonicalize(&target).expect("canonical target")
+        );
     }
 }

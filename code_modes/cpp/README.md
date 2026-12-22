@@ -47,7 +47,7 @@ In solo `exec`, the Rust bridge forwards `fh::spawn`, `fh::poll`, `fh::wait` and
 ## Linking and recovery
 
 - **Windows x64:** [JITLink](windows_jit.h) uses the embedded ORC COFF runtime and MSVC libraries. The [memory mapper](windows_jit_memory.h) keeps code and unwind records in range across cells. It reserves address space and commits pages on demand.
-- **Linux and macOS:** Clang selects the executor. Linux needs compatible libstdc++ headers and runtime; macOS needs an Apple SDK. Windows needs MSVC and the Windows SDK. Keep `clang_resources` beside the worker. See [build and SDK setup](../../bazel/README.md#experimental-c-notebook).
+- **Linux and macOS:** Clang selects the executor. Linux needs compatible libstdc++ headers and runtime; macOS needs an Apple SDK. Windows needs MSVC and the Windows SDK. Keep `clang_resources` beside the worker.
 - **Failures:** The [LLVM patches](../../MODULE.bazel) let later cells retry rejected declarations without executing discarded code. This is not undo. A crash or timeout can lose bindings; files and other side effects remain. Finish threads and directly launched subprocesses before returning. There is no `stack`, `pop`, binding preview or draft checking.
 
 After changing Clang, the JIT or the prelude, run `bazel test -c opt //code_modes/cpp:smoke`. The [smoke test](smoke.py) exercises the real worker across cells.
