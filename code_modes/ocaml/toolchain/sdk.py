@@ -270,7 +270,12 @@ def run_bootstrap(
             ):
                 env.pop(key, None)
             if not WINDOWS:
+                site = opam_root / "config.site"
+                site.write_text("with_zstd=no\nac_cv_lib_zstd_ZSTD_createCCtx=no\n")
+                env["CONFIG_SITE"] = str(site)
                 env["PKG_CONFIG"] = "/usr/bin/false"
+                env["with_zstd"] = "no"
+                env["ac_cv_lib_zstd_ZSTD_createCCtx"] = "no"
         if WINDOWS:
             if not standalone and "FREEHANDS_CYGWIN_DB" in env:
                 db = Path(env.pop("FREEHANDS_CYGWIN_DB")).resolve(strict=True)
