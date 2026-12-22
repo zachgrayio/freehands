@@ -59,6 +59,20 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
 
+## Auto mode
+
+Run `freehands --tool auto` or enter `/code auto` between turns. The agent can choose a different language for each call, including several calls in one response. For example, it can inspect files with Bash while running a JavaScript inspection, build a table in SQL, edit a file with OCaml and query the same SQL table later. All providers see the same workspace files. Bindings, jobs and interpreter resets belong to individual providers.
+
+- `/code` opens **Code**. `/code view sql` selects the SQL notebook without limiting the agent or clearing another notebook's draft. Use `/code view NAME` for any enabled persistent provider.
+- `/code sql` **switches to SQL only**. Changing modes, including entering or leaving auto, closes all previous interpreters and their jobs. Saved history remains. Resuming a session starts with empty notebooks.
+- Auto uses bundled providers by default. To restrict the list or include a trusted user installation, set `auto_providers` in `$FREEHANDS_HOME/config.json`:
+
+```json
+{"tool": "auto", "auto_providers": ["bash", "ocaml", "sql"], "parallel_reads": 4}
+```
+
+Only list providers you trust to execute. Freehands probes provider instructions when opening the session, skips unavailable providers, and fails if none remain. The list stays fixed until you reopen the session or switch modes. Each live interpreter starts on first use. The model can request full provider instructions with `action: "help"` without executing code. All languages share one read limit and one speculative worker budget. Stateful calls run in order. Managed jobs stop at the end of the turn.
+
 ## What stays in the notebook?
 
 - **Between turns:** Variables and functions stay live. Managed jobs stop. The agent gets a notice when you run a cell, not its output. Mention any new variable by name in chat.

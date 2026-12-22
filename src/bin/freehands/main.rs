@@ -90,7 +90,7 @@ struct Options {
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
     self_continuation: Option<bool>,
-    /// Choose an installed code mode (see code_mode list).
+    /// Choose a code mode (see code_mode list), or auto for per-call selection.
     #[arg(
         long = "tool",
         env = "FREEHANDS_TOOL",
@@ -292,7 +292,11 @@ async fn start() -> Result<()> {
                     .agent_tool
                     .or(cfg.tool)
                     .map_or_else(freehands::shell::ToolMode::preferred, Ok)?;
-                s.tool.register(&s.home).await?;
+                if s.tool.is_auto() {
+                    s.prepare_auto().await?;
+                } else {
+                    s.tool.register(&s.home).await?;
+                }
                 s.max_parallel_reads = preferences::CodeOptions::limit(
                     s.tool,
                     o.parallel_reads.or(cfg.parallel_reads),

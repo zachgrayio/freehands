@@ -46,7 +46,7 @@ pub(super) fn validate(value: &Value, plugins: &[freehands::shell::ToolMode]) ->
     let cfg = Global::deserialize(value)?;
     if let Some(mode) = cfg.launch.tool {
         ensure!(
-            plugins.contains(&mode),
+            mode.is_auto() || plugins.contains(&mode),
             "Unknown code mode: {}",
             mode.name()
         );

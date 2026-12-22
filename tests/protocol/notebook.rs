@@ -630,7 +630,34 @@ async fn start_exec_in(
     let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
-    ensure!(first["tools"][0]["name"] == tool);
+    if tool == "auto" {
+        let names = first["tools"]
+            .as_array()
+            .context("tools")?
+            .iter()
+            .map(|t| &t["name"])
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["sql", "ocaml", "bash"]);
+        for (i, actions) in [
+            json!(["eval", "inspect", "help"]),
+            json!(["eval", "inspect", "stack", "pop", "help"]),
+            json!(["eval", "inspect", "help"]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let props = &first["tools"][i]["parameters"]["properties"];
+            assert_eq!(&props["action"]["enum"], actions);
+            assert!(props.get("description").is_none());
+            assert!(props.get("editing").is_none());
+        }
+        let prefix = first["input"][0].to_string();
+        assert!(
+            prefix.contains("Choose a provider per call") && !prefix.contains("Your only tool")
+        );
+    } else {
+        ensure!(first["tools"][0]["name"] == tool);
+    }
     let spec = &first["tools"][0];
     assert!(spec.get("strict").is_none());
     let params = &spec["parameters"];
@@ -1555,6 +1582,65 @@ print(wait(spawn('rg',args)).output.trim())"#;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_cli_preserves_sql_across_other_calls_and_isolated_reset() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"auto_providers":["sql","ocaml","bash"]}"#,
+    )?;
+    let (_dir, _home, mut child, mut ws) = start_session("auto", home).await?;
+    let result = call_mode(
+        &mut ws,
+        "sql",
+        "table",
+        json!({"action":"eval", "code":"CREATE TEMP TABLE t AS SELECT 77 AS n"}),
+    )
+    .await?;
+    ensure!(result.contains("[new notebook 0]"), "{result}");
+    let calls = json!([
+        {"type":"function_call", "name":"bash", "call_id":"a", "arguments":json!({"action":"inspect","code":"echo mixed"}).to_string()},
+        {"type":"function_call", "name":"ocaml", "call_id":"b", "arguments":json!({"action":"inspect","code":"20 + 22;;"}).to_string()},
+    ]);
+    send(&mut ws, done("mixed", calls)).await;
+    let next = recv(&mut ws).await;
+    assert_eq!(next["previous_response_id"], "mixed");
+    for (i, expected) in ["mixed", "42"].iter().enumerate() {
+        assert!(
+            next["input"][i]["output"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected)),
+            "{next}"
+        );
+    }
+    let result = call_mode(
+        &mut ws,
+        "ocaml",
+        "timeout",
+        json!({"action":"eval","code":"while true do () done;;","timeout_s":1}),
+    )
+    .await?;
+    ensure!(result.contains("124"), "{result}");
+    let result = call_mode(
+        &mut ws,
+        "sql",
+        "read",
+        json!({"action":"eval","code":"SELECT * FROM t"}),
+    )
+    .await?;
+    ensure!(
+        result.contains("77") && result.contains("[cell 0]"),
+        "{result}"
+    );
+    send(&mut ws, done("end", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(10), child.wait())
             .await??
             .success()
     );

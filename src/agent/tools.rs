@@ -10,6 +10,11 @@ use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Instant};
 
+enum Dispatch {
+    Run(shell::Args),
+    Help(String),
+}
+
 struct Job {
     id: String,
     args: shell::Args,
@@ -26,17 +31,28 @@ struct Completed {
 }
 
 impl<R: shell::Runner> Agent<R> {
-    fn arguments(&self, v: &Value) -> Result<shell::Args, String> {
-        let mode = self.settings.tool;
+    fn arguments(&self, v: &Value) -> Result<Dispatch, String> {
+        let providers = self.settings.providers();
+        let Some(&mode) = providers.iter().find(|m| v["name"] == m.name()) else {
+            let names = providers
+                .iter()
+                .map(|m| m.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("Unknown tool: use {names}"));
+        };
         let name = mode.name();
-        if v["name"] != name {
-            return Err(format!("Unknown tool: use {name}"));
-        }
         let json = v["arguments"].as_str().unwrap_or_default();
         if self.command_only() {
-            shell::cell::Command::decode(json, mode)
+            shell::cell::Command::decode(json, mode).map(Dispatch::Run)
         } else {
-            shell::Cell::decode_for(json, mode)
+            shell::Cell::decode(json, mode, self.settings.tool.is_auto()).map(|args| match args {
+                Some(args) => Dispatch::Run(args),
+                None => Dispatch::Help(
+                    mode.instructions(self.peer.is_none())
+                        .replace("Your only tool is", "This provider is"),
+                ),
+            })
         }
         .map_err(|e| format!("Invalid {name} arguments: {e}"))
     }
@@ -57,8 +73,9 @@ impl<R: shell::Runner> Agent<R> {
             };
             let id = v["call_id"].as_str().context("Missing call_id")?.to_owned();
             pending.push(match self.arguments(v) {
-                Err(text) => Err((id, text)),
-                Ok(args) => Ok(Job {
+                Err(text) => Err((id, text, true)),
+                Ok(Dispatch::Help(text)) => Err((id, text, false)),
+                Ok(Dispatch::Run(args)) => Ok(Job {
                     read: limit > 1
                         && args.editing.is_empty()
                         && matches!(args.action, Some(shell::cell::Action::Inspect)),
@@ -71,14 +88,14 @@ impl<R: shell::Runner> Agent<R> {
                 }),
             });
         }
-        let mut demand = 0;
+        let mut demand = std::collections::HashMap::new();
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let first = match next {
                 Ok(job) => job,
-                Err((id, text)) => {
-                    if self.peer.is_some() {
+                Err((id, text, invalid)) => {
+                    if invalid && self.peer.is_some() {
                         self.session
                             .log(
                                 "peer_admission",
@@ -183,7 +200,9 @@ impl<R: shell::Runner> Agent<R> {
                 && declared.is_empty()
                 && guard.as_ref().is_none_or(|g| !g.reserved())
             {
-                demand = done.len();
+                for result in done.iter().take(limit) {
+                    *demand.entry(result.job.args.tool()).or_insert(0) += 1;
+                }
             }
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
@@ -238,15 +257,23 @@ impl<R: shell::Runner> Agent<R> {
             }
         }
         self.session.save().await?;
-        self.runner
-            .prepare_inspections(
-                self.settings.tool,
-                &self.session.meta.cwd,
-                &self.session.dir,
-                demand,
-                &c.cancel,
-            )
-            .await;
+        // Release idle providers before competing for the shared startup budget.
+        for active in [false, true] {
+            for &mode in self.settings.providers() {
+                let count = demand.get(&mode).copied().unwrap_or_default();
+                if (count > 0) == active {
+                    self.runner
+                        .prepare_inspections(
+                            mode,
+                            &self.session.meta.cwd,
+                            &self.session.dir,
+                            count,
+                            &c.cancel,
+                        )
+                        .await;
+                }
+            }
+        }
         Ok(())
     }
 }

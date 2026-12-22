@@ -58,6 +58,7 @@ pub struct Agent<R = shell::Local> {
     // A failed move must not silently downgrade a coordinated session to solo.
     needs_join: bool,
     runner: R,
+    selected_notebook: Option<shell::ToolMode>,
     /// Persistent session metadata, transcript, and journals.
     pub session: Session,
     /// Provider endpoints, authentication, and model settings.
@@ -71,14 +72,20 @@ pub struct Agent<R = shell::Local> {
     pub notes: Vec<String>,
 }
 /// A provider validated without modifying the current notebook.
-pub struct PreparedCodeMode(shell::ToolMode);
+pub struct PreparedCodeMode(shell::ToolMode, Vec<shell::ToolMode>);
 
 impl Agent {
     /// Safe to cancel while the provider is starting up.
     pub async fn prepare_code_mode(&self, mode: shell::ToolMode) -> Result<PreparedCodeMode> {
+        if mode.is_auto() {
+            return Ok(PreparedCodeMode(
+                mode,
+                shell::ToolMode::auto_providers(&self.settings.home).await?,
+            ));
+        }
         mode.register(&self.settings.home).await?;
         shell::check_worker(mode).await?;
-        Ok(PreparedCodeMode(mode))
+        Ok(PreparedCodeMode(mode, vec![]))
     }
 
     /// Opt in to live local resource usage. Not part of the tool protocol or journal.
@@ -86,10 +93,30 @@ impl Agent {
         self.runner.watch_process()
     }
 
-    /// Observe only this session's live local notebook worker.
+    /// Persistent providers available to the auto-mode notebook picker.
+    pub fn auto_notebooks(&self) -> impl Iterator<Item = shell::ToolMode> + '_ {
+        self.settings
+            .auto_tools
+            .iter()
+            .copied()
+            .filter(|m| m.is_notebook())
+    }
+    /// Select the user REPL without changing the tools available to the model.
+    pub fn select_notebook(&mut self, mode: shell::ToolMode) -> Result<()> {
+        ensure!(
+            self.settings.tool.is_auto()
+                && self.settings.providers().contains(&mode)
+                && mode.is_notebook(),
+            "Choose a persistent provider enabled in auto mode"
+        );
+        self.selected_notebook = Some(mode);
+        Ok(())
+    }
+    /// Observe only this session's selected live local notebook worker.
     pub fn notebook_view(&self) -> shell::NotebookView {
-        let mut view = self.runner.notebook.view.clone();
-        view.1 = Some(self.settings.tool);
+        let mode = self.selected_notebook.unwrap_or(self.settings.tool);
+        let mut view = self.runner.slot(mode).view.clone();
+        view.1 = Some(mode);
         view
     }
 
@@ -97,7 +124,7 @@ impl Agent {
     /// any live interpreter. Never replay cells into a different language.
     pub async fn switch_code_mode(
         &mut self,
-        PreparedCodeMode(mode): PreparedCodeMode,
+        PreparedCodeMode(mode, providers): PreparedCodeMode,
         reads: usize,
         context: String,
     ) -> Result<()> {
@@ -106,19 +133,27 @@ impl Agent {
             return Ok(());
         }
 
-        if let Err(error) = self.runner.notebook.reset().await {
+        if let Err(error) = self.runner.reset().await {
             self.notes.push(reset_note(old));
             return Err(error);
         }
         if let Err(error) = self.session.set_code_mode(mode).await {
-            if old.is_notebook() {
+            if old.is_notebook() || old.is_auto() {
                 self.notes.push(reset_note(old));
             }
             return Err(error);
         }
         self.settings.tool = mode;
         self.settings.max_parallel_reads = reads;
+        self.settings.auto_tools = providers;
+        self.selected_notebook = self
+            .settings
+            .auto_tools
+            .iter()
+            .copied()
+            .find(|m| m.is_notebook());
         self.runner = shell::Local::new(reads);
+        shell::Runner::configure_auto(&mut self.runner, &self.settings.auto_tools);
         self.context = context;
         self.transport = Transport::default();
         self.notes.push(format!(
@@ -155,8 +190,9 @@ impl Agent {
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<i32> {
         use shell::Runner;
+        let mode = self.notebook_view().mode();
         ensure!(
-            !self.needs_join && self.settings.tool.is_notebook(),
+            !self.needs_join && mode.is_notebook(),
             "Open a notebook session to run a cell"
         );
         let code = phrase.unwrap_or("pop");
@@ -166,7 +202,7 @@ impl Agent {
             "description": "User REPL",
             "timeout_s": 120
         });
-        let args = shell::Cell::decode_for(&request.to_string(), self.settings.tool)?;
+        let args = shell::Cell::decode_for(&request.to_string(), mode)?;
         let path = self
             .session
             .dir
@@ -201,7 +237,7 @@ impl Agent {
         } else {
             Ok(())
         };
-        self.notes.push(format!("[harness] The user ran a {} cell. Notebook bindings or workspace files may have changed.", self.settings.tool.name()));
+        self.notes.push(format!("[harness] The user ran a {} cell. Notebook bindings or workspace files may have changed.", mode.name()));
         tracking.finish(&self.session).await;
         let (output, exit_code) = result?;
         self.session
@@ -215,7 +251,7 @@ impl Agent {
         self.session
             .record_tool(
                 format!("User REPL · exit {exit_code} · {duration_s:.1}s"),
-                self.settings.tool,
+                mode,
                 code.into(),
                 exit_code,
                 output,
@@ -234,15 +270,37 @@ impl Agent {
 }
 impl<R: shell::Runner> Agent<R> {
     /// Create an agent with a custom command runner.
-    pub fn with_runner(settings: Settings, session: Session, context: String, runner: R) -> Self {
+    pub fn with_runner(
+        settings: Settings,
+        session: Session,
+        context: String,
+        mut runner: R,
+    ) -> Self {
         let mut notes = Vec::new();
-        if settings.tool.is_notebook() && session.meta.calls > 0 {
-            notes.push(reset_note(settings.tool));
+        let mut selected_notebook = None;
+        if settings.tool.is_auto() {
+            runner.configure_auto(settings.providers());
+            selected_notebook = settings
+                .providers()
+                .iter()
+                .copied()
+                .find(|m| m.is_notebook());
+        }
+        if session.meta.calls > 0 {
+            notes.extend(
+                settings
+                    .providers()
+                    .iter()
+                    .copied()
+                    .filter(|m| m.is_notebook())
+                    .map(reset_note),
+            );
         }
         Self {
             peer: None,
             needs_join: false,
             runner,
+            selected_notebook,
             settings,
             session,
             context,
@@ -423,7 +481,14 @@ impl<R: shell::Runner> Agent<R> {
     }
     async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
         self.edits(c).await?;
-        self.settings.tool.prepare().await?;
+        if self.settings.tool.is_auto() {
+            ensure!(
+                !self.settings.providers().is_empty(),
+                "Call Settings::prepare_auto before creating the agent"
+            );
+        } else {
+            self.settings.tool.prepare().await?;
+        }
         self.session.begin_turn(&self.context, self.settings.tool);
         let (text, images) = self.session.record_user(text, images).await?;
         for note in &self.notes {

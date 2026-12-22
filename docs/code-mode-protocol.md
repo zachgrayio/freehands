@@ -4,6 +4,8 @@ A provider consists of a worker executable and a `plugin.toml` manifest. Freehan
 
 To use an installed language, see [Collaborative notebooks](collaborative-notebooks.md).
 
+`auto` is reserved for [host selection](collaborative-notebooks.md#auto-mode), not a provider ID. Auto handles `help` in the host; it does not send a new action to workers. User-installed providers participate only when explicitly listed in `auto_providers`.
+
 ## Register a provider
 
 **Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.

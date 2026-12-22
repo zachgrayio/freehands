@@ -351,6 +351,12 @@ pub(super) struct Editor {
     pub local: shell::Local,
 }
 impl shell::Runner for Editor {
+    fn configure_auto(&mut self, modes: &[shell::ToolMode]) {
+        self.local.configure_auto(modes);
+    }
+    fn take_provider_reset(&self, mode: shell::ToolMode) -> bool {
+        self.local.take_provider_reset(mode)
+    }
     async fn prepare_inspections(
         &mut self,
         mode: shell::ToolMode,

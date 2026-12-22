@@ -49,13 +49,14 @@ impl Transport {
     pub(in crate::agent) fn reproducible(
         &self,
         output: &[serde_json::Value],
-        tool: crate::shell::ToolMode,
+        tools: &[crate::shell::ToolMode],
     ) -> bool {
-        let name = tool.name();
         matches!(self.continuation, Cache::Submitted(_))
             && output.iter().all(|v| match v["type"].as_str() {
                 Some("message") => v["role"] == "assistant" && v["content"].is_array(),
-                Some("function_call") => v["name"] == name && v["arguments"].is_string(),
+                Some("function_call") => {
+                    tools.iter().any(|m| v["name"] == m.name()) && v["arguments"].is_string()
+                }
                 Some("reasoning") => v["encrypted_content"]
                     .as_str()
                     .is_some_and(|s| !s.is_empty()),

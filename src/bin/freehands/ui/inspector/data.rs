@@ -58,8 +58,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
         ),
     });
     let mut turn = 0;
-    let mut runtime = 0;
-    let mut depth = 0usize;
+    let mut runtimes = std::collections::HashMap::new();
     let mut timeline = Vec::new();
     records(dir, "journal.jsonl", |v| {
         let role = text(&v, "role");
@@ -94,9 +93,10 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     );
                     return;
                 }
-                if last.starts_with("[new notebook ") || runtime == 0 {
-                    runtime += 1;
-                    depth = 0;
+                let (runtime, depth) = runtimes.entry(mode).or_insert((0, 0usize));
+                if last.starts_with("[new notebook ") || *runtime == 0 {
+                    *runtime += 1;
+                    *depth = 0;
                 }
                 let reset = last.contains("notebook reset, effects may persist");
                 let label = if reset {
@@ -108,11 +108,11 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                         "stack" => "Stack".into(),
                         "pop" => {
                             let label = format!("Pop [{depth}]");
-                            depth = depth.saturating_sub(1);
+                            *depth = depth.saturating_sub(1);
                             label
                         }
                         _ => {
-                            depth += 1;
+                            *depth += 1;
                             format!("[{depth}]")
                         }
                     }

@@ -64,6 +64,17 @@ impl Ui {
             Slash::Code if arg.is_empty() => {
                 return self.browse(Tab::Notebook, a, keys, term).await;
             }
+            Slash::Code if arg.starts_with("view ") => {
+                let mode = arg[5..].trim().parse().map_err(anyhow::Error::msg)?;
+                let old = a.notebook_view().mode();
+                a.select_notebook(mode)?;
+                self.other_drafts
+                    .insert(old, std::mem::take(&mut self.notebook_draft));
+                self.notebook_draft = self.other_drafts.remove(&mode).unwrap_or_default();
+                #[cfg(feature = "gui")]
+                term.listen(a).await;
+                return self.browse(Tab::Notebook, a, keys, term).await;
+            }
             Slash::Code => {
                 let mode = arg
                     .parse::<freehands::shell::ToolMode>()
@@ -90,6 +101,8 @@ impl Ui {
                     .await?;
                 a.switch_code_mode(prepared, reads, context.block).await?;
                 self.notebook_draft = Default::default();
+                self.other_drafts.clear();
+                self.prompt.notebooks = a.auto_notebooks().collect();
                 #[cfg(feature = "gui")]
                 term.listen(a).await;
                 self.feed.line(format!(

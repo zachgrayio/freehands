@@ -958,3 +958,41 @@ async fn starlark_inspector_sees_model_bindings_and_unlocks() -> anyhow::Result<
     term.until("Parse error").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn auto_view_preserves_drafts_without_restricting_tools() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"auto_providers":["javascript","starlark"]}"#,
+    )?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/code auto\r");
+    term.until("live bindings reset").await;
+    term.type_keys("/code view starlark\r");
+    term.until("Run cell").await;
+    term.type_keys("star_draft = 123");
+    term.until("star_draft").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code view javascript\r");
+    term.until("Run cell").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code view starlark\r");
+    term.until("star_draft").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("show tools\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "javascript");
+    assert_eq!(first["tools"][1]["name"], "starlark");
+    assert_eq!(first["tools"].as_array().expect("tools").len(), 2);
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Worked for").await;
+    let sessions = freehands::session::browse(home.path(), None)?;
+    assert_eq!(sessions[0].code_mode.expect("session mode").name(), "auto");
+    Ok(())
+}

@@ -97,6 +97,8 @@ pub(super) struct Panel {
 }
 struct Worker {
     draft: ratatui_textarea::TextArea<'static>,
+    other_drafts:
+        std::collections::HashMap<freehands::shell::ToolMode, ratatui_textarea::TextArea<'static>>,
     evaluating: bool,
     notebook: freehands::shell::NotebookView,
     trash_on_exit: Option<String>,

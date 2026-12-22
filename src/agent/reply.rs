@@ -178,7 +178,9 @@ impl<R: shell::Runner> Agent<R> {
             if !retry_empty {
                 let eligible = n == 1
                     && segment.before.is_none()
-                    && self.transport.reproducible(&output, self.settings.tool);
+                    && self
+                        .transport
+                        .reproducible(&output, self.settings.providers());
                 if self.transport.results_only && s.meta.mode == Mode::Local {
                     s.append_successor(output);
                 } else {

@@ -181,6 +181,7 @@ fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolM
 }
 impl Plugin {
     fn read(file: &Path, id: &str) -> Result<Self> {
+        ensure!(id != "auto", "auto is a reserved selection, not a provider");
         let dir = file.parent().context("Missing plugin directory")?;
         let mut plugin: Plugin = toml::from_str(
             &std::fs::read_to_string(file)
@@ -241,6 +242,41 @@ impl Plugin {
     }
 }
 impl ToolMode {
+    /// Auto is a host selection, never a worker or a model tool name.
+    pub fn is_auto(self) -> bool {
+        self.name() == "auto"
+    }
+
+    /// Resolve the trusted set once per session. Only an explicit entry can
+    /// authorize a user installation. Never fall back when a list is empty.
+    pub(crate) async fn auto_providers(home: &Path) -> Result<Vec<Self>> {
+        let cfg = crate::config(home)?;
+        let mut candidates = match cfg.get("auto_providers") {
+            Some(value) => serde_json::from_value::<Vec<Self>>(value.clone())
+                .context("Expected auto_providers to be an array of provider IDs")?,
+            None => BUNDLED.iter().map(|(mode, _)| *mode).collect(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        candidates.retain(|m| !m.is_auto() && seen.insert(*m));
+        use futures_util::{StreamExt, stream};
+        let mut failures = Vec::new();
+        let mut providers = Vec::new();
+        let mut probes = stream::iter(candidates)
+            .map(|mode| async move { (mode, mode.register(home).await) })
+            .buffered(4);
+        while let Some((mode, result)) = probes.next().await {
+            match result {
+                Ok(()) => providers.push(mode),
+                Err(e) => failures.push(format!("{}: {e:#}", mode.name())),
+            }
+        }
+        ensure!(
+            !providers.is_empty(),
+            "No usable auto providers. Check auto_providers and installed workers. {}",
+            failures.join("; ")
+        );
+        Ok(providers)
+    }
     /// All available modes. Reading metadata never launches an executable.
     pub fn installed(home: &Path) -> Vec<Self> {
         let mut modes: Vec<_> = BUNDLED
@@ -375,7 +411,11 @@ impl ToolMode {
     }
     /// Default scheduling limit for independent reads.
     pub fn default_parallel_reads(self) -> usize {
-        if self.capabilities().inspect { 4 } else { 1 }
+        if self.is_auto() || self.capabilities().inspect {
+            4
+        } else {
+            1
+        }
     }
     /// Whether this mode has a collaborative notebook.
     pub fn is_notebook(self) -> bool {

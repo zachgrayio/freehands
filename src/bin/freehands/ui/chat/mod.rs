@@ -50,6 +50,8 @@ pub(super) struct Ui {
     drawer: drawer::Drawer,
     warnings: warnings::Warnings,
     notebook_draft: ratatui_textarea::TextArea<'static>,
+    other_drafts:
+        std::collections::HashMap<freehands::shell::ToolMode, ratatui_textarea::TextArea<'static>>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
     // Follow-ups must not wake the active transport's steering inbox.

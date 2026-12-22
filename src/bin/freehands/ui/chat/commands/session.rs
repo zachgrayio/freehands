@@ -84,6 +84,7 @@ impl Ui {
     ) -> Result<()> {
         let mut settings = a.settings.clone();
         (settings.tool, settings.max_parallel_reads) = selection;
+        settings.prepare_auto().await?;
         let mut agent = Agent::new(settings, next, context.block);
         if self.code_options.tool.is_none() {
             agent.session.meta.code_mode = Some(selection.0);

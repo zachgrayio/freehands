@@ -192,7 +192,13 @@ impl Editor {
         if let Some(field) = self.fields.iter_mut().find(|f| f.path == ["tool"])
             && !self.plugins.is_empty()
         {
-            field.kind = Kind::Choice(self.plugins.iter().map(|m| Value::from(m.name())).collect());
+            field.kind = Kind::Choice(
+                self.plugins
+                    .iter()
+                    .map(|m| Value::from(m.name()))
+                    .chain([Value::from("auto")])
+                    .collect(),
+            );
         }
         self.selected = self.selected.min(self.fields.len() - 1);
         self.invalid = schema::validate(&self.data, &self.plugins)

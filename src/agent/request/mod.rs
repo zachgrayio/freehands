@@ -12,7 +12,13 @@ pub(super) use body::Request;
 
 impl<R: shell::Runner> Agent<R> {
     fn interface(&self) -> Interface {
-        if !self.settings.headless {
+        if self.settings.tool.is_auto() {
+            if self.settings.headless {
+                Interface::AutoHeadless
+            } else {
+                Interface::AutoInteractive
+            }
+        } else if !self.settings.headless {
             Interface::Interactive
         } else if self.peer.is_none() && self.settings.tool.command_description().is_some() {
             Interface::Command
@@ -27,7 +33,26 @@ impl<R: shell::Runner> Agent<R> {
         self.settings.headless && self.peer.is_none()
     }
     fn notebook_instructions(&self) -> std::borrow::Cow<'static, str> {
-        if self.command_only() {
+        if self.settings.tool.is_auto() {
+            use std::fmt::Write;
+            let mut prompt = String::from(
+                "Choose a provider per call. All providers share workspace files, not bindings. Use eval for edits or state. Batch independent read-only inspect calls across languages; they use fresh workers. Use freehands rg if rg is missing. Do not leave unmanaged processes running. For full language instructions, call that provider with action=help and empty code.\n",
+            );
+            for mode in self.settings.providers() {
+                let state = if mode.is_notebook() {
+                    "persistent"
+                } else {
+                    "stateless"
+                };
+                let _ = writeln!(
+                    prompt,
+                    "{} ({state}): {}",
+                    mode.name(),
+                    mode.editor().example
+                );
+            }
+            prompt.into()
+        } else if self.command_only() {
             format!("Tool: {}.", self.settings.tool.name()).into()
         } else {
             self.settings.tool.instructions(self.peer.is_none()).into()
@@ -61,7 +86,7 @@ impl<R: shell::Runner> Agent<R> {
             &self.session.meta.model,
             &self.local_instructions(),
             self.runner.instructions(),
-            &body::schema(self.settings.tool, self.interface()),
+            &body::schemas(self.settings.providers(), self.interface()),
         )
     }
     fn workspace_body(&self, c: &Control, tail: &str) -> Request {
@@ -90,7 +115,7 @@ impl<R: shell::Runner> Agent<R> {
             instructions,
             context,
             self.context_window(),
-            self.settings.tool,
+            self.settings.providers(),
             self.interface(),
         )
     }
@@ -121,12 +146,16 @@ impl<R: shell::Runner> Agent<R> {
         let eligible = !self.transport.pending();
         // A cancelled API turn discards its unsent inputs. Consume the reset
         // only when the next full request can carry a developer message.
-        if eligible && self.settings.tool.is_notebook() && self.runner.take_notebook_reset() {
-            if mode == Mode::Api {
-                self.notes.push(super::reset_note(self.settings.tool));
+        if eligible {
+            for &provider in self.settings.providers() {
+                if provider.is_notebook() && self.runner.take_provider_reset(provider) {
+                    if mode == Mode::Api {
+                        self.notes.push(super::reset_note(provider));
+                    }
+                    self.session
+                        .push(message("developer", super::reset_note(provider)));
+                }
             }
-            self.session
-                .push(message("developer", super::reset_note(self.settings.tool)));
         }
         let tail = if eligible && let Some(peer) = &mut self.peer {
             peer.prepare(mode).await?

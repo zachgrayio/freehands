@@ -17,7 +17,7 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
-Freehands extends the single-tool approach to other programming languages through code modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
+Freehands extends the single-tool approach to other programming languages through code modes. With [auto mode](docs/collaborative-notebooks.md#auto-mode) (`freehands --tool auto`), the agent can choose a language per call and keep several notebooks live. Freehands also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
 ## Novel Contributions
 

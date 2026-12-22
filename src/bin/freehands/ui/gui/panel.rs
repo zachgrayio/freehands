@@ -97,7 +97,7 @@ impl Panel {
                 tab,
                 command,
                 check(&session).and_then(|()| {
-                    ensure!(a.settings.tool == mode, "Code mode changed");
+                    ensure!(a.notebook_view().mode() == mode, "Code mode changed");
                     Ok(())
                 }),
             ),

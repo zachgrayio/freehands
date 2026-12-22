@@ -80,6 +80,7 @@ impl Desktop {
             id,
             Worker {
                 draft: Default::default(),
+                other_drafts: Default::default(),
                 evaluating: false,
                 notebook: freehands::shell::NotebookView::empty(self.settings.tool),
                 trash_on_exit: None,
@@ -353,19 +354,30 @@ impl Desktop {
                     worker.state = AgentState::Idle;
                 }
                 let changed = worker.notebook.mode() != notebook.mode();
-                worker.notebook = notebook;
-                let switched = changed
-                    || worker
-                        .session
-                        .as_ref()
-                        .is_some_and(|prev| prev.id != meta.id);
+                let replaced = worker
+                    .session
+                    .as_ref()
+                    .is_some_and(|prev| prev.id != meta.id || prev.code_mode != meta.code_mode);
+                let switched = changed || replaced;
                 if switched {
-                    worker.draft = Default::default();
-                    worker.evaluating = false;
                     if self.selected == Some(id) && self.inspector.tab == Tab::Notebook {
-                        self.inspector.leave_notebook();
+                        worker.draft = self.inspector.leave_notebook();
                     }
+                    if replaced {
+                        worker.other_drafts.clear();
+                        worker.draft = Default::default();
+                    } else {
+                        worker
+                            .other_drafts
+                            .insert(worker.notebook.mode(), std::mem::take(&mut worker.draft));
+                        worker.draft = worker
+                            .other_drafts
+                            .remove(&notebook.mode())
+                            .unwrap_or_default();
+                    }
+                    worker.evaluating = false;
                 }
+                worker.notebook = notebook;
                 worker.prefix = prefix;
                 self.external.remove(&meta.id);
                 worker.opening = None;
@@ -373,7 +385,9 @@ impl Desktop {
                 worker.feed = feed;
                 if self.selected == Some(id) && self.inspector.tab != Tab::Processes {
                     if switched {
-                        self.view(Tab::Chat);
+                        // The previous draft has already been transferred above.
+                        self.inspector.open(Tab::Chat, false);
+                        self.display.tab(Tab::Chat);
                     } else {
                         self.reload();
                     }

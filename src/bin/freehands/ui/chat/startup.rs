@@ -42,6 +42,8 @@ pub(in crate::ui) async fn drive(
     };
     (settings.tool, settings.max_parallel_reads) =
         code_options.resolve(home, session.meta.code_mode).await?;
+    settings.prepare_auto().await?;
+    let home = &settings.home;
     if code_options.tool.is_none() {
         session.meta.code_mode = Some(settings.tool);
     }
@@ -221,11 +223,13 @@ impl Ui {
         #[cfg(feature = "gui")]
         term.listen(a).await;
         self.notebook_draft = Default::default();
+        self.other_drafts.clear();
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;
         self.connection = Default::default();
         self.prompt.models.clear();
+        self.prompt.notebooks = a.auto_notebooks().collect();
         self.prompt.code_modes = freehands::shell::ToolMode::installed(&a.settings.home);
         self.status(a).await
     }

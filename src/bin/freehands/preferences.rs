@@ -15,6 +15,9 @@ pub fn check_wait(wait: u64) -> Result<()> {
 pub struct Launch {
     /// Default code mode for new sessions. Use /code NAME to override it in one session.
     pub tool: Option<ToolMode>,
+    /// Trusted provider IDs for auto. When omitted, use bundled providers only.
+    #[serde(rename = "auto_providers")]
+    pub _auto_providers: Option<Vec<ToolMode>>,
     /// Concurrent independent reads. Automatic: 4 with inspect support, otherwise 1.
     #[schemars(range(min = 1))]
     pub parallel_reads: Option<std::num::NonZeroUsize>,
@@ -53,7 +56,9 @@ impl CodeOptions {
             Some(n) => Some(n),
             None => serde_json::from_value(cfg["parallel_reads"].clone())?,
         };
-        mode.register(home).await?;
+        if !mode.is_auto() {
+            mode.register(home).await?;
+        }
         Ok((mode, Self::limit(mode, reads)))
     }
     pub fn limit(mode: ToolMode, reads: Option<std::num::NonZeroUsize>) -> usize {

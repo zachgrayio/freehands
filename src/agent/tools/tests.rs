@@ -777,3 +777,98 @@ async fn solo_command_never_claims_a_concurrent_external_deletion() -> Result<()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Result<()> {
+    let (dir, mut agent) = setup(shell::Local::new(2))?;
+    let mode = |s: &str| s.parse::<shell::ToolMode>().expect("mode");
+    let cfg = dir.path().join("config.json");
+    std::fs::write(&cfg, r#"{"auto_providers":[]}"#)?;
+    assert!(agent.prepare_code_mode(mode("auto")).await.is_err());
+    std::fs::write(
+        &cfg,
+        r#"{"auto_providers":["javascript","starlark","bash","javascript","missing"]}"#,
+    )?;
+    let selection = agent.prepare_code_mode(mode("auto")).await?;
+    agent.switch_code_mode(selection, 2, String::new()).await?;
+    assert_eq!(
+        agent.settings.providers(),
+        &[mode("javascript"), mode("starlark"), mode("bash")]
+    );
+    assert_eq!(agent.session.meta.code_mode, Some(mode("auto")));
+    assert!(agent.select_notebook(mode("sql")).is_err());
+    let js = agent.notebook_view();
+    assert!(!js.snapshot().live);
+    let (control, mut events) = Control::new();
+    let calls = [
+        ("bash", "inspect", "echo shell"),
+        ("javascript", "inspect", "21 + 21"),
+        ("javascript", "eval", "const shared = 20"),
+        ("starlark", "eval", "shared = 70"),
+        ("sql", "eval", "SELECT 1"),
+        ("bash", "pop", ""),
+        ("javascript", "help", ""),
+        ("starlark", "eval", "fail(\"isolated\")"),
+        ("javascript", "eval", "shared + 3"),
+    ].into_iter().enumerate().map(|(i,(name, action, code))| {
+        Call::Stored(json!({"name":name,"arguments":json!({"action":action,"code":code}).to_string(), "call_id":i.to_string()}))
+    }).collect();
+    agent.execute_tools(calls, &control, None).await?;
+    let mut started = vec![];
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Tool { tool, .. } => started.push(tool),
+            Event::ToolResult { .. } => break,
+            _ => (),
+        }
+    }
+    assert_eq!(started, [mode("bash"), mode("javascript")]);
+    for (i, expected) in [
+        "shell",
+        "42",
+        "[new notebook 0]",
+        "[new notebook 0]",
+        "Unknown tool",
+        "Unsupported notebook action",
+        "JavaScript notebook",
+        "isolated",
+        "23",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let result = &agent.session.items()[i];
+        assert_eq!(result["call_id"], i.to_string());
+        assert!(
+            result["output"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected)),
+            "{result}"
+        );
+    }
+    agent.runner.finish_turn().await?;
+    assert_eq!(js.snapshot().depth, 2);
+    agent.select_notebook(mode("starlark"))?;
+    let star = agent.notebook_view();
+    assert_eq!(star.snapshot().depth, 1);
+    assert_eq!(
+        agent
+            .user_cell("shared + 3", CancellationToken::new())
+            .await?,
+        0
+    );
+    assert!(
+        star.snapshot()
+            .cells
+            .last()
+            .context("starlark cell")?
+            .output
+            .contains("73")
+    );
+    assert_eq!(js.snapshot().depth, 2);
+    let single = agent.prepare_code_mode(mode("bash")).await?;
+    agent.switch_code_mode(single, 2, String::new()).await?;
+    assert!(!js.snapshot().live && !star.snapshot().live);
+    assert_eq!(agent.settings.providers(), &[mode("bash")]);
+    Ok(())
+}
