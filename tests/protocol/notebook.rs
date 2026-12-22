@@ -413,7 +413,7 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+    let mut child = tokio::process::Command::new(crate::host::executable())
         .args([
             "exec", "--peer", "--json", "--sync", "--tool", "bash", "--auth", "api",
         ])
