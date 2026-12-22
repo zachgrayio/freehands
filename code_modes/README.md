@@ -15,11 +15,11 @@ flowchart LR
     Host --> Jobs[Supervised background jobs]
 ```
 
-[OCaml](ocaml/), [Starlark](starlark/), [JavaScript](javascript/) and optional [C++](cpp/) keep state across cells. [Bash](bash/) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
+[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md) and optional [C++](cpp/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
 
 ## Add a provider
 
-1. Start from the [Python example](examples/python/) or use the [Rust wire types](protocol/src/lib.rs). A third-party worker needs neither a host change nor a specific implementation language.
+1. Start from the [Python example](examples/python/README.md) or use the [Rust wire types](protocol/src/lib.rs). A third-party worker needs neither a host change nor a specific implementation language.
 2. Declare only supported capabilities in `plugin.toml`. Implement `prompt`, `initialize` and `execute` with `eval` first. The worker must confirm the manifest on startup. Keep stdout for protocol frames and flush program output to the supplied file before replying.
 3. Follow the [protocol v1 reference](../docs/code-mode-protocol.md) for registration, wire examples, limits and optional operations. **Workers are not sandboxed.** Test in a disposable project. `freehands code_mode check NAME` checks startup, not evaluation; run a real cell and test error recovery too.
 
