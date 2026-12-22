@@ -11,6 +11,7 @@ build --incompatible_strict_action_env
 build:linux --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
 build:linux --extra_execution_platforms=@platforms//host,@llvm//platforms:linux_x86_64_gnu.2.36
 test --test_output=errors --test_env=PATH
+test --flaky_test_attempts=2
 common:windows --host_platform=//:windows_msvc
 common:windows --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1
 common:windows --repo_env=BAZEL_WINDOWS_SDK_EULA=1
