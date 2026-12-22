@@ -67,6 +67,15 @@ template<typename List> inline results batch(unsigned op, const List &cmds) {
   }
   return call(op, args, 0, static_cast<int>(i));
 }
+template<typename List> inline std::vector<view> arguments(const List &argv) {
+  std::vector<view> args;
+  for (text s : argv) args.emplace_back(s);
+  return args;
+}
+inline result command_result(results r) {
+  if (r.empty()) return {-1, "no result"};
+  return std::move(r.front());
+}
 inline std::string one(results r) {
   return r.empty() || r.front().code ? std::string() : std::move(r.front().output);
 }
@@ -85,19 +94,30 @@ inline std::string replace_once(text s, text from, text to) {
   return detail::one(detail::call(4, {s, from, to}));
 }
 template<typename List> inline void read_many(const List &paths) {
-  std::vector<detail::view> args;
-  for (text s : paths) args.emplace_back(s);
-  detail::call(5, args);
+  detail::call(5, detail::arguments(paths));
 }
 inline void read_many(std::initializer_list<text> paths) { read_many<decltype(paths)>(paths); }
 template<typename List> inline void parallel(const List &cmds) { detail::batch(6, cmds); }
 template<typename List> inline results parallel_capture(const List &cmds) { return detail::batch(7, cmds); }
 template<typename List> inline result run(const List &argv) {
-  std::vector<detail::view> args;
-  for (text s : argv) args.emplace_back(s);
-  auto r = detail::call(7, args, 0, 1);
-  if (r.empty()) return {-1, "no result"};
-  return std::move(r.front());
+  return detail::command_result(detail::call(7, detail::arguments(argv), 0, 1));
+}
+using job_id = unsigned long long;
+template<typename List> inline job_id spawn(const List &argv, int timeout_s = 120) {
+  auto id = detail::one(detail::call(9, detail::arguments(argv), timeout_s));
+  return std::strtoull(id.c_str(), nullptr, 10);
+}
+inline job_id spawn(std::initializer_list<text> argv, int timeout_s = 120) {
+  return spawn<decltype(argv)>(argv, timeout_s);
+}
+inline bool poll(job_id id) {
+  return detail::one(detail::call(10, {text(std::to_string(id))})) == "1";
+}
+inline result wait(job_id id) {
+  return detail::command_result(detail::call(11, {text(std::to_string(id))}));
+}
+inline void cancel(job_id id) {
+  detail::call(12, {text(std::to_string(id))});
 }
 inline void parallel(commands cmds) { detail::batch(6, cmds); }
 inline results parallel_capture(commands cmds) { return detail::batch(7, cmds); }

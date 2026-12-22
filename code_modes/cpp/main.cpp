@@ -43,6 +43,9 @@ using Path = std::filesystem::path;
 constexpr char prompt[] = {
 #embed "prompt.txt" suffix(,)
     '\0'};
+constexpr char jobs[] = {
+#embed "jobs.txt" suffix(,)
+    '\0'};
 
 // Neither C stdio nor inherited process standard handles should expose the wire.
 FILE *privatePipe(FILE *stream, bool input) {
@@ -89,6 +92,18 @@ size_t readBytes(FILE *in, void *ptr, size_t size) {
     clearerr(in);
   }
   return used;
+}
+
+// The interpreter thread alone can issue synchronous jobs, and only while
+// evaluating a cell. Keep the same buffered FILEs as the outer frame loop:
+// reading from a duplicate descriptor could miss already buffered replies.
+thread_local FILE *jobIn = nullptr, *jobOut = nullptr;
+extern "C" size_t fh_job_read(void *ptr, size_t size) {
+  return jobIn ? readBytes(jobIn, ptr, size) : 0;
+}
+extern "C" size_t fh_job_write(const void *ptr, size_t size) {
+  // The private output stream is unbuffered.
+  return jobOut ? fwrite(ptr, 1, size, jobOut) : 0;
 }
 
 bool sendFrame(FILE *out, Object message) {
@@ -354,7 +369,7 @@ int main(int, char **argv) {
     auto type = request->getString("type");
     if (!interp && type == "prompt") {
       return !sendFrame(out, Object{{"type", "prompt"}, {"protocol", 1},
-                                    {"name", "cpp"}, {"instructions", prompt}});
+                                    {"name", "cpp"}, {"instructions", prompt}, {"jobs", jobs}});
     }
     if (!interp && type == "initialize") {
       auto created = initialize(argv[0]);
@@ -369,7 +384,8 @@ int main(int, char **argv) {
       }
       interp = std::move(*created);
       if (!sendFrame(out, Object{{"type", "ready"}, {"protocol", 1}, {"name", "cpp"},
-                                 {"capabilities", Object{{"persistent", true}, {"inspect", true}}}}))
+                                 {"capabilities", Object{{"persistent", true}, {"inspect", true},
+                                                         {"managed_jobs", true}}}}))
         return 1;
     } else if (interp && type == "execute") {
       if (used && request->getString("action") == "inspect") {
@@ -379,7 +395,10 @@ int main(int, char **argv) {
       if (inspected) return reject("inspect workers cannot be reused");
       inspected = request->getString("action") == "inspect";
       used = true;
+      jobIn = in;
+      jobOut = out;
       auto status = execute(*interp, *request);
+      jobIn = jobOut = nullptr;
       if (!status) {
         sendFrame(out, Object{{"type", "error"}, {"message", "Invalid cell or failed output/environment setup or restoration"}});
         return 1;

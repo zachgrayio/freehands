@@ -1,7 +1,35 @@
 //! The JIT borrows inputs only for this call. Return bytes through a synchronous
 //! sink: allocations never cross the Rust/C++ runtime boundary.
 use freehands_code_mode::worker;
-use std::{ffi::c_void, io::Write, slice, str};
+use std::{
+    ffi::c_void,
+    io::{self, Write},
+    slice, str,
+};
+
+// main.cpp owns the private protocol streams. Cell stdio is redirected to
+// the output file, so it must never carry a job frame.
+unsafe extern "C" {
+    fn fh_job_read(ptr: *mut u8, size: usize) -> usize;
+    fn fh_job_write(ptr: *const u8, size: usize) -> usize;
+}
+
+struct JobPipe;
+impl io::Read for JobPipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // SAFETY: only writes up to buf.len() bytes during this call.
+        Ok(unsafe { fh_job_read(buf.as_mut_ptr(), buf.len()) })
+    }
+}
+impl Write for JobPipe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // SAFETY: only reads the borrowed slice during this call.
+        Ok(unsafe { fh_job_write(buf.as_ptr(), buf.len()) })
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(()) // Unbuffered in main.cpp.
+    }
+}
 
 #[repr(C)]
 pub struct Text {
@@ -132,6 +160,28 @@ pub unsafe extern "C" fn fh_call(
                         emit(code, &output);
                     }
                 }
+            }
+            9..=12 => {
+                let id = || arg(0)?.parse::<u64>().map_err(|e| e.to_string());
+                let mut jobs = worker::JobClient::new(JobPipe, JobPipe);
+                match op {
+                    9 => {
+                        let (program, args) = items.split_first().ok_or("empty command")?;
+                        let args = args
+                            .iter()
+                            .map(|v| text(v).map(str::to_owned))
+                            .collect::<Result<_, _>>()?;
+                        let timeout = start.try_into().map_err(|_| "Invalid job timeout")?;
+                        jobs.spawn(text(program)?, args, timeout)
+                            .map(|id| emit(0, &id.to_string()))
+                    }
+                    10 => jobs
+                        .poll(id()?)
+                        .map(|done| emit(0, if done { "1" } else { "0" })),
+                    11 => jobs.wait(id()?).map(|(code, output)| emit(code, &output)),
+                    _ => jobs.cancel(id()?),
+                }
+                .map_err(|e| e.to_string())?;
             }
             _ => return Err("unknown operation".into()),
         }

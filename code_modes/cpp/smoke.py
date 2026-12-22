@@ -106,10 +106,12 @@ with tempfile.TemporaryDirectory() as tmp:
         return raw(json.dumps(message).encode())
 
     assert raw(b'{')['type'] == 'error'
-    assert once(type='prompt', protocol=1)['name'] == 'cpp'
+    prompt = once(type='prompt', protocol=1)
+    assert prompt['name'] == 'cpp' and 'fh::spawn' in prompt['jobs']
+    assert 'fh::spawn' not in prompt['instructions']
     assert once(type='initialize', protocol=99)['type'] == 'error'
     ready = once(type='initialize', protocol=1)  # clean EOF shutdown
-    assert ready['type'] == 'ready', ready
+    assert ready['type'] == 'ready' and ready['capabilities']['managed_jobs'], ready
 
     def send(**msg):
         def read_exact(size):
@@ -143,9 +145,12 @@ with tempfile.TemporaryDirectory() as tmp:
             start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=stderr) as proc:
 
-        def cell(code, expected, status=0, env=None):
+        def cell(code, expected, status=0, env=None, jobs=()):
             reply = send(type='execute', action='eval', code=code, description='',
                          output=str(output), env=env or [])
+            for request, result in jobs:
+                assert reply == {'type': 'job', 'request': request}, (code, reply)
+                reply = send(type='job_result', result=result)
             assert output.stat().st_size <= 4 * 1024 * 1024
             text = output.read_text(encoding='utf-8')
             output.unlink()
@@ -249,6 +254,24 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
             cell('#include <unistd.h>\nclose(0);', '')
         else:
             cell('#include <io.h>\n_close(0);', '')
+        # Use the protocol after closing ordinary stdin. Job IDs must not be
+        # narrowed to int, and a failed command is not a failed helper.
+        job = 2**33 + 5
+        start = dict(op='spawn', program='cargo', args=['test', 'a b'], timeout_s=600)
+        cell('auto build = fh::spawn({"cargo", "test", "a b"}, 600);', '', jobs=[(start, job)])
+        cell('std::cout << "poll=" << int(fh::poll(build));', 'poll=0',
+             jobs=[(dict(op='poll', id=job), False)])
+        cell('if (fh::poll(build)) puts("finished");', 'finished',
+             jobs=[(dict(op='poll', id=job), True)])
+        cell('auto done = fh::wait(build); std::cout << done.code << ":" << done.output;',
+             '7:combined π', jobs=[(dict(op='await', id=job), dict(code=7, output='combined π'))])
+        cell('fh::wait(build);', 'collected', 1,
+             jobs=[(dict(op='await', id=job), {'error': 'already collected'})])
+        cell('auto other = fh::spawn(args); fh::cancel(other);', '', jobs=[
+            (dict(op='spawn', program=json.loads(python), args=['--version'], timeout_s=120), 3),
+            (dict(op='cancel', id=3), None),
+        ])
+        cell('fh::spawn({});', 'empty command', 1)
         cell('puts("alive");', 'alive')
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])

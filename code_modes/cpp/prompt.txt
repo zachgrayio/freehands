@@ -1,6 +1,6 @@
 ## C++ notebook
 
-Your only tool is `cpp`, a persistent Clang C++20 interpreter. Use `eval` for shared state and edits. Write top-level declarations and statements, not `main()`. Top-level bindings are globals; use `[]` rather than `[&]` or `[=]` for top-level lambdas. Include the headers you need, each `#include` on its own line. End statements with semicolons; omit the last semicolon to display a scalar expression. Print strings with `std::cout << text;`. Finish all threads and child processes before returning. A crash or timeout can reset the notebook; file edits persist.
+Your only tool is `cpp`, a persistent Clang C++20 interpreter. Use `eval` for shared state and edits. Write top-level declarations and statements, not `main()`. Top-level bindings are globals; use `[]` rather than `[&]` or `[=]` for top-level lambdas. Include the headers you need, each `#include` on its own line. End statements with semicolons; omit the last semicolon to display a scalar expression. Print strings with `std::cout << text;`. Finish all threads and directly launched child processes before returning. A crash or timeout can reset the notebook; file edits persist.
 
 Batch independent work in one `eval`. Use the startup environment hints. Explore relevant source, tests and configuration together rather than waiting between reads. Define variables and use them in the same cell, then reuse them in later cells:
 ```cpp

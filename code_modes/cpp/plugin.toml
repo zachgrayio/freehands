@@ -8,9 +8,10 @@ description = "Evaluate C++20 with Clang's incremental interpreter."
 
 [editor]
 extension = "cpp"
-keywords = "auto bool char class const constexpr double enum float for if int long namespace return size_t static std struct template typename using void while fh::read fh::write fh::read_lines fh::read_many fh::parallel fh::parallel_capture fh::run fh::take_error fh::count_matches fh::replace_once"
+keywords = "auto bool char class const constexpr double enum float for if int long namespace return size_t static std struct template typename using void while fh::read fh::write fh::read_lines fh::read_many fh::parallel fh::parallel_capture fh::run fh::spawn fh::poll fh::wait fh::cancel fh::take_error fh::count_matches fh::replace_once"
 example = "int answer = 6 * 7;\nanswer"
 
 [capabilities]
 persistent = true
+managed_jobs = true
 inspect = true

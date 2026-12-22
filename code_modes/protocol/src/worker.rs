@@ -33,16 +33,71 @@ pub fn resolve(program: &str, mut args: Vec<String>) -> Result<(String, Vec<Stri
     Ok((program.into(), args))
 }
 
+/// Synchronous, typed access to jobs owned by the host. Most workers use
+/// `jobs()`; workers that redirect stdio supply their private protocol pipes.
+pub struct JobClient<R, W> {
+    input: R,
+    output: W,
+}
+
+pub fn jobs() -> JobClient<impl io::Read, impl io::Write> {
+    JobClient::new(io::stdin().lock(), io::stdout().lock())
+}
+
+/// Low-level stdio exchange for providers using the wire types directly.
 pub fn job(request: Request) -> Result<Reply> {
-    wire::send(io::stdout().lock(), &Worker::Job { request })?;
-    let mut buf = Vec::new();
-    ensure!(wire::receive(io::stdin().lock(), &mut buf)?, "Host closed");
-    match serde_json::from_slice(&buf)? {
-        Host::JobResult {
-            result: Reply::Error { error },
-        } => bail!("{error}"),
-        Host::JobResult { result } => Ok(result),
-        _ => bail!("Expected job result"),
+    jobs().request(request)
+}
+
+impl<R: io::Read, W: io::Write> JobClient<R, W> {
+    pub fn new(input: R, output: W) -> Self {
+        Self { input, output }
+    }
+
+    fn request(&mut self, request: Request) -> Result<Reply> {
+        wire::send(&mut self.output, &Worker::Job { request })?;
+        let mut buf = Vec::new();
+        ensure!(wire::receive(&mut self.input, &mut buf)?, "Host closed");
+        match serde_json::from_slice(&buf)? {
+            Host::JobResult {
+                result: Reply::Error { error },
+            } => bail!("{error}"),
+            Host::JobResult { result } => Ok(result),
+            _ => bail!("Expected job result"),
+        }
+    }
+
+    pub fn spawn(&mut self, program: &str, args: Vec<String>, timeout_s: u64) -> Result<u64> {
+        let (program, args) = resolve(program, args)?;
+        match self.request(Request::Spawn {
+            program,
+            args,
+            timeout_s,
+        })? {
+            Reply::Spawned(id) => Ok(id),
+            _ => bail!("Expected job ID"),
+        }
+    }
+
+    pub fn poll(&mut self, id: u64) -> Result<bool> {
+        match self.request(Request::Poll { id })? {
+            Reply::Finished(done) => Ok(done),
+            _ => bail!("Expected job status"),
+        }
+    }
+
+    pub fn wait(&mut self, id: u64) -> Result<(i32, String)> {
+        match self.request(Request::Await { id })? {
+            Reply::Collected { code, output } => Ok((code, output)),
+            _ => bail!("Expected job output"),
+        }
+    }
+
+    pub fn cancel(&mut self, id: u64) -> Result<()> {
+        match self.request(Request::Cancel { id })? {
+            Reply::Cancelled => Ok(()),
+            _ => bail!("Expected cancellation"),
+        }
     }
 }
 
@@ -139,6 +194,34 @@ pub fn drain_helpers() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_client_rejects_mismatched_replies_and_preserves_host_errors() -> Result<()> {
+        let mut replies = Vec::new();
+        for result in [
+            Reply::Finished(true),
+            Reply::Error {
+                error: "Unknown or collected job".into(),
+            },
+            Reply::Cancelled,
+        ] {
+            replies.extend(wire::encode(&Host::JobResult { result }, wire::HOST_LIMIT)?);
+        }
+        let mut client = JobClient::new(replies.as_slice(), io::sink());
+        assert_eq!(
+            client
+                .wait(7)
+                .expect_err("boolean instead of output")
+                .to_string(),
+            "Expected job output"
+        );
+        assert_eq!(
+            client.poll(7).expect_err("host rejected poll").to_string(),
+            "Unknown or collected job"
+        );
+        client.cancel(8)?;
+        Ok(())
+    }
 
     #[test]
     fn literal_search_preserves_utf8_overlap_and_byte_positions() -> Result<()> {

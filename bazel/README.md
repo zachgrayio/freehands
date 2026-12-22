@@ -42,7 +42,8 @@ compilations without reusing discarded template definitions or executing
 rejected code. When updating LLVM, run `bazel test -c opt //code_modes/cpp:smoke`
 before removing these backports. This is compiler error recovery, not undo:
 files and other effects of code that already ran are not rolled back.
-The worker does not offer binding previews, draft checking or managed jobs.
+C++ supports [managed jobs](../docs/collaborative-notebooks.md#c-managed-jobs)
+in solo `exec`. The worker does not offer binding previews or draft checking.
 
 The build toolchain is not a runtime SDK. To include standard headers you
 need a compatible local C++ development environment: GCC's libstdc++ development

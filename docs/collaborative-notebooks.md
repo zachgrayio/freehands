@@ -79,6 +79,22 @@ Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved sessio
 
 Providers with syntax checking receive unsent drafts in a separate local worker, not in a model request.
 
+## C++ managed jobs
+
+In solo `freehands --tool cpp exec`, the agent can overlap a build with other work in the same turn:
+
+```cpp
+// Start in a live eval without edits. The optional timeout defaults to 120 seconds.
+auto build = fh::spawn({"cargo", "test"}, 600);
+// In a later cell, after independent work:
+auto result = fh::wait(build);
+std::cout << result.code << ": " << result.output;
+```
+
+`fh::poll(build)` checks completion without blocking. `fh::wait` returns the exit code and combined output preview; `fh::cancel(build)` stops the job instead. Both consume the handle. Up to eight jobs may be outstanding. The host stops them on turn completion, cancellation or notebook reset.
+
+Use `fh::run` in `inspect` and [peered sessions](peering.md), including the terminal and desktop, which join the workspace automatically. A job must not outlive a peer reservation.
+
 ## JavaScript and Starlark reference
 
 Both modes provide these helpers. See the [JavaScript](../code_modes/javascript/prompt.txt) and [Starlark](../code_modes/starlark/prompt.txt) instructions for examples.

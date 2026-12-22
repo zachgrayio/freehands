@@ -1,8 +1,6 @@
 //! Persistent Starlark worker. This crate has no dependency on the Freehands host.
-use anyhow::{Context, Result, bail, ensure};
-use freehands_code_mode::{
-    self as wire, Action, Binding, Capabilities, Host, Reply, Request, Worker,
-};
+use anyhow::{Context, Result, bail};
+use freehands_code_mode::{self as wire, Action, Binding, Capabilities, Host, Worker};
 use starlark::{
     PrintHandler,
     any::ProvidesStaticType,
@@ -18,7 +16,7 @@ use std::{
     process::Command,
 };
 
-use wire::worker::{self, job, resolve};
+use wire::worker::{self, jobs, resolve};
 
 #[derive(ProvidesStaticType)]
 struct Environment {
@@ -114,37 +112,17 @@ fn primitives(builder: &mut GlobalsBuilder) {
         args: UnpackList<String>,
         #[starlark(default = 120)] timeout_s: i32,
     ) -> anyhow::Result<i64> {
-        let (program, args) = resolve(program, args.items)?;
-        let Reply::Spawned(id) = job(Request::Spawn {
-            program,
-            args,
-            timeout_s: timeout_s.try_into()?,
-        })?
-        else {
-            bail!("Expected job ID")
-        };
+        let id = jobs().spawn(program, args.items, timeout_s.try_into()?)?;
         Ok(id.try_into()?)
     }
     fn poll(id: i64) -> anyhow::Result<bool> {
-        let Reply::Finished(done) = job(Request::Poll { id: id.try_into()? })? else {
-            bail!("Expected job status")
-        };
-        Ok(done)
+        jobs().poll(id.try_into()?)
     }
     fn wait(id: i64) -> anyhow::Result<(i32, String)> {
-        let Reply::Collected { code, output } = job(Request::Await { id: id.try_into()? })? else {
-            bail!("Expected job output")
-        };
-        Ok((code, output))
+        jobs().wait(id.try_into()?)
     }
     fn cancel(id: i64) -> anyhow::Result<NoneType> {
-        ensure!(
-            matches!(
-                job(Request::Cancel { id: id.try_into()? })?,
-                Reply::Cancelled
-            ),
-            "Expected cancellation"
-        );
+        jobs().cancel(id.try_into()?)?;
         Ok(NoneType)
     }
 }

@@ -1,7 +1,7 @@
 //! Synchronous host helpers. No JavaScript value is implicitly coerced to a
 //! command or a path. In particular, don't serialize arbitrary objects to JSON.
 use anyhow::{Context, Result, bail, ensure};
-use freehands_code_mode::{Reply, Request, worker};
+use freehands_code_mode::worker;
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -193,53 +193,25 @@ fn invoke<'s>(
         "run" | "spawn" => {
             let program = text(scope, args.get(1))?;
             let values = strings(scope, args.get(2), &mut program.len())?;
-            let (program, values) = worker::resolve(&program, values)?;
             if op == "run" {
+                let (program, values) = worker::resolve(&program, values)?;
                 let io = scope.get_slot::<Io>().context("Outside a cell")?;
                 let (code, stdout, stderr) = run(io, program, values)?;
                 return output(scope, code, &[("stdout", &stdout), ("stderr", &stderr)]);
             }
             let timeout_s = integer(args.get(3))?;
-            let Reply::Spawned(id) = worker::job(Request::Spawn {
-                program,
-                args: values,
-                timeout_s,
-            })?
-            else {
-                bail!("Expected a job ID")
-            };
+            let id = worker::jobs().spawn(&program, values, timeout_s)?;
             return Ok(v8::Number::new(scope, id as f64).into());
         }
         "poll" => {
-            let Reply::Finished(done) = worker::job(Request::Poll {
-                id: integer(args.get(1))?,
-            })?
-            else {
-                bail!("Expected job status")
-            };
+            let done = worker::jobs().poll(integer(args.get(1))?)?;
             return Ok(v8::Boolean::new(scope, done).into());
         }
         "wait" => {
-            let Reply::Collected {
-                code,
-                output: combined,
-            } = worker::job(Request::Await {
-                id: integer(args.get(1))?,
-            })?
-            else {
-                bail!("Expected job output")
-            };
+            let (code, combined) = worker::jobs().wait(integer(args.get(1))?)?;
             return output(scope, code, &[("output", &combined)]);
         }
-        "cancel" => ensure!(
-            matches!(
-                worker::job(Request::Cancel {
-                    id: integer(args.get(1))?
-                })?,
-                Reply::Cancelled
-            ),
-            "Expected cancellation"
-        ),
+        "cancel" => worker::jobs().cancel(integer(args.get(1))?)?,
         _ => bail!("Unknown helper"),
     }
     Ok(v8::undefined(scope).into())
