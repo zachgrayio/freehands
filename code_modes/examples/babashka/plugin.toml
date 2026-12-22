@@ -1,0 +1,22 @@
+name = "babashka"
+label = "Babashka"
+protocol = 1
+description = "Evaluate Clojure in a persistent Babashka interpreter."
+# /bin/sh moves the control pipes to fds 3 and 4 so evaluated programs and
+# their children never inherit them. Set the path after `exec` to a trusted
+# Babashka executable.
+command = "/bin/sh"
+args = ["-c", "exec /usr/local/bin/bb \"$0\" 3<&0 4>&1 </dev/null >/dev/null", "{plugin}/worker.clj"]
+
+[editor]
+extension = "clj"
+example = "(def x 21)"
+keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref slurp spit run read-lines read-many parallel parallel-capture count-matches replace-once"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true
+inspect = true
+stack = true
+pop = true

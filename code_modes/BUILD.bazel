@@ -1,1 +1,1 @@
-exports_files(["bundle.rs", "examples/python/plugin.toml", "examples/python/worker.py"])
+exports_files(["bundle.rs", "examples/python/plugin.toml", "examples/python/worker.py", "examples/babashka/plugin.toml", "examples/babashka/worker.clj"])
