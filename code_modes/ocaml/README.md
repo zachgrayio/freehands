@@ -24,12 +24,18 @@ bazel build //code_modes/ocaml:freehands_ocaml  # Worker only
 bazel run //:freehands -- code_mode check ocaml # Build and verify with the host
 ```
 
-For a Cargo-only build, use `cargo build --locked -p freehands_ocaml`. Both build systems prepare a private OCaml 5.3.0 switch on the first build. It ignores any OCaml installation on `PATH`. The first build needs network access and can take several minutes. The cache lives in `~/fhopam` on Windows and `~/.cache/freehands/opam` on Unix. No shell configuration changes are needed. Set `CARGO_NET_OFFLINE=true` to require a matching cache.
+Bazel builds a cacheable SDK from the locked opam packages. Only an SDK miss
+needs native bootstrap tools and network access. The temporary switch is deleted
+after export; no user OCaml installation, Cargo or `build.rs` is used. Bazel then
+runs the SDK compiler in a separate action to generate C from the embedded
+bytecode. `cc_binary` compiles and links it with the runtime and redirect stubs
+using the registered LLVM toolchain (clang-cl and lld-link on Windows). Editing
+notebook sources or prompts does not invalidate the SDK.
 
-Bazel caches the standalone worker, not the mutable opam switch. A cache hit
-needs no opam install. On a miss the action runs on the native host outside
-the sandbox. Its inputs include the bootstrap, lock, patches, worker sources,
-prompts and shared Bash fallback. CI does not restore a separate worker archive.
+For a Cargo-only build, use `cargo build --locked -p freehands_ocaml`. Cargo's
+build script keeps its private switch in `~/fhopam` on Windows or
+`~/.cache/freehands/opam` on Unix. Set `CARGO_NET_OFFLINE=true` to require a
+matching Cargo-side cache.
 
 ## Toolchain and dependency updates
 

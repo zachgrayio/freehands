@@ -10,7 +10,7 @@
 
 ### Build from source
 
-Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam or Node.js separately. The first build prepares a [private OCaml switch](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam or Node.js separately. On a cache miss Bazel prepares the [locked OCaml SDK](../code_modes/ocaml/README.md#build-once) and fetches a native V8 library.
 
 - **Linux:** Install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`. For a desktop build, see the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies.
 - **macOS:** Install the Xcode command line tools.

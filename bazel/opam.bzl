@@ -1,8 +1,8 @@
-"""Build the standalone OCaml worker with a host-native opam switch."""
+"""Provision a native OCaml SDK and compile embedded bytecode independently."""
 
 def _environment(ctx):
     env = {}
-    for key in ["PATH", "HOME", "USERPROFILE", "ComSpec", "FREEHANDS_OPAM_ROOT", "FREEHANDS_BASH", "FREEHANDS_CI_CONTAINER"]:
+    for key in ["PATH", "HOME", "USERPROFILE", "ComSpec", "FREEHANDS_BASH", "FREEHANDS_CI_CONTAINER"]:
         value = ctx.getenv(key)
         if value:
             env[key] = value
@@ -18,29 +18,54 @@ def _environment(ctx):
 
 opam_environment = repository_rule(implementation = _environment, local = True)
 
-def _worker(ctx):
-    output = ctx.actions.declare_file("bin/" + ctx.label.name + ctx.attr.suffix)
+def _sdk(ctx):
+    sdk = ctx.actions.declare_directory("ocaml_sdk")
+    headers = ctx.actions.declare_directory("runtime/caml")
+    archives = [ctx.actions.declare_file("runtime/" + name) for name in ctx.attr.archives]
     ctx.actions.run(
-        executable = ctx.executable.bootstrap,
-        arguments = ["--bazel", output.path],
-        inputs = ctx.files.srcs,
-        outputs = [output],
-        # opam needs a writable host switch on a miss. Unlike "local", these
-        # restrictions still let Bazel cache and restore the standalone worker.
+        executable = ctx.attr.builder[DefaultInfo].files_to_run,
+        arguments = [ctx.file.bootstrap.path, sdk.path, headers.path] + [a.path for a in archives],
+        inputs = [ctx.file.bootstrap] + ctx.files.lock,
+        outputs = [sdk, headers] + archives,
+        # Only building the SDK needs native opam installation prerequisites.
         execution_requirements = {"no-remote-exec": "1", "no-sandbox": "1"},
         use_default_shell_env = True,
         env = ctx.attr.environment,
-        mnemonic = "OcamlNotebook",
+        mnemonic = "OcamlSdk",
+        progress_message = "Building locked OCaml SDK",
     )
-    return [DefaultInfo(executable = output)]
+    return [
+        DefaultInfo(files = depset([sdk])),
+        OutputGroupInfo(headers = depset([headers]), runtime = depset(archives)),
+    ]
 
-ocaml_worker = rule(
-    implementation = _worker,
-    executable = True,
+ocaml_sdk = rule(
+    implementation = _sdk,
     attrs = {
-        "bootstrap": attr.label(executable = True, cfg = "exec", mandatory = True),
-        "srcs": attr.label_list(allow_files = True),
+        "archives": attr.string_list(mandatory = True),
+        "bootstrap": attr.label(allow_single_file = True, mandatory = True),
+        "builder": attr.label(executable = True, cfg = "exec", mandatory = True),
         "environment": attr.string_dict(),
-        "suffix": attr.string(),
+        "lock": attr.label_list(allow_files = True, mandatory = True),
+    },
+)
+
+def _bytecode(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".c")
+    ctx.actions.run(
+        executable = ctx.attr.compiler[DefaultInfo].files_to_run,
+        inputs = [ctx.file.sdk] + ctx.files.srcs,
+        arguments = [ctx.file.sdk.path, output.path] + [s.path for s in ctx.files.srcs],
+        outputs = [output],
+        mnemonic = "OcamlBytecode",
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+ocaml_bytecode = rule(
+    implementation = _bytecode,
+    attrs = {
+        "compiler": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "sdk": attr.label(allow_single_file = True, mandatory = True),
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
     },
 )
