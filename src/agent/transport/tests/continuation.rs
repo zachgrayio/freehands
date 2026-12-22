@@ -47,6 +47,13 @@ fn miss() -> Value {
 pub(super) async fn setup(
     incremental: bool,
 ) -> Result<(tempfile::TempDir, tokio::net::TcpListener, Agent)> {
+    setup_mode(incremental, Mode::Local).await
+}
+
+async fn setup_mode(
+    incremental: bool,
+    mode: Mode,
+) -> Result<(tempfile::TempDir, tokio::net::TcpListener, Agent)> {
     let dir = tempfile::tempdir()?;
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut settings = Settings::new(
@@ -59,14 +66,7 @@ pub(super) async fn setup(
     if !incremental {
         settings.self_continuation = false;
     }
-    let s = Session::open(
-        dir.path(),
-        dir.path(),
-        Mode::Local,
-        "m".into(),
-        "low".into(),
-        None,
-    )?;
+    let s = Session::open(dir.path(), dir.path(), mode, "m".into(), "low".into(), None)?;
 
     Ok((dir, l, Agent::new(settings, s, "context".into())))
 }
@@ -149,6 +149,84 @@ async fn chatgpt_delta_can_steer_and_requeues_a_failed_successor_once() -> Resul
 
 #[tokio::test]
 async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -> Result<()> {
+    replay_after_tool(None).await
+}
+
+#[tokio::test]
+async fn service_restart_replays_history_without_rerunning_the_tool() -> Result<()> {
+    replay_after_tool(Some(1012)).await
+}
+
+async fn restart(ws: &mut Peer, code: u16) -> Result<()> {
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    send(
+        ws,
+        json!({"type":"response.output_text.delta","delta":"discarded fragment"}),
+    )
+    .await;
+    ws.close(Some(CloseFrame {
+        code: code.into(),
+        reason: "".into(),
+    }))
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_restart_does_not_replay_stored_history() -> Result<()> {
+    let (_dir, listener, mut agent) = setup_mode(false, Mode::Api).await?;
+    let (control, mut events) = Control::new();
+    let server = async {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        assert_eq!(frame(&mut ws).await["store"], true);
+        restart(&mut ws, 1012).await
+    };
+    let (server, result) = timeout(Duration::from_secs(5), async {
+        tokio::join!(server, agent.turn("start", &control))
+    })
+    .await?;
+    server?;
+    assert!(result.is_err_and(|e| e.is::<WebSocketClosed>()));
+    assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Retry(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_restart_exhausts_the_connection_budget() -> Result<()> {
+    let (_dir, listener, mut agent) = setup(false).await?;
+    let (control, mut events) = Control::new();
+    let server = async {
+        for _ in 0..3 {
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            let body = recv(&mut ws).await;
+            assert_eq!(body["input"][2], message("user", "start"));
+            restart(&mut ws, 1013).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        let error = agent
+            .turn("start", &control)
+            .await
+            .err()
+            .context("expected disconnect")?;
+        assert!(error.is::<WebSocketClosed>());
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    assert_eq!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, Event::Retry(_)))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+async fn replay_after_tool(close: Option<u16>) -> Result<()> {
     let (dir, l, mut a) = setup(true).await?;
     let path = a.session.dir.join("transcript.json");
     let (stop, wait) = oneshot::channel();
@@ -169,7 +247,11 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
             2
         );
         assert_eq!(delta["input"][0]["call_id"], "c");
-        send(&mut ws, miss()).await;
+        if let Some(code) = close {
+            restart(&mut ws, code).await.expect("service restart");
+        } else {
+            send(&mut ws, miss()).await;
+        }
         let mut ws = accept_async(
             l.accept()
                 .await
@@ -221,8 +303,15 @@ async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -
         tokio::select! {_ = wait=>(), _ = l.accept()=>panic!("retried after progress")}
     });
     timeout(Duration::from_secs(10), async {
-        let c = Control::new().0;
+        let (c, mut events) = Control::new();
         a.turn("run", &c).await?;
+        if close.is_some() {
+            assert!(
+                std::iter::from_fn(|| events.try_recv().ok())
+                    .any(|e| matches!(e, Event::Retry(s) if s.contains("Reconnecting")))
+            );
+            assert!(!std::fs::read_to_string(&path)?.contains("discarded fragment"));
+        }
         assert_eq!(
             std::fs::read_to_string(dir.path().join("marker"))?.trim(),
             "once"

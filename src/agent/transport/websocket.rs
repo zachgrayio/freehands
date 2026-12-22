@@ -212,6 +212,7 @@ impl Transport {
         c: &Control,
     ) -> Result<Vec<Segment>> {
         let Submission {
+            replayable,
             parent,
             body,
             start,
@@ -286,13 +287,21 @@ impl Transport {
                 Message::Text(t) => decode(t).await?,
                 Message::Binary(b) => decode(b).await?,
                 Message::Close(frame) => {
-                    return Err(closed(
-                        observed,
-                        phase,
-                        "close_frame",
-                        frame.map(|f| f.code.into()),
-                    )
-                    .into());
+                    let code = frame.map(|f| u16::from(f.code));
+                    // Only explicit service restart / try-again-later frames qualify.
+                    // No segment has reached tool dispatch. Never regenerate across
+                    // a steer, even one rejected earlier in this stream.
+                    if replayable
+                        && matches!(code, Some(1012 | 1013))
+                        && observed.last.is_some()
+                        && segments.is_empty()
+                        && !rejected
+                        && !self.pending()
+                        && !self.unrecorded()
+                    {
+                        self.transient = Some(Transient::StreamInterrupted);
+                    }
+                    return Err(closed(observed, phase, "close_frame", code).into());
                 }
                 _ => {
                     timeout(WRITE, ws.flush())

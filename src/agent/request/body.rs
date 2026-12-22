@@ -493,6 +493,7 @@ mod tests {
             let mut live = request();
             live.workspace("peer-only-markdown", true);
             assert!(!live.history.can_resume());
+            assert_eq!(live.history.full_len().is_some(), mode == Mode::Local);
             let mut wire = to_value(&live)?;
             assert!(wire["tools"][0]["parameters"]["properties"]["editing"].is_object());
             let tail = wire["input"]

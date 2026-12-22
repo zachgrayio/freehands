@@ -1,4 +1,4 @@
-//! Only the transport can establish that no model work was accepted.
+//! The transport distinguishes pre-generation failures from replayable interruptions.
 //! Callers own one budget per logical request, never per tool or turn.
 use super::{Control, Event, Transport};
 use anyhow::Result;
@@ -13,6 +13,7 @@ const WINDOW: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Transient {
     Connect,
+    StreamInterrupted,
     Rejected {
         status: u16,
         after: Option<Duration>,
@@ -95,14 +96,19 @@ impl RetryBudget {
             return Ok(false);
         }
         let (count, reason, after) = match transport.transient {
+            Some(Transient::StreamInterrupted) => (
+                &mut self.connects,
+                "Connection interrupted. Discarding partial response. Reconnecting".to_owned(),
+                None,
+            ),
             Some(Transient::Connect) => (
                 &mut self.connects,
-                "Model connection failed".to_owned(),
+                "Model connection failed. Retrying".to_owned(),
                 None,
             ),
             Some(Transient::Rejected { status, after }) if transport.rejected => (
                 &mut self.rejections,
-                format!("Model request rejected ({status})"),
+                format!("Model request rejected ({status}). Retrying"),
                 after,
             ),
             _ => return Ok(false),
@@ -119,7 +125,7 @@ impl RetryBudget {
         }
         *count += 1;
         c.emit(Event::Retry(format!(
-            "{reason}. Retrying in {:.2}s ({}/{MAX_RETRIES}).",
+            "{reason} in {:.2}s ({}/{MAX_RETRIES}).",
             delay.as_secs_f64(),
             *count
         )))
