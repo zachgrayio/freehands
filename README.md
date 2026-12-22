@@ -200,6 +200,7 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 ## Providers and Integrations
 
 - Currently supports OpenAI via API Key or ChatGPT OAuth. PRs are welcome.
+- To use Claude with an Anthropic API key, run [CLIProxyAPI as a local bridge](docs/cliproxyapi-setup.md).
 
 ## License
 

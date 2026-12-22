@@ -7,6 +7,7 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 - [Collaborative notebooks](collaborative-notebooks.md): choose a code mode, follow the agent's work and run your own cells. See [OCaml](ocaml.md) for the default interpreter or [SQL (DuckDB)](../code_modes/sql/README.md) for data analysis.
 - [Working context](getting-started.md#shared-context): review and remove items from the model's next request without changing chat history. See [model settings](models.md) for reasoning effort and context budgets.
 - [Peering](peering.md): coordinate overlapping edits in one checkout and understand how Freehands detects stale writes.
+- [Claude via CLIProxyAPI](cliproxyapi-setup.md): use Claude models with an Anthropic API key.
 - [Desktop](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
 
 ## Extend and evaluate Freehands
