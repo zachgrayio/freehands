@@ -17,8 +17,8 @@ use_repo(python, "python_3_11")
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(
     module_name = "llvm",
-    # Clang incremental cleanup and ORC's Linux unwind configuration.
-    patches = ["//bazel:llvm_incremental.patch"],
+    # Clang incremental cleanup, ORC unwind/import fixes, and the Windows runtime archive.
+    patches = ["//bazel:llvm_incremental.patch", "//bazel:llvm_orc_rt.patch"],
     patch_strip = 1,
     remote = "https://github.com/zachgrayio/hermetic-llvm.git",
     commit = "dbdce2ca93c76becc1100f6ec0070c52f6dda463",

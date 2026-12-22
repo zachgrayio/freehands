@@ -1,6 +1,6 @@
 --- a/extensions/llvm.bzl
 +++ b/extensions/llvm.bzl
-@@ -199,6 +199,9 @@
+@@ -199,6 +199,10 @@
          url = source_info["url"],
          sha256 = source_info["sha256"],
          patch_args = ["-p1"],
@@ -8,6 +8,7 @@
 +        patches = patches + [
 +            "@@//bazel:clang_incremental.patch",
 +            "@@//bazel:llvm_orc_libunwind.patch",
++            "@@//bazel:llvm_coff.patch",
 +        ],
          excludes = excludes,
      )

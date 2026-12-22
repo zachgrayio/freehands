@@ -1,8 +1,30 @@
+load(":orc_rt.bzl", "runtime_resource")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 
 load("@rules_python//python:defs.bzl", "py_test")
 
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+
+bool_flag(name = "jitlink", build_setting_default = False)
+
+config_setting(
+    name = "windows_jitlink",
+    constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+    flag_values = {":jitlink": "true"},
+)
+
+platform(
+    name = "runtime_platform",
+    parents = ["@llvm//platforms:windows_x86_64_msvc"],
+    constraint_values = ["@llvm//constraints/cxxstdlib:msvcstl"],
+)
+
+runtime_resource(
+    name = "runtime_resource",
+    archive = "@llvm-project//compiler-rt:orc_rt",
+    tags = ["manual"],
+)
 
 rust_static_library(
     name = "prelude",
@@ -16,7 +38,10 @@ rust_static_library(
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(location //:staged_cpp)"],
+    args = ["$(location //:staged_cpp)"] + select({
+        ":windows_jitlink": ["--jitlink"],
+        "//conditions:default": [],
+    }),
     data = ["//:staged_cpp", "//:clang_headers"],
     tags = ["manual"],
 )
@@ -25,12 +50,23 @@ exports_files(["plugin.toml"])
 
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp", "output.h", "prelude.inc", "windows_jit.h"],
+    srcs = ["main.cpp", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
+    additional_linker_inputs = select({
+        ":windows_jitlink": [":runtime_resource"],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        ":windows_jitlink": ["FH_WINDOWS_JITLINK"],
+        "//conditions:default": [],
+    }),
     copts = select({
         "@platforms//os:windows": ["/EHsc"],
         "//conditions:default": ["-fexceptions"],
     }),
     linkopts = select({
+        ":windows_jitlink": ["$(execpath :runtime_resource)"],
+        "//conditions:default": [],
+    }) + select({
         "@platforms//os:windows": [
             "/STACK:16777216",
             "/EXPORT:atexit",

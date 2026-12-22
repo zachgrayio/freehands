@@ -2,17 +2,38 @@
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
 
+
+def worker_exit(code):
+    if code < 0 and sys.platform != 'win32':
+        return f'signal {-code} ({signal.strsignal(-code)})'
+    return f'exit {code} (0x{code & 0xffffffff:08x})'
+
+
+worker = pathlib.Path(sys.argv[1]).absolute()
+jitlink = '--jitlink' in sys.argv[2:]
+
 with tempfile.TemporaryDirectory() as tmp:
+    cwd = pathlib.Path(tmp) / 'work'
+    cwd.mkdir()
+    (cwd / 'folder').mkdir()
+    (cwd / 'file.txt').touch()
     output = pathlib.Path(tmp) / 'cell-π.txt'
+
     def raw(payload):
-        proc = subprocess.run([sys.argv[1]], input=len(payload).to_bytes(4, 'big') + payload,
-                              stdout=subprocess.PIPE, timeout=30)
-        assert len(proc.stdout) >= 4 and len(proc.stdout)-4 == int.from_bytes(proc.stdout[:4], 'big')
-        return json.loads(proc.stdout[4:])
+        proc = subprocess.run([worker], input=len(payload).to_bytes(4, 'big') + payload,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        if len(proc.stdout) < 4 or len(proc.stdout)-4 != int.from_bytes(proc.stdout[:4], 'big'):
+            raise AssertionError(f'{worker_exit(proc.returncode)}: stdout={proc.stdout[:512]!r}, '
+                                 f'stderr={proc.stderr[-4096:]!r}')
+        reply = json.loads(proc.stdout[4:])
+        expected = 1 if reply['type'] == 'error' else 0
+        assert proc.returncode == expected, (worker_exit(proc.returncode), proc.stderr[-4096:])
+        return reply
 
     def once(**message):
         return raw(json.dumps(message).encode())
@@ -20,17 +41,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert raw(b'{')['type'] == 'error'
     assert once(type='prompt', protocol=1)['name'] == 'cpp'
     assert once(type='initialize', protocol=99)['type'] == 'error'
-    with subprocess.Popen([sys.argv[1]], env=dict(os.environ, FH_ORIGINAL='π', FH_EMPTY=''),
-                          start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        def send(**msg):
-            frame = json.dumps(msg).encode()
+    ready = once(type='initialize', protocol=1)  # clean EOF shutdown
+    assert ready['type'] == 'ready', ready
+
+    def send(**msg):
+        def read_exact(size):
+            data = proc.stdout.read(size)
+            if len(data) != size:
+                raise EOFError(f'received {len(data)} of {size} bytes')
+            return data
+
+        frame = json.dumps(msg).encode()
+        try:
             proc.stdin.write(len(frame).to_bytes(4, 'big') + frame)
             proc.stdin.flush()
-            size = int.from_bytes(proc.stdout.read(4), 'big')
+            size = int.from_bytes(read_exact(4), 'big')
             assert 0 < size <= 2_000_000, size
-            payload = proc.stdout.read(size)
-            assert len(payload) == size
-            return json.loads(payload)
+            return json.loads(read_exact(size))
+        except (BrokenPipeError, EOFError) as exc:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError('worker hung after closing its pipe') from exc
+            stderr.seek(max(0, stderr.tell() - 4096))
+            partial = output.read_bytes()[-4096:] if output.exists() else None
+            raise AssertionError(f'{exc}: {worker_exit(proc.returncode)} during '
+                                 f'{msg.get("code", msg["type"])!r}; stderr={stderr.read()!r}; '
+                                 f'partial cell output={partial!r}') from exc
+
+    with tempfile.TemporaryFile() as stderr, subprocess.Popen(
+            [worker], cwd=cwd, env=dict(os.environ, FH_ORIGINAL='π', FH_EMPTY=''),
+            start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=stderr) as proc:
 
         def cell(code, expected, status=0, env=None):
             reply = send(type='execute', action='eval', code=code, description='',
@@ -40,10 +84,25 @@ with tempfile.TemporaryDirectory() as tmp:
             output.unlink()
             assert reply == {'type': 'completed', 'status': status}, (code, reply, text[:500])
             assert expected in text, (code, text[:500])
+            return text
 
         assert send(type='initialize', protocol=1)['type'] == 'ready'
+        if jitlink:
+            listing = cell('''#include <filesystem>
+#include <set>
+std::set<std::string> entries;
+for (auto &e : std::filesystem::directory_iterator("."))
+    entries.insert(e.path().filename().string() + (e.is_directory() ? "/" : ""));
+for (auto &s : entries) puts(s.c_str());''', 'folder/')
+            assert listing.splitlines() == ['file.txt', 'folder/'], listing
         cell('int x = 21;', '')
         cell('x * 2', '42')
+        # Printing a scalar can defer a temporary's destructor until Clang
+        # finishes the top-level statement. It must run once, in this cell.
+        cell('int destroyed = 0; struct Temp { ~Temp() { ++destroyed; } }; '
+             'int use(const Temp &) { return 42; }', '')
+        cell('use(Temp{})', '42')
+        cell('printf("destroyed=%d;", destroyed);', 'destroyed=1;')
         cell('int broken = ;', 'error:', 1)
         cell('x + 2', '23')
         cell('#include <stdio.h>\n#include <stdlib.h>', '')
@@ -68,13 +127,37 @@ with tempfile.TemporaryDirectory() as tmp:
         cell('struct alignas(64) Aligned { int x; }; Aligned *a = new Aligned[4];', '')
         cell('delete[] a;', '')
         # Windows RTDyld cannot reliably resolve JIT-local thrown type metadata.
-        if sys.platform != 'win32':
-            cell('try { throw 42; } catch (int n) { printf("value=%d",n); }', 'value=42')
+        if sys.platform != 'win32' or jitlink:
+            cell('try { throw 42; } catch (int n) { printf("value=%d;", n); }', 'value=42;')
+            cell('try { throw std::string("typed string"); } '
+                 'catch (const std::string &s) { printf("caught=%s;", s.c_str()); }',
+                 'caught=typed string;')
+            cell('int unwound = 0, attempts = 0; '
+                 'struct Guard { ~Guard() { ++unwound; } }; '
+                 'void earlier() { Guard guard; throw 42; }', '')
+            cell('try { try { earlier(); } catch (int &) { throw; } } '
+                 'catch (int n) { printf("outer=%d,unwound=%d;", n, unwound); }',
+                 'outer=42,unwound=1;')
+            for _ in range(3):
+                cell('++attempts; earlier();', 'C++ exception', 1)
+            cell('printf("attempts=%d,unwound=%d,x=%d;", attempts, unwound, x);',
+                 'attempts=3,unwound=4,x=21;')
         cell('try { (void)std::stoi("abc"); } catch (...) { puts("handled"); }', 'handled')
-        if sys.platform != 'win32':
+        if sys.platform != 'win32' or jitlink:
             cell('throw 42;', 'C++ exception', 1)
         cell('std::stoi("abc");', 'C++ exception', 1)
         cell('v.at(200);', 'C++ exception', 1)
+        if jitlink:
+            cell('try { (void)std::stoi("bad"); } '
+                 'catch (const std::invalid_argument &) { puts("invalid argument"); }',
+                 'invalid argument')
+            cell('try { (void)v.at(999); } '
+                 'catch (const std::out_of_range &) { puts("out of range"); }',
+                 'out of range')
+            names = [f'missing_symbol_{i:04}' for i in range(300)]
+            missing = ''.join(f'extern void {name}(); {name}();\n' for name in names)
+            diagnostic = cell(missing, 'missing_symbol_', 1)
+            assert len(diagnostic) < 4096, diagnostic[:500]
         cell('x * 3', '63')
         cell(f'std::vector<std::string> args = {cmd};', '')
         cell('puts(fh::run(args).output.c_str());', 'Python')
@@ -103,9 +186,10 @@ with tempfile.TemporaryDirectory() as tmp:
                      output=str(output), env=[])
         assert reply['type'] == 'error' and not output.exists()
         proc.stdin.close()
-        assert proc.wait(timeout=10) != 0
+        assert proc.wait(timeout=10) == 1, worker_exit(proc.returncode)
 
-    with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    with tempfile.TemporaryFile() as stderr, subprocess.Popen(
+            [worker], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr) as proc:
         assert send(type='initialize', protocol=1)['type'] == 'ready'
         assert send(type='execute', action='inspect', code='int private_value = 99;',
                     description='', output=str(output), env=[])['status'] == 0
@@ -113,4 +197,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert send(type='execute', action='eval', code='private_value', description='',
                     output=str(output), env=[])['type'] == 'error'
         assert not output.exists()
-        assert proc.wait(timeout=10) != 0
+        assert proc.wait(timeout=10) == 1, worker_exit(proc.returncode)

@@ -40,7 +40,11 @@ constexpr char prelude[] =
 using namespace llvm;
 using Object = json::Object;
 using Path = std::filesystem::path;
-constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. On Windows avoid throwing user-defined exceptions or catching JIT-thrown values; use status results. Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Check fh::take_error() to explicitly handle a helper failure and resume; otherwise later helpers are skipped to protect writes. At most eight commands per call, 4 MiB each, 16 MiB total captured; 4 MiB retained cell output. Use puts(s.c_str()) for strings.)";
+constexpr char prompt[] = R"(Use C++20 in a persistent Clang interpreter. Submit top-level declarations and statements, not main(). Include headers on separate lines. End statements with semicolons; omit the last semicolon to display a scalar expression. Example: int x = 21; then x * 2 in another cell. Use eval for ordered work and edits. Batch independent read-only inspect calls; each gets a fresh interpreter without live bindings. Finish all threads and child processes before returning. )"
+#if defined(_WIN32) && !defined(FH_WINDOWS_JITLINK)
+    "On Windows avoid throwing user-defined exceptions or catching JIT-thrown values; use status results. "
+#endif
+    R"(Native failures can reset the notebook; effects on files persist. Use fh::read(path), fh::write(path,text), fh::read_lines(path,start,count) (1-based), fh::read_many({paths}), fh::count_matches(text,needle), fh::replace_once(text,from,to). Use fh::run({"rg","-nF","term","src"}) for a result with code and output (rg falls back to freehands rg). fh::parallel({{"git","status"},{"git","diff"}}) prints ordered output; fh::parallel_capture returns results. Check fh::take_error() to explicitly handle a helper failure and resume; otherwise later helpers are skipped to protect writes. At most eight commands per call, 4 MiB each, 16 MiB total captured; 4 MiB retained cell output. Use puts(s.c_str()) for strings.)";
 
 // Neither C stdio nor inherited process standard handles should expose the wire.
 FILE *privatePipe(FILE *stream, bool input) {
@@ -162,7 +166,11 @@ bool setVariable(const Native &key, const std::optional<Native> &value) {
 
 int evaluate(clang::Interpreter &interp, StringRef code) {
   if (auto err = interp.ParseAndExecute(code)) {
+#ifdef _WIN32
+    reportJitError(std::move(err));
+#else
     logAllUnhandledErrors(std::move(err), errs(), "error: ");
+#endif
     return 1;
   }
   return 0;
@@ -286,7 +294,9 @@ Expected<std::unique_ptr<clang::Interpreter>> initialize(const char *argv0) {
   if (!compiler)
     return compiler.takeError();
 #ifdef _WIN32
-  auto interp = clang::Interpreter::create(std::move(*compiler), windowsExecutor());
+  auto executor = windowsExecutor();
+  if (!executor) return executor.takeError();
+  auto interp = clang::Interpreter::create(std::move(*compiler), std::move(*executor));
 #else
   auto interp = clang::Interpreter::create(std::move(*compiler));
 #endif
@@ -351,7 +361,12 @@ int main(int, char **argv) {
     if (!interp && type == "initialize") {
       auto created = initialize(argv[0]);
       if (!created) {
-        sendFrame(out, Object{{"type", "error"}, {"message", toString(created.takeError())}});
+#ifdef _WIN32
+        auto message = jitErrorMessage(created.takeError());
+#else
+        auto message = toString(created.takeError());
+#endif
+        sendFrame(out, Object{{"type", "error"}, {"message", std::move(message)}});
         return 1;
       }
       interp = std::move(*created);

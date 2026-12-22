@@ -1,12 +1,77 @@
-// LLVM's in-process RTDyld does not register Windows x64 unwind tables.
-// One manager owns one COFF object. Its image base must match the lowest
-// loaded section used for ADDR32NB relocations in RuntimeDyldCOFFX86_64.
 #pragma once
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
+
+namespace {
+// Report the missing imports, not a dump of every dependent mangled name.
+std::string jitErrorMessage(llvm::Error error) {
+  constexpr size_t limit = 2048;
+  std::string message;
+  llvm::handleAllErrors(std::move(error),
+      [&](const llvm::orc::FailedToMaterialize &) {
+        if (message.empty()) message = "JIT could not materialize symbols";
+      },
+      [&](const llvm::ErrorInfoBase &e) {
+        if (message.size() >= limit) return;
+        if (!message.empty()) message += "; ";
+        message += e.message();
+      });
+  if (message.size() > limit) {
+    message.resize(limit);
+    message = llvm::json::fixUTF8(message) + "... [truncated]";
+  }
+  return message;
+}
+
+void reportJitError(llvm::Error error) {
+  llvm::errs() << "error: " << jitErrorMessage(std::move(error)) << '\n';
+}
+} // namespace
+
+#ifdef FH_WINDOWS_JITLINK
+#include "windows_jit_memory.h"
+#include "llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h"
+
+namespace {
+llvm::Expected<std::unique_ptr<clang::IncrementalExecutorBuilder>> windowsExecutor() {
+  using namespace llvm::orc;
+  auto target = JITTargetMachineBuilder::detectHost();
+  if (!target) return target.takeError();
+  target->setCodeModel(llvm::CodeModel::Small);
+  target->setRelocationModel(llvm::Reloc::PIC_);
+  auto executor = std::make_unique<clang::IncrementalExecutorBuilder>();
+  executor->JITBuilder = std::make_unique<LLJITBuilder>();
+  auto &jit = *executor->JITBuilder;
+  jit.setJITTargetMachineBuilder(std::move(*target));
+  jit.setMemoryManagerCreator([](ExecutionSession &)
+      -> llvm::Expected<std::unique_ptr<llvm::jitlink::JITLinkMemoryManager>> {
+    return std::make_unique<MapperJITLinkMemoryManager>(
+        1024 * 1024, std::make_unique<CoffMemoryMapper>());
+  });
+  jit.setObjectLinkingLayerCreator(
+      [](ExecutionSession &session, llvm::jitlink::JITLinkMemoryManager &mem)
+          -> llvm::Expected<std::unique_ptr<ObjectLayer>> {
+        session.setErrorReporter(reportJitError);
+        return std::make_unique<ObjectLinkingLayer>(session, mem);
+      });
+  HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(10));
+  auto size = resource ? SizeofResource(nullptr, resource) : 0;
+  auto data = size ? LockResource(LoadResource(nullptr, resource)) : nullptr;
+  if (!data)
+    return llvm::createStringError("Missing embedded ORC runtime archive");
+  llvm::StringRef bytes(static_cast<const char *>(data), size);
+  jit.setPlatformSetUp(ExecutorNativePlatform(
+      llvm::MemoryBuffer::getMemBuffer(bytes, "orc_rt.lib", false)));
+  return executor;
+}
+} // namespace
+#else
 #include "llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h"
 #include "llvm/ExecutionEngine/SectionMemoryManager.h"
 
 namespace {
+// LLVM's in-process RTDyld does not register Windows x64 unwind tables.
+// One manager owns one COFF object. Its image base must match the lowest
+// loaded section used for ADDR32NB relocations in RuntimeDyldCOFFX86_64.
 class WindowsSections final : public llvm::SectionMemoryManager {
   uintptr_t base = UINTPTR_MAX;
   std::vector<PRUNTIME_FUNCTION> tables;
@@ -60,13 +125,14 @@ public:
   ~WindowsSections() override { deregisterEHFrames(); }
 };
 
-std::unique_ptr<clang::IncrementalExecutorBuilder> windowsExecutor() {
+llvm::Expected<std::unique_ptr<clang::IncrementalExecutorBuilder>> windowsExecutor() {
   using namespace llvm::orc;
   auto executor = std::make_unique<clang::IncrementalExecutorBuilder>();
   executor->JITBuilder = std::make_unique<LLJITBuilder>();
   executor->JITBuilder->setObjectLinkingLayerCreator(
       [](ExecutionSession &session, llvm::jitlink::JITLinkMemoryManager &)
           -> llvm::Expected<std::unique_ptr<ObjectLayer>> {
+        session.setErrorReporter(reportJitError);
         auto layer = std::make_unique<RTDyldObjectLinkingLayer>(session,
             [](const llvm::MemoryBuffer &) { return std::make_unique<WindowsSections>(); });
         layer->setOverrideObjectFlagsWithResponsibilityFlags(true);
@@ -76,3 +142,4 @@ std::unique_ptr<clang::IncrementalExecutorBuilder> windowsExecutor() {
   return executor;
 }
 } // namespace
+#endif
