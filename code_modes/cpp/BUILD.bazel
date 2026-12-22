@@ -121,6 +121,8 @@ cc_binary(
             ]
         ],
         "@platforms//os:linux": ["-Wl,--export-dynamic"],
+        # Keep Clang interpreter value-capture hooks alive under -c opt's -dead_strip.
+        "@platforms//os:macos": ["-Wl,-export_dynamic"],
         "//conditions:default": [],
     }),
     tags = ["manual"],
