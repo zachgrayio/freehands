@@ -1,8 +1,16 @@
-# Freehands conversation rendering experiment
+# Conversation rendering performance
 
-For the integrated renderer, run `cargo test --release --locked --bin freehands viewport_speed -- --ignored --nocapture`.
+## Current renderer
 
-The historical experiments below use the pre-virtualization source at `948bf8d`.
+From the repository root, run the [integrated renderer test](../../src/bin/freehands/ui/chat/feed/render/tests.rs) with Nextest:
+
+```sh
+cargo nt --release --bin freehands --run-ignored only --success-output immediate viewport_speed
+```
+
+## Historical comparison
+
+The probe reads the pre-virtualization source from Git, so your clone must contain commit `948bf8d`.
 Run from the repository root on Windows (Git Bash) or Linux (native filesystem):
 
 ```sh
@@ -39,7 +47,7 @@ is cumulative for that series. `hwm_kib` is Linux process peak RSS including
 fixtures, not cache size. Zero in a non-instrumented column means unavailable.
 
 All variants share existing height measurement and scrolling. The experiment
-extracts common prefix/style preparation from `Row::view`. Cells stores native
+extracts common prefix/style preparation from `Row::view`. The Cells variant stores native
 buffers; Wrap uses `ratatui-textwrap` 0.0.2 Paragraph-compatible styled lines
 painted directly; Both also caches those cells. Slots are indexed by logical
 row modulo twice the viewport height (cap 256). Cache eligibility: widths 8–256,
@@ -66,7 +74,7 @@ baseline for scripted changes; it is not an exhaustive Unicode or UI proof.
 
 On Windows static text dropped from 180 allocations + 220 reallocations to
 zero for all caches. Mixed screens still needed 10 + 10 for Cells vs 160 + 75.
-Prefer native Cells and system allocation. Page jumps are slower: on misses we
+These measurements favored native Cells and system allocation for static redraws. Page jumps are slower: on misses we
 pay for rendering, allocation and copying. Try skipping admission while paging
 and reusing cell buffers. At 10,000 pages Cells still took 519 ms on first draw
 and 516 ms to resize, compared with 18.5 µs for a warmed static redraw. Address

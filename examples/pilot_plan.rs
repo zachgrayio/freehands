@@ -46,24 +46,38 @@ async fn main() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("ChatGPT WebSocket unavailable"))?;
     let (mut sink, mut source) = ws.split();
     let mut output = tokio::io::stdout();
-    output.write_all(b"ready\n").await?;
+    // Advertise the idle probe separately: older helpers forward every line
+    // as a model request. Control lines are never Responses JSON.
+    let mut probe = None;
+    output.write_all(b"ready ping\n").await?;
     output.flush().await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     loop {
         tokio::select! {
             line = lines.next_line() => match line? {
+                Some(line) if line == "ping" => {
+                    let nonce = uuid::Uuid::new_v4().into_bytes();
+                    probe = Some(nonce);
+                    sink.send(Message::Ping(nonce.to_vec().into())).await?;
+                }
                 Some(line) => sink.send(Message::Text(line.into())).await?,
                 None => break,
             },
             frame = source.next() => match frame.transpose()? {
                 Some(Message::Text(text)) => {
-                    ensure!(!text.contains('\n'), "Expected single-line JSON");
+                    ensure!(probe.is_none() && !text.contains('\n'), "Expected single-line JSON");
                     output.write_all(text.as_bytes()).await?;
                     output.write_all(b"\n").await?;
                     output.flush().await?;
                 }
                 Some(Message::Ping(_)) => sink.flush().await?,
-                Some(Message::Pong(_)) => (),
+                Some(Message::Pong(data)) => {
+                    if probe.is_some_and(|nonce| data.as_ref() == nonce) {
+                        probe = None;
+                        output.write_all(b"pong\n").await?;
+                        output.flush().await?;
+                    }
+                }
                 _ => break,
             }
         }

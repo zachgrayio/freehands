@@ -1,0 +1,184 @@
+# Pluggable code mode protocol
+
+A provider consists of a worker executable and a `plugin.toml` manifest. Freehands builds the model's tool schema from the manifest and runs the worker as a separate process. Bundled and third-party providers use the same protocol.
+
+To use an installed language, see [Collaborative notebooks](collaborative-notebooks.md).
+
+## Register a provider
+
+**Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
+
+Copy the [Python example](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8 or later. From the parent of the copied `python/` directory:
+
+```sh
+freehands code_mode add python ./python
+freehands code_mode list           # Reads manifests only
+freehands code_mode check python   # Starts the worker, but does not evaluate a cell
+```
+
+In a separate project, start `freehands --tool python`. Open **Code** and run `x = 21`, then `print(x * 2)` in the next cell. A persistent worker prints `42`.
+
+`add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
+
+For manual installation, place `plugin.toml` and the worker in `$FREEHANDS_HOME/code_modes/NAME/`. Remove that directory yourself to uninstall it. Freehands does not search project directories.
+
+## Manifest
+
+The Python example declares persistence, binding previews and syntax checks. It does not implement `inspect`, `stack`, `pop` or managed jobs.
+
+```toml
+name = "python"
+protocol = 1
+command = "/usr/bin/python3"
+args = ["-I", "-u", "{plugin}/worker.py"]
+
+[editor]
+extension = "py"
+example = "x = 21"
+keywords = "def if else for in return True False None len print list dict range import"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true
+```
+
+[Manifest validation](../src/shell/plugin.rs) rejects unknown fields. Only `name`, `protocol` and `command` are required.
+
+| Field | Rules |
+|---|---|
+| `name` | Match the registration ID. Use 1-64 lowercase ASCII letters, digits, `-` or `_`. Bundled IDs take precedence. |
+| `protocol` | Set to `1`. |
+| `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH`. |
+| `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
+| `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
+| `turn_scoped` | Reuse the worker for unpeered evaluations within one turn. Defaults to false. Requires a nonpersistent provider. |
+| `terminator` | Required suffix for submitted source, such as `;;` in OCaml. |
+| `priority` | 0-255, default 0. Only bundled modes participate in automatic selection. |
+| `[editor]` | `extension`, `example` and `keywords` allow 32, 1,024 and 16,384 bytes respectively. See [draft checks](#editor-and-draft-checks). |
+| `[capabilities]` | Optional flags. The worker must confirm them during the [handshake](#handshake). |
+
+## Protocol v1
+
+```mermaid
+sequenceDiagram
+    participant H as Freehands
+    participant P as Prompt worker
+    participant W as Execution worker
+    H->>P: prompt
+    P-->>H: prompt with instructions
+    Note over P: Discard worker
+    H->>W: initialize
+    W-->>H: ready with capabilities
+    loop One call at a time
+        H->>W: execute with output path
+        Note over W: Write and flush output file
+        W-->>H: completed with status and optional bindings
+    end
+```
+
+Persistent workers repeat the loop across turns. Command providers may repeat it within one unpeered turn. Inspections and draft checks always use disposable workers.
+
+### Framing
+
+The [Rust types and framing helpers](../code_modes/protocol/src/lib.rs) and [Python example](../code_modes/examples/python/worker.py) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
+
+Examples below show the JSON bodies in transmission order, one per line for readability. **Do not send line breaks as frame delimiters.** Each exchange starts with the host unless noted otherwise.
+
+### Startup prompt
+
+Freehands requests the language prompt once per selected provider per process, before using it in a model request. This is a separate first-frame exchange in a disposable, supervised worker, not a cell or a request on the live interpreter:
+
+```jsonl
+{"type":"prompt","protocol":1}
+{"type":"prompt","protocol":1,"name":"python","instructions":"Evaluate Python in a persistent interpreter. Use print for output."}
+```
+
+Return nonblank `instructions`. Workers with `managed_jobs` may also return a `jobs` string. The host appends that section only for unpeered sessions. Limit both strings together to 16 KiB. The host verifies the name and version and caches the result in memory for this launch. The prompt exchange must finish within ten seconds. `code_mode check` exercises the same request; listing modes and viewing saved cells do not run plugins.
+
+### Handshake
+
+Each execution worker starts with this exchange:
+
+```jsonl
+{"type":"initialize","protocol":1}
+{"type":"ready","protocol":1,"name":"python","capabilities":{"persistent":true,"bindings":true,"diagnostics":true}}
+```
+
+The host uses the manifest to build a schema before any code runs. Each new worker must confirm the same name, version and capability flags within ten seconds by default. For slow interpreter initialization, set `startup_timeout_s` in the manifest (clamped to 1–60 seconds). A Windows worker behind a launcher should include its own numeric `pid` in `ready`. The host verifies job membership before evaluation and keeps both processes under supervision. Missing flags default to false. All workers support `eval`.
+
+| Flag | Contract |
+|---|---|
+| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call unless `turn_scoped` opts into turn-scoped reuse. |
+| `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
+| `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
+| `bindings` | Return the current binding snapshot with each result. |
+| `stack` | List successful cells in order. |
+| `pop` | Restore the previous checkpoint without replaying code. |
+| `managed_jobs` | Permit in-cell job requests. Host policy can still reject a spawn. |
+
+`bindings`, `stack`, `pop` and `managed_jobs` require `persistent`. The host serializes live calls. Workers never have two outstanding evaluations on a single pipe.
+
+### Editor and draft checks
+
+**Code** and `/code` use the optional `[editor]` registration without running a worker. `extension` selects a built-in syntax grammar (e.g. `py`, `ml`, `sh`); unknown extensions use plain text. `keywords` is whitespace-separated and merged with live binding names for Tab completion. `example` is shown in an empty notebook.
+
+Only workers advertising `diagnostics` receive unsent drafts. After a 350 ms pause, the host starts a separate supervised worker in a temporary directory for a nonblank draft up to 32 KiB. It sends:
+
+```json
+{"type":"initialize","protocol":1,"check_only":true}
+```
+
+Reply with the usual `ready` frame. The host then sends one `check` and expects one `diagnostics` response within the three-second overall deadline:
+
+```jsonl
+{"type":"check","code":"x = )"}
+{"type":"diagnostics","errors":[{"start":4,"end":5,"message":"Unexpected ')'"}]}
+```
+
+Parse only. Do not evaluate, request jobs, or access the live notebook. Send `errors: []` for valid syntax. Return at most 64 errors, with half-open UTF-8 byte offsets into the draft and a nonempty message of at most 4096 bytes. Checks are advisory; edits cancel stale requests. Plugins are trusted native processes, not sandboxed.
+
+### Evaluation
+
+The host translates the model's `{action, code}` arguments into an `execute` frame. The worker writes output to the specified file and replies with `completed`:
+
+```jsonl
+{"type":"execute","action":"eval","code":"x = 42","description":"Define x","output":"/absolute/session/outputs/cell.txt","env":[]}
+{"type":"completed","status":0,"depth":1,"bindings":[["Values","x","int"]]}
+```
+
+Actions: `eval`, `inspect`, `stack`, `pop`. The last two have empty code. `env` contains `[key,value]` pairs for this call only. Restore the environment and working directory afterwards. Write combined output to the supplied file, truncate it even for empty output and flush before replying. Do not put evaluation output in a control frame. The host manages edit declarations and deadlines.
+
+Return `status` zero on success, nonzero on evaluation failure. `depth` is the number of successful evaluations still on the stack (required for `stack` or `pop`; otherwise the host counts successful cells). Return at most 512 `[group,name,detail]` rows; groups are `Values`, `Functions`, `Modules`, `Types`. Limit names to 1,024 UTF-8 bytes and details to 4,096 bytes, within the overall frame limit. Omit `bindings` if unsupported. Do not serialize whole objects or invoke user printers when generating previews.
+
+A fatal worker error is `{"type":"error","message":"..."}`. An invalid frame, lost worker or timeout discards the affected worker. Freehands never replays the cell. Stop all foreground helpers before completion. On Unix, if a census finds survivors the host can send `{"type":"drain"}`. Reap them and reply `{"type":"drained"}`; otherwise report a fatal error. The host verifies cleanup again and can discard the worker.
+
+### Command providers
+
+All `exec` calls omit the model-facing `description` argument, including `--peer`. The worker protocol is unchanged. Freehands leaves `strict` unset on Responses tools and validates arguments locally. For `stack` and `pop`, `code` may be omitted or empty. Reads can use `editing: []` when the field is present.
+
+Bash sets `turn_scoped = true` but starts a fresh shell for each command. Unpeered `eval` calls without declared edits share a supervisor so redirected background jobs survive between calls. Cancellation, a timeout or the end of the turn stops them. Peered calls and inspections drain descendants before returning.
+
+### Managed jobs
+
+Only advertise `managed_jobs` if your worker supports these exchanges. The host rejects `spawn` during inspections, in cells with declared edits and in peered sessions.
+
+During an evaluation the worker can send a job request **instead of** a completion, wait for a `job_result`, then continue the cell. Here the **worker sends first**:
+
+```jsonl
+{"type":"job","request":{"op":"spawn","program":"git","args":["status"],"timeout_s":30}}
+{"type":"job_result","result":1}
+{"type":"job","request":{"op":"await","id":1}}
+{"type":"job_result","result":{"code":0,"output":"..."}}
+```
+
+`spawn` returns an integer ID. `poll` with `id` returns a boolean, `await` collects the result, `cancel` stops and collects it and returns null. Errors have `result` equal to `{"error":"..."}`. Use 1 to 86,400 seconds and at most eight outstanding jobs. These jobs belong to the host, not the worker's foreground process group. A notebook reset, interruption or turn end stops uncollected jobs.
+
+## Test a new worker
+
+1. Run `freehands code_mode list` to catch missing executables, invalid IDs and manifest errors without executing the plugin.
+2. Run `freehands code_mode check NAME` to verify the prompt, handshake and, if advertised, diagnostics on an empty draft. This does not test evaluation.
+3. For a persistent provider, open `freehands --tool NAME` in a disposable project. Run two cells in **Code**: define a value, then print it. Check that the second cell sees the value and that evaluation output does not corrupt the control stream.
+4. Test invalid source and an interrupted cell. Distinguish an ordinary evaluation failure from a lost worker. Never rely on replay to recover state.
+
+For host-side regression coverage, see the [plugin integration tests](../tests/protocol/notebook/plugins.rs).

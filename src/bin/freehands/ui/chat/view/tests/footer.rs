@@ -220,3 +220,24 @@ fn main_checkout_shows_current_branch_even_before_first_commit() -> anyhow::Resu
     }
     Ok(())
 }
+
+#[test]
+fn warnings_only_appear_after_output_and_remain_outside_chat() {
+    let mut ui = sample();
+    let (tx, rx) = tokio::sync::watch::channel(Default::default());
+    ui.warnings.log = rx;
+    assert!(!snapshot(&mut ui, 80, 24).contains("F5 warnings"));
+    tx.send_replace(
+        format!("first\n{}\x1b[31mlast warning\x1b[0m", "line\n".repeat(30))
+            .bytes()
+            .collect(),
+    );
+    assert!(snapshot(&mut ui, 100, 24).contains("••◦◦  F5 warnings"));
+    key(&mut ui, KeyCode::F(5));
+    let screen = snapshot(&mut ui, 80, 24);
+    assert!(screen.contains("last warning") && !screen.contains("[31m"));
+    key(&mut ui, KeyCode::Home);
+    assert!(snapshot(&mut ui, 80, 24).contains("first"));
+    key(&mut ui, KeyCode::Esc);
+    assert!(!snapshot(&mut ui, 80, 24).contains("first"));
+}

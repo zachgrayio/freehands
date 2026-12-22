@@ -200,6 +200,7 @@ embed-resource.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Security",
+    "Win32_System_Console",
     "Win32_System_SystemServices",
     "Win32_System_JobObjects",
     "Win32_System_ProcessStatus",
@@ -211,9 +212,6 @@ windows-sys = { workspace = true, features = [
 portable-pty.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 vt100.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [lints]
 workspace = true

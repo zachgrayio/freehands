@@ -61,6 +61,9 @@ enum Task {
     Install {
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Build without default features and skip the standalone GUI crate.
+        #[arg(long)]
+        no_default_features: bool,
     },
 }
 
@@ -96,10 +99,18 @@ fn workspace() -> &'static Path {
 
 impl Distribution {
     fn build(release: bool) -> Result<Self> {
+        Self::build_with_options(release, false)
+    }
+
+    fn build_with_options(release: bool, no_default_features: bool) -> Result<Self> {
         // Bazel passes its exact output names, not a directory glob: old
         // manifests from a different configuration must never enter a release.
         #[cfg(feature = "bazel")]
         if let Some(folder) = option_env!("FH_BAZEL_DIST") {
+            ensure!(
+                !no_default_features,
+                "Use cargo xtask install --no-default-features for a headless build"
+            );
             ensure!(
                 !release || option_env!("FH_PROFILE") == Some("opt"),
                 "Use bazel run -c opt for release packaging or installation"
@@ -135,6 +146,9 @@ impl Distribution {
                 "--message-format=json-render-diagnostics",
             ])
             .stderr(std::process::Stdio::inherit());
+        if no_default_features {
+            cargo.args(["--no-default-features", "--exclude", "freehands-gui"]);
+        }
         if release {
             cargo.arg("--release");
         }
@@ -298,14 +312,17 @@ fn main() -> Result<()> {
             std::process::exit(command.status()?.code().unwrap_or(1));
         }
         Task::Package { check } => archive::package(check)?,
-        Task::Install { root } => {
+        Task::Install {
+            root,
+            no_default_features,
+        } => {
             let bin = root
                 .or_else(|| env::var_os("CARGO_INSTALL_ROOT").map(PathBuf::from))
                 .or_else(|| env::var_os("CARGO_HOME").map(PathBuf::from))
                 .or_else(|| env::home_dir().map(|p| p.join(".cargo")))
                 .context("Specify --root")?
                 .join("bin");
-            let dist = Distribution::build(true)?;
+            let dist = Distribution::build_with_options(true, no_default_features)?;
             let stage = tempfile::tempdir()?;
             dist.stage(stage.path())?;
             dist.verify(stage.path())?;

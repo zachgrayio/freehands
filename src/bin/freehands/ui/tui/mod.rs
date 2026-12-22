@@ -5,7 +5,61 @@ use anyhow::Result;
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste};
 use freehands::{agent::Agent, auth::Settings};
 pub(super) use inspector::{Exit, inspect};
-use std::path::PathBuf;
+use std::{fs::File, io, path::PathBuf};
+
+pub(super) type ConsoleTerminal =
+    ratatui::Terminal<ratatui::backend::CrosstermBackend<io::BufWriter<Console>>>;
+
+#[cfg(unix)]
+pub(super) type Console = File;
+#[cfg(unix)]
+fn console() -> io::Result<Console> {
+    use std::os::fd::AsFd;
+    Ok(io::stdout().as_fd().try_clone_to_owned()?.into())
+}
+
+#[cfg(windows)]
+pub(super) struct Console(File);
+#[cfg(windows)]
+fn console() -> io::Result<Console> {
+    use std::os::windows::io::AsHandle;
+    Ok(Console(
+        io::stdout().as_handle().try_clone_to_owned()?.into(),
+    ))
+}
+
+// Like Rust's stdout, write Unicode independently of the console code page.
+#[cfg(windows)]
+impl io::Write for Console {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::WriteConsoleW;
+        let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+        let wide: Vec<_> = text.encode_utf16().collect();
+        let mut written = 0;
+        // SAFETY: the buffer contains exactly wide.len() UTF-16 units.
+        if unsafe {
+            WriteConsoleW(
+                self.0.as_raw_handle(),
+                wide.as_ptr(),
+                wide.len() as u32,
+                &mut written,
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if written as usize != wide.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 // Keep reporting modes scoped to this frontend, including error returns and
 // cancellation. Ratatui's restore only covers raw mode and the alternate screen.
 struct TerminalGuard;
@@ -35,8 +89,13 @@ pub(super) async fn start(
     model: String,
     effort: String,
 ) -> Result<()> {
-    let term = Terminal::Console(ratatui::init());
+    let output = console()?;
+    crossterm::terminal::enable_raw_mode()?;
     let guard = TerminalGuard;
+    crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+    let term = Terminal::Console(ratatui::Terminal::new(
+        ratatui::backend::CrosstermBackend::new(io::BufWriter::new(output)),
+    )?);
     #[cfg(windows)]
     let mouse = crossterm::event::EnableMouseCapture;
     // On ANSI terminals, request wheel/button/drag events with SGR coordinates.
@@ -59,6 +118,8 @@ pub(super) async fn start(
             crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         )
     )?;
+    // Declare after TerminalGuard so errors restore stdout before teardown.
+    let capture = super::capture::start()?;
     let agent = chat::drive(
         settings,
         cwd,
@@ -69,6 +130,7 @@ pub(super) async fn start(
         EventStream::new(crossterm::event::EventStream::new()),
     )
     .await?;
+    drop(capture);
     drop(guard);
     if let Some(hint) = agent.as_ref().and_then(resume_hint) {
         eprintln!("{hint}");

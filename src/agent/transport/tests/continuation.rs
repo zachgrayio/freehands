@@ -360,7 +360,14 @@ async fn continuation_requires_the_same_socket_settings_and_replayable_output() 
         let mut ws = accept_async(l.accept().await?.0).await?;
         for index in 0..10 {
             let parent = (index == 3).then_some("2");
-            if matches!(index, 5 | 6) {
+            if index == 5 {
+                // Lose the idle connection before a matching pong. No model
+                // request may be sent until the fresh connection is ready.
+                let ping = ws.next().await.context("expected idle check")??;
+                ensure!(ping.is_ping());
+                drop(ws);
+                ws = accept_async(l.accept().await?.0).await?;
+            } else if index == 6 {
                 ws = accept_async(l.accept().await?.0).await?;
             }
             let request = recv(&mut ws).await;
@@ -396,7 +403,7 @@ async fn continuation_requires_the_same_socket_settings_and_replayable_output() 
             .socket
             .as_mut()
             .expect("active websocket should be present")
-            .1 -= IDLE_LIMIT;
+            .1 -= PROBE_AFTER;
         agent.turn("expired", &c).await?;
         agent.settings.key = Some("other-test-key".into());
         agent.turn("rotated", &c).await?;
@@ -443,6 +450,75 @@ async fn cancelled_delta_requires_fresh_full_input() -> Result<()> {
         agent.turn("first", &c).await?;
         assert!(agent.turn("interrupted", &c).await.is_err());
         agent.turn("resume", &Control::new().0).await
+    };
+    timeout(Duration::from_secs(6), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_idle_socket_keeps_its_parent_after_a_long_command() -> Result<()> {
+    let (_dir, listener, mut agent) = setup(true).await?;
+    let c = Control::new().0;
+    let server = async {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("parent")).await;
+        let ping = ws.next().await.context("idle socket dropped")??;
+        ensure!(ping.is_ping(), "expected a control frame before submission");
+        ws.flush().await?; // tungstenite queues the matching pong automatically
+        let body = recv(&mut ws).await;
+        assert_eq!(body["previous_response_id"], "parent");
+        let input = body["input"].as_array().context("expected delta")?;
+        assert_eq!(input.len(), 2); // harness update, then the next user message
+        assert_eq!(input[1], message("user", "next"));
+        send(&mut ws, done("final")).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        agent.turn("start", &c).await?;
+        agent.transport.socket.as_mut().context("missing socket")?.1 -= Duration::from_secs(102);
+        agent.turn("next", &c).await
+    };
+    timeout(Duration::from_secs(6), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    assert_eq!(agent.session.meta.calls, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn heartbeat_loss_does_not_interrupt_tools_or_send_a_stale_parent() -> Result<()> {
+    let (_dir, listener, mut agent) = setup(true).await?;
+    let c = Control::new().0;
+    let (finish, tool) = oneshot::channel();
+    let server = async {
+        let mut ws = accept_async(listener.accept().await?.0).await?;
+        recv(&mut ws).await;
+        send(&mut ws, done("parent")).await;
+        ensure!(ws.next().await.context("missing heartbeat")??.is_ping());
+        // Even an unsolicited pong is not proof of life for this probe.
+        for _ in 0..8 {
+            ws.send(Message::Pong(vec![1].into())).await?;
+        }
+        // The client must drop the socket while the tool is still running.
+        assert!(!matches!(ws.next().await, Some(Ok(_))));
+        finish.send("finished").expect("tool still running");
+        let mut fresh = accept_async(listener.accept().await?.0).await?;
+        let body = recv(&mut fresh).await;
+        assert!(body.get("previous_response_id").is_none());
+        assert_eq!(body["input"][2], message("user", "start"));
+        send(&mut fresh, done("next")).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        agent.turn("start", &c).await?;
+        agent.transport.socket.as_mut().context("missing socket")?.1 -= PROBE_AFTER;
+        assert_eq!(agent.transport.during_tools(tool).await?, "finished");
+        agent.turn("next", &c).await
     };
     timeout(Duration::from_secs(6), async {
         tokio::try_join!(server, client)

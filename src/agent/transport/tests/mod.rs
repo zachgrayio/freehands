@@ -1,4 +1,4 @@
-use super::websocket::IDLE_LIMIT;
+use super::websocket::PROBE_AFTER;
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -83,7 +83,7 @@ async fn long_idle_reconnects_before_sending_the_next_request() -> Result<()> {
         t.socket
             .as_mut()
             .expect("active websocket should be present")
-            .1 -= IDLE_LIMIT;
+            .1 -= PROBE_AFTER;
     }
     server.await?;
     Ok(())

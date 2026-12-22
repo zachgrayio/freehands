@@ -88,8 +88,8 @@ let read_many paths =
       print_string text;
       if not (String.ends_with ~suffix:"\n" text) then print_newline ()
     with Sys_error msg -> print_endline msg) paths
-(* No PATH changes or executable extraction. Use the same binary and pass
-   argv through literally, including in pipelines and managed jobs. *)
+(* No PATH changes or executable extraction. Use the same binary and
+   search defaults in pipelines and managed jobs. *)
 let installed program =
   match Sh.eval (Sh.find_executable program) with
   | None -> false
@@ -100,7 +100,8 @@ let installed program =
 let resolve_command program args =
   if program = "rg" && not (installed program) then
     Sys.getenv "FREEHANDS_EXE", program :: args
-  else let program = if Sys.win32 then Option.value (Sh.eval (Sh.find_executable program)) ~default:program else program in
+  else let args = if program = "rg" then "--no-require-git" :: args else args in
+  let program = if Sys.win32 then Option.value (Sh.eval (Sh.find_executable program)) ~default:program else program in
   match (if Sys.win32 then String.lowercase_ascii (Filename.basename program) else Filename.basename program), args with
     | ("bash" | "bash.exe"), (("-c" | "-lc" | "-cl") as flag) :: script :: rest ->
       program, flag :: (rg_bash_init ^ script) :: rest

@@ -233,7 +233,11 @@ impl Transport {
         let url = settings.endpoint(&settings.base, "responses");
         let prefer_ws = !plan || settings.chatgpt_uses_websocket();
         if prefer_ws && !self.pending() {
-            self.bind_socket(&url, &body.history.prompt_cache_key, token)?;
+            tokio::select! {
+                biased;
+                _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
+                result = self.bind_socket(&url, &body.history.prompt_cache_key, token) => result?,
+            }
         }
         let use_socket = prefer_ws && !(plan && self.http_fallback);
         if use_socket {

@@ -163,6 +163,7 @@ impl<R: shell::Runner> Agent<R> {
                     None => run.await,
                 }
             };
+            let run = self.transport.during_tools(run);
             let done = match live.as_deref_mut() {
                 Some(w) => w.during(run, c, commands, Some(&declared)).await,
                 None => run.await,

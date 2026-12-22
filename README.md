@@ -1,108 +1,151 @@
-# Freehands
+<h1 align="center">
+  <img src="icons/sidebar.png" width="120" height="60" alt=""><br>
+  Freehands
+</h1>
 
-A terminal coding assistant for the OpenAI Responses API.
+<p align="center">
+  A fast, token-efficient coding agent for the terminal, desktop and ACP-compatible editors.
+</p>
 
-**Tools run as your user, without a sandbox or confirmation.** Declining folder trust skips project instructions and skills but does not restrict shell access.
+<p align="center">
+  <a href="#novel-contributions">Novel Contributions</a> &nbsp; / &nbsp;
+  <a href="#getting-started">Get started</a> &nbsp; / &nbsp;
+  <a href="#working-with-freehands">Workflow</a> &nbsp; / &nbsp;
+  <a href="#benchmarks">Benchmarks</a> &nbsp; / &nbsp;
+  <a href="docs/README.md">Documentation</a>
+</p>
 
-For the full distribution including the experimental C++ notebook, use [Bazel setup and installation](bazel/README.md). Cargo builds the four standard providers only.
+Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single tool (Bash in the freehand paper), and manages its own working context.
 
-## Native workspace (experimental)
+Freehands extends the single-tool approach to other programming languages through code modes. It also introduces peering, a collaboration model that lets independent agents work concurrently on overlapping tasks in one checkout, without separate worktrees or a subsequent merge.
 
-The default build includes the native workspace. Run `cargo xtask run --release -- --gui` to build and start it with the standard providers. `cargo xtask build` writes native binaries under `target/<host>/debug/`, where `rustc --print host-tuple` reports `<host>`. The native window hosts the same terminal UI with a session sidebar, live agent activity and an appearance menu. The default build needs Python 3 for Stylo. For a terminal-only build, add `--no-default-features` to `cargo build`. See [the native workspace guide](gui/README.md) for setup and current limits.
+## Novel Contributions
 
-## Run from source
+- **[Peering](docs/peering.md)** coordinates edits through path reservations and change tracking. Freehands rejects stale writes so agents can revise their plans against the latest files.
+- **[Collaborative Notebooks](docs/collaborative-notebooks.md)** give the agent a persistent interpreter for writing and running code. You can follow its work or run your own cells using the variables and functions it defined.
+- **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets developers add a new interpreter as a standalone executable without modifying the agent runtime.
+- **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and remove selected items without changing the chat history.
+
+## Getting started
+
+After installing the [build prerequisites](docs/getting-started.md#install), run these commands from the repository root:
 
 ```sh
-cargo xtask run --release                  # Terminal
-cargo xtask run --release -- --gui         # Desktop
-cargo xtask run --release -- --tool starlark
+cargo xtask install
+freehands login
 ```
 
-Omit `--release` for debug builds. Plain `cargo run` and `cargo install --path .` only build the host, not the providers.
+For the experimental C++ notebook, use the [full Bazel installation](bazel/README.md). Cargo builds the four standard providers.
 
-## Install on macOS or Linux
+From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
 
-You need [stable Rust](https://rustup.rs/), Git, Bash, Python 3 and native build tools. On Linux, also install `bubblewrap` and `rsync`. Cargo [prepares OCaml](code_modes/ocaml/README.md#build-once) on the first build. For prebuilt releases, extract the whole archive to a trusted directory and add that directory to `PATH`.
+**Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
 
-```bash
-cargo xtask install               # Install the verified distribution into Cargo's bin directory
-freehands login                    # Sign in with ChatGPT, or set OPENAI_API_KEY instead
+## Working with Freehands
 
-cd /path/to/your/project
-freehands                          # Start with the bundled OCaml notebook
-freehands --tool bash              # Use Bash instead for this launch
-freehands -c                       # Continue the latest session in this folder
-freehands --resume                 # Browse saved sessions
-freehands sessions --all           # List recent sessions across folders
-freehands sessions rename ID "New title"  # Rename a closed session by ID or unique prefix
-freehands sessions export ID       # Print Markdown using a session ID or unique prefix
+### Collaborative Notebooks
 
-freehands rg -n 'TODO' src         # Run the linked ripgrep CLI without starting an agent
-freehands mcp --help               # Manage MCP servers and tools
-freehands acp                      # Launch command for an ACP-compatible editor
-freehands exec "Run the unit tests and summarize failures"
-freehands exec --json - < task.txt # One task on stdin, one JSON result on stdout
-```
+In each code mode, all code is executed in persistent notebooks. This notebook allows agents to build up helper functions during a session, and includes a set of built in common functions. These notebooks are available to the user to view and edit and invoke as well.
 
-Embedded tools use `freehands <tool> [args...]`. For example, `freehands rg --help` goes directly to ripgrep, without login or agent initialization. Bash mode and the JavaScript, OCaml and Starlark command helpers [use it automatically](docs/ocaml_mode.md#batch-file-discovery) when `rg` is missing.
+[OCaml](docs/images/ocaml.png) is the default code mode. Switch to JavaScript between turns with `/code javascript`. [Starlark](docs/images/starlark.png) also supports a shared REPL. [Bash](docs/images/bash.png) starts a fresh shell per call.
 
-`exec` runs **unsandboxed** in the current directory. It uses the normal local tools and saves a fresh session. It runs solo unless you pass `--peer`. By default it prints the final answer; `--json` includes session ID, usage and tool counts. Errors exit nonzero. Use `freehands exec --help` for limits and options.
+Example: in the [JavaScript notebook](docs/collaborative-notebooks.md#share-a-repl), the agent saves two routes in `slow`: `/search` (230 ms) and `/export` (410 ms). Open **Code** (`/code`) and run `slow[1].ms - 100` to see how far `/export` exceeded the 100 ms budget: 310 ms.
 
-To rename the current session, type `/rename New title` in chat. In the GUI, right-click a session and choose **Rename session…**.
+![Midnight theme: two agent cells followed by your calculation in the JavaScript REPL](docs/images/code.png)
 
-During a turn, **Enter** queues a follow-up for the next turn. **Ctrl+Enter** steers the current turn when the terminal supports modified keys. **Alt+↑** recalls pending input.
+### View and Edit Context
 
-ChatGPT login defaults to WebSockets for live steering. If the provider rejects a steer, Freehands queues it for the next step. If the WebSocket upgrade is unavailable, Freehands can fall back to HTTP/2 before submitting a request. It never retries over HTTP after sending a WebSocket request.
+Freehands extends Freehand's model-managed context with [direct user edits](docs/getting-started.md#shared-context). In **Context** (`/context`), remove the route lookup and its output while keeping the agent's summary. Your chat history and the live `slow` variable remain intact.
 
-- `freehands --chatgpt-websocket=false` or `FREEHANDS_CHATGPT_WEBSOCKET=false` selects HTTP/2 and queues messages for the next step.
-- SELF sends only new input by default when it can reuse the previous response on the same WebSocket (ChatGPT or API key). The editable transcript stays local with `store: false`. Editing earlier history or reconnecting sends full history again. Use `freehands --self-continuation=false` or `FREEHANDS_SELF_CONTINUATION=false` to always send full history without disabling steering. Custom providers outside loopback require an explicit `--self-continuation=true` to opt in.
+![Paper theme: reviewing a call and its paired output before removing them from the working context](docs/images/context.png)
 
-## Code modes
+### Peering
 
-By default, the agent gets one tool: a [persistent OCaml notebook](docs/ocaml_mode.md) with Shexp. It can run programs, reuse functions and keep large results out of the conversation.
+Open **Peers** (`/peers`) to follow concurrent edits. One agent has released `search.js` after working on the search cache. Another holds `export.js` while implementing streaming.
 
-Use `/code NAME` between turns to switch this session, or change `tool` in Settings for new sessions. Run `freehands --tool javascript` for a V8 notebook or `freehands --tool starlark` for a Starlark notebook with frozen checkpoints. Use `freehands code_mode list` to see installed modes. See [code modes and the executable plugin protocol](docs/code_modes.md) for examples and installation.
+![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 
-For **classic Freehand mode**, run `freehands --tool bash`. To make Bash the default, set `FREEHANDS_TOOL=bash` or `"tool": "bash"` in `~/.freehands/config.json`.
+## Benchmarks
 
-## In a session
+We used GPT-6.3-Astra at high reasoning effort for all trials. Each configuration ran once per task or scenario, so the results do not measure run-to-run variation. Times exclude setup and grading. Costs are estimates based on API pricing, not subscription charges.
 
-- `/help` — See all commands and keyboard shortcuts.
-- `/settings` — Edit global defaults, even during a turn. The desktop cog opens the same editor without requiring a session.
-- **F6** — Edit the working context budget and automatic compaction threshold. See [model settings](docs/models.md).
-- `/undo` — Review and restore files changed in the last turn.
-- `/worktree` — Move this session to a Git worktree or start an isolated one. Before your first message, `--resume` lists the session under its branch name.
+### Code modes vs Codex
 
-The settings editor shows the path to `$FREEHANDS_HOME/config.json` (normally `~/.freehands/config.json`). Select a field with **↑/↓** and press **Enter** to edit, or click it. **Delete** removes the selected override. **Tab** switches between the form and the highlighted JSON editor. Wide windows show both panes. **Ctrl+S** saves the shared draft; **Ctrl+D** discards it and closes the editor. **Esc** returns to the previous view. Theme changes apply immediately after saving. Restart Freehands to pick up all other defaults. CLI and environment overrides still take precedence.
+We tested each mode and Codex CLI 0.178.0 on eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks. The table distinguishes outcomes from resource use:
 
-Open a fullscreen inspector with `/peers`, `/outbox`, `/context`, `/code`, `/edits`, `/trace`, or `/subprocesses` (also `/processes`). In split views, drag the divider left or right. Use **↑/↓** or the wheel over the list to select one item at a time. Scroll over the details to read line by line. **Esc** returns to chat.
+- **Pass and failure rates** use all 16 attempts per configuration. A timeout or provider refusal counts as an incomplete attempt, not a grading failure.
+- **Time, model calls, input tokens and cost** are totals for the 14 tasks every configuration finished, including runs that failed grading.
 
-During a turn, the TUI opens these inspectors in read-only mode. Notebook cells, processes and peers update live. Press **F5** to refresh saved records. **Esc** returns to chat without stopping the turn; **Ctrl+C** interrupts it. When the agent is idle, the open inspector regains its usual controls. `/usage`, `/help` and `/copy` also work during a turn.
+| Code mode | Pass rate | Total time | Grading failures | Model calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Bash | 10/16 (62.5%) | 2502.3 s | 4/16 (25%) | 221 | **5.78M** | $9.39 |
+| Starlark | 11/16 (68.75%) | 2321.9 s | 4/16 (25%) | 286 | 7.94M | $9.67 |
+| OCaml | **13/16 (81.25%)** | **2138.6 s** | **3/16 (18.75%)** | **211** | 6.14M | **$8.93** |
+| JavaScript | 10/16 (62.5%) | 2275.6 s | 4/16 (25%) | 239 | 7.29M | $9.72 |
+| Codex | 10/16 (62.5%) | 2504.8 s | 4/16 (25%) | 339 | 14.22M | $13.29 |
 
-In `/subprocesses`, expand a session or command with **→** and collapse it with **←**. **A** toggles Active/All. Sort by **R**ecent, **C**PU, or **M**emory. Running jobs always come first. Live samples cover this app instance; history comes from the profile.
+Across the 14 completed tasks, Freehands with OCaml used 38% fewer model calls and cost an estimated 33% less than Codex. OCaml passed 11 of these tasks; the others passed 10. The difference was [a grading issue in Requests](docs/benchmarks.md#grading-notes): all five passed the target tests, but four failed an unrelated check against a stale file.
 
-Drag across text in either pane to copy it on release. In idle record views, **Ctrl+C** copies the selected command or detail without screen wrapping. In Context and Trace, **F2** switches between the readable detail and the full JSON record when both are available.
+<details>
+<summary>Results by task and totals for the 10 tasks every configuration passed</summary>
 
-In `/code`, **Tab** accepts the first matching live binding, keyword or common function. JavaScript, OCaml and Starlark check syntax locally after a short pause without evaluating or uploading drafts. A plugin can also opt into receiving drafts for syntax checks. **Ctrl+Enter** or **Run cell** evaluates the phrase in the session's live notebook. Type errors appear at evaluation.
+Times are in seconds. Bold marks the fastest passing run for each task. `F` indicates a grading failure. The 14-task totals exclude Tauri and Tree-sitter because some runs did not finish.
 
-With the desktop terminal focused, hold **Ctrl** (**Cmd** on macOS) and press `+` or `=` to zoom in, `-` or `/` to zoom out, or `0` to reset. The sidebar and tabs stay the same size.
+| Suite | Problem | Bash | Starlark | OCaml | JS | Codex |
+|---|---|---:|---:|---:|---:|---:|
+| SWE-bench Verified | Flask: blueprint names | 34.1 | **33.5** | 40.3 | 36.4 | 40.2 |
+| SWE-bench Verified | Sphinx: enum defaults | 52.0 | 82.2 | 79.8 | **50.9** | 61.0 |
+| SWE-bench Verified | scikit-learn: predictions | 69.3 | **65.2** | 66.9 | 88.1 | 88.5 |
+| SWE-bench Verified | Astropy: SkyCoord errors | **41.4** | 73.3 | 44.0 | 52.2 | 76.7 |
+| SWE-bench Verified | Matplotlib: missing year | 43.3 | 43.1 | **37.4** | 39.1 | 46.9 |
+| SWE-bench Verified | Requests: proxy auth | 279.5 F | 99.9 F | **55.6** | 52.2 F | 153.8 F |
+| SWE-bench Verified | SymPy: matrix printing | 326.9 F | 323.2 F | 277.2 F | 313.9 F | 225.7 F |
+| SWE-bench Verified | Pylint: type hints | 332.6 F | 317.1 F | 227.2 F | 370.3 F | 371.1 F |
+| SWE-Gen Rust | nom: parse errors | 42.1 | 41.0 | 45.5 | **38.4** | 52.0 |
+| SWE-Gen Rust | Rayon: iterators | **237.6** | 241.4 | 243.4 | 247.9 | 281.2 |
+| SWE-Gen Rust | thiserror: macros | 198.4 | 182.8 | 152.8 | **151.2** | 169.5 |
+| SWE-Gen Rust | rustls: negotiation | 242.0 F | 264.7 F | 210.1 F | 223.0 F | 437.2 F |
+| SWE-Gen Rust | mdBook: lazy search | 205.2 | **177.8** | 231.7 | 213.0 | 201.4 |
+| SWE-Gen Rust | Cargo: unused fields | 397.9 | 377.0 | 426.4 | 398.9 | **299.5** |
+| SWE-Gen Rust | Tauri: cookies | Timeout | Timeout | **538.0** | Timeout | Timeout |
+| SWE-Gen Rust | Tree-sitter: WASM realloc | Refused | **286.9** | 329.2 | Refused | Refused |
 
-In the desktop sidebar, **Filter sessions** matches a workspace path or session title without opening the session. Use **+** beside a workspace to start a session or create a worktree. Right-click a running session to **End session** and keep its history. **Delete session…** asks for confirmation, then ends the session and moves its history to the session trash. Deleting the last session in a managed worktree opens a separate cleanup prompt. Removing the checkout is optional and keeps the branch.
+On the 10 tasks all five configurations passed, total times ranged from 1,316 to 1,368 seconds. Each Freehands mode used fewer model calls and cost less than Codex on this subset.
 
-## Working with other sessions
+| Code mode | Pass rate | Total time | Model calls | Est. cost |
+|---|---:|---:|---:|---:|
+| Bash | 10/10 (100%) | 1321.3 s | **130** | **$5.31** |
+| Starlark | 10/10 (100%) | 1317.1 s | 168 | $5.38 |
+| OCaml | 10/10 (100%) | 1368.4 s | 139 | $5.65 |
+| JavaScript | 10/10 (100%) | **1316.2 s** | 149 | $5.64 |
+| Codex | 10/10 (100%) | 1316.9 s | 182 | $7.01 |
 
-Sessions in the same folder discover each other automatically. Press **F2** for a quick view. `/peers` and `/outbox` open the same read-only inspector. Choose **All participants**, **Me**, or a peer. The right pane shows indexed Outbox messages above lock, release, and edit events, newest first. Use **Tab** to switch lists, **↑/↓** or the wheel to select entries, and **PgUp/PgDn** to read details. **Home** returns to the latest entry.
+</details>
 
-Each session keeps up to 1,000 observed outbox updates per participant and the latest 1,000 lock and edit events in memory, even when the inspector is closed. History starts when you connect and resets when you end the session.
+### Peering on vs off
 
-Tool requests include a plain-language description and an optional timeout. Peered sessions also declare intended write paths in `editing`. Read-only calls need no write paths.
+We ran five PeerBench scenarios with peering enabled and disabled. In both conditions, two agents used the same Freehands build and independent OCaml notebooks to implement different features in one checkout. With peering disabled, the agents still saw each other's changes on disk but did not share plans or reservations.
 
-One agent can edit `file_a.rs` while another updates `README.md` concurrently. If both declare edits to `file_a.rs`, the second waits. If the first changes it, the second must reread it before retrying.
+We graded the combined changes with two feature checks per scenario. Total time is the sum of the five scenario durations. Each scenario ends when the last agent finishes. Token counts and costs include both agents.
 
-Use `/worktree` for an isolated checkout, in which case peering is not a factor unless you explicitly share the same worktree across multiple terminal sessions.
+| Freehands | Check pass rate | Total time | Input tokens | Reasoning tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Unpeered | 9/10 (90%) | 857.58 s | 3,131,284 | 27,560 | $6.86 |
+| Peered | 9/10 (90%) | **671.05 s** | **2,217,490** | **20,802** | **$5.63** |
+| **Savings** | No change | **21.8%** | **29.2%** | **24.5%** | **18.0%** |
 
-[How peering works](docs/peering.md) explains reservations, Git checkpoints, conflict detection and recovery.
+Peered pairs finished sooner and cost less in all five scenarios. Both configurations passed the same nine checks. One scenario accounted for half the time saved. The configurations also differed in [how they reused previous model responses](docs/peering.md#peering-benchmark), so the comparison does not isolate the effect of peering alone.
 
-## Development
+### PeerBench by code mode vs Codex
 
-Install [Nextest](https://nexte.st/docs/installation/pre-built-binaries/) 0.9.154 or later, build the debug providers with `cargo xtask build`, then run `cargo nt --workspace` for the test suite or `cargo nt --test acp` for one target. [Buildkite](.buildkite/README.md) runs `cargo nt --workspace --all-targets`.
+A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with two or three agents each. Freehands sessions used peering. Codex sessions shared only the checkout. Every configuration passed all checks on two scenarios and missed the same check on the third.
+
+| Code mode | Check pass rate | Total time | Model calls | Input tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|
+| Bash | 9/10 (90%) | 1231.75 s | 257 | 8.36M | $11.15 |
+| Starlark | 9/10 (90%) | 1221.33 s | 251 | 7.64M | $10.52 |
+| OCaml | 9/10 (90%) | 1192.23 s | **207** | **6.85M** | **$10.14** |
+| JavaScript | 9/10 (90%) | 1164.53 s | 224 | 7.45M | $10.33 |
+| Codex | 9/10 (90%) | **1126.71 s** | 310 | 13.69M | $12.75 |
+
+[Session guide](docs/getting-started.md) | [Notebooks](docs/collaborative-notebooks.md) | [Provider protocol](docs/code-mode-protocol.md) | [Peering](docs/peering.md) | [Model settings](docs/models.md) | [Desktop](gui/README.md)

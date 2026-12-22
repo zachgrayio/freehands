@@ -122,8 +122,13 @@ impl Peering {
             .await
     }
     pub async fn tool_phase(&mut self, s: &Session, phase: &str, read: bool) -> Result<()> {
-        // Publish model-provided descriptions, never copy the user's prompt.
-        if !phase.is_empty() && phase != "running" {
+        // Headless tools have no description. Never substitute code or user input.
+        let phase = if phase.trim().is_empty() {
+            "running"
+        } else {
+            phase
+        };
+        if phase != "running" {
             self.status.task = phase.chars().take(160).collect();
         }
         if read && !self.solo() {
