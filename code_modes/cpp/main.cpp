@@ -29,7 +29,6 @@
 #ifndef _WIN32
 extern "C" bool fh_drain();
 #endif
-extern "C" bool fh_take_error();
 extern "C" bool fh_call(unsigned, const void *, size_t, int, int, void *,
                         void (*)(void *, int, const char *, size_t));
 
@@ -220,7 +219,6 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
   }
   CellOutput output;
   if (!output.start(*destination)) return std::nullopt;
-  fh_take_error();
   int status = 0;
   try {
     status = evaluate(interp, *code);
@@ -233,8 +231,6 @@ std::optional<int> execute(clang::Interpreter &interp, const Object &request) {
     errs() << "C++ exception\n";
     status = 1;
   }
-  if (fh_take_error())
-    status = 1;
   auto finish = interp.getSymbolAddress("fh_finish_streams");
   if (!finish) {
     consumeError(finish.takeError());
