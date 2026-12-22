@@ -15,7 +15,6 @@ def worker_exit(code):
 
 
 worker = pathlib.Path(sys.argv[1]).absolute()
-jitlink = '--jitlink' in sys.argv[2:]
 
 with tempfile.TemporaryDirectory() as tmp:
     cwd = pathlib.Path(tmp) / 'work'
@@ -87,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
             return text
 
         assert send(type='initialize', protocol=1)['type'] == 'ready'
-        if jitlink:
+        if sys.platform == 'win32':
             listing = cell('''#include <filesystem>
 #include <set>
 std::set<std::string> entries;
@@ -128,28 +127,25 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
         cell('fprintf(stderr, "stderr test");', 'stderr test')
         cell('struct alignas(64) Aligned { int x; }; Aligned *a = new Aligned[4];', '')
         cell('delete[] a;', '')
-        # Windows RTDyld cannot reliably resolve JIT-local thrown type metadata.
-        if sys.platform != 'win32' or jitlink:
-            cell('try { throw 42; } catch (int n) { printf("value=%d;", n); }', 'value=42;')
-            cell('try { throw std::string("typed string"); } '
-                 'catch (const std::string &s) { printf("caught=%s;", s.c_str()); }',
-                 'caught=typed string;')
-            cell('int unwound = 0, attempts = 0; '
-                 'struct Guard { ~Guard() { ++unwound; } }; '
-                 'void earlier() { Guard guard; throw 42; }', '')
-            cell('try { try { earlier(); } catch (int &) { throw; } } '
-                 'catch (int n) { printf("outer=%d,unwound=%d;", n, unwound); }',
-                 'outer=42,unwound=1;')
-            for _ in range(3):
-                cell('++attempts; earlier();', 'C++ exception', 1)
-            cell('printf("attempts=%d,unwound=%d,x=%d;", attempts, unwound, x);',
-                 'attempts=3,unwound=4,x=21;')
+        cell('try { throw 42; } catch (int n) { printf("value=%d;", n); }', 'value=42;')
+        cell('try { throw std::string("typed string"); } '
+             'catch (const std::string &s) { printf("caught=%s;", s.c_str()); }',
+             'caught=typed string;')
+        cell('int unwound = 0, attempts = 0; '
+             'struct Guard { ~Guard() { ++unwound; } }; '
+             'void earlier() { Guard guard; throw 42; }', '')
+        cell('try { try { earlier(); } catch (int &) { throw; } } '
+             'catch (int n) { printf("outer=%d,unwound=%d;", n, unwound); }',
+             'outer=42,unwound=1;')
+        for _ in range(3):
+            cell('++attempts; earlier();', 'C++ exception', 1)
+        cell('printf("attempts=%d,unwound=%d,x=%d;", attempts, unwound, x);',
+             'attempts=3,unwound=4,x=21;')
         cell('try { (void)std::stoi("abc"); } catch (...) { puts("handled"); }', 'handled')
-        if sys.platform != 'win32' or jitlink:
-            cell('throw 42;', 'C++ exception', 1)
+        cell('throw 42;', 'C++ exception', 1)
         cell('std::stoi("abc");', 'C++ exception', 1)
         cell('v.at(200);', 'C++ exception', 1)
-        if jitlink:
+        if sys.platform == 'win32':
             cell('try { (void)std::stoi("bad"); } '
                  'catch (const std::invalid_argument &) { puts("invalid argument"); }',
                  'invalid argument')

@@ -5,7 +5,6 @@ build:linux_agent --config=ci --extra_execution_platforms=@llvm//platforms:linux
 build:ci_linux --config=linux_agent --platforms=@llvm//platforms:linux_x86_64_gnu.2.36
 build:ci_windows_cross --//:defer_ocaml --config=linux_agent --platforms=@llvm//platforms:windows_x86_64_msvc
 build:ci_windows_cross --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 --repo_env=BAZEL_WINDOWS_SDK_EULA=1
-build:ci_windows_jitlink --config=ci_windows_cross --//code_modes/cpp:jitlink
 build:prebuilt_cpp --//:use_prebuilt_cpp --repo_env=FREEHANDS_WINDOWS_CPP
 build:ci_macos --config=ci --disk_cache=/Users/Shared/freehands-cache/actions --repository_cache=/Users/Shared/freehands-cache/repos
 build:ci_windows --config=ci --repository_cache= --nokeep_going
