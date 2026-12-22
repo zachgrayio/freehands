@@ -113,11 +113,22 @@ alias(
 )
 
 alias(
-    name = "freehands_cpp_dist",
+    name = "freehands_full",
     visibility = ["//visibility:public"],
     actual = ":cpp_dist/freehands",
     tags = ["manual"],
 )
+
+# Compatibility for scripts using the original C++ distribution label.
+alias(
+    name = "freehands_cpp_dist",
+    visibility = ["//visibility:public"],
+    actual = ":freehands_full",
+    tags = ["manual"],
+)
+
+alias(name = "install", actual = "//xtask:install", tags = ["manual"])
+alias(name = "install_full", actual = "//xtask:install_full", tags = ["manual"])
 
 copy_to_directory(
     name = "clang_headers",

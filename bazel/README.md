@@ -4,32 +4,16 @@ Use Bazelisk from the repository root. `.bazelversion` pins Bazel. On Windows,
 `.bazelrc` enables the Microsoft SDK and runtime downloads and sets their EULA
 acceptance flags. Review those terms before building.
 
-```sh
-bazel build //:freehands
-bazel run //:freehands -- code_mode list
-bazel run //:freehands -- --tool starlark
-```
+Start with the [standard and full command table](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). Bazel supplies the Rust tools. Run `bazel run -c opt //:install` for the standard distribution or `bazel run -c opt //:install_full` to include C++. Both commands build, verify and install in one step.
 
-The host, Bash, Starlark, JavaScript and OCaml executables and plugin manifests are staged in
-`bazel-bin/dist/`. Run the executable directly from your project directory
-for normal workspace discovery; `bazel run` starts inside the runfiles tree.
-Install Git, Bash, curl and the [native OCaml prerequisites](../code_modes/ocaml/README.md).
-The first build downloads the locked opam toolchain and a pinned V8 archive.
-On macOS, install Xcode Command Line Tools (`xcode-select --install`); the LLVM toolchain uses the SDK selected by `xcrun`.
-The supported V8 targets are Linux x64, macOS arm64 and Windows x64.
+| Distribution | Run target | Build output | Create a verified release archive |
+|---|---|---|---|
+| Standard | `//:freehands` | `bazel-bin/dist/` | `bazel run -c opt //xtask:standard -- package` |
+| Full | `//:freehands_full` | `bazel-bin/cpp_dist/` | `bazel run -c opt //xtask:full -- package` |
 
-```sh
-bazel run -c opt //xtask:full -- install
-bazel run -c opt //xtask:full -- install --root /absolute/prefix
-bazel run -c opt //xtask:full -- package
-```
+Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run` starts the app inside the runfiles tree. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 
-Packaging uses Bazel runfiles and does not require convenience symlinks. `install` uses
-`ROOT/bin` (default: Cargo's install location); close running copies on Windows.
-`package` writes a verified archive to the checkout. Use `//xtask:standard` to
-omit C++ and the LLVM source build, or `cargo xtask install` for a Cargo-only
-build without C++. Installation and release packaging require `-c opt`; use `package --check` to test a debug archive.
-Bazel does not automatically trust the source checkout for `.env` loading.
+Installation and release packaging require `-c opt`. For a disposable debug archive use `bazel run //xtask:standard -- package --check` or substitute `//xtask:full`. See [installation paths](../docs/getting-started.md#build-from-source) for `--root` and `PATH`. The old `//:freehands_cpp_dist` label remains an alias for `//:freehands_full`.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
 The patches here are Bazel-only: use declared native tools, keep build-root
@@ -39,7 +23,7 @@ across isolated build actions. Recheck them when updating affected crates.
 ## Experimental C++ notebook
 
 ```sh
-bazel build //:freehands_cpp_dist
+bazel build //:freehands_full
 bazel test //code_modes/cpp:smoke
 bazel-bin/cpp_dist/freehands --tool cpp
 ```
@@ -67,7 +51,7 @@ Windows x64 builds always use JITLink for `<filesystem>` and typed C++ exception
 
 ```powershell
 bazel test -c opt //code_modes/cpp:smoke
-bazel run -c opt //:freehands_cpp_dist -- --tool cpp
+bazel run -c opt //:freehands_full -- --tool cpp
 ```
 
 The worker embeds the ORC runtime. No `orc_rt.lib` sidecar or developer shell

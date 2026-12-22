@@ -26,7 +26,7 @@ flowchart LR
 ## Protocol benchmarks
 
 ```sh
-bazel build -c opt //:freehands_cpp_dist
+bazel build -c opt //:freehands_full
 bazel run -c opt //tools/worker_bench:protocol -- --bench
 bazel run -c opt //tools/worker_bench:protocol -- --throughput
 ```

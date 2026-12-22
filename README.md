@@ -28,14 +28,22 @@ Freehands extends the single-tool approach to other programming languages throug
 
 ## Getting started
 
-After installing the [build prerequisites](docs/getting-started.md#install), run these commands from the repository root:
+**Choose Bazel or Cargo. You don't need both.** Either builds the standard app with the terminal, desktop, Bash, OCaml, JavaScript and Starlark. Only Bazel builds the optional [C++ notebook](bazel/README.md#experimental-c-notebook). A [release archive](docs/getting-started.md#install) needs neither build system.
 
-```sh
-cargo xtask install
-freehands login
-```
+Run commands from the repository root. Each install command builds and verifies the selected distribution first.
 
-For the experimental C++ notebook, use the [full Bazel installation](bazel/README.md). Cargo builds the four standard providers.
+| Goal | [Bazel](docs/getting-started.md#build-from-source) (recommended) | [Cargo](docs/getting-started.md#development) (no Bazel required) |
+|---|---|---|
+| Install standard | `bazel run -c opt //:install` | `cargo xtask install` |
+| Build only | `bazel build -c opt //:freehands` | `cargo xtask build --release` |
+| Run without installing | `bazel run -c opt //:freehands` | `cargo xtask run --release` |
+| Run the desktop | `bazel run -c opt //:freehands -- --gui` | `cargo xtask run --release -- --gui` |
+
+**With C++:** Run `bazel run -c opt //:install_full` to install, `bazel build -c opt //:freehands_full` to build only, or `bazel run -c opt //:freehands_full -- --tool cpp` to try it. The first build compiles LLVM from source.
+
+**Without the desktop:** Run `cargo xtask install --no-default-features`. Use `cargo xtask install` rather than `cargo install --path .` to include the providers.
+
+After installation, add `~/.cargo/bin` to `PATH` if needed and run `freehands login`. Check the installed providers with `freehands code_mode list`.
 
 From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
 
