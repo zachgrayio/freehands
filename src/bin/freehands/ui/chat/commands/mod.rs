@@ -74,6 +74,17 @@ impl Ui {
                 let mode = arg
                     .parse::<freehands::shell::ToolMode>()
                     .map_err(anyhow::Error::msg)?;
+                if mode.is_auto() && mode == a.settings.tool {
+                    if self.providers_pinned {
+                        self.feed
+                            .line("Auto providers are pinned by the launch override");
+                        return Ok(false);
+                    }
+                    let prepared = self.wait(keys, term, a.prepare_code_mode(mode)).await?;
+                    self.pending_auto = Some(prepared);
+                    self.apply_auto(a, term).await;
+                    return Ok(false);
+                }
                 if mode == a.settings.tool {
                     self.feed.line(format!("Already using {}", mode.label()));
                     return Ok(false);

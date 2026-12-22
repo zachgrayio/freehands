@@ -56,7 +56,9 @@ pub struct Settings {
     pub custom_continuation: bool,
     /// Provider or auto selection. Library clients prefer stateless providers.
     pub tool: crate::shell::ToolMode,
-    // Pinned at session open, never reconstructed from a transcript.
+    /// Per-launch Auto provider list, independent of the saved configuration.
+    pub auto_providers_override: Option<Vec<crate::shell::ToolMode>>,
+    // Prepared at session open or explicit reload, never from a transcript.
     pub(crate) auto_tools: Vec<crate::shell::ToolMode>,
     /// Maximum simultaneous read commands per batch (one disables parallelism).
     pub max_parallel_reads: usize,
@@ -175,6 +177,7 @@ impl Settings {
             max_parallel_reads: tool.default_parallel_reads(),
             peering: true,
             tool,
+            auto_providers_override: None,
             auto_tools: vec![],
             advertise_editing: true,
             peer_share: false,
@@ -189,11 +192,27 @@ impl Settings {
     /// sessions continue to register just their selected provider.
     pub async fn prepare_auto(&mut self) -> Result<()> {
         self.auto_tools = if self.tool.is_auto() {
-            crate::shell::ToolMode::auto_providers(&self.home).await?
+            self.resolve_auto(false).await?
         } else {
             vec![]
         };
         Ok(())
+    }
+    pub(crate) async fn resolve_auto(&self, strict: bool) -> Result<Vec<crate::shell::ToolMode>> {
+        let candidates = match &self.auto_providers_override {
+            Some(list) => list.clone(),
+            None => serde_json::from_value::<Option<Vec<_>>>(
+                crate::config(&self.home)?["auto_providers"].clone(),
+            )
+            .context("Expected auto_providers to be an array of provider IDs")?
+            .unwrap_or_else(|| crate::shell::ToolMode::bundled().collect()),
+        };
+        crate::shell::ToolMode::auto_providers(
+            &self.home,
+            candidates,
+            strict || self.auto_providers_override.is_some(),
+        )
+        .await
     }
     /// Active provider IDs in model tool order.
     pub fn providers(&self) -> &[crate::shell::ToolMode] {

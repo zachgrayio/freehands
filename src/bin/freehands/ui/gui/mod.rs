@@ -87,7 +87,11 @@ pub(super) enum Request {
         title: String,
     },
 }
+// Latest Apply wins while the worker is busy. Never route a prepared list
+// to a replacement session that happens to occupy the same window.
+type AutoUpdate = Option<(String, freehands::agent::PreparedCodeMode)>;
 pub(super) struct Panel {
+    auto: watch::Receiver<AutoUpdate>,
     requests: mpsc::Receiver<Request>,
     cancel: CancellationToken,
     size: watch::Receiver<(u16, u16)>,
@@ -96,6 +100,7 @@ pub(super) struct Panel {
     theme: watch::Receiver<Theme>,
 }
 struct Worker {
+    auto: watch::Sender<AutoUpdate>,
     drafts: Drafts,
     evaluating: Option<freehands::shell::NotebookView>,
     runtimes: Runtimes,
@@ -136,6 +141,7 @@ struct Desktop {
     catalog: catalog::Catalog,
     inspector: Inspector,
     preferences: super::settings::Menu,
+    settings_target: Option<(Id, String)>,
     display: Display<PeerView>,
     workers: HashMap<Id, Worker>,
     external: HashSet<String>,
@@ -232,8 +238,16 @@ impl Desktop {
                     self.paint();
                     continue;
                 }
-                theme = self.preferences.changed() => {
-                    if let Some(theme)=theme {self.theme.send_replace(theme);}
+                applied = self.preferences.changed() => {
+                    if let Some(applied) = applied {
+                        self.theme.send_replace(applied.theme);
+                        if let Some(providers) = applied.providers
+                            && let Some((id, session)) = self.settings_target.take()
+                            && let Some(worker) = self.workers.get(&id)
+                        {
+                            worker.auto.send_replace(Some((session, providers)));
+                        }
+                    }
                 }
                 () = self.inspector.loaded() => { self.paint(); continue; }
                 _ = poll.tick(), if peers.is_empty() => {
@@ -360,6 +374,7 @@ async fn run(
         catalog: catalog::Catalog::default(),
         inspector: Inspector::default(),
         preferences: Default::default(),
+        settings_target: None,
         display,
         settings,
         launch,

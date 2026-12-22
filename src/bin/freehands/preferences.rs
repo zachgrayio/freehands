@@ -4,6 +4,19 @@ use freehands::shell::ToolMode;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+pub fn parse_providers(list: &str) -> Result<Vec<ToolMode>> {
+    list.split(',')
+        .map(|id| {
+            let id = id.trim();
+            ensure!(
+                !id.is_empty(),
+                "--auto-providers requires a comma-separated list of provider IDs"
+            );
+            id.parse().map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
 pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const MAX_WAIT: u64 = 60000;
 pub fn check_wait(wait: u64) -> Result<()> {

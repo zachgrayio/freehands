@@ -212,8 +212,8 @@ impl Ui {
                 result,
             } = loop {
                 tokio::select! {
-                    theme=self.preferences.changed()=>{
-                        if let Some(theme)=theme {self.theme=theme;}
+                    applied=self.preferences.changed()=>{
+                        if let Some(applied)=applied {self.applied(applied, true);}
                         next=tokio::time::Instant::now();scheduled=true;
                     }
                     Some(note) = super::table_report(&mut self.table_reports) => {
@@ -322,6 +322,9 @@ impl Ui {
                 Err(e) => self
                     .interaction
                     .notify(format!("Snapshots: {}", clean(&e.to_string()))),
+            }
+            if self.apply_auto(&mut a, term).await {
+                views.refresh_code(&a);
             }
             self.status(&a).await?;
             if result.is_err() || control.cancel.is_cancelled() {

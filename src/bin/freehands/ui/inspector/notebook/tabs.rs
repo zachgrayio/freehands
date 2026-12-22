@@ -60,6 +60,10 @@ impl Drafts {
         self.fields.clear();
         self.archive = Archive::default();
     }
+    pub fn retain(&mut self, providers: &[ToolMode]) {
+        self.selected = self.selected.filter(|m| providers.contains(m));
+        self.fields.retain(|m, _| providers.contains(m));
+    }
     pub fn clear(&mut self, mode: ToolMode) {
         self.fields.remove(&mode);
     }
@@ -147,6 +151,31 @@ impl Inspector {
             .remove(&view.mode())
             .unwrap_or_default();
         self.enter_notebook(field, pending);
+    }
+
+    // Retain live tab state on reorder/addition. If the displayed slot was
+    // removed, transfer surviving drafts before selecting a replacement.
+    pub fn refresh_code(&mut self, runtimes: &Runtimes) {
+        let modes: Vec<_> = runtimes.views.iter().map(NotebookView::mode).collect();
+        if let Some(active) = runtimes
+            .views
+            .iter()
+            .position(|v| v.same_runtime(self.runtime()))
+        {
+            self.tabs.drafts.retain(&modes);
+            self.tabs.parked.retain(|_, (book, _)| {
+                runtimes.views.iter().any(|v| v.same_runtime(&book.runtime))
+            });
+            self.tabs.active = active;
+            self.tabs.views.clone_from(&runtimes.views);
+            self.tabs.hits.clear();
+        } else {
+            let mut drafts = self.leave_notebook();
+            drafts.retain(&modes);
+            let read_only = self.view_only;
+            self.open_code(runtimes, &mut drafts, self.pending);
+            self.view_only = read_only;
+        }
     }
 
     pub fn leave_notebook(&mut self) -> Drafts {
@@ -365,6 +394,26 @@ mod tests {
             selected: views[0].clone(),
             views: views.into(),
         }
+    }
+
+    #[test]
+    fn reload_keeps_the_active_worksheet_and_surviving_drafts() {
+        let mut ui = Inspector::default();
+        let mut tabs = languages();
+        ui.open_code(&tabs, &mut Drafts::default(), false);
+        ui.input(Event::Paste("ocaml draft".into()));
+        ui.input(key(Key::PageDown, KeyModifiers::CONTROL));
+        ui.input(Event::Paste("sql draft".into()));
+        ui.book.offset = 9;
+        tabs.views.swap(0, 1);
+        ui.refresh_code(&tabs);
+        assert_eq!(ui.book.offset, 9);
+        assert_eq!(ui.tabs.active, 0);
+        assert_eq!(ui.field.lines(), &["sql draft"]);
+        tabs.views.remove(0);
+        ui.refresh_code(&tabs);
+        assert_eq!(ui.field.lines(), &["ocaml draft"]);
+        assert!(ui.tabs.drafts.fields.is_empty());
     }
 
     #[test]

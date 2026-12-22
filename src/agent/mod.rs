@@ -72,7 +72,18 @@ pub struct Agent<R = shell::Local> {
     pub notes: Vec<String>,
 }
 /// A provider validated without modifying the current notebook.
+#[derive(Clone)]
 pub struct PreparedCodeMode(shell::ToolMode, Vec<shell::ToolMode>);
+
+impl PreparedCodeMode {
+    /// Validate an explicit settings draft before saving it or modifying live slots.
+    pub async fn auto(home: &std::path::Path, providers: Vec<shell::ToolMode>) -> Result<Self> {
+        Ok(Self(
+            shell::ToolMode::auto(),
+            shell::ToolMode::auto_providers(home, providers, true).await?,
+        ))
+    }
+}
 
 impl Agent {
     /// Safe to cancel while the provider is starting up.
@@ -80,7 +91,9 @@ impl Agent {
         if mode.is_auto() {
             return Ok(PreparedCodeMode(
                 mode,
-                shell::ToolMode::auto_providers(&self.settings.home).await?,
+                self.settings
+                    .resolve_auto(self.settings.tool.is_auto())
+                    .await?,
             ));
         }
         mode.register(&self.settings.home).await?;
@@ -135,6 +148,46 @@ impl Agent {
         Ok(())
     }
 
+    /// Apply a prepared Auto list between turns without changing the workspace or read budget.
+    pub async fn reload_auto(
+        &mut self,
+        PreparedCodeMode(mode, providers): PreparedCodeMode,
+    ) -> Result<()> {
+        ensure!(
+            mode.is_auto() && self.settings.tool.is_auto(),
+            "Not an Auto session"
+        );
+        if providers != self.settings.auto_tools {
+            self.runner.reload_auto(&providers).await?;
+            let removed: Vec<_> = self
+                .settings
+                .auto_tools
+                .iter()
+                .filter(|m| !providers.contains(m))
+                .map(shell::ToolMode::name)
+                .collect();
+            if !removed.is_empty() {
+                self.notes.push(format!("[harness] Disabled Auto providers: {}. Their bindings are gone. Other notebooks are unchanged.", removed.join(", ")));
+            }
+            self.settings.auto_tools = providers;
+            if !self
+                .selected_notebook
+                .is_some_and(|m| self.settings.auto_tools.contains(&m))
+            {
+                self.selected_notebook = self
+                    .settings
+                    .auto_tools
+                    .iter()
+                    .copied()
+                    .find(|m| m.is_notebook())
+                    .or_else(|| self.settings.auto_tools.first().copied());
+            }
+            // Rebuild tool schemas on the next request, including SELF continuations.
+            self.transport = Transport::default();
+        }
+        Ok(())
+    }
+
     /// Change an idle interactive session's provider. Validate before stopping
     /// any live interpreter. Never replay cells into a different language.
     pub async fn switch_code_mode(
@@ -145,6 +198,9 @@ impl Agent {
     ) -> Result<()> {
         let old = self.settings.tool;
         if mode == old {
+            if mode.is_auto() {
+                self.reload_auto(PreparedCodeMode(mode, providers)).await?;
+            }
             return Ok(());
         }
 

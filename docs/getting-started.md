@@ -32,7 +32,8 @@ Run `freehands` in your project directory. Try asking, "Where does this applicat
 | Continue the latest session in this directory | `freehands -c` |
 | Browse saved sessions | `freehands --resume` |
 | Fork a session by unique ID prefix | `freehands fork 1bc123` |
-| Start with JavaScript instead of OCaml | `freehands --tool javascript` |
+| Use only JavaScript | `freehands --tool javascript` |
+| Limit Auto to SQL and Bash for one run | `freehands --auto-providers sql,bash` |
 | Analyze local data with [SQL (DuckDB)](../code_modes/sql/README.md) | `freehands --tool sql` |
 | Run one task and exit | `freehands exec "Run the tests"` |
 | Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
@@ -101,7 +102,13 @@ Use `/settings` or merge fields into `$FREEHANDS_HOME/config.json` (normally `~/
 
 New sessions default to `auto`. `tool` selects one mode. `auto_providers` is an ordered list of provider IDs, not a single choice. Omit it to use all available bundled providers. Custom providers are opt-in.
 
-In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Space. **Enter** applies the list; **Esc** cancels it. **Delete** restores the bundled default. Save with **Ctrl+S**. The selection applies when you open a session or switch into auto mode. Theme changes apply immediately; restart to load other defaults. A resumed session can have its own [code mode](collaborative-notebooks.md). See [peering](peering.md) before changing edit declarations.
+In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Space. **Done** (Enter) keeps the field edit in your draft. **Back** (Esc) cancels that edit. **Delete** restores the bundled default.
+
+- **Apply** (Ctrl+S) checks the draft, writes `config.json` and closes settings. **Cancel** (Ctrl+D) closes without writing.
+- Provider changes update the current Auto session when it becomes idle. Enabled notebooks keep their bindings and drafts. Disabling a provider closes its notebook. Other open sessions keep their own provider lists; use `/code auto` to reload yours.
+- **Theme** changes immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](collaborative-notebooks.md).
+
+For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDERS=sql,bash`. This selects Auto without changing your file. While the override is active, editing `auto_providers` changes only the saved default. See [peering](peering.md) before changing edit declarations.
 
 ## Steering and request reuse
 

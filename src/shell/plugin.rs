@@ -271,17 +271,26 @@ impl ToolMode {
         BUNDLED.iter().map(|(mode, _)| *mode)
     }
 
-    /// Resolve the trusted set once per session. Only an explicit entry can
-    /// authorize a user installation. Never fall back when a list is empty.
-    pub(crate) async fn auto_providers(home: &Path) -> Result<Vec<Self>> {
-        let cfg = crate::config(home)?;
-        let mut candidates = match cfg.get("auto_providers").filter(|v| !v.is_null()) {
-            Some(value) => serde_json::from_value::<Vec<Self>>(value.clone())
-                .context("Expected auto_providers to be an array of provider IDs")?,
-            None => Self::bundled().collect(),
-        };
+    // Startup tolerates unavailable defaults. Explicit lists from the CLI and
+    // live updates must never silently change the requested set of providers.
+    pub(crate) async fn auto_providers(
+        home: &Path,
+        mut candidates: Vec<Self>,
+        strict: bool,
+    ) -> Result<Vec<Self>> {
         let mut seen = std::collections::HashSet::new();
-        candidates.retain(|m| !m.is_auto() && seen.insert(*m));
+        if strict {
+            for mode in &candidates {
+                ensure!(!mode.is_auto(), "auto is not a provider ID");
+                ensure!(
+                    seen.insert(*mode),
+                    "Duplicate auto provider: {}",
+                    mode.name()
+                );
+            }
+        } else {
+            candidates.retain(|m| !m.is_auto() && seen.insert(*m));
+        }
         use futures_util::{StreamExt, stream};
         let mut failures = Vec::new();
         let mut providers = Vec::new();
@@ -297,6 +306,11 @@ impl ToolMode {
         ensure!(
             !providers.is_empty(),
             "No usable auto providers. Check auto_providers and installed workers. {}",
+            failures.join("; ")
+        );
+        ensure!(
+            !strict || failures.is_empty(),
+            "Cannot enable auto providers: {}",
             failures.join("; ")
         );
         Ok(providers)

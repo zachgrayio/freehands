@@ -76,7 +76,11 @@ New sessions default to **auto**. Enter `/code auto` between turns to switch bac
 {"tool": "auto", "auto_providers": ["bash", "ocaml", "sql"], "parallel_reads": 4}
 ```
 
-Only list providers you trust to execute. Freehands probes provider instructions when opening the session, skips unavailable providers, and fails if none remain. The list stays fixed until you reopen the session or switch modes. Each live interpreter starts on first use. The model can request full provider instructions with `action: "help"` without executing code. All languages share one read limit and one speculative worker budget. Stateful calls run in order. Managed jobs stop at the end of the turn.
+To choose a subset for one run, use `freehands exec --auto-providers sql,ocaml "Summarize the CSV files"` or set `FREEHANDS_AUTO_PROVIDERS=sql,ocaml`. The list implies Auto and sets the tool and tab order. The flag overrides the environment, which overrides `config.json`. An explicit single `--tool` overrides the environment list. Do not combine a single `--tool` with `--auto-providers`.
+
+Only list providers you trust to execute. At startup, Freehands probes provider instructions, skips unavailable defaults, and fails if none remain. An explicit launch list requires every provider to be available. **Apply** in settings updates the current Auto session between turns unless a launch list pins it. To reload an externally edited list, run `/code auto`. A failed provider check leaves the current notebooks intact.
+
+Each live interpreter starts on first use. The model can request full provider instructions with `action: "help"` without executing code. All languages share one read limit and one speculative worker budget. Stateful calls run in order. Managed jobs stop at the end of the turn.
 
 ## What stays in the notebook?
 

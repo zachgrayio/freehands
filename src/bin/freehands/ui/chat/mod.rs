@@ -46,6 +46,8 @@ fn spinner(elapsed: Duration) -> &'static str {
 pub(super) struct Ui {
     theme: Theme,
     preferences: super::settings::Menu,
+    providers_pinned: bool,
+    pending_auto: Option<freehands::agent::PreparedCodeMode>,
     code_options: crate::preferences::CodeOptions,
     feed: Feed,
     drawer: drawer::Drawer,
@@ -120,7 +122,56 @@ impl Ui {
             panel.settings().await;
             return;
         }
-        self.preferences.open(home);
+        let scope = super::settings::Scope::for_session(
+            !self.prompt.notebooks.is_empty(),
+            self.providers_pinned,
+        );
+        self.preferences.open(home, scope);
+    }
+    fn applied(&mut self, applied: super::settings::Applied, busy: bool) {
+        self.theme = applied.theme;
+        if let Some(prepared) = applied.providers {
+            self.pending_auto = Some(prepared);
+            if busy {
+                self.interaction
+                    .notify("Auto providers will update after this turn");
+            }
+        } else {
+            self.interaction.notify("Settings applied");
+        }
+    }
+
+    async fn apply_auto(&mut self, a: &mut Agent, _term: &mut Terminal) -> bool {
+        #[cfg(feature = "gui")]
+        if let Terminal::Native { panel, .. } = _term
+            && let Some(prepared) = panel.take_auto(&a.session.meta.id)
+        {
+            self.pending_auto = Some(prepared);
+        }
+        let Some(prepared) = self.pending_auto.take() else {
+            return false;
+        };
+        if !a.settings.tool.is_auto() || self.providers_pinned {
+            return false;
+        }
+        if let Err(error) = a.reload_auto(prepared).await {
+            self.feed
+                .line(format!("Error: Auto update failed: {error:#}"));
+            return false;
+        }
+        self.prompt.notebooks = a.auto_notebooks().collect();
+        self.drafts.retain(&self.prompt.notebooks);
+        let names = self
+            .prompt
+            .notebooks
+            .iter()
+            .map(freehands::shell::ToolMode::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.feed.line(format!("Auto providers · {names}"));
+        #[cfg(feature = "gui")]
+        _term.listen(a).await;
+        true
     }
     fn attach_peers(&mut self, a: &Agent) {
         use freehands::session::undo::{PeerTurns, Snapshots};
@@ -218,6 +269,7 @@ impl Ui {
                 index = start_index(&cwd, stop.token());
                 indexing = true;
             }
+            self.apply_auto(&mut a, term).await;
             self.draw(term, None)?;
             let initial = initial_prompt.is_some();
             let input = tokio::select! {
@@ -228,6 +280,8 @@ impl Ui {
                     match signal {
                         host::Signal::Theme(theme)=> self.theme=theme,
                         #[cfg(feature="gui")]
+                        host::Signal::Auto => (),
+                        #[cfg(feature="gui")]
                         host::Signal::Request(request)=>{
                             if let Terminal::Native{panel,..}=term {
                                 panel.handle(request,&mut a,&mut self.feed).await;
@@ -236,8 +290,8 @@ impl Ui {
                     }
                     continue;
                 }
-                theme = self.preferences.changed() => {
-                    if let Some(theme)=theme {self.theme=theme;}
+                applied = self.preferences.changed() => {
+                    if let Some(applied)=applied {self.applied(applied, false);}
                     continue;
                 }
                 _ = self.warnings.log.changed() => continue,

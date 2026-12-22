@@ -251,6 +251,8 @@ impl Ui {
             )
         }
         self.attach_peers(a);
+        self.providers_pinned = a.settings.auto_providers_override.is_some();
+        self.pending_auto = None;
         self.drafts = Default::default();
         self.drafts.archive = archive;
         // Give each session its own return path. Grid work can finish after

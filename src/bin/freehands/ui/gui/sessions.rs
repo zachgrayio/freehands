@@ -26,7 +26,9 @@ impl Desktop {
         let (frame, frames) = watch::channel(None);
         let (requests, commands) = mpsc::channel(1);
         let cancel = CancellationToken::new();
+        let (auto, changes) = watch::channel(None);
         let panel = Panel {
+            auto: changes,
             requests: commands,
             cancel: cancel.clone(),
             frame,
@@ -79,6 +81,7 @@ impl Desktop {
         self.workers.insert(
             id,
             Worker {
+                auto,
                 drafts: Default::default(),
                 evaluating: None,
                 runtimes: Default::default(),
@@ -96,6 +99,23 @@ impl Desktop {
         );
         self.selected = Some(id);
     }
+    fn open_settings(&mut self) {
+        if self.preferences.active() {
+            return;
+        }
+        self.settings_target = self.selected.and_then(|id| {
+            let worker = self.workers.get(&id)?;
+            if worker.runtimes.views.is_empty() {
+                return None;
+            }
+            Some((id, worker.session.as_ref()?.id.clone()))
+        });
+        let scope = crate::ui::settings::Scope::for_session(
+            self.settings_target.is_some(),
+            self.settings.auto_providers_override.is_some(),
+        );
+        self.preferences.open(&self.settings.home, scope);
+    }
     pub(super) fn action(&mut self, action: Action) -> Result<()> {
         self.error.clear();
         let mut options = self.options.clone();
@@ -111,7 +131,7 @@ impl Desktop {
             self.view(Tab::Chat);
         }
         match action {
-            Action::Settings => self.preferences.open(&self.settings.home),
+            Action::Settings => self.open_settings(),
             Action::View(tab) => self.view(tab),
             Action::Fork(session) => {
                 options.fork = true;
@@ -332,9 +352,7 @@ impl Desktop {
             return;
         };
         match update {
-            Update::Settings if self.selected == Some(id) => {
-                self.preferences.open(&self.settings.home)
-            }
+            Update::Settings if self.selected == Some(id) => self.open_settings(),
             Update::View(tab, language) if self.selected == Some(id) => {
                 if tab == Tab::Notebook && language.is_some() {
                     worker.drafts.selected = language;
@@ -370,7 +388,27 @@ impl Desktop {
                 }
                 // Session refreshes can change the agent's selected provider. The
                 // displayed tab remains local until the underlying slots change.
-                let replaced = !runtimes.includes(&worker.runtimes.selected);
+                let auto = drafts.is_none()
+                    && !worker.runtimes.views.is_empty()
+                    && !runtimes.views.is_empty();
+                let changed = auto
+                    && (worker.runtimes.views.len() != runtimes.views.len()
+                        || worker
+                            .runtimes
+                            .views
+                            .iter()
+                            .zip(&runtimes.views)
+                            .any(|(a, b)| !a.same_runtime(b)));
+                if changed {
+                    if self.selected == Some(id) && self.inspector.tab == Tab::Notebook {
+                        self.inspector.refresh_code(&runtimes);
+                    } else {
+                        worker
+                            .drafts
+                            .retain(&runtimes.views.iter().map(|v| v.mode()).collect::<Vec<_>>());
+                    }
+                }
+                let replaced = !auto && !runtimes.includes(&worker.runtimes.selected);
                 if replaced {
                     worker.drafts.reset_views();
                     worker.evaluating = None;

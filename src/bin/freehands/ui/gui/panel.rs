@@ -65,9 +65,22 @@ impl Panel {
             .unwrap_or(false)
             .then(|| *self.theme.borrow_and_update())
     }
+    pub fn take_auto(&mut self, session: &str) -> Option<freehands::agent::PreparedCodeMode> {
+        if !self.auto.has_changed().unwrap_or(false) {
+            return None;
+        }
+        let update = self.auto.borrow_and_update();
+        let (target, prepared) = update.as_ref()?;
+        (target == session).then(|| prepared.clone())
+    }
     pub async fn idle_signal(&mut self) -> host::Signal {
         tokio::select! {
             Ok(())=self.theme.changed()=>host::Signal::Theme(*self.theme.borrow_and_update()),
+            Ok(())=self.auto.changed()=> {
+                // The idle loop and turn boundaries both consume via take_auto.
+                self.auto.mark_changed();
+                host::Signal::Auto
+            }
             Some(r)=self.requests.recv()=>host::Signal::Request(r),
             else=>std::future::pending().await,
         }
@@ -127,6 +140,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
     let (theme, changes) = watch::channel(Theme::Phosphor);
     let (frame, frames) = watch::channel(None);
     let panel = Panel {
+        auto: watch::channel(None).1,
         requests: mpsc::channel(1).1,
         cancel: CancellationToken::new(),
         size: watch::channel((80, 32)).1,

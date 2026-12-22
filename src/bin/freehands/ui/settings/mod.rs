@@ -1,5 +1,5 @@
 //! One global editor for the desktop surface and the console, independent of
-//! the current agent. Only load and explicit Save touch the filesystem.
+//! the current agent. Only load and explicit Apply touch the filesystem.
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -25,20 +25,49 @@ use tokio::task::JoinHandle;
 pub(super) struct Menu {
     page: Option<Box<Editor>>,
     job: Option<JoinHandle<Result<Completion>>>,
+    committing: bool,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Defaults,
+    Live,
+    Pinned,
+}
+
+impl Scope {
+    pub fn for_session(auto: bool, pinned: bool) -> Self {
+        if pinned {
+            Self::Pinned
+        } else if auto {
+            Self::Live
+        } else {
+            Self::Defaults
+        }
+    }
+}
+
+pub(super) struct Applied {
+    pub theme: Theme,
+    pub providers: Option<freehands::agent::PreparedCodeMode>,
+}
+
 enum Completion {
-    Loaded(Value, Vec<freehands::shell::ToolMode>),
-    Saved(Theme),
+    Loaded(Value, Vec<ToolMode>),
+    Prepared(freehands::agent::PreparedCodeMode),
+    Applied(Applied),
 }
 
 fn save(home: &Path, original: &Value, draft: &Value) -> Result<Theme> {
-    let theme = schema::validate(draft, &freehands::shell::ToolMode::installed(home))?;
+    let theme = schema::validate(draft, &ToolMode::installed(home))?;
     let _guard = freehands::lock(&home.join("config.lock"))?;
     ensure!(
         freehands::config(home)? == *original,
-        "Config changed on disk. Discard and reopen before saving."
+        "Config changed on disk. Cancel and reopen before applying."
     );
-    freehands::atomic(&home.join("config.json"), draft)?;
+    if original != draft {
+        freehands::atomic(&home.join("config.json"), draft)?;
+    }
     Ok(theme)
 }
 
@@ -46,25 +75,41 @@ impl Menu {
     pub fn active(&self) -> bool {
         self.page.is_some()
     }
-    pub fn open(&mut self, home: &Path) {
+    pub fn open(&mut self, home: &Path, scope: Scope) {
         if self.active() {
             return;
         }
         let home = home.to_owned();
-        self.page = Some(Box::new(Editor::new(home.clone())));
+        self.page = Some(Box::new(Editor::new(home.clone(), scope)));
         self.job = Some(tokio::task::spawn_blocking(move || {
             Ok(Completion::Loaded(
                 freehands::config(&home)?,
-                freehands::shell::ToolMode::installed(&home),
+                ToolMode::installed(&home),
             ))
         }));
     }
-    pub async fn changed(&mut self) -> Option<Theme> {
+    // Validation is cancellable. Once the atomic write starts, wait for its
+    // result before closing so Cancel can never race with a late file write.
+    fn commit(&mut self, providers: Option<freehands::agent::PreparedCodeMode>) {
+        let Some(page) = &self.page else { return };
+        let Some(original) = page.original.clone() else {
+            return;
+        };
+        let draft = page.data.clone();
+        let home = page.home.clone();
+        self.committing = true;
+        self.job = Some(tokio::task::spawn_blocking(move || {
+            let theme = save(&home, &original, &draft)?;
+            Ok(Completion::Applied(Applied { theme, providers }))
+        }));
+    }
+    pub async fn changed(&mut self) -> Option<Applied> {
         let Some(job) = &mut self.job else {
             return std::future::pending().await;
         };
         let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
         self.job = None;
+        self.committing = false;
         let page = self.page.as_mut()?;
         match result {
             Ok(Completion::Loaded(value, plugins)) => {
@@ -73,36 +118,54 @@ impl Menu {
                 page.data = value;
                 page.sync_text();
             }
-            Ok(Completion::Saved(theme)) => {
-                page.original = Some(page.data.clone());
-                page.message =
-                    "Saved · Code defaults apply on session open; restart for other defaults"
-                        .into();
-                return Some(theme);
+            Ok(Completion::Prepared(providers)) => self.commit(Some(providers)),
+            Ok(Completion::Applied(applied)) => {
+                self.page = None;
+                return Some(applied);
             }
             Err(e) => page.message = clean(&format!("{e:#}")),
         }
         None
     }
     pub fn input(&mut self, event: Event) {
-        if self.job.is_some() {
+        if self.committing || matches!(event, Event::Key(k) if k.kind == KeyEventKind::Release) {
             return;
         }
         let Some(page) = &mut self.page else { return };
-        if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Release) {
+        if let Some(job) = &self.job {
+            let cancel = match event {
+                Event::Key(k) => {
+                    k.code == Key::Esc
+                        || (k.code == Key::Char('d') && k.modifiers.contains(Mod::CONTROL))
+                }
+                Event::Mouse(m) if m.kind == Mouse::Down(MouseButton::Left) => {
+                    page.hits.iter().any(|(r, h)| {
+                        matches!(h, Hit::Cancel) && r.contains(Position::new(m.column, m.row))
+                    })
+                }
+                _ => false,
+            };
+            if cancel {
+                job.abort();
+                self.job = None;
+                self.page = None;
+            }
             return;
         }
         match page.input(event) {
             Ok(Action::Close) => self.page = None,
-            Ok(Action::Save) => {
-                let Some(original) = page.original.clone() else {
-                    return;
-                };
-                let draft = page.data.clone();
-                let home = page.home.clone();
-                self.job = Some(tokio::task::spawn_blocking(move || {
-                    save(&home, &original, &draft).map(Completion::Saved)
-                }));
+            Ok(Action::Apply) => {
+                if page.scope == Scope::Live && page.providers_changed() {
+                    let providers = page.configured_providers();
+                    let home = page.home.clone();
+                    self.job = Some(tokio::spawn(async move {
+                        freehands::agent::PreparedCodeMode::auto(&home, providers)
+                            .await
+                            .map(Completion::Prepared)
+                    }));
+                } else {
+                    self.commit(None);
+                }
             }
             Err(e) => page.message = clean(&format!("{e:#}")),
             _ => (),
@@ -113,7 +176,7 @@ impl Menu {
 enum Action {
     None,
     Close,
-    Save,
+    Apply,
 }
 #[derive(PartialEq)]
 enum Focus {
@@ -130,14 +193,15 @@ enum Hit {
     Option(usize),
     Json,
     Edit,
-    Save,
-    Discard,
     Apply,
     Cancel,
+    Done,
+    Back,
     Reset,
 }
 struct Editor {
     home: PathBuf,
+    scope: Scope,
     original: Option<Value>,
     data: Value,
     fields: Vec<Field>,
@@ -164,9 +228,10 @@ fn text(value: &Value) -> String {
 }
 
 impl Editor {
-    fn new(home: PathBuf) -> Self {
+    fn new(home: PathBuf, scope: Scope) -> Self {
         Self {
             home,
+            scope,
             original: None,
             data: json!({}),
             fields: Vec::new(),
@@ -220,6 +285,11 @@ impl Editor {
             }
         }
         modes
+    }
+    fn providers_changed(&self) -> bool {
+        self.original
+            .as_ref()
+            .is_some_and(|o| o["auto_providers"] != self.data["auto_providers"])
     }
     fn dirty(&self) -> bool {
         self.original
@@ -350,7 +420,7 @@ impl Editor {
                     self.invalid.is_none()
                         || serde_json::from_str::<Value>(&self.syntax.text)
                             .is_ok_and(|v| v.is_object()),
-                    "Fix JSON syntax or discard changes"
+                    "Fix JSON syntax or cancel"
                 );
                 self.focus = Focus::Form;
             }
@@ -375,7 +445,7 @@ impl Editor {
             Event::Mouse(_) | Event::Resize(..) => return Ok(Action::None),
             _ => None,
         };
-        if matches!(hit, Some(Hit::Discard)) || (ctrl && key == Some(Key::Char('d'))) {
+        if matches!(hit, Some(Hit::Cancel)) || (ctrl && key == Some(Key::Char('d'))) {
             return Ok(Action::Close);
         }
         if self.original.is_none() {
@@ -386,14 +456,15 @@ impl Editor {
             });
         }
         self.message.clear();
-        if self.focus == Focus::Confirm {
+        let apply = matches!(hit, Some(Hit::Apply)) || (ctrl && key == Some(Key::Char('s')));
+        if self.focus == Focus::Confirm && !apply {
             if key == Some(Key::Enter) {
                 return Ok(Action::Close);
             }
             self.focus = Focus::Form;
             return Ok(Action::None);
         }
-        if key == Some(Key::Esc) || matches!(hit, Some(Hit::Cancel)) {
+        if key == Some(Key::Esc) || matches!(hit, Some(Hit::Back)) {
             match self.focus {
                 Focus::Form if self.dirty() => self.focus = Focus::Confirm,
                 Focus::Form => return Ok(Action::Close),
@@ -409,10 +480,10 @@ impl Editor {
             self.change(true)?;
             return Ok(Action::None);
         }
-        if matches!(hit, Some(Hit::Save)) || (ctrl && key == Some(Key::Char('s'))) {
+        if apply {
             self.apply()?;
             return Ok(if self.invalid.is_none() {
-                Action::Save
+                Action::Apply
             } else {
                 Action::None
             });
@@ -466,7 +537,7 @@ impl Editor {
                 _ => self.select(delta),
             },
             Focus::Providers(i) => {
-                if key == Some(Key::Enter) || matches!(hit, Some(Hit::Apply)) {
+                if key == Some(Key::Enter) || matches!(hit, Some(Hit::Done)) {
                     self.apply()?;
                 } else if key == Some(Key::Char(' ')) || matches!(hit, Some(Hit::Option(_))) {
                     let n = match hit {
@@ -500,7 +571,7 @@ impl Editor {
                     self.focus = Focus::Choice(i.saturating_add_signed(delta).min(items.len() - 1));
                 }
             }
-            Focus::Entry if key == Some(Key::Enter) || matches!(hit, Some(Hit::Apply)) => {
+            Focus::Entry if key == Some(Key::Enter) || matches!(hit, Some(Hit::Done)) => {
                 self.apply()?
             }
             Focus::Json | Focus::Entry => {

@@ -33,8 +33,8 @@ fn click(menu: &mut Menu, label: &str) {
 }
 async fn open(home: &Path) -> Menu {
     let mut menu = Menu::default();
-    menu.open(home);
-    assert_eq!(menu.changed().await, None);
+    menu.open(home, Scope::Defaults);
+    assert!(menu.changed().await.is_none());
     menu
 }
 
@@ -83,12 +83,14 @@ async fn form_and_json_share_a_draft_and_preserve_unrelated_settings() -> Result
     click(&mut menu, "dracula");
     click(&mut menu, "openai_model");
     menu.input(Event::Paste("new-id".into()));
-    click(&mut menu, "Apply");
+    click(&mut menu, "Done");
     assert_eq!(freehands::config(home)?, old);
     press(&mut menu, Key::Tab);
     assert!(render(&mut menu, 60, 30).contains("new-id"));
-    click(&mut menu, "Save");
-    assert_eq!(menu.changed().await, Some(Theme::Dracula));
+    click(&mut menu, "Apply");
+    assert_eq!(menu.changed().await.map(|a| a.theme), Some(Theme::Dracula));
+    assert!(!menu.active());
+    let mut menu = open(home).await;
     let mut expected = old;
     expected["theme"] = json!("dracula");
     expected["openai_model"] = json!("new-id");
@@ -96,7 +98,7 @@ async fn form_and_json_share_a_draft_and_preserve_unrelated_settings() -> Result
     click(&mut menu, "theme");
     press(&mut menu, Key::Esc);
     press(&mut menu, Key::Delete);
-    click(&mut menu, "Discard");
+    click(&mut menu, "Cancel");
     assert!(!menu.active());
     assert_eq!(freehands::config(home)?, expected);
     Ok(())
@@ -131,7 +133,7 @@ async fn invalid_text_and_external_changes_never_overwrite_disk() -> Result<()> 
     assert!(render(&mut menu, 72, 28).contains("123456"));
     freehands::configure(home, |v| v["theme"] = json!("paper"))?;
     ctrl(&mut menu, 's');
-    assert_eq!(menu.changed().await, None);
+    assert!(menu.changed().await.is_none());
     assert!(render(&mut menu, 90, 24).contains("changed on disk"));
     assert_eq!(freehands::config(home)?, json!({"theme":"paper"}));
     Ok(())
@@ -231,16 +233,61 @@ async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<
     click(&mut menu, "auto_providers");
     click(&mut menu, "[x] bash");
     click(&mut menu, "Apply");
-    ctrl(&mut menu, 's');
     assert!(menu.changed().await.is_some());
     let expected: Vec<_> = ToolMode::bundled().filter(|m| m.name() != "bash").collect();
     assert_eq!(
         freehands::config(dir.path())?["auto_providers"],
         json!(expected)
     );
+    assert!(!menu.active());
+    let mut menu = open(dir.path()).await;
     click(&mut menu, "auto_providers");
     press(&mut menu, Key::Delete);
     assert_eq!(menu.page.as_ref().expect("menu").data, json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn apply_checks_live_changes_before_writing_and_cancel_never_commits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let initial = json!({"auto_providers":["bash","starlark"]});
+    freehands::atomic(&home.join("config.json"), &initial)?;
+    let mut menu = Menu::default();
+    for cancel in [true, false] {
+        menu.open(home, Scope::Live);
+        assert!(menu.changed().await.is_none());
+        click(&mut menu, "auto_providers");
+        click(&mut menu, "[x] bash");
+        let screen = render(&mut menu, 40, 16);
+        assert_eq!(screen.matches("Apply").count(), 1, "{screen}");
+        assert!(
+            screen.contains("Cancel") && screen.contains("Modified"),
+            "{screen}"
+        );
+        click(&mut menu, "Apply");
+        assert!(menu.active());
+        assert_eq!(freehands::config(home)?, initial);
+        if cancel {
+            click(&mut menu, "Cancel");
+            assert!(!menu.active());
+            assert_eq!(freehands::config(home)?, initial);
+        }
+    }
+    assert!(menu.changed().await.is_none());
+    assert!(menu.changed().await.expect("applied").providers.is_some());
+    assert!(!menu.active());
+    assert_eq!(
+        freehands::config(home)?,
+        json!({"auto_providers":["starlark"]})
+    );
+    menu.open(home, Scope::Pinned);
+    assert!(menu.changed().await.is_none());
+    click(&mut menu, "auto_providers");
+    click(&mut menu, "[ ] bash");
+    assert!(render(&mut menu, 90, 26).contains("Launch override active"));
+    ctrl(&mut menu, 's');
+    assert!(menu.changed().await.expect("applied").providers.is_none());
     Ok(())
 }
 

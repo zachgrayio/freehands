@@ -1599,6 +1599,79 @@ print(wait(spawn('rg',args)).output.trim())"#;
 }
 
 #[tokio::test]
+async fn auto_provider_overrides_are_ordered_and_process_local() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let config = home.path().join("config.json");
+    let original = r#"{"tool":"ocaml","auto_providers":["ocaml"]}"#;
+    std::fs::write(&config, original)?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    for (args, names) in [
+        (vec![], vec!["bash", "sql"]),
+        (
+            vec!["--auto-providers", "starlark,bash"],
+            vec!["starlark", "bash"],
+        ),
+        (vec!["--tool", "sql"], vec!["sql"]),
+    ] {
+        let mut child = tokio::process::Command::new(crate::host::executable())
+            .args(["--auth", "api", "exec"])
+            .args(args)
+            .arg("show providers")
+            .env("OPENAI_API_KEY", "test-key")
+            .env(
+                "OPENAI_BASE_URL",
+                format!("http://{}/v1", server.local_addr()?),
+            )
+            .env("FREEHANDS_HOME", home.path())
+            .env_remove("FREEHANDS_TOOL")
+            .env("FREEHANDS_AUTO_PROVIDERS", "bash,sql")
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .spawn()?;
+        let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+        let mut ws = accept_async(stream).await?;
+        let first = recv(&mut ws).await;
+        let tools = first["tools"].as_array().context("tools")?;
+        assert_eq!(tools.iter().map(|t| &t["name"]).collect::<Vec<_>>(), names);
+        send(&mut ws, done("end", say("done"))).await;
+        ensure!(
+            timeout(Duration::from_secs(5), child.wait())
+                .await??
+                .success()
+        );
+        assert_eq!(std::fs::read_to_string(&config)?, original);
+    }
+    for (args, reason) in [
+        (
+            vec!["--tool", "sql", "--auto-providers", "bash"],
+            "requires Auto",
+        ),
+        (
+            vec!["--auto-providers", "sql,sql"],
+            "Duplicate auto provider",
+        ),
+        (vec!["--auto-providers", "bash,"], "comma-separated"),
+        (vec!["--auto-providers", "auto"], "not a provider"),
+    ] {
+        let output = tokio::process::Command::new(crate::host::executable())
+            .arg("acp")
+            .args(args)
+            .env("FREEHANDS_HOME", home.path())
+            .env_remove("FREEHANDS_TOOL")
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        assert!(
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_cli_preserves_sql_across_other_calls_and_isolated_reset() -> Result<()> {
     let home = tempfile::tempdir()?;
     std::fs::write(

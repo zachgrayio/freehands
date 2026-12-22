@@ -1372,6 +1372,55 @@ async fn default_auto_view_shows_inspections_without_replacing_live_bindings() -
 }
 
 #[tokio::test]
+async fn auto_apply_waits_for_turn_and_reload_uses_the_current_file() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let config = home.path().join("config.json");
+    let initial = r#"{"auto_providers":["starlark","bash"]}"#;
+    fs::write(&config, initial)?;
+    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("first turn\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][1]["name"], "bash");
+    term.type_keys("/settings\r");
+    term.until("JSON · preview").await;
+    term.type_keys("\t\x01\x1b[200~{\"auto_providers\":[\"sql\",\"starlark\"]}\x1b[201~");
+    term.until("Modified").await;
+    term.type_keys("\x13");
+    term.until("Auto providers will update").await;
+    let call = json!([{"type":"function_call","name":"bash","call_id":"a","arguments":json!({"action":"inspect","code":"echo still_enabled"}).to_string()}]);
+    send(&mut ws, done("first", call)).await;
+    let next = recv(&mut ws).await;
+    assert!(
+        next["input"]
+            .as_array()
+            .expect("turn input")
+            .iter()
+            .any(|item| item["output"]
+                .as_str()
+                .is_some_and(|out| out.contains("still_enabled"))),
+        "{next}"
+    );
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Auto providers · sql, starlark").await;
+    term.type_keys("second turn\r");
+    let mut ws = connect(&server).await?;
+    let request = recv(&mut ws).await;
+    assert_eq!(request["tools"][0]["name"], "sql");
+    assert_eq!(request["tools"][1]["name"], "starlark");
+    send(&mut ws, done("end2", say("second finished"))).await;
+    term.until("second finished").await;
+    fs::write(&config, initial)?;
+    term.type_keys("/code auto\r");
+    term.until("Auto providers · starlark, bash").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_view_preserves_drafts_without_restricting_tools() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;

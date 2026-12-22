@@ -229,6 +229,22 @@ impl Local {
             .find(|(m, _)| *m == mode)
             .map_or(&self.notebook, |(_, n)| n)
     }
+    // Slot identity, live bindings and per-provider caches survive reordering.
+    // Only retire disabled workers, and never abandon the others on an error.
+    pub(crate) async fn reload_auto(&mut self, providers: &[ToolMode]) -> Result<()> {
+        let removed = self.auto.iter_mut().filter(|(m, _)| !providers.contains(m));
+        let results = futures_util::future::join_all(removed.map(|(_, slot)| slot.reset())).await;
+        for result in results {
+            result?;
+        }
+        self.auto.retain(|(m, _)| providers.contains(m));
+        for &mode in providers {
+            if !self.auto.iter().any(|(m, _)| *m == mode) {
+                self.auto.push((mode, notebook::Notebook::default()));
+            }
+        }
+        Ok(())
+    }
     pub(crate) async fn reset(&mut self) -> Result<()> {
         self.cleanup(true).await
     }

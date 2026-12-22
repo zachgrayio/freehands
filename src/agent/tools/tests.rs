@@ -1004,6 +1004,36 @@ async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Resul
     assert_eq!(agent.session.meta.code_mode, Some(mode("auto")));
     assert_eq!(agent.settings.providers().len(), 3);
     assert_eq!(js.shared_snapshot().depth, 2);
+    // A failed refresh cannot take down the live interpreters. A successful
+    // refresh only retires removed slots, even if the selected tab disappears.
+    std::fs::write(&cfg, r#"{"auto_providers":["javascript","missing"]}"#)?;
+    assert!(agent.prepare_code_mode(mode("auto")).await.is_err());
+    assert!(js.snapshot().live && star.snapshot().live);
+    agent.select_view(&star)?;
+    std::fs::write(&cfg, r#"{"auto_providers":["bash","javascript","sql"]}"#)?;
+    let refresh = agent.prepare_code_mode(mode("auto")).await?;
+    agent.switch_code_mode(refresh, 2, String::new()).await?;
+    assert_eq!(
+        agent.settings.providers(),
+        &[mode("bash"), mode("javascript"), mode("sql")]
+    );
+    assert!(agent.notebook_view().same_runtime(&js));
+    assert!(agent.auto_views()[0].same_runtime(&views[2]));
+    assert!(!star.snapshot().live && agent.select_view(&star).is_err());
+    assert_eq!(
+        agent
+            .user_cell("shared + 9", CancellationToken::new())
+            .await?,
+        0
+    );
+    assert!(
+        js.snapshot()
+            .cells
+            .last()
+            .context("JS result")?
+            .output
+            .contains("29")
+    );
     let single = agent.prepare_code_mode(mode("bash")).await?;
     agent.switch_code_mode(single, 2, String::new()).await?;
     assert!(!js.snapshot().live && !star.snapshot().live);

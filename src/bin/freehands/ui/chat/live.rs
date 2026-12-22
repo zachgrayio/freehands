@@ -147,6 +147,15 @@ impl Views {
         action
     }
 
+    pub fn refresh_code(&mut self, agent: &Agent) {
+        self.notebook = Runtimes::new(agent);
+        if let Some(browser) = &mut self.browser
+            && browser.live_notebook
+        {
+            browser.refresh_code(&self.notebook);
+        }
+    }
+
     pub fn finish(self) -> Option<Inspector> {
         self.browser.map(|mut browser| {
             browser.unlock();
