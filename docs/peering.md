@@ -14,16 +14,18 @@ The terminal, desktop and [ACP](acp.md) join automatically. For one-shot tasks, 
 
 ## Peering benchmark
 
-In five PeerBench scenarios, pairs with peering enabled used **21.8% less wall time** and cost an estimated **18.0% less** than pairs sharing files alone. Both passed **9 of 10 checks**. Each configuration ran once per scenario, and response reuse differed, so the comparison does not isolate the effect of peering.
+In the OCaml pilot on five PeerBench scenarios, pairs with peering enabled used **21.8% less wall time** and cost an estimated **18.0% less** than pairs sharing files alone. Both passed **9 of 10 checks**. Each configuration ran once per scenario, and response reuse differed, so the comparison does not isolate the effect of peering.
 
-| Savings vs unpeered Freehands | All 5 scenarios | Without Click | Click alone |
+| OCaml savings vs unpeered | All 5 scenarios | Without Click | Click alone |
 |---|---:|---:|---:|
 | Wall time | **21.8%** | 13.7% | 51.7% |
 | Input tokens | **29.2%** | 20.9% | 66.1% |
 | Reasoning tokens | **24.5%** | 15.6% | 61.6% |
 | Estimated cost | **18.0%** | 12.9% | 39.2% |
 
-See the [per-scenario results and limitations](#benchmark-details) or the [separate Codex comparison](benchmarks.md#peerbench).
+In the later C++ run, both configurations also passed 9 of 10 checks. Peering reduced reasoning tokens by **27.0%** but increased total time by 7.7% and estimated cost by 1.7%.
+
+See [per-scenario results for OCaml and C++](#benchmark-details) or the [separate Codex comparison](benchmarks.md#peerbench).
 
 ## What to expect
 
@@ -315,7 +317,9 @@ edits. Wake events tell workers to drain messages. A gap triggers a targeted
 
 ## Benchmark details
 
-In the PeerBench V10 pilot, two ACP sessions started together in a fresh checkout. Each got a different feature to implement and its own OCaml notebook.
+### OCaml: ACP pilot
+
+Two ACP sessions started together in a fresh checkout. Each got a different feature to implement and its own OCaml notebook.
 Both configurations used the same Freehands binary and GPT-6.3-Astra at high
 reasoning effort. **Peered** sessions shared `FREEHANDS_HOME` so they could
 discover each other. **Unpeered** sessions used separate homes but still saw
@@ -338,7 +342,7 @@ Time runs to the last agent's handoff, excluding setup and grading. Costs are
 estimates in USD summed over both agents. Across all five scenarios, model
 calls fell from 132 to 112, input tokens from 3,131,284 to 2,217,490 and output
 tokens from 69,561 to 58,768 (including 27,560 vs. 20,802 reasoning tokens).
-The [README reductions](../README.md#peering-on-vs-off) use the unrounded
+The [README comparison](../README.md#peering-on-vs-off) uses the unrounded
 [per-run measurements](../evals/results/peering.csv): subtract the peered
 total from the unpeered total and divide by the unpeered total.
 
@@ -356,3 +360,18 @@ also differed: 122 unpeered requests used `previous_response_id` and no peered
 requests did (`incremental` in the CSV). The measurements compare those two
 configurations, not the effect of any single coordination mechanism or a
 predicted speedup for other workloads.
+
+### C++: synchronized exec
+
+We repeated the five pairs with two independent C++ notebooks per group, using the agent sources at `5ad43ae` and the new `bazel build -c opt //:evals` target. Both arms used synchronized `exec`, GPT-6.3-Astra at high effort and ChatGPT login. The [launcher](../evals/peerbench/README.md#published-matrices) used a $2 threshold per agent except on Chi methods ($8). The peered Chi methods run also appears in the [code-mode comparison](benchmarks.md#peerbench).
+
+| Scenario | Checks passed | Unpeered time | Peered time | Unpeered cost | Peered cost |
+|---|---:|---:|---:|---:|---:|
+| Jinja 1465 - groupby | 2/2 | 91.73 s | 84.46 s | $0.364 | $0.363 |
+| Chi 27 - patterns | 2/2 | 137.12 s | 121.25 s | $0.606 | $0.486 |
+| Jinja 1559 - translation | 2/2 | 375.43 s | 317.18 s | $1.221 | $1.105 |
+| Click 2800 - cleanup | 2/2 | 168.06 s | 246.37 s | $0.768 | $0.944 |
+| Chi 56 - methods | 1/2 | 490.19 s | 589.92 s | $2.738 | $2.898 |
+| **Total** | **9/10** | **1262.53 s** | **1359.18 s** | **$5.697** | **$5.796** |
+
+The first three pairs finished sooner with peering, but Click and Chi methods more than offset those savings. The peered groups used 146 calls versus 153, and 3,279,255 input tokens versus 2,959,829. No peered request reused a previous response ID; 143 unpeered requests did. Compare within each experiment, not across the OCaml and C++ schedules.

@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import fcntl
-import hashlib
 import json
 import math
 import os
@@ -16,18 +15,13 @@ import harbor
 from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
-from ..distribution import CODEX_FILES, distribution_files, installed_binary
+from ..distribution import CODEX_FILES, digest, distribution_files, installed_binary
 from .export import arms_for, extract
 from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 HARBOR = Path(sys.executable).with_name('harbor')
-
-
-def digest(path):
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def check_tasks(args, checks):
@@ -70,7 +64,7 @@ def preflight(args, checks=None):
     try:
         files = distribution_files(args.binary, args.tool)
     except (OSError, ValueError) as exc:
-        raise SystemExit(f'{exc}. Use cargo xtask install --no-default-features') from exc
+        raise SystemExit(f'{exc}. Use bazel build -c opt //:evals') from exc
     checks.update(tool=args.tool, self_continuation=args.self_continuation,
                   freehands_sha256=digest(files.pop('freehands')), transport='exec',
                   provider_sha256={name: digest(path) for name, path in files.items()})

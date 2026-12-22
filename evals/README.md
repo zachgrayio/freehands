@@ -2,9 +2,9 @@
 
 | Comparison | Protocol and results | Trial data |
 |---|---|---|
-| Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [80 trials](results/harbor-code-modes.csv) |
-| Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [15 groups](results/peerbench-code-modes.csv) |
-| Peering on vs off | [CooperBench pairs](../docs/peering.md#benchmark-details) | [10 groups](results/peering.csv) |
+| Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [96 trials](results/harbor-code-modes.csv) |
+| Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [18 groups](results/peerbench-code-modes.csv) |
+| Peering on vs off | [CooperBench pairs](../docs/peering.md#benchmark-details) | [20 groups](results/peering.csv) |
 
 For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
 
@@ -18,12 +18,14 @@ python -m unittest discover -s evals/tests
 
 RUNS="${RUNS:-$HOME/benchmark-runs}"
 mkdir -p "$RUNS"
-INSTALL=$(mktemp -d "$RUNS/install-XXXXXX")
-cargo xtask install --no-default-features --root "$INSTALL"
-export FREEHANDS_BINARY="$INSTALL/bin/freehands"
+bazel build -c opt //:evals
 ```
 
-Set `CODEX_VENDOR` to `vendor/x86_64-unknown-linux-musl` from `@openai/codex@0.178.0-linux-x64`. Both suites [verify](distribution.py) the CLI, code-mode host and `rg` against pinned hashes. Freehands needs the complete install, not a standalone executable. Use `--tool bash`, `--tool javascript`, `--tool ocaml` (default) or `--tool starlark` to select the provider.
+Both suites default to the optimized Bazel bundle: a headless host, five workers and Clang's builtin headers. C++ also needs standard C++ development headers in the task image (for example, `g++` on Ubuntu). The first build compiles LLVM. The host-only login helper is never copied to a task.
+
+Use `--binary PATH` or `FREEHANDS_BINARY` to override the host. Keep the workers and manifests beside it. A standard install without `cpp.toml` runs the original four modes. An explicit `--tool cpp` never falls back to another mode.
+
+Set `CODEX_VENDOR` to `vendor/x86_64-unknown-linux-musl` from `@openai/codex@0.178.0-linux-x64`. Both suites [verify](distribution.py) the CLI, code-mode host and `rg` against pinned hashes, even for a single Freehands mode.
 
 ## Published Harbor matrix
 
@@ -35,17 +37,17 @@ matrix=(python -m evals.harbor.matrix --tasks "$RUNS/swe16" --codex "${CODEX_VEN
 "${matrix[@]}"          # recheck existing tasks
 ```
 
-The published run used [host login](#optional-host-chatgpt-login). After building `helper`, run the following **only to spend quota**. Set `BUDGET` to the estimated USD threshold for the whole matrix. For the API route, export `OPENAI_API_KEY` and omit `--chatgpt-helper`.
+The published run used [host login](#optional-host-chatgpt-login). After setting `helper` below, run the following **only to spend quota**. Set `BUDGET` to the estimated USD threshold for the whole matrix. For the API route, export `OPENAI_API_KEY` and omit `--chatgpt-helper`.
 
 ```bash
 "${matrix[@]}" --chatgpt-helper "$helper" --budget "${BUDGET:?}" --run "$RUNS/swe16-live"
 ```
 
-Each task runs all four providers and Codex in parallel with four CPUs each. Use `--only v22` for just Flask. Results go to `results.csv` in the new run directory. A timeout, refusal or audit error is marked `incomplete`, not a grading failure. The launcher finishes that batch and stops. Review the private logs, then select remaining IDs with `--only` in a new directory and adjust the remaining budget. Concurrent requests can overshoot the threshold.
+By default each task runs all installed modes and Codex in parallel with four CPUs each. Use `--tool cpp` for C++ alone or `--tool cpp --only v22` for C++ on Flask. Results go to `results.csv` in the new run directory. A timeout, refusal or audit error is marked `incomplete`, not a grading failure. The launcher finishes that batch and stops. Review the private logs, then select remaining IDs with `--only` in a new directory and adjust the remaining budget. Concurrent requests can overshoot the threshold.
 
 ### Python Freehand control
 
-Install `freehand-ai==0.1.6` in the Harbor environment. Add `--include-python` to run all six configurations, or `--python-only` to run just the upstream Python agent. Python alone needs neither a Freehands install nor Codex. Use the same task directory and [host login helper](#optional-host-chatgpt-login) as above:
+Install `freehand-ai==0.1.6` in the Harbor environment. Add `--include-python` to run all seven configurations with the full bundle, or `--python-only` to run just the upstream Python agent. Python alone needs neither a Freehands install nor Codex. Use the same task directory and [host login helper](#optional-host-chatgpt-login) as above:
 
 ```bash
 python -m evals.harbor.matrix --tasks "$RUNS/swe16" --python-only --chatgpt-helper "$helper"
@@ -90,11 +92,10 @@ The [meter](meter.py) stops before the next request, not during one in progress.
 
 ### Optional host ChatGPT login
 
-For text-only Freehands, Python Freehand and Codex trials, use an existing `freehands login` where permitted by your plan. Build the helper on the host:
+For text-only Freehands, Python Freehand and Codex trials, use an existing `freehands login` where permitted by your plan. The Bazel target above builds the helper on the host:
 
 ```bash
-cargo build --locked --no-default-features --example pilot_plan --target-dir target
-helper="$PWD/target/$(rustc --print host-tuple)/debug/examples/pilot_plan"
+helper="$PWD/bazel-bin/pilot_plan"
 ```
 
 Add `--chatgpt-helper "$helper"` to the Harbor command or a paid PeerBench trial. Only the helper reads or refreshes the login. Never mount the helper or login directory in a task. This route uses shared quota, with no API-key fallback or per-response output cap. Costs are API-equivalent estimates. Keep the auth route fixed across comparisons.

@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import tarfile
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -48,6 +49,15 @@ class RustAgent(BaseAgent):
         commands = [f'install -d -m755 {self.bin_dir}/code_modes']
         for name, path in files.items():
             tmp = f'/tmp/freehands-{uuid4().hex}'
+            if path.is_dir():
+                # Transfer the validated builtin headers in one upload, not one per header.
+                with tempfile.TemporaryDirectory() as folder:
+                    archive = Path(folder) / 'headers.tar'
+                    with tarfile.open(archive, 'w') as tar:
+                        tar.add(path, arcname=name)
+                    await environment.upload_file(archive, tmp)
+                commands.append(f'tar xf {tmp} -C {self.bin_dir} && rm {tmp}')
+                continue
             await environment.upload_file(path, tmp)
             mode = '644' if name.endswith('.toml') else '755'
             commands.append(f'install -m{mode} {tmp} {self.bin_dir}/{name} && rm {tmp}')

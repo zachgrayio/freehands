@@ -1,13 +1,16 @@
 """Black-box installation/launch checks. No model or Docker required."""
 
+import io
 import json
 import os
+import tarfile
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+from evals.distribution import digest, matrix_modes
 from evals.harbor.agent import RustAgent
 
 
@@ -78,6 +81,37 @@ class ExecTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.context.n_cache_tokens, 90)
         self.assertIsNone(self.context.cost_usd)
         self.assertEqual(self.context.metadata['transcript_edits'], 1)
+
+    async def test_cpp_stages_only_builtin_headers(self):
+        binary = self.worker.with_name('freehands')
+        self.assertNotIn('cpp', matrix_modes(binary))
+        self.assertEqual(matrix_modes(binary, 'cpp'), ('cpp',))
+        self.manifest.with_name('cpp.toml').write_text('name = "cpp"\ncommand = "../freehands_cpp"\n')
+        self.worker.rename(self.worker.with_name('freehands_cpp'))
+        self.assertIn('cpp', matrix_modes(binary))
+        agent = RustAgent(**self.options, tool='cpp')
+        with self.assertRaisesRegex(ValueError, 'Clang headers'):
+            await agent.setup(self.env)
+        headers = binary.parent / 'clang_resources/include'
+        headers.mkdir(parents=True)
+        (headers / 'stddef.h').write_text('header')
+        link = headers / 'unexpected'
+        link.symlink_to(binary.parent / 'other-private-file')
+        with self.assertRaisesRegex(ValueError, 'Clang resource'):
+            await agent.setup(self.env)
+        self.assertFalse(self.files)
+        link.unlink()
+        original = digest(headers)
+        (headers / 'stddef.h').write_text('changed')
+        self.assertNotEqual(original, digest(headers))
+        self.env.exec.side_effect = [result(), result('terminal 0.1.0'), result()]
+        await agent.setup(self.env)
+        self.assertEqual(len(self.files), 4)
+        archive = next(data for data in self.files.values() if len(data) > 1024)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            self.assertEqual(tar.getnames(), ['clang_resources/include', 'clang_resources/include/stddef.h'])
+        self.assertIn('tar xf ', self.env.exec.call_args_list[0].args[0])
+        self.assertTrue(self.env.exec.call_args.args[0].endswith('code_mode check cpp'))
 
     async def test_no_fallback_to_provider_key(self):
         del os.environ['FREEHANDS_METER_TOKEN']
