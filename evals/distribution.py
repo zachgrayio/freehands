@@ -26,8 +26,7 @@ def installed_binary():
         return Path(binary)
     if BAZEL_BINARY.is_file():
         return BAZEL_BINARY
-    root = os.getenv('CARGO_INSTALL_ROOT') or os.getenv('CARGO_HOME') or Path.home() / '.cargo'
-    return Path(root) / 'bin/freehands'
+    return Path.home() / '.local/bin/freehands'
 
 
 def matrix_modes(binary, tool=None):

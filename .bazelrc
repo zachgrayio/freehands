@@ -19,6 +19,13 @@ common:windows --repo_env=BAZEL_WINDOWS_SDK_EULA=1
 build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
 # Run host tests via the short-TEMP Python wrappers on Windows, not twice.
 test:windows --test_env=PATHEXT --test_tag_filters=-direct_host
+# Keep lint settings on plain build so toggling --config=checks does not
+# discard Bazel's analysis cache or split the Rust configuration hash.
+build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
+build --@rules_rust//rust/settings:clippy_flags=-Dwarnings,-Wclippy::wildcard_imports,-Wclippy::enum_glob_use,-Wclippy::ptr_arg,-Wclippy::borrowed_box,-Wclippy::ref_option,-Wclippy::unwrap_used,-Wclippy::unnecessary_unwrap,-Wclippy::missing_assert_message,-Wclippy::missing_panics_doc,-Wclippy::undocumented_unsafe_blocks,-Wclippy::missing_safety_doc,-Wclippy::new_without_default,-Wclippy::derivable_impls,-Wclippy::wrong_self_convention,-Wclippy::needless_for_each,-Wclippy::string_add,-Wclippy::disallowed_methods
+# Request only lint outputs. Do not build the default binaries or run tests here.
+build:checks --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect
+build:checks --output_groups=clippy_checks,rustfmt_checks
 
 try-import %workspace%/.bazelrc.ci
 try-import %workspace%/.bazelrc.buildbuddy

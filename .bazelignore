@@ -1,3 +1,4 @@
 target
 tools/ci/target
 tools/worker_bench/target
+.git

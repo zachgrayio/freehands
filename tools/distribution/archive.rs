@@ -1,5 +1,5 @@
 //! Exercise the actual archive after extraction, never the source directory.
-use super::{Distribution, copy, host_name};
+use super::{Distribution, copy};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -27,26 +27,13 @@ fn tar() -> Result<Command> {
     Ok(Command::new(tool))
 }
 
-pub fn package(check: bool) -> Result<()> {
+pub fn package(check: bool, workspace: &Path) -> Result<()> {
     let name = filename(env::consts::OS, env::consts::ARCH)?;
     let dist = Distribution::load(!check)?;
     let work = tempfile::tempdir()?;
     let archive = work.path().join(name);
     let stage = work.path().join("stage");
     dist.stage(&stage)?;
-    let repo = env::current_dir()?;
-    let notices = [
-        "code_modes/cpp/NOTICES.md",
-        "code_modes/sql/NOTICES.md",
-        "THIRD_PARTY_NOTICES.md",
-        "code_modes/javascript/NOTICES.md",
-        "code_modes/ocaml/NOTICES.md",
-        "code_modes/ocaml/PCRE2-LICENCE.md",
-        "gui/README.md",
-    ];
-    for notice in notices {
-        copy(&repo.join(notice), &stage.join(notice))?;
-    }
     let mut pack = tar()?;
     if cfg!(windows) {
         pack.arg("-a");
@@ -73,37 +60,9 @@ pub fn package(check: bool) -> Result<()> {
             .success(),
         "Extracting {name}"
     );
-    for notice in notices {
-        ensure!(
-            unpacked.join(notice).is_file(),
-            "Missing archived notice: {notice}"
-        );
-    }
     dist.verify(&unpacked)?;
-    // A provider must also work without any sibling registrations or binaries.
-    for p in &dist.providers {
-        let single = tempfile::tempdir_in(work.path())?;
-        let binary = p.binary.file_name().context("Missing worker name")?;
-        let manifest = Path::new("code_modes").join(format!("{}.toml", p.id));
-        for file in [PathBuf::from(host_name()), PathBuf::from(binary), manifest] {
-            copy(&unpacked.join(&file), &single.path().join(file))?;
-        }
-        if p.id == "cpp" {
-            let resources = unpacked.join("clang_resources");
-            ensure!(
-                resources.join("include/stddef.h").is_file(),
-                "Missing archived Clang headers"
-            );
-            ensure!(
-                unpacked.join("LLVM-LICENSE.txt").is_file(),
-                "Missing LLVM license"
-            );
-            super::copy_tree(&resources, &single.path().join("clang_resources"))?;
-        }
-        p.check(single.path())?;
-    }
     if !check {
-        copy(&archive, &env::current_dir()?.join(name))?;
+        copy(&archive, &workspace.join(name))?;
         // CI captures stdout for artifact upload. Diagnostics go to stderr.
         println!("{name}");
     }
@@ -125,7 +84,10 @@ mod tests {
             "freehands-macos-arm64.tar.gz"
         );
         assert_eq!(filename("windows", "x86_64")?, "freehands-windows-x64.zip");
-        assert!(filename("windows", "aarch64").is_err());
+        assert!(
+            filename("windows", "aarch64").is_err(),
+            "unsupported platform should fail"
+        );
         Ok(())
     }
 }

@@ -4,7 +4,13 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel:opam.bzl", "ocaml_bytecode", "ocaml_sdk")
 
-exports_files(["plugin.toml", "toolchain/cygwin.sh", "toolchain/cygwin.sha256"])
+exports_files([
+    "plugin.toml",
+    "NOTICES.md",
+    "PCRE2-LICENCE.md",
+    "toolchain/cygwin.sh",
+    "toolchain/cygwin.sha256",
+])
 
 [py_binary(
     name = tool,

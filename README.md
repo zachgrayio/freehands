@@ -38,11 +38,12 @@ Every build includes the terminal, desktop, Bash, C++, JavaScript, OCaml, Starla
 
 | Goal | Command |
 |---|---|
+| Install to a custom location | `bazel run -c opt //tools/distribution:install -- --root DIR` |
 | Build without installing | `bazel build //:freehands` |
 | Run in the current directory | `bazel run //:freehands` |
 | Run the desktop | `bazel run //:freehands -- --gui` |
 
-After installation, add `~/.cargo/bin` to `PATH` if needed and run `freehands login`. Check the installed providers with `freehands code_mode list`.
+On Linux and macOS, the installer places the bundle in `~/.local/lib/freehands` and links `~/.local/bin/freehands`. On Windows, it installs directly into `%LOCALAPPDATA%\Programs\Freehands`. Add `~/.local/bin` (Linux/macOS) or `%LOCALAPPDATA%\Programs\Freehands` (Windows) to `PATH` if needed, then run `freehands login`. Check the installed providers with `freehands code_mode list`.
 
 From your project directory, run `freehands` for the terminal or `freehands --gui` for the desktop. To connect an editor, see [Agent Client Protocol (ACP) setup](docs/acp.md).
 

@@ -26,7 +26,7 @@ EOF
         stage=$(mktemp -d)
         trap 'rm -rf "$stage"' EXIT
         bazel run -c opt //tools/distribution:install -- --root "$stage"
-        cp -R "$stage/bin/." "$app/MacOS/"
+        cp -R "$stage/lib/freehands/." "$app/MacOS/"
         install -m644 icons/freehands.icns "$app/Resources/"
         cat > "$app/MacOS/FreehandsLauncher" <<'EOF'
 #!/bin/sh

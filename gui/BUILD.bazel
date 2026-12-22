@@ -19,4 +19,11 @@ rust_test(
     deps = all_crate_deps(normal_dev = True),
 )
 
-exports_files(["src/model.rs"])
+exports_files([
+    "src/model.rs",
+    "README.md",
+    "assets/Apache-2.0.txt",
+    "assets/OFL-IBMPlexMono.txt",
+    "assets/OFL-JetBrainsMono.txt",
+    "assets/OFL-geist.txt",
+])

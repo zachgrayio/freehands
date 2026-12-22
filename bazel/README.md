@@ -8,41 +8,12 @@ See the [build commands](../README.md#getting-started) and [native prerequisites
 
 Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run //:freehands` opens the directory where you invoked Bazel, including subdirectories of this checkout. The workspace `.bazelrc` sets `--run_in_cwd`. Build, test and run default to `fastbuild`; keep the same compilation mode to reuse the build graph. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 
-Use `bazel run -c opt //tools/distribution:install` to [install](../docs/getting-started.md#build-from-source) or `bazel run -c opt //tools/distribution:package` to create a verified archive. Append `-- --check` to the packaging command to discard the archive.
+Use `bazel run -c opt //tools/distribution:install` (or `-- --root DIR`) to [install](../docs/getting-started.md#build-from-source), or `bazel run -c opt //tools/distribution:package` to create a verified archive. Append `-- --check` to the packaging command to discard the archive.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
 The patches here are Bazel-only: use declared native tools, keep build-root
 paths out of outputs, and make generated shader and XML inputs available
 across isolated build actions. Recheck them when updating affected crates.
-
-## Experimental C++ notebook
-
-```sh
-bazel build //:freehands
-bazel test //code_modes/cpp:smoke
-bazel-bin/src/bin/freehands --tool cpp
-```
-
-Keep `clang_resources` beside the worker. The first build compiles LLVM from
-source. The upstream CLI is a separate target (`bazel build
-@llvm-project//clang:clang-repl`); the worker embeds the interpreter directly.
-
-Select `/code cpp` between turns. Try `int x = 21;` in one cell and `x * 2`
-in the next. Use `inspect` for fresh, independent reads. The worker runs
-native C++20 with your permissions. A crash can discard all bindings.
-The `clang_repl_*` patches in `MODULE.bazel` let later cells retry failed
-compilations without reusing discarded template definitions or executing
-rejected code. When updating LLVM, run `bazel test -c opt //code_modes/cpp:smoke`
-before removing these backports. This is compiler error recovery, not undo:
-files and other effects of code that already ran are not rolled back.
-C++ supports [managed jobs](../docs/collaborative-notebooks.md#c-managed-jobs)
-in solo `exec`. The worker does not offer binding previews or draft checking.
-
-The worker always uses its [bundled SDK](../code_modes/cpp/README.md#bundled-sdk).
-Building Freehands requires native tools; running cells does not require an
-installed compiler, standard library headers or SDK. On Windows the embedded
-ORC runtime still needs the Visual C++ runtime. Keep all of `clang_resources`
-with the worker, including the sysroot and licenses.
 
 ## Tests and benchmarks
 

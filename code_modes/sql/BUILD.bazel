@@ -15,7 +15,7 @@ rust_binary(
     deps = all_crate_deps(normal = True) + ["@duckdb//:duckdb"],
 )
 
-exports_files(["plugin.toml"])
+exports_files(["plugin.toml", "NOTICES.md"])
 
 rust_test(
     name = "sql_test",

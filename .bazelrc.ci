@@ -17,9 +17,3 @@ build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
 build:ci_macos --repository_cache=/Users/Shared/freehands-repos
 # No shared repository mount on Windows. Limit progress during LLVM builds.
 common:ci_windows --show_progress_rate_limit=60
-
-# Request only lint outputs. Do not build the default binaries or run tests here.
-build:checks --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect
-build:checks --output_groups=clippy_checks,rustfmt_checks
-build:checks --@rules_rust//rust/settings:clippy.toml=//:clippy.toml --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
-build:checks --@rules_rust//rust/settings:clippy_flags=-Dwarnings,-Wclippy::wildcard_imports,-Wclippy::enum_glob_use,-Wclippy::ptr_arg,-Wclippy::borrowed_box,-Wclippy::ref_option,-Wclippy::unwrap_used,-Wclippy::unnecessary_unwrap,-Wclippy::missing_assert_message,-Wclippy::missing_panics_doc,-Wclippy::undocumented_unsafe_blocks,-Wclippy::missing_safety_doc,-Wclippy::new_without_default,-Wclippy::derivable_impls,-Wclippy::wrong_self_convention,-Wclippy::needless_for_each,-Wclippy::string_add,-Wclippy::disallowed_methods

@@ -1,25 +1,62 @@
 load("@crates//freehands:data.bzl", "all_crate_deps")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("//code_modes:providers.bzl", "MODES")
+
+_WORKERS = ["//code_modes/%s:freehands_%s" % (m, m) for m in MODES]
+
+_MANIFESTS = ["//code_modes/%s:plugin.toml" % m for m in MODES]
+
+_NOTICES = [
+    "//:THIRD_PARTY_NOTICES.md",
+    "//code_modes/cpp:NOTICES.md",
+    "//code_modes/javascript:NOTICES.md",
+    "//code_modes/ocaml:NOTICES.md",
+    "//code_modes/ocaml:PCRE2-LICENCE.md",
+    "//code_modes/sql:NOTICES.md",
+    "//gui:README.md",
+    "//gui:assets/Apache-2.0.txt",
+    "//gui:assets/OFL-IBMPlexMono.txt",
+    "//gui:assets/OFL-JetBrainsMono.txt",
+    "//gui:assets/OFL-geist.txt",
+]
+
+rust_library(
+    name = "distribution",
+    srcs = ["lib.rs", "archive.rs", "//bazel:runfiles.rs"],
+    crate_root = "lib.rs",
+    compile_data = ["//code_modes/cpp:licenses.json"],
+    data = [
+        "//src/bin:clang_headers",
+        "//src/bin:freehands",
+        "//src/bin:llvm_license",
+    ] + _WORKERS + _MANIFESTS + _NOTICES,
+    rustc_env = {
+        "FH_PROFILE": "$(COMPILATION_MODE)",
+        "FH_HOST": "$(rootpath //src/bin:freehands)",
+        "FH_CLANG_HEADERS": "$(rootpath //src/bin:clang_headers)",
+        "FH_LLVM_LICENSE": "$(rootpath //src/bin:llvm_license)",
+        "FH_PROVIDERS": ",".join([
+            "%s=$(rootpath //code_modes/%s:freehands_%s)|$(rootpath //code_modes/%s:plugin.toml)" % (m, m, m, m)
+            for m in MODES
+        ]),
+        "FH_NOTICES": ",".join(["$(rootpath %s)" % notice for notice in _NOTICES]),
+    },
+    tags = ["manual"],
+    deps = all_crate_deps(normal = True, cargo_only = True),
+)
 
 [rust_binary(
     name = task,
     args = [task],
-    srcs = ["main.rs", "archive.rs", "//bazel:runfiles.rs"],
+    srcs = ["main.rs"],
     crate_root = "main.rs",
-    compile_data = ["//code_modes/cpp:licenses.json"],
-    data = ["//src/bin:freehands"],
-    rustc_env = {
-        "FH_PROFILE": "$(COMPILATION_MODE)",
-        "FH_BAZEL_MODES": ",".join(MODES),
-        "FH_HOST": "$(rootpath //src/bin:freehands)",
-    },
     tags = ["manual"],
-    deps = all_crate_deps(normal = True, cargo_only = True),
+    deps = [":distribution"],
 ) for task in ["install", "package"]]
 
 rust_test(
     name = "package_test",
-    crate = ":package",
+    crate = ":distribution",
 )
