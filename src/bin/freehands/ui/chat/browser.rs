@@ -171,7 +171,7 @@ impl Browser {
         }
         None
     }
-    fn draw(&mut self, f: &mut Frame, p: Palette, startup: bool) {
+    fn draw(&mut self, f: &mut Frame, p: Palette, startup: bool, fork: bool) {
         let screen = f.area();
         f.render_widget(Block::default().bg(p.base), screen);
         let area = screen.inner(Margin::new(2, 1));
@@ -180,11 +180,12 @@ impl Browser {
         } else {
             "this folder"
         };
+        let verb = if fork { "Fork" } else { "Resume" };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .fg(p.edge)
             .title(
-                format!(" Resume a session · {scope} · {} ", self.hits.len())
+                format!(" {verb} a session · {scope} · {} ", self.hits.len())
                     .fg(p.accent)
                     .bold(),
             );
@@ -294,11 +295,20 @@ impl Browser {
         } else {
             "all folders"
         };
-        let esc = if startup { "new session" } else { "back" };
+        let esc = if fork {
+            "cancel"
+        } else if startup {
+            "new session"
+        } else {
+            "back"
+        };
         if !editing {
+            let enter = if fork { "fork" } else { "open" };
             f.render_widget(
-                format!("Ctrl+A {scope} · Ctrl+R rename · Ctrl+D delete · Enter open · Esc {esc}")
-                    .fg(p.accent),
+                format!(
+                    "Ctrl+A {scope} · Ctrl+R rename · Ctrl+D delete · Enter {enter} · Esc {esc}"
+                )
+                .fg(p.accent),
                 help,
             );
         }
@@ -312,6 +322,7 @@ pub(super) async fn pick(
     home: &Path,
     cwd: &Path,
     current: Option<&str>,
+    fork: bool,
     theme: Theme,
     keys: &mut EventStream,
     term: &mut Terminal,
@@ -319,6 +330,7 @@ pub(super) async fn pick(
     let root = home.to_owned();
     let mut rows = tokio::task::spawn_blocking(move || session::browse(&root, None)).await??;
     rows.retain(|m| Some(m.id.as_str()) != current);
+    anyhow::ensure!(!fork || !rows.is_empty(), "No saved sessions to fork");
     if rows.is_empty() && current.is_none() {
         return Ok(None);
     }
@@ -326,7 +338,7 @@ pub(super) async fn pick(
     picker.branches = crate::sessions::siblings(cwd);
     picker.refresh(cwd);
     loop {
-        term.draw(|f| picker.draw(f, theme.palette(), current.is_none()))?;
+        term.draw(|f| picker.draw(f, theme.palette(), current.is_none(), fork))?;
         let Some(event) = next_event(keys).await else {
             anyhow::bail!("Terminal closed")
         };

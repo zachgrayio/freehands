@@ -330,6 +330,11 @@ fn session_row(nav: Navigation, sessions: Memo<Vec<SessionEntry>>, id: String) -
                     })) {"Rename session…"}
                     MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
                         if let Some(row) = entry.get_untracked() {
+                            nav.request(Action::Fork(row.id));
+                        }
+                    })) {"Fork session"}
+                    MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()| {
+                        if let Some(row) = entry.get_untracked() {
                             nav.request(if local() { Action::Stop(row.id) } else { Action::Resume(row.id) });
                         }
                     })) {{move ||match state() {

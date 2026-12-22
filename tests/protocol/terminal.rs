@@ -958,3 +958,104 @@ async fn starlark_inspector_sees_model_bindings_and_unlocks() -> anyhow::Result<
     term.until("Parse error").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    fs::create_dir(dir.path().join(".git"))?;
+    let mut parent = Session::open(
+        home,
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    parent.journal("user", "PriorQuestion").await?;
+    parent.push(freehands::session::message("user", "PriorQuestion"));
+    parent.save().await?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home,
+        &[
+            "fork",
+            &parent.meta.id[..8],
+            "TryAnotherWay",
+            "--tool",
+            "bash",
+        ],
+    )
+    .await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    let mut ws = connect(&server).await?;
+    let request = recv(&mut ws).await;
+    let history = self_history(&request);
+    assert_eq!(history[0]["content"][0]["text"], "PriorQuestion");
+    assert_eq!(
+        history.last().expect("initial fork prompt")["content"][0]["text"],
+        "TryAnotherWay"
+    );
+    send(&mut ws, done("response", say("NewAnswer"))).await;
+    term.until("Worked for").await;
+    let child = freehands::session::all(home)?
+        .into_iter()
+        .find(|m| m.id != parent.meta.id)
+        .expect("forked conversation");
+    assert_eq!(child.forked_from.as_ref(), Some(&parent.meta.id));
+    term.type_keys("/fork\r");
+    // The first fork's Resumed divider can repaint during switching. Only the
+    // next worker's divider can contain its new session ID.
+    let next = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(m) = freehands::session::all(home)?
+                .into_iter()
+                .find(|m| m.forked_from.as_ref() == Some(&child.id))
+            {
+                return anyhow::Ok(m);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    term.until(&next.id[..8]).await;
+    term.type_keys("/rename Grandchild\r");
+    term.until("Renamed:").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let rows = freehands::session::all(home)?;
+    assert_eq!(rows.len(), 3);
+    let grandchild = rows
+        .iter()
+        .find(|m| m.title == "Grandchild")
+        .expect("slash fork");
+    assert_eq!(grandchild.forked_from.as_ref(), Some(&child.id));
+    assert_eq!(grandchild.calls, 0);
+    assert_eq!(parent.meta.calls, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_picker_cancel_does_not_create_a_session() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let mut s = Session::open(
+        home.path(),
+        dir.path(),
+        Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    s.journal("user", "PickerSource").await?;
+    s.save().await?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["fork", "--tool", "bash"]).await?;
+    term.until("Fork a session").await;
+    term.type_keys("\x1b");
+    wait_for_exit(&mut term).await?;
+    assert_eq!(freehands::session::all(home.path())?.len(), 1);
+    Ok(())
+}

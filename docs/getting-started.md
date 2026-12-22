@@ -31,6 +31,7 @@ Run `freehands` in your project directory. Try asking, "Where does this applicat
 | Choose a project in the desktop app | `freehands --gui` |
 | Continue the latest session in this directory | `freehands -c` |
 | Browse saved sessions | `freehands --resume` |
+| Fork a session by unique ID prefix | `freehands fork 1bc123` |
 | Start with JavaScript instead of OCaml | `freehands --tool javascript` |
 | Run one task and exit | `freehands exec "Run the tests"` |
 | Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
@@ -40,6 +41,14 @@ Run `freehands` in your project directory. Try asking, "Where does this applicat
 Interactive sessions in the same directory [coordinate edits](peering.md#try-it). To opt in for a one-shot task, use `freehands exec --peer`.
 
 With `freehands --tool bash exec`, each command runs in a fresh shell. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
+
+## Fork a conversation
+
+Right-click a session in the sidebar and choose **Fork session**, or type `/fork` in the current chat. `freehands fork` opens a picker. To send the first message immediately, use `freehands fork 1bc123 "Try a different approach"`.
+
+The fork starts with the saved conversation, context, tool outputs, model and code mode. During an active turn it uses the checkpoint before that turn. The original can keep running. The fork has its own history, usage counters, notebook and undo history. API memory continues from the last completed server response and still requires that response to be available.
+
+**Both sessions edit the same files.** Forking does not create a Git worktree. Deleting the original session does not delete the fork.
 
 ## Shared context
 

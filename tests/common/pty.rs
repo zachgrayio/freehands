@@ -110,7 +110,10 @@ pub(crate) async fn launch_terminal(
     };
     let pair = native_pty_system().openpty(size)?;
     let mut cmd = CommandBuilder::new(crate::host::executable());
-    cmd.args(["--auth", "api", "--memory", "self", "tui"]);
+    cmd.args(["--auth", "api", "--memory", "self"]);
+    if args.first() != Some(&"fork") {
+        cmd.arg("tui");
+    }
     cmd.args(args);
     cmd.cwd(dir);
     cmd.env_remove("FREEHANDS_PEERING");
