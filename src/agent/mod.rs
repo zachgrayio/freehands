@@ -370,17 +370,8 @@ impl<R: shell::Runner> Agent<R> {
         let mut turn = c.clone();
         turn.cancel = c.cancel.child_token();
         let _guard = turn.cancel.clone().drop_guard();
-        let scope = if self.peer.as_ref().is_none_or(|p| p.is_read(&[], &turn)) {
-            self.runner.inspection_turn(
-                self.settings.tool,
-                &self.session.meta.cwd,
-                &self.session.dir,
-            )
-        } else {
-            shell::InspectionTurn::default()
-        };
-        let (r, inspectors) = scope.run(&turn.cancel, self.run(text, images, &turn)).await;
-        let cleanup = self.runner.finish_turn().await.and(inspectors);
+        let r = Box::pin(self.run(text, images, &turn)).await;
+        let cleanup = self.runner.finish_turn().await;
         if let Err(error) = &cleanup
             && let Err(e) = self
                 .session

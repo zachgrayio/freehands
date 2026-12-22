@@ -486,7 +486,21 @@ async fn start_exec(
     tokio::process::Child,
     Socket,
 )> {
-    let dir = tempfile::tempdir()?;
+    start_exec_in(tool, home, tempfile::tempdir()?, empty_path, exec_options).await
+}
+
+async fn start_exec_in(
+    tool: &str,
+    home: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    empty_path: bool,
+    exec_options: &[&str],
+) -> Result<(
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tokio::process::Child,
+    Socket,
+)> {
     // Git runs shell aliases at the repository root. A temp directory may
     // itself live under a checkout (for example, a tracked home directory).
     git2::Repository::init(dir.path())?;

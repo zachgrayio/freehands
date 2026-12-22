@@ -23,6 +23,28 @@ flowchart LR
 2. Declare only supported capabilities in `plugin.toml`. Implement `prompt`, `initialize` and `execute` with `eval` first. The worker must confirm the manifest on startup. Keep stdout for protocol frames and flush program output to the supplied file before replying.
 3. Follow the [protocol v1 reference](../docs/code-mode-protocol.md) for registration, wire examples, limits and optional operations. **Workers are not sandboxed.** Test in a disposable project. `freehands code_mode check NAME` checks startup, not evaluation; run a real cell and test error recovery too.
 
+## Host inspection benchmark
+
+```sh
+bazel build -c opt //:freehands_full
+bazel run -c opt //tools/worker_bench:inspectors -- --bench
+```
+
+The [host benchmark](../tools/worker_bench/benches/inspectors.rs) exercises the real local runner, process supervision, inspection pool and cleanup, without a model or artificial delays. It uses providers with `prewarm_inspect = true`. `immediate` begins cold. Prepared cases supply the previous batch's demand and wait for actual startup completion before timing the request. Criterion reports turn time minus that explicit wait, **not** an end-to-end speedup.
+
+For alternating cold/pooled CSV trials set `INSPECTOR_TRIALS=4` in the environment. Compare `request_ms` with `wall_ms` (includes initialization and retirement); `ready` and `pending` count pool checkouts. For continuous throughput instead, set `INSPECTOR_SECONDS=30` to run four concurrent inspections per wave without waiting for prewarming. Both modes check every result. CI runs Criterion only for `[bench-modes]`.
+
+### Windows x64 host results
+
+Optimized build, single inspection, Criterion point estimates (10 samples). The prepared measurement excludes the wait for a worker that was started after a previous batch. The continuous test uses four lanes over five seconds without a readiness barrier.
+
+| Provider | Cold | Prepared | Continuous cold / s | Continuous pooled / s |
+|---|---:|---:|---:|---:|
+| C++ | 529.07 ms | 25.14 ms | 7.29 | 7.27 |
+| OCaml | 157.65 ms | 5.05 ms | 24.37 | 24.46 |
+
+Pooling moves initialization into the gap between tool batches. The first request still starts cold, and the continuous run shows no meaningful throughput improvement.
+
 ## Protocol benchmarks
 
 ```sh

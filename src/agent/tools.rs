@@ -71,6 +71,7 @@ impl<R: shell::Runner> Agent<R> {
                 }),
             });
         }
+        let mut demand = 0;
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
@@ -175,8 +176,14 @@ impl<R: shell::Runner> Agent<R> {
                 Some(w) => w.during(run, c, commands, Some(&declared)).await,
                 None => run.await,
             };
-            if inspecting && !c.cancel.is_cancelled() {
-                shell::InspectionTurn::finish_wave(commands);
+            // Only predict another inspection wave if the response ended in
+            // unreserved reads. Never start speculative work ahead of an eval.
+            if pending.peek().is_none()
+                && inspecting
+                && declared.is_empty()
+                && guard.as_ref().is_none_or(|g| !g.reserved())
+            {
+                demand = done.len();
             }
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
@@ -230,7 +237,17 @@ impl<R: shell::Runner> Agent<R> {
                 c.emit(Event::Steered(display)).await;
             }
         }
-        self.session.save().await
+        self.session.save().await?;
+        self.runner
+            .prepare_inspections(
+                self.settings.tool,
+                &self.session.meta.cwd,
+                &self.session.dir,
+                demand,
+                &c.cancel,
+            )
+            .await;
+        Ok(())
     }
 }
 

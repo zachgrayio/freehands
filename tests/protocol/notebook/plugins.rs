@@ -91,11 +91,12 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
     assert!(!cli(home.path(), &["list"])?.contains("python"));
     Ok(())
 }
-#[tokio::test]
-async fn prewarmed_inspectors_are_consumed_once_and_refilled_after_a_wave() -> Result<()> {
+// Control actual interpreter handshakes over a second pipe. No polling or
+// assumptions about how long an interpreter takes to launch.
+async fn inspector_fixture() -> Result<(tempfile::TempDir, TcpListener)> {
     let home = tempfile::tempdir()?;
+    let control = TcpListener::bind("127.0.0.1:0").await?;
     let worker = include_str!("../../../code_modes/examples/python/worker.py")
-        .replace("\r\n", "\n")
         .replace("name=\"python\"", "name=\"warm\"")
         .replace(
             "\"persistent\": True",
@@ -106,13 +107,15 @@ async fn prewarmed_inspectors_are_consumed_once_and_refilled_after_a_wave() -> R
             "request[\"action\"] != \"inspect\"",
         )
         .replace(
-            "        continue\n    if request[\"type\"] == \"check\"",
-            r#"        marker = str(os.getpid()) + '-' + os.urandom(8).hex()
-        namespace['__marker'] = marker
-        open(os.path.join(os.path.dirname(__file__), marker), 'w').close()
-        continue
-    if request["type"] == "check""#,
-        );
+            "        send(type=\"ready\"",
+            r#"        import socket
+        control = socket.create_connection(('127.0.0.1', PORT))
+        namespace['__marker'] = str(control.getsockname()[1])
+        if control.recv(1) != b'y':
+            sys.exit(1)
+        send(type="ready""#,
+        )
+        .replace("PORT", &control.local_addr()?.port().to_string());
     install(home.path(), &worker)?;
     let registry = home.path().join("code_modes");
     let spec = fs::read_to_string(registry.join("python.toml"))?
@@ -120,39 +123,61 @@ async fn prewarmed_inspectors_are_consumed_once_and_refilled_after_a_wave() -> R
         .replace("prewarm_inspect = false", "prewarm_inspect = true")
         .replace("inspect = false", "inspect = true");
     fs::write(registry.join("warm.toml"), spec)?;
-    let (_dir, home, mut child, mut ws) = start_session("warm", home).await?;
-    let initialized = async |count| -> Result<Vec<String>> {
-        timeout(Duration::from_secs(10), async {
-            loop {
-                let mut pids = Vec::new();
-                for entry in fs::read_dir(home.path().join("example plugin"))? {
-                    let name = entry?.file_name().to_string_lossy().into_owned();
-                    if name.contains('-') {
-                        pids.push(name);
-                    }
-                }
-                if pids.len() >= count {
-                    return Ok(pids);
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await?
-    };
-    // Observe actual handshakes before sending any model code. No timing
-    // threshold on inspection latency is needed to prove the pool was used.
-    let first = initialized(2).await?;
-    assert_eq!(first.len(), 2);
+    Ok((home, control))
+}
+
+async fn launch(control: &TcpListener, answer: &[u8]) -> Result<TcpStream> {
+    use tokio::io::AsyncWriteExt;
+    let (mut stream, _) = timeout(Duration::from_secs(5), control.accept()).await??;
+    stream.write_all(answer).await?;
+    Ok(stream)
+}
+
+async fn reaped(mut stream: TcpStream) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    match timeout(Duration::from_secs(5), stream.read_u8()).await? {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            Ok(())
+        }
+        result => anyhow::bail!("expected worker socket closure: {result:?}"),
+    }
+}
+
+async fn wave(ws: &mut Socket, id: &str, count: usize) {
     let args = json!({"action":"inspect", "code":"assert 'used' not in globals(); used=True; print(__marker)"});
-    let calls = (0..4)
+    let calls = (0..count)
         .map(|i| {
             json!({
-                "type":"function_call", "name":"warm", "call_id":format!("warm{i}"),
+                "type":"function_call", "name":"warm", "call_id":format!("{id}{i}"),
                 "arguments":args.to_string()
             })
         })
         .collect();
-    send(&mut ws, done("wave", Value::Array(calls))).await;
+    send(ws, done(id, Value::Array(calls))).await;
+}
+
+#[tokio::test]
+async fn peered_inspectors_are_consumed_once_and_reaped_on_finish() -> Result<()> {
+    let (home, control) = inspector_fixture().await?;
+    let (dir, home, mut peer, mut other) = start_exec("bash", home, false, &["--peer"]).await?;
+    let (_dir, _home, mut child, mut ws) =
+        start_exec_in("warm", home, dir, false, &["--peer"]).await?;
+    wave(&mut ws, "first", 2).await;
+    for _ in 0..2 {
+        launch(&control, b"y").await?;
+    }
+    let reply = recv(&mut ws).await;
+    assert!(reply.to_string().contains("[inspect 0]"), "{reply}");
+    let a = launch(&control, b"y").await?;
+    let b = launch(&control, b"y").await?;
+    wave(&mut ws, "second", 2).await;
     let reply = recv(&mut ws).await;
     let results: Vec<_> = reply["input"]
         .as_array()
@@ -160,29 +185,127 @@ async fn prewarmed_inspectors_are_consumed_once_and_refilled_after_a_wave() -> R
         .iter()
         .filter_map(|item| item["output"].as_str())
         .collect();
-    assert_eq!(results.len(), 4, "{results:?}");
-    for pid in first {
-        assert_eq!(
+    for worker in [a, b] {
+        let marker = worker.peer_addr()?.port().to_string();
+        ensure!(
             results
                 .iter()
-                .filter(|s| s.lines().next() == Some(pid.as_str()))
-                .count(),
-            1,
+                .any(|s| s.lines().next() == Some(marker.as_str()) && s.contains("[inspect 0]")),
             "{results:?}"
         );
+        reaped(worker).await?;
     }
-    assert!(
-        results.iter().all(|s| s.contains("[inspect 0]")),
-        "{results:?}"
-    );
-    // Four consumed workers and four fresh replacements.
-    assert_eq!(initialized(8).await?.len(), 8);
+    // Leave two real workers stalled in initialize. Finishing must interrupt
+    // their handshake, not wait for the provider's ten-second timeout.
+    let a = launch(&control, b"").await?;
+    let b = launch(&control, b"").await?;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
-        timeout(Duration::from_secs(10), child.wait())
+        timeout(Duration::from_secs(5), child.wait())
             .await??
             .success()
     );
+    reaped(a).await?;
+    reaped(b).await?;
+    send(&mut other, done("peer", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), peer.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_speculation_keeps_healthy_slot_and_stops_refilling() -> Result<()> {
+    let (home, control) = inspector_fixture().await?;
+    let (_dir, _home, mut child, mut ws) = start_session("warm", home).await?;
+    wave(&mut ws, "first", 2).await;
+    for _ in 0..2 {
+        launch(&control, b"y").await?;
+    }
+    recv(&mut ws).await;
+    let failed = launch(&control, b"n").await?;
+    let healthy = launch(&control, b"y").await?;
+    reaped(failed).await?;
+    wave(&mut ws, "next", 1).await;
+    let reply = recv(&mut ws).await;
+    ensure!(
+        reply
+            .to_string()
+            .contains(&healthy.peer_addr()?.port().to_string()),
+        "{reply}"
+    );
+    reaped(healthy).await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspector_budget_cancellation_and_failed_launch_backoff() -> Result<()> {
+    use freehands::shell::{Cell, Local, Runner, ToolMode};
+    use tokio_util::sync::CancellationToken;
+
+    let (home, control) = inspector_fixture().await?;
+    let mode: ToolMode = "warm".parse().expect("test provider ID");
+    mode.register(home.path()).await?;
+    let dir = home.path();
+    let cancel = CancellationToken::new();
+    let mut first = Local::new(1);
+    let mut second = Local::new(8);
+    first.prepare_inspections(mode, dir, dir, 8, &cancel).await;
+    let stalled = launch(&control, b"").await?;
+    second.prepare_inspections(mode, dir, dir, 8, &cancel).await;
+    assert_eq!(first.inspection_stats().launched, 1);
+    assert_eq!(second.inspection_stats().launched, 3);
+    // A dropped checkout must not orphan an interpreter whose handshake
+    // hasn't returned. Observe its actual OS socket, not a mocked task.
+    let args = Cell::decode_for(
+        r#"{"action":"inspect","code":"print(123)","timeout_s":1}"#,
+        mode,
+    )?;
+    let path = dir.join("output");
+    {
+        let pending = first.execute(&args, dir, dir, &path, &cancel);
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+    }
+    reaped(stalled).await?;
+    first.finish_turn().await?;
+    let mut pending = Vec::new();
+    for _ in 0..3 {
+        pending.push(launch(&control, b"").await?);
+    }
+    drop(second);
+    for child in pending {
+        reaped(child).await?;
+    }
+
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    let stalled = launch(&control, b"").await?;
+    let (_, status) = first.execute(&args, dir, dir, &path, &cancel).await?;
+    assert_eq!(status, 124);
+    reaped(stalled).await?;
+    first.finish_turn().await?;
+
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    let failed = launch(&control, b"n").await?;
+    first.wait_for_inspectors().await;
+    reaped(failed).await?;
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    assert_eq!(first.inspection_stats().launched, 1, "retry loop");
+    first.finish_turn().await?;
+    first.prepare_inspections(mode, dir, dir, 1, &cancel).await;
+    let idle = launch(&control, b"y").await?;
+    first.wait_for_inspectors().await;
+    first.prepare_inspections(mode, dir, dir, 0, &cancel).await;
+    reaped(idle).await?;
+    first.finish_turn().await?;
     Ok(())
 }
 

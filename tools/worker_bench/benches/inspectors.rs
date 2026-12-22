@@ -1,6 +1,6 @@
 //! Paired host-level turns. The only treatment is the runner's inspection scope.
 use criterion::Criterion;
-use freehands::shell::{Cell, InspectionStats, InspectionTurn, Local, Runner, ToolMode};
+use freehands::shell::{Cell, InspectionStats, Local, Runner, ToolMode};
 use futures_util::{StreamExt, stream};
 use std::{
     env, fs,
@@ -56,7 +56,6 @@ impl Fixture {
                 assert!(reply.contains(&(10000 + id).to_string()), "{code}: {reply}");
             })
             .await;
-        InspectionTurn::finish_wave(width);
     }
 
     async fn trial(&self, case: Case, pooled: bool) -> Sample {
@@ -65,57 +64,65 @@ impl Fixture {
         let tmp = tempfile::tempdir().expect("new trial directory");
         let dir = tmp.path();
         let start = Instant::now();
-        let scope = if pooled {
-            runner.inspection_turn(self.mode, dir, dir)
-        } else {
-            InspectionTurn::default()
-        };
+        // Prepared cases model a previous inspection batch. Time the real
+        // startup barrier separately; no timer simulates model inference.
+        if pooled && !matches!(case.name, "unused" | "immediate") {
+            runner
+                .prepare_inspections(self.mode, dir, dir, case.width.max(1), &cancel)
+                .await;
+        }
         let mut setup = Duration::ZERO;
         let mut requests = Duration::ZERO;
         let mut verified = 0;
-        let ((stats, end), cleanup) = scope
-            .run(&cancel, async {
-                for wave in 0..case.waves {
-                    if !matches!(case.name, "immediate" | "cancel") {
-                        let wait = Instant::now();
-                        InspectionTurn::wait_for_startup().await;
-                        setup += wait.elapsed();
-                    }
-                    if case.width != 0 {
-                        let request = Instant::now();
-                        if case.name == "mixed" {
-                            let code = self.expr.replace('@', &(100 + wave).to_string());
-                            let json = serde_json::json!({"action":"eval", "code":code});
-                            let args = Cell::decode_for(&json.to_string(), self.mode)
-                                .expect("eval fixture");
-                            let (reply, status) = runner
-                                .execute(
-                                    &args,
-                                    dir,
-                                    dir,
-                                    &dir.join(format!("eval-{wave}")),
-                                    &cancel,
-                                )
-                                .await
-                                .expect("eval failed");
-                            assert_eq!(status, 0, "{reply}");
-                            assert!(reply.contains(&(10100 + wave).to_string()), "{reply}");
-                        }
-                        self.wave(&runner, &cancel, dir, wave, case.width).await;
-                        requests += request.elapsed();
-                        verified += case.width;
-                    } else if case.name == "cancel" {
-                        cancel.cancel();
-                    }
+        for wave in 0..case.waves {
+            if !matches!(case.name, "immediate" | "cancel") {
+                let wait = Instant::now();
+                runner.wait_for_inspectors().await;
+                setup += wait.elapsed();
+            }
+            if case.width != 0 {
+                let request = Instant::now();
+                if case.name == "mixed" {
+                    let code = self.expr.replace('@', &(100 + wave).to_string());
+                    let json = serde_json::json!({"action":"eval", "code":code});
+                    let args =
+                        Cell::decode_for(&json.to_string(), self.mode).expect("eval fixture");
+                    let (reply, status) = runner
+                        .execute(&args, dir, dir, &dir.join(format!("eval-{wave}")), &cancel)
+                        .await
+                        .expect("eval failed");
+                    assert_eq!(status, 0, "{reply}");
+                    assert!(reply.contains(&(10100 + wave).to_string()), "{reply}");
                 }
-                (InspectionTurn::stats(), Instant::now())
-            })
-            .await;
-        cleanup.expect("inspector cleanup");
+                self.wave(&runner, &cancel, dir, wave, case.width).await;
+                requests += request.elapsed();
+                verified += case.width;
+                if pooled {
+                    runner
+                        .prepare_inspections(self.mode, dir, dir, case.width, &cancel)
+                        .await;
+                }
+            } else if case.name == "cancel" {
+                cancel.cancel();
+            }
+        }
+        let stats = runner.inspection_stats();
+        let end = Instant::now();
         runner.finish_turn().await.expect("runner cleanup");
         let wall = start.elapsed();
         let cleanup = end.elapsed();
-        assert_eq!(stats.launched > 0, pooled, "unexpected pool policy");
+        assert_eq!(
+            stats.launched > 0,
+            pooled && case.name != "unused",
+            "unexpected pool policy"
+        );
+        if pooled && case.name != "immediate" {
+            assert_eq!(
+                stats.ready,
+                case.width.min(LANES) * case.waves,
+                "unexpected cold fallback"
+            );
+        }
         Sample {
             wall,
             setup,
@@ -194,26 +201,26 @@ fn main() {
         if let Ok(seconds) = env::var("INSPECTOR_SECONDS") {
             let duration = Duration::from_secs(seconds.parse().expect("INSPECTOR_SECONDS"));
             for pooled in [false, true] {
-                let runner = Local::new(LANES);
+                let mut runner = Local::new(LANES);
                 let dir = tempfile::tempdir().expect("temp directory");
                 let cancel = CancellationToken::new();
-                let scope = if pooled {
-                    runner.inspection_turn(mode, dir.path(), dir.path())
-                } else {
-                    InspectionTurn::default()
-                };
                 let start = Instant::now();
-                let (completed, cleanup) = runtime.block_on(scope.run(&cancel, async {
+                let completed = runtime.block_on(async {
                     let mut waves = 0;
                     while start.elapsed() < duration {
                         fixture
                             .wave(&runner, &cancel, dir.path(), waves, LANES)
                             .await;
+                        if pooled {
+                            runner
+                                .prepare_inspections(mode, dir.path(), dir.path(), LANES, &cancel)
+                                .await;
+                        }
                         waves += 1;
                     }
+                    runner.finish_turn().await.expect("cleanup");
                     waves * LANES
-                }));
-                cleanup.expect("cleanup");
+                });
                 let wall = start.elapsed().as_secs_f64();
                 println!(
                     "{name} pooled={pooled} verified={completed} elapsed_s={wall:.3} inspections/s={:.2}",

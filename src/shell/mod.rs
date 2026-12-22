@@ -10,7 +10,7 @@ pub use cell::Cell;
 mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;
-pub use notebook::pool::{InspectionStats, InspectionTurn};
+pub use notebook::pool::InspectionStats;
 pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
 
 mod plugin;
@@ -67,9 +67,17 @@ pub trait Runner: Sync {
     fn max_concurrency(&self) -> usize {
         1
     }
-    /// Prepare a turn scope. Custom runners default to cold inspections.
-    fn inspection_turn(&self, _mode: ToolMode, _cwd: &Path, _session: &Path) -> InspectionTurn {
-        InspectionTurn::default()
+    /// Prepare for the next model response after a complete batch of tools.
+    /// A zero read demand retires idle workers. Remote runners may ignore it.
+    fn prepare_inspections(
+        &mut self,
+        _mode: ToolMode,
+        _cwd: &Path,
+        _session: &Path,
+        _demand: usize,
+        _cancel: &CancellationToken,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
     }
     /// Stop and join outstanding work before returning control to the user.
     fn finish_turn(&mut self) -> impl Future<Output = Result<()>> + Send {
@@ -107,8 +115,19 @@ pub struct Local {
 }
 
 impl Runner for Local {
-    fn inspection_turn(&self, mode: ToolMode, cwd: &Path, session: &Path) -> InspectionTurn {
-        InspectionTurn::local(mode, cwd, session, self.max_concurrency())
+    async fn prepare_inspections(
+        &mut self,
+        mode: ToolMode,
+        cwd: &Path,
+        session: &Path,
+        demand: usize,
+        cancel: &CancellationToken,
+    ) {
+        let demand = demand.min(self.max_concurrency());
+        self.notebook
+            .pool
+            .prepare(mode, cwd, session, demand, cancel)
+            .await;
     }
     async fn finish_turn(&mut self) -> Result<()> {
         self.notebook.finish_turn().await
@@ -186,6 +205,14 @@ impl Local {
             max_parallel_reads,
             ..Self::default()
         }
+    }
+    /// Wait for currently requested speculative startups to settle.
+    pub async fn wait_for_inspectors(&self) {
+        self.notebook.pool.wait_for_startup().await;
+    }
+    /// Snapshot this turn's speculative inspector activity.
+    pub fn inspection_stats(&self) -> InspectionStats {
+        self.notebook.pool.stats()
     }
     pub(crate) fn watch_process(&mut self) -> watch::Receiver<Option<Running>> {
         let (tx, rx) = watch::channel(None);

@@ -351,13 +351,17 @@ pub(super) struct Editor {
     pub local: shell::Local,
 }
 impl shell::Runner for Editor {
-    fn inspection_turn(
-        &self,
+    async fn prepare_inspections(
+        &mut self,
         mode: shell::ToolMode,
         cwd: &Path,
         session: &Path,
-    ) -> shell::InspectionTurn {
-        self.local.inspection_turn(mode, cwd, session)
+        demand: usize,
+        cancel: &CancellationToken,
+    ) {
+        self.local
+            .prepare_inspections(mode, cwd, session, demand, cancel)
+            .await;
     }
     async fn finish_turn(&mut self) -> anyhow::Result<()> {
         self.local.finish_turn().await
