@@ -1,0 +1,9 @@
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -955,4 +955,5 @@
+     # Pass linker inputs only for linking-like actions, not for example where
+     # the output is rlib. This avoids quadratic behavior where transitive noncrates are
+     # flattened on each transitive rust_library dependency.
+-    is_linking_action = crate_info.type not in ("lib", "rlib") or force_link_inputs
++    # Clippy only emits metadata, even when checking a binary or test.
++    is_linking_action = force_link_inputs or not _depend_on_metadata(crate_info, depend_on_metadata)
