@@ -2,6 +2,19 @@
 
 `freehands_ocaml` is a standalone [protocol v1 worker](../../docs/code-mode-protocol.md). It embeds the OCaml bytecode runtime and module interfaces. The host does not load OCaml into the UI process. For cell examples, see the [OCaml notebook guide](../../docs/ocaml.md).
 
+## How a cell runs
+
+```mermaid
+flowchart LR
+    Host[Freehands] -->|eval| Top[Live OCaml toplevel]
+    Prelude[prelude.ml] -->|load at startup| Top
+    Top -->|successful phrase| Stack[Binding checkpoints]
+    Stack -->|pop| Top
+    Host -->|inspect| Fresh[Disposable toplevel with prelude]
+```
+
+[src/notebook.ml](src/notebook.ml) evaluates one phrase ending in `;;` per call. In **Code**, try `let x = 21;;` and then `x * 2;;`. A checkpoint preserves the previous typing environment and values, not a deep copy. `pop` does not reverse mutations, file writes or process effects. Inspections have the [prelude](src/prelude.ml) but no live bindings.
+
 ## Build once
 
 Install the [native prerequisites](../../docs/getting-started.md#build-from-source). From the repository root:

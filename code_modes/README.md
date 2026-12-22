@@ -15,11 +15,11 @@ flowchart LR
     Host --> Jobs[Supervised background jobs]
 ```
 
-[OCaml](ocaml/), [Starlark](starlark/), [JavaScript](javascript/) and optional [C++](cpp/) keep state across cells. [Bash](bash/) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
+[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md) and optional [C++](cpp/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per command, even when Freehands reuses its supervisor during a turn. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
 
 ## Add a provider
 
-1. Start from the [Python example](examples/python/) or use the [Rust wire types](protocol/src/lib.rs). A third-party worker needs neither a host change nor a specific implementation language.
+1. Start from the [Python example](examples/python/README.md) or use the [Rust wire types](protocol/src/lib.rs). A third-party worker needs neither a host change nor a specific implementation language.
 2. Declare only supported capabilities in `plugin.toml`. Implement `prompt`, `initialize` and `execute` with `eval` first. The worker must confirm the manifest on startup. Keep stdout for protocol frames and flush program output to the supplied file before replying.
 3. Follow the [protocol v1 reference](../docs/code-mode-protocol.md) for registration, wire examples, limits and optional operations. **Workers are not sandboxed.** Test in a disposable project. `freehands code_mode check NAME` checks startup, not evaluation; run a real cell and test error recovery too.
 
@@ -42,8 +42,10 @@ Optimized build, single inspection, Criterion point estimates (10 samples). The 
 |---|---:|---:|---:|---:|
 | C++ | 529.07 ms | 25.14 ms | 7.29 | 7.27 |
 | OCaml | 157.65 ms | 5.05 ms | 24.37 | 24.46 |
+| JavaScript | 19.67 ms | 3.77 ms | 178.70 | 180.63 |
+| Starlark | 15.03 ms | 1.58 ms | 205.71 | 215.08 |
 
-Pooling moves initialization into the gap between tool batches. The first request still starts cold, and the continuous run shows no meaningful throughput improvement.
+JavaScript and Starlark were measured in a separate run. Including startup and cleanup, median single-inspection wall time across ten paired trials was 20.22 → 19.15 ms for JavaScript and 14.27 → 15.85 ms for Starlark. Pooling moves initialization into the gap between tool batches. The first request still starts cold, and the continuous run shows no meaningful throughput improvement.
 
 ## Protocol benchmarks
 

@@ -1,6 +1,7 @@
 name = "javascript"
 label = "JavaScript"
 protocol = 1
+prewarm_inspect = true
 command = "../freehands_javascript"
 priority = 5
 [editor]
