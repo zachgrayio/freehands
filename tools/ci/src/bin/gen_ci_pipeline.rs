@@ -65,10 +65,12 @@ fn commands(platform: &str, mode: &str, tagged: bool, message: &str) -> Vec<Stri
 fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
     // Main verifies the optimized package without retaining it in Buildkite.
     let tagged = !tag.is_empty();
-    let mode = if branch == "main" || tagged {
-        "--compilation_mode=opt"
-    } else {
+    let pre_merge = branch != "main" && !tagged;
+    let checks = pre_merge.then_some("checks");
+    let mode = if pre_merge {
         "--compilation_mode=fastbuild"
+    } else {
+        "--compilation_mode=opt"
     };
     let archive =
         |path: &str| -> Vec<String> { tagged.then(|| path.to_owned()).into_iter().collect() };
@@ -95,14 +97,16 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
             } }
         ],
         steps: [
-            command {
-                key: "checks", label: "Rust checks", agents: { queue: "linux-small" },
-                timeout_in_minutes: 45,
-                cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
-                commands: runtime!(commands("checks", mode, tagged, message))
+            if pre_merge {
+                command {
+                    key: "checks", label: "Rust checks", agents: { queue: "linux-small" },
+                    timeout_in_minutes: 45,
+                    cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
+                    commands: runtime!(commands("checks", mode, tagged, message))
+                }
             },
             command {
-                key: "linux", label: "Linux", depends_on: ["checks"],
+                key: "linux", label: "Linux", depends_on: [..checks],
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
                 env: { CRITERION_HOME: "/workdir/criterion" },
@@ -110,7 +114,7 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
                 artifact_paths: runtime!(linux_artifacts)
             },
             command {
-                key: "macos", label: "macOS", depends_on: ["checks"],
+                key: "macos", label: "macOS", depends_on: [..checks],
                 no_default_plugins: true, agents: { queue: "macos-medium" },
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
@@ -118,7 +122,7 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
                 artifact_paths: runtime!(archive("freehands-macos-arm64.tar.gz"))
             },
             command {
-                key: "windows", label: "Windows", depends_on: ["checks"],
+                key: "windows", label: "Windows", depends_on: [..checks],
                 no_default_plugins: true, agents: { queue: "windows-medium" },
                 timeout_in_minutes: 120,
                 commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
@@ -154,32 +158,40 @@ mod tests {
         ] {
             let yaml: Value = serde_yaml::from_str(&generate(branch, tag, message)?)?;
             let steps = yaml["steps"].as_sequence().expect("steps");
-            assert_eq!(steps.len(), 5);
-            let checks = &steps[0];
-            assert_eq!(checks["key"], "checks");
-            assert_eq!(checks["agents"]["queue"], "linux-small");
-            assert!(checks["depends_on"].is_null());
-            assert!(checks["artifact_paths"].is_null());
-            assert!(checks["plugins"].is_sequence());
-            assert_eq!(checks["plugins"], steps[1]["plugins"]);
-            assert!(steps[2..].iter().all(|step| step["plugins"].is_null()));
-            let gate: Vec<String> = serde_yaml::from_value(checks["commands"].clone())?;
-            assert_eq!(gate.len(), 1);
-            assert!(gate[0].starts_with("bazel build ") && gate[0].contains("//..."));
-            let mode = if branch == "main" || !tag.is_empty() {
-                "opt"
+            let (mode, native) = if branch == "main" || !tag.is_empty() {
+                assert_eq!(steps.len(), 4);
+                assert!(!steps.iter().any(|step| step["key"] == "checks"));
+                ("opt", steps.as_slice())
             } else {
-                "fastbuild"
+                assert_eq!(steps.len(), 5);
+                let checks = &steps[0];
+                assert_eq!(checks["key"], "checks");
+                assert_eq!(checks["agents"]["queue"], "linux-small");
+                assert!(checks["depends_on"].is_null());
+                assert!(checks["artifact_paths"].is_null());
+                assert_eq!(checks["plugins"], steps[1]["plugins"]);
+                let gate: Vec<String> = serde_yaml::from_value(checks["commands"].clone())?;
+                assert_eq!(gate.len(), 1);
+                assert!(gate[0].starts_with("bazel build ") && gate[0].contains("//..."));
+                assert!(gate[0].contains("--compilation_mode=fastbuild"));
+                assert!(gate[0].contains("--config=ci_checks "));
+                assert!(gate[0].contains("--config=ci "));
+                ("fastbuild", &steps[1..])
             };
-            assert!(gate[0].contains(&format!("--compilation_mode={mode}")));
-            assert!(gate[0].contains("--config=ci_checks "));
-            assert!(gate[0].contains("--config=ci "));
-            for (step, os) in steps[1..].iter().zip(["linux", "macos", "windows"]) {
+            assert!(native[0]["plugins"].is_sequence());
+            assert!(native[1..].iter().all(|step| step["plugins"].is_null()));
+            assert_eq!(native[3]["key"], "release");
+            assert_eq!(
+                native[3]["depends_on"],
+                serde_yaml::to_value(["linux", "macos", "windows"])?
+            );
+            for (step, os) in native.iter().zip(["linux", "macos", "windows"]) {
                 assert_eq!(step["key"], os);
-                assert_eq!(
-                    step["depends_on"].as_sequence().expect("depends_on"),
-                    &[Value::from("checks")]
-                );
+                if mode == "opt" {
+                    assert!(step["depends_on"].is_null(), "unexpected dependency: {os}");
+                } else {
+                    assert_eq!(step["depends_on"], serde_yaml::to_value(["checks"])?);
+                }
                 if tag.is_empty() && (branch == "main" || message.is_empty()) {
                     assert!(
                         step["artifact_paths"].is_null(),
