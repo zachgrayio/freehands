@@ -199,7 +199,7 @@ impl Request {
             h.update(part.len().to_le_bytes());
             h.update(part.as_bytes());
         }
-        serde_json::to_writer(&mut h, &self.history.developer_prefix()).expect("SELF prefix");
+        serde_json::to_writer(&mut h, &self.history.continuation_prefix()).expect("SELF prefix");
         // Code modes have distinct base and workspace schemas.
         serde_json::to_writer(&mut h, &self.tools).expect("SELF tools");
         h.finalize().into()
@@ -440,7 +440,9 @@ mod tests {
         let first = request("rules", "");
         assert_ne!(first.signature(), request("changed", "").signature());
         let bound = request("rules", "editor");
-        assert!(!bound.history.can_resume());
+        assert!(bound.history.can_resume());
+        assert_ne!(first.signature(), bound.signature());
+        assert_ne!(bound.signature(), request("rules", "changed").signature());
         let wire = to_value(bound)?;
         assert!(wire.get("instructions").is_none());
         assert_eq!(
