@@ -22,15 +22,20 @@ def _sdk(ctx):
     sdk = ctx.actions.declare_directory("ocaml_sdk")
     headers = ctx.actions.declare_directory("runtime/caml")
     archives = [ctx.actions.declare_file("runtime/" + name) for name in ctx.attr.archives]
+    env = dict(ctx.attr.environment)
+    if ctx.file.cygwin:
+        # This unsandboxed host action uses the repository in place. Key the
+        # cache on package versions, not machine-specific installation paths.
+        env["FREEHANDS_CYGWIN_DB"] = ctx.file.cygwin.path
     ctx.actions.run(
         executable = ctx.attr.builder[DefaultInfo].files_to_run,
         arguments = [ctx.file.bootstrap.path, sdk.path, headers.path] + [a.path for a in archives],
-        inputs = [ctx.file.bootstrap] + ctx.files.lock,
+        inputs = [ctx.file.bootstrap] + ctx.files.lock + ctx.files.cygwin,
         outputs = [sdk, headers] + archives,
         # Only building the SDK needs native opam installation prerequisites.
         execution_requirements = {"no-remote-exec": "1", "no-sandbox": "1"},
         use_default_shell_env = True,
-        env = ctx.attr.environment,
+        env = env,
         mnemonic = "OcamlSdk",
         progress_message = "Building locked OCaml SDK",
     )
@@ -45,6 +50,7 @@ ocaml_sdk = rule(
         "archives": attr.string_list(mandatory = True),
         "bootstrap": attr.label(allow_single_file = True, mandatory = True),
         "builder": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "cygwin": attr.label(allow_single_file = True),
         "environment": attr.string_dict(),
         "lock": attr.label_list(allow_files = True, mandatory = True),
     },

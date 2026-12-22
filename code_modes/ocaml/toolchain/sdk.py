@@ -52,18 +52,17 @@ def export(prefix, sdk, headers, archives):
 
 def main(bootstrap, sdk, headers, *archives):
     # A fresh switch cannot leak the user's opam config, package pins or credentials
-    # into the cached SDK. Windows opam needs short paths for its private Cygwin.
+    # into the cached SDK. Keep Windows paths short by working at the execroot.
     bash = os.environ.get("FREEHANDS_BASH", "bash")
     if WINDOWS and "FREEHANDS_BASH" not in os.environ:
         git = Path(subprocess.check_output(["git", "--exec-path"], text=True).strip())
         bash = git.parents[2] / "bin/bash.exe"
-    parent = Path(sdk.resolve().anchor) / "fhci" if WINDOWS else None
-    if parent:
-        parent.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="o") as tmp:
         root = Path(tmp).resolve()
         env = dict(os.environ, OPAMROOT=root.as_posix())
         if WINDOWS:
+            db = Path(env.pop("FREEHANDS_CYGWIN_DB")).resolve(strict=True)
+            env["FREEHANDS_CYGWIN"] = str(db.parents[2])
             # Python uppercases Windows environment keys. Cygwin's msvs-detect
             # uses case-sensitive printenv to locate Visual Studio's vswhere.exe.
             env["ProgramFiles(x86)"] = env.pop("PROGRAMFILES(X86)")

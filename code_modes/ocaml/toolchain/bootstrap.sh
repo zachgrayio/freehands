@@ -20,7 +20,7 @@ case "$(uname -s):$(uname -m)" in
         cache=$(cygpath -u "$OPAMROOT")
         switch=win
         compiler+=(system-msvc)
-        init+=(--cygwin-internal-install --git-location="$(cygpath -w /cmd)") ;;
+        init+=(--git-location="$(cygpath -w /cmd)") ;;
     Linux:x86_64) platform=x86_64-linux; digest=b533d393a6967150d6ef41cb3d71e147e93ecbabeb59e921aa412c0ae79ebe3d ;;
     Linux:aarch64) platform=arm64-linux; digest=8b24ef2f3f44a31763f54878454fb52afa1f2db7e00abed58b8d4e7ee7e290a6 ;;
     Darwin:x86_64) platform=x86_64-macos; digest=c5bb19c813ae9a4317b5ff2845ba52a51c96648c08faa0ecc14900fb61b198c7 ;;
@@ -52,6 +52,21 @@ prepare() {
         chmod +x "$opam"
     fi
     if [[ ! -f $cache/config ]]; then
+        if [[ $switch == win ]]; then
+            if [[ ${1:-} == --prepare ]]; then
+                # Bazel provides a separate repository, never a system install.
+                cygwin=${FREEHANDS_CYGWIN:?Missing Bazel Cygwin repository}
+            else
+                # Standalone Cargo uses the same hidden setup in its private cache.
+                local tools="$cache/.cygwin" sha file
+                mkdir -p "$tools"
+                read -r sha file < "$root/cygwin.sha256"
+                fetch "https://cygwin.com/setup/$file" "$tools/setup-x86_64.exe" "$sha"
+                bash "$root/cygwin.sh" "$tools"
+                cygwin=$(cygpath -w "$tools/root")
+            fi
+            init+=(--cygwin-location="$cygwin")
+        fi
         "$opam" init "${init[@]}"
     fi
     if [[ ! -f $cache/$switch/.opam-switch/switch-config ]]; then
@@ -87,7 +102,7 @@ unpack() {
 # updated switch, even if another branch switches back to the previous lock.
 if [[ ! -x $opam || ! -f $stamp || $(cat "$stamp") != "$key" ]]; then
     echo 'Preparing cached OCaml 5.3 build tools. The first build may take several minutes.' >&2
-    (prepare) >&2
+    (prepare "$@") >&2
     echo "$key" > "$stamp"
 fi
 # Bazel exports a standalone SDK; only Cargo re-enters its build script.

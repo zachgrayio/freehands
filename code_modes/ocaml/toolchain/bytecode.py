@@ -13,7 +13,7 @@ def main(sdk, output, *sources):
     stdlib = sdk / "ocaml"
     exe = ".exe" if os.name == "nt" else ""
     compiler = sdk / ("ocamlc.opt" + exe)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
         for source in sources:
             shutil.copyfile(source, Path(tmp) / source.name)
 
