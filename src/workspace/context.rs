@@ -81,7 +81,9 @@ impl Project {
             let shell = format!(
                 "tool: {} {}\n{}",
                 mode.label(),
-                if mode.is_notebook() {
+                if mode.is_auto() {
+                    "(choose an advertised provider per call)"
+                } else if mode.is_notebook() {
                     "notebook"
                 } else {
                     "(stateless)"

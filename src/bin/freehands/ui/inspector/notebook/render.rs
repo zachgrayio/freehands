@@ -10,13 +10,18 @@ use ratatui::{
 };
 
 impl Inspector {
-    pub(in crate::ui::inspector) fn draw_repl(&mut self, mut buf: Buffer, p: Palette) -> Buffer {
-        let area = buf
-            .area
-            .inner(Margin::new(if buf.area.width >= 60 { 2 } else { 0 }, 0));
+    pub(in crate::ui::inspector) fn draw_repl(
+        &mut self,
+        mut buf: Buffer,
+        area: Rect,
+        p: Palette,
+    ) -> Buffer {
+        let area = area.inner(Margin::new(if buf.area.width >= 60 { 2 } else { 0 }, 0));
         let b = &mut self.book;
         let state = b.runtime.shared_snapshot();
         let mode = b.runtime.mode();
+        let reads = b.runtime.inspections();
+        let saved = self.tabs.saved(mode);
         let caps = mode.capabilities();
         if state.running.is_some()
             || state.depth == 0
@@ -71,24 +76,47 @@ impl Inspector {
         } else {
             Rect::default()
         };
-        let status = if state.running.is_some() {
-            "Running"
+        let (status, color) = if state.running.is_some() {
+            ("Running", p.accent)
+        } else if reads.running != 0 {
+            ("Inspecting", p.accent)
+        } else if state.reset {
+            ("Reset", p.warn)
+        } else if !caps.persistent {
+            ("Stateless", p.muted)
         } else if state.live {
-            "Live"
+            ("Live", p.good)
+        } else if reads.total > 0 {
+            ("Inspections only", p.accent)
+        } else if saved.is_some() {
+            ("Saved · offline", p.muted)
         } else {
-            "Ready"
+            ("Ready", p.good)
         };
-        Line::from(vec![
-            format!("{}  ", mode.label()).bold(),
-            status.fg(p.good),
-            format!(
-                "  ·  {} cell{}",
-                state.depth,
-                if state.depth == 1 { "" } else { "s" }
-            )
-            .fg(p.muted),
-        ])
-        .render(title, &mut buf);
+        let mut heading = vec![format!("{}  ", mode.label()).bold(), status.fg(color)];
+        if caps.persistent && (state.live || reads.total == 0 && saved.is_none()) {
+            heading.push(
+                format!(
+                    "  ·  {} cell{}",
+                    state.depth,
+                    if state.depth == 1 { "" } else { "s" }
+                )
+                .fg(p.muted),
+            );
+        }
+        if reads.total > 0 {
+            heading.push(
+                format!(
+                    "  ·  {} inspection{}",
+                    reads.total,
+                    if reads.total == 1 { "" } else { "s" }
+                )
+                .fg(p.muted),
+            );
+        } else if !caps.persistent {
+            heading.push("  ·  fresh process per command".fg(p.muted));
+        }
+        Line::from(heading).render(title, &mut buf);
         let visible = caps.bindings && !b.hide_env && main.width >= 58;
         Line::from("Environment".underlined())
             .fg(if visible { p.accent } else { p.muted })
@@ -118,11 +146,11 @@ impl Inspector {
         b.env = env;
         b.filter_box = Rect::default();
         if visible {
-            b.environment(&state, p, &mut buf);
+            b.environment(&state, reads.total > 0, saved.is_some(), p, &mut buf);
         } else {
             b.filtering = false;
         }
-        b.worksheet(&state, cells, p, &mut buf);
+        b.worksheet(&state, &reads, saved, cells, p, &mut buf);
         self.notice_area = note;
         let warning = if b.confirm_pop {
             "Pop last cell? Y confirms · files and mutations stay changed"
@@ -176,10 +204,14 @@ impl Inspector {
         let [run, help] =
             Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).areas(foot);
         self.action = run;
-        Line::raw(" Run cell ")
-            .fg(p.accent)
-            .underlined()
-            .render(run, &mut buf);
+        Line::raw(if caps.persistent {
+            " Run cell "
+        } else {
+            " Run cmd  "
+        })
+        .fg(p.accent)
+        .underlined()
+        .render(run, &mut buf);
         Line::raw(if caps.bindings {
             "  Tab complete · Ctrl+Enter run · F6 history · F7 environment · Esc chat"
         } else {

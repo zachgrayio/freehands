@@ -1,9 +1,9 @@
 //! Read-only views for the interval in which the turn task owns the Agent.
 use super::{Input, Terminal, Ui, host::Tab, prompt::Slash};
-use crate::ui::inspector::{Inspector, Intent};
+use crate::ui::inspector::{Inspector, Intent, Runtimes};
 use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
-use freehands::{agent::Agent, peer::PeerView, session::Meta, shell::NotebookView};
+use freehands::{agent::Agent, peer::PeerView, session::Meta};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -15,7 +15,7 @@ pub(super) struct Views {
     meta: Meta,
     prefix: String,
     peers: Option<watch::Receiver<PeerView>>,
-    notebook: NotebookView,
+    notebook: Runtimes,
     browser: Option<Box<Inspector>>,
     refresh: Option<Instant>,
 }
@@ -27,7 +27,7 @@ impl Views {
             meta: a.session.meta.clone(),
             prefix: a.context_prefix(),
             peers: a.peer_view(),
-            notebook: a.notebook_view(),
+            notebook: Runtimes::new(a),
             browser: None,
             refresh: None,
         }
@@ -42,6 +42,18 @@ impl Views {
             (Ok(Slash::Trace), "") => Tab::Trace,
             (Ok(Slash::Edits), "") => Tab::Edits,
             (Ok(Slash::Code), "") => Tab::Notebook,
+            (Ok(Slash::Code), arg) if arg.starts_with("view ") => {
+                let name = arg[5..].trim();
+                let Some(view) = self.notebook.views.iter().find(|v| v.mode().name() == name)
+                else {
+                    ui.interaction
+                        .notify("Choose a provider enabled in auto mode");
+                    ui.prompt.set(s);
+                    return;
+                };
+                ui.drafts.selected = Some(view.mode());
+                Tab::Notebook
+            }
             (Ok(Slash::Context), "") => Tab::Context,
             (Ok(Slash::Settings), "") => {
                 ui.open_settings(&self.home, term).await;
@@ -129,10 +141,19 @@ impl Views {
         };
         ui.interaction.selection.clipboard = std::mem::take(&mut browser.interaction.clipboard);
         if browser.live_notebook {
-            ui.notebook_draft = browser.leave_notebook();
+            ui.drafts = browser.leave_notebook();
         }
         self.browser = None;
         action
+    }
+
+    pub fn refresh_code(&mut self, agent: &Agent) {
+        self.notebook = Runtimes::new(agent);
+        if let Some(browser) = &mut self.browser
+            && browser.live_notebook
+        {
+            browser.refresh_code(&self.notebook);
+        }
     }
 
     pub fn finish(self) -> Option<Inspector> {

@@ -627,7 +627,14 @@ async fn usage_reports_latest_context_and_cumulative_cost_when_known() {
         root.path(),
         &root.path().join("home"),
         &server,
-        &["--model", "unpriced", "--context-window", "64000"],
+        &[
+            "--tool",
+            "bash",
+            "--model",
+            "unpriced",
+            "--context-window",
+            "64000",
+        ],
     );
     peer.init().await;
     let id = peer.new_session(root.path(), json!([])).await;
@@ -670,7 +677,14 @@ async fn usage_reports_self_working_budget_instead_of_full_window() -> anyhow::R
         root.path(),
         &root.path().join("home"),
         &server,
-        &["--model", "gpt-6.3-astra", "--context-window", "1050000"],
+        &[
+            "--tool",
+            "bash",
+            "--model",
+            "gpt-6.3-astra",
+            "--context-window",
+            "1050000",
+        ],
     );
     peer.init().await;
     let id = peer.new_session(root.path(), json!([])).await;

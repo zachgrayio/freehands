@@ -45,11 +45,12 @@ impl Draft {
             });
         }
     }
-    pub async fn ready(&mut self) {
-        if let Some(result) = self.checks.join_next().await {
+    pub fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> bool {
+        if let std::task::Poll::Ready(Some(result)) = self.checks.poll_join_next(cx) {
             self.errors = result.unwrap_or_default();
+            true
         } else {
-            std::future::pending().await
+            false
         }
     }
     pub fn message(&self) -> Option<&str> {

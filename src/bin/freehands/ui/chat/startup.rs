@@ -47,8 +47,24 @@ pub(in crate::ui) async fn drive(
         tool: options.agent_tool,
         reads: options.parallel_reads,
     };
-    (settings.tool, settings.max_parallel_reads) =
-        code_options.resolve(home, session.meta.code_mode).await?;
+    let mut ui = Ui {
+        code_options,
+        theme,
+        ..Default::default()
+    };
+    let prepare = async {
+        (settings.tool, settings.max_parallel_reads) = code_options
+            .resolve(&settings.home, session.meta.code_mode)
+            .await?;
+        settings.prepare_auto().await
+    };
+    let Some(()) = ui
+        .wait_for(&mut keys, &mut term, "Preparing code modes", prepare)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let home = &settings.home;
     if code_options.tool.is_none() {
         session.meta.code_mode = Some(settings.tool);
     }
@@ -88,17 +104,9 @@ pub(in crate::ui) async fn drive(
         .to_string();
     let mut agent = Agent::new(settings, session, ctx.block);
     agent.join_workspace().await?;
-    let mut ui = Ui {
-        code_options,
-        theme,
-        prompt: Prompt {
-            commands: ctx.commands,
-            ..Default::default()
-        },
-        host,
-        trusted,
-        ..Default::default()
-    };
+    ui.prompt.commands = ctx.commands;
+    ui.host = host;
+    ui.trusted = trusted;
     ui.prompt.set("");
     if let Err(e) = ui.open(&agent, resume, trusted, &mut keys, &mut term).await {
         if ui.quitting {
@@ -206,15 +214,17 @@ impl Ui {
         let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
-        let mut feed = self
+        let (mut feed, archive) = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut feed = Feed::default();
                     feed.banner(model, &cwd.display().to_string(), trusted);
-                    if resume {
-                        super::history::replay(&mut feed, &dir, &stop)?;
-                    }
-                    Ok(feed)
+                    let archive = if resume {
+                        super::history::replay(&mut feed, &dir, &stop)?
+                    } else {
+                        Default::default()
+                    };
+                    Ok((feed, archive))
                 })
                 .await?
             })
@@ -241,14 +251,27 @@ impl Ui {
             )
         }
         self.attach_peers(a);
+        self.providers_pinned = a.settings.auto_providers_override.is_some();
+        self.pending_auto = None;
+        self.drafts = Default::default();
+        self.drafts.archive = archive;
+        // Give each session its own return path. Grid work can finish after
+        // Esc or a desktop tab switch; never report into a replacement chat.
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        self.table_reports = Some(rx);
+        self.drafts.reports = Some(tx);
         #[cfg(feature = "gui")]
-        term.listen(a).await;
-        self.notebook_draft = Default::default();
+        if let Terminal::Native { panel, .. } = term {
+            panel
+                .listen_with_drafts(a, Some(std::mem::take(&mut self.drafts)))
+                .await;
+        }
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;
         self.connection = Default::default();
         self.prompt.models.clear();
+        self.prompt.notebooks = a.auto_notebooks().collect();
         self.prompt.code_modes = freehands::shell::ToolMode::installed(&a.settings.home);
         self.status(a).await
     }

@@ -1,7 +1,7 @@
 //! Dispatch session tools to the host. Only the session owner executes edits.
 use super::{Agent, EventStream, Result, Slash, Tab, Terminal, Ui};
 use crate::ui::{
-    inspector::{Command, Inspector},
+    inspector::{Command, Inspector, Runtimes},
     tui::{self, Exit},
 };
 
@@ -13,7 +13,7 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<bool> {
-        let notebook = a.notebook_view();
+        let notebook = Runtimes::new(a);
         let Some(browser) = self.open_browser(tab, notebook, term).await else {
             return Ok(false);
         };
@@ -23,19 +23,19 @@ impl Ui {
     pub(in crate::ui::chat) async fn open_browser(
         &mut self,
         tab: Tab,
-        notebook: freehands::shell::NotebookView,
+        notebook: Runtimes,
         _term: &mut Terminal,
     ) -> Option<Inspector> {
         #[cfg(feature = "gui")]
         if let Terminal::Native { panel, .. } = _term {
-            panel.show(tab).await;
+            panel.show(tab, self.drafts.selected.take()).await;
             return None;
         }
         let mut browser = Inspector::default();
-        browser.open(tab, notebook.mode().is_notebook());
-        browser.attach(notebook);
-        if browser.live_notebook {
-            browser.enter_notebook(std::mem::take(&mut self.notebook_draft), false);
+        if tab == Tab::Notebook {
+            browser.open_code(&notebook, &mut self.drafts, false);
+        } else {
+            browser.open(tab, false);
         }
         browser.interaction.clipboard = std::mem::take(&mut self.interaction.selection.clipboard);
         Some(browser)
@@ -58,7 +58,7 @@ impl Ui {
                 self.switch_session(a, Slash::Resume, &id, keys, term)
                     .await?;
             }
-            Exit::Chat if browser.live_notebook => self.notebook_draft = browser.leave_notebook(),
+            Exit::Chat if browser.live_notebook => self.drafts = browser.leave_notebook(),
             _ => (),
         }
         Ok(false)

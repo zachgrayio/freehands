@@ -10,7 +10,28 @@ use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Instant};
 
+enum Dispatch {
+    Run(shell::Args),
+    Help(shell::ToolMode),
+}
+
+enum Pending {
+    Run(Job),
+    Help(Help),
+    Invalid(String, String),
+}
+
+struct Help {
+    id: String,
+    mode: shell::ToolMode,
+    path: PathBuf,
+    allow_jobs: bool,
+}
+
 struct Job {
+    // Host-only calls follow the preceding result in the journal. They do
+    // not claim the workspace, consume a read slot, or split an inspect wave.
+    following: Vec<Help>,
     id: String,
     args: shell::Args,
     path: PathBuf,
@@ -26,17 +47,25 @@ struct Completed {
 }
 
 impl<R: shell::Runner> Agent<R> {
-    fn arguments(&self, v: &Value) -> Result<shell::Args, String> {
-        let mode = self.settings.tool;
+    fn arguments(&self, v: &Value) -> Result<Dispatch, String> {
+        let providers = self.settings.providers();
+        let Some(&mode) = providers.iter().find(|m| v["name"] == m.name()) else {
+            let names = providers
+                .iter()
+                .map(|m| m.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("Unknown tool: use {names}"));
+        };
         let name = mode.name();
-        if v["name"] != name {
-            return Err(format!("Unknown tool: use {name}"));
-        }
         let json = v["arguments"].as_str().unwrap_or_default();
         if self.command_only() {
-            shell::cell::Command::decode(json, mode)
+            shell::cell::Command::decode(json, mode).map(Dispatch::Run)
         } else {
-            shell::Cell::decode_for(json, mode)
+            shell::Cell::decode(json, mode, self.settings.tool.is_auto()).map(|args| match args {
+                Some(args) => Dispatch::Run(args),
+                None => Dispatch::Help(mode),
+            })
         }
         .map_err(|e| format!("Invalid {name} arguments: {e}"))
     }
@@ -56,32 +85,54 @@ impl<R: shell::Runner> Agent<R> {
                 Call::Stored(v) => v,
             };
             let id = v["call_id"].as_str().context("Missing call_id")?.to_owned();
-            pending.push(match self.arguments(v) {
-                Err(text) => Err((id, text)),
-                Ok(args) => Ok(Job {
+            let path = self
+                .session
+                .dir
+                .join(if self.session.meta.forked_from.is_some() {
+                    format!("outputs/tool-{}.txt", uuid::Uuid::new_v4())
+                } else {
+                    format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)
+                });
+            let item = match self.arguments(v) {
+                Err(text) => Pending::Invalid(id, text),
+                Ok(Dispatch::Help(mode)) => {
+                    let help = Help {
+                        id,
+                        mode,
+                        path,
+                        allow_jobs: self.peer.is_none(),
+                    };
+                    if let Some(Pending::Run(job)) = pending.last_mut() {
+                        job.following.push(help);
+                        continue;
+                    }
+                    Pending::Help(help)
+                }
+                Ok(Dispatch::Run(args)) => Pending::Run(Job {
+                    following: vec![],
                     read: limit > 1
                         && args.editing.is_empty()
                         && matches!(args.action, Some(shell::cell::Action::Inspect)),
-                    path: self
-                        .session
-                        .dir
-                        .join(if self.session.meta.forked_from.is_some() {
-                            format!("outputs/tool-{}.txt", uuid::Uuid::new_v4())
-                        } else {
-                            format!("outputs/t{:03}_c{i}.txt", self.session.meta.calls)
-                        }),
+                    path,
                     id,
                     args,
                 }),
-            });
+            };
+            pending.push(item);
         }
-        let mut demand = 0;
+        let help_only =
+            !pending.is_empty() && pending.iter().all(|item| matches!(item, Pending::Help(_)));
+        let mut demand = std::collections::HashMap::new();
         let mut pending = pending.into_iter().peekable();
         while let Some(next) = pending.next() {
             ensure!(!c.cancel.is_cancelled(), "Interrupted");
             let first = match next {
-                Ok(job) => job,
-                Err((id, text)) => {
+                Pending::Run(job) => job,
+                Pending::Help(help) => {
+                    tool_chars += help.record(&mut self.session, c).await?;
+                    continue;
+                }
+                Pending::Invalid(id, text) => {
                     if self.peer.is_some() {
                         self.session
                             .log(
@@ -100,7 +151,9 @@ impl<R: shell::Runner> Agent<R> {
             };
             let mut wave = vec![first];
             if wave[0].read {
-                while let Some(Ok(job)) = pending.next_if(|j| j.as_ref().is_ok_and(|j| j.read)) {
+                while let Some(Pending::Run(job)) =
+                    pending.next_if(|j| matches!(j, Pending::Run(job) if job.read))
+                {
                     wave.push(job);
                 }
             }
@@ -160,6 +213,9 @@ impl<R: shell::Runner> Agent<R> {
                         tool_chars += text.chars().count() * wave.len();
                         for job in wave {
                             self.session.push(tool_output(&job.id, &text));
+                            for help in job.following {
+                                tool_chars += help.record(&mut self.session, c).await?;
+                            }
                         }
                         p.phase(&self.session, "running", None).await?;
                         continue;
@@ -187,7 +243,13 @@ impl<R: shell::Runner> Agent<R> {
                 && declared.is_empty()
                 && guard.as_ref().is_none_or(|g| !g.reserved())
             {
-                demand = done.len();
+                for result in done
+                    .iter()
+                    .filter(|r| r.job.args.tool().prewarm_inspect())
+                    .take(limit)
+                {
+                    *demand.entry(result.job.args.tool()).or_insert(0) += 1;
+                }
             }
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
@@ -242,16 +304,71 @@ impl<R: shell::Runner> Agent<R> {
             }
         }
         self.session.save().await?;
-        self.runner
-            .prepare_inspections(
-                self.settings.tool,
-                &self.session.meta.cwd,
-                &self.session.dir,
-                demand,
-                &c.cancel,
-            )
-            .await;
+        // Host-only help neither consumes nor invalidates the last read prediction.
+        if help_only {
+            return Ok(());
+        }
+        // Release idle providers before competing for the shared startup budget.
+        for active in [false, true] {
+            for &mode in self.settings.providers() {
+                let count = demand.get(&mode).copied().unwrap_or_default();
+                if (count > 0) == active {
+                    self.runner
+                        .prepare_inspections(
+                            mode,
+                            &self.session.meta.cwd,
+                            &self.session.dir,
+                            count,
+                            &c.cancel,
+                        )
+                        .await;
+                }
+            }
+        }
         Ok(())
+    }
+}
+
+impl Help {
+    async fn record(self, s: &mut Session, c: &Control) -> Result<usize> {
+        let title = format!("{} provider help", self.mode.label());
+        let command = format!("help {}", self.mode.name());
+        let out = self
+            .mode
+            .instructions(self.allow_jobs)
+            .replace("Your only tool is", "This provider is");
+        tokio::fs::write(&self.path, &out).await?;
+        if c.has_display() {
+            c.emit(Event::Tool {
+                id: self.id.clone(),
+                title: title.clone(),
+                tool: self.mode,
+                command: command.clone(),
+                resources: tokio::sync::watch::channel((None, None)).1,
+            })
+            .await;
+            c.emit(Event::ToolResult {
+                id: self.id.clone(),
+                summary: title.clone(),
+                output: out.clone(),
+            })
+            .await;
+        }
+        s.log_event(LogEvent::ToolCall {
+            provider: self.mode,
+            action: shell::CellAction::Help,
+            command: command.clone(),
+            exit_code: 0,
+            output_file: self.path,
+            duration_s: 0.0,
+        })
+        .await?;
+        let (_, out) = s
+            .record_tool(title, self.mode, command, 0, out, None)
+            .await?;
+        let chars = out.chars().count();
+        s.push(tool_output(&self.id, out));
+        Ok(chars)
     }
 }
 
@@ -343,6 +460,8 @@ async fn record(
                 .await;
         }
         s.log_event(LogEvent::ToolCall {
+            provider: job.args.tool(),
+            action: shell::CellAction::Worker(job.args.action.unwrap_or(shell::cell::Action::Eval)),
             command: job.args.command.clone(),
             exit_code: code,
             output_file: job.path,
@@ -356,6 +475,9 @@ async fn record(
             tool_chars += out.chars().count();
         }
         s.push(tool_output(&job.id, out));
+        for help in job.following {
+            tool_chars += help.record(s, c).await?;
+        }
     }
     Ok(tool_chars)
 }

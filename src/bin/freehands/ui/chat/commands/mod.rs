@@ -64,10 +64,27 @@ impl Ui {
             Slash::Code if arg.is_empty() => {
                 return self.browse(Tab::Notebook, a, keys, term).await;
             }
+            Slash::Code if arg.starts_with("view ") => {
+                let mode = arg[5..].trim().parse().map_err(anyhow::Error::msg)?;
+                a.select_notebook(mode)?;
+                self.drafts.selected = Some(mode);
+                return self.browse(Tab::Notebook, a, keys, term).await;
+            }
             Slash::Code => {
                 let mode = arg
                     .parse::<freehands::shell::ToolMode>()
                     .map_err(anyhow::Error::msg)?;
+                if mode.is_auto() && mode == a.settings.tool {
+                    if self.providers_pinned {
+                        self.feed
+                            .line("Auto providers are pinned by the launch override");
+                        return Ok(false);
+                    }
+                    let prepared = self.wait(keys, term, a.prepare_code_mode(mode)).await?;
+                    self.pending_auto = Some(prepared);
+                    self.apply_auto(a, term).await;
+                    return Ok(false);
+                }
                 if mode == a.settings.tool {
                     self.feed.line(format!("Already using {}", mode.label()));
                     return Ok(false);
@@ -89,7 +106,8 @@ impl Ui {
                     })
                     .await?;
                 a.switch_code_mode(prepared, reads, context.block).await?;
-                self.notebook_draft = Default::default();
+                self.drafts.reset_views();
+                self.prompt.notebooks = a.auto_notebooks().collect();
                 #[cfg(feature = "gui")]
                 term.listen(a).await;
                 self.feed.line(format!(

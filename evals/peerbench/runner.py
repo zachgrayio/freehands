@@ -13,7 +13,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from ..distribution import CODEX_FILES, digest, distribution_files, installed_binary
+from ..distribution import CODEX_FILES, digest, distribution_files, installed_binary, providers
 from ..meter import EFFORT, LIMIT, MODEL, OUTPUT_CAP, Meter, check_plan, spent
 from .execution import synchronized
 from .scenarios import SCENARIOS
@@ -310,7 +310,8 @@ async def trial(args, scenario=None):
         else:
             raise RuntimeError('Baseline failed; see startup')
         if tool is not None:
-            await capture([*base, 'freehands', 'code_mode', 'check', tool], out / 'provider-check')
+            for provider in providers(tool):
+                await capture([*base, 'freehands', 'code_mode', 'check', provider], out / f'provider-check-{provider}')
         clients = []
         for port, ticket in enumerate(scenario.tasks, start=8111):
             folder = out / ticket

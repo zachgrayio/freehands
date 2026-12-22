@@ -50,7 +50,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 
 | Mode | Switch in chat | Behavior | Screenshot |
 |---|---|---|---|
-| [OCaml](ocaml.md) (default) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
+| [OCaml](ocaml.md) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
@@ -58,6 +58,29 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
+
+## Auto mode
+
+New sessions default to **auto**. Enter `/code auto` between turns to switch back from a single provider. The agent chooses a provider for each operation, not for the repository language. It can reuse one notebook or call several providers in one response. For example, it can inspect files with Bash while running a JavaScript inspection, build a table in SQL, edit a file with OCaml and query the same SQL table later. All providers see the same workspace files. Bindings, jobs and interpreter resets belong to individual providers.
+
+`freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
+
+- `/code` opens **Code**. Click a language tab, scroll over the tab strip, press **Alt+1** through **Alt+9**, or cycle with **Ctrl+PageUp** / **Ctrl+PageDown**. `/code view NAME` opens an enabled provider directly, even during a turn (read-only). Switching tabs does not start an interpreter, change the agent's tools, or clear another draft. With one provider the strip is hidden.
+- **○** means unused, **●** shows the live cell count, **◇** marks inspection or command results without a live interpreter, and **↺** marks saved results from a previous session. A spinner means running and **!** marks a failed evaluation or reset. Each tab has its own worksheet, bindings (when supported) and **F6** history. Switching languages in History keeps History open. You can follow the agent during a turn and run cells with **Ctrl+Enter** between turns. **Tab** still completes code.
+- **Inspect · isolated** shows recent read-only calls alongside live cells. These workers exit after each call. Their variables never appear in the live environment or completions. The worksheet keeps the last 12 inspection previews per provider. Use **F6** for older results.
+- **Bash** runs each command in a fresh shell. The tab shows the latest command result, not persistent bindings. Use **F6** for older commands.
+- `/code sql` **switches to SQL only**. Changing modes, including entering or leaving auto, closes all previous interpreters and their jobs. Saved history remains. Resuming a session starts with empty notebooks.
+- Auto uses bundled providers by default. Open `/settings` → `auto_providers` to select providers, or set `auto_providers` in `$FREEHANDS_HOME/config.json`:
+
+```json
+{"tool": "auto", "auto_providers": ["bash", "ocaml", "sql"], "parallel_reads": 4}
+```
+
+To choose a subset for one run, use `freehands exec --auto-providers sql,ocaml "Summarize the CSV files"` or set `FREEHANDS_AUTO_PROVIDERS=sql,ocaml`. The list implies Auto and sets the tool and tab order. The flag overrides the environment, which overrides `config.json`. An explicit single `--tool` overrides the environment list. Do not combine a single `--tool` with `--auto-providers`.
+
+Only list providers you trust to execute. At startup, Freehands probes provider instructions, skips unavailable defaults, and fails if none remain. Auto checks the bundled C++ interpreter once per process. If it cannot initialize, Auto skips C++ even in an explicit list, without changing your settings. Run `freehands code_mode check cpp` for diagnostics. Restart after fixing the SDK. Other providers in an explicit list must be available. **Apply** in settings updates the current Auto session between turns unless a launch list pins it. To reload an externally edited list, run `/code auto`. A failed provider check leaves the current notebooks intact.
+
+Each live interpreter starts on first use. The model can request full provider instructions with `action: "help"` without executing code. All languages share one read limit and one speculative worker budget. Stateful calls run in order. Managed jobs stop at the end of the turn.
 
 ## What stays in the notebook?
 
@@ -72,7 +95,7 @@ Run `freehands code_mode list` to see installed modes. To add one, see the [prov
 
 The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved OCaml or C++ inspections, Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
 
-Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and bundled priority, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
+Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and finally auto, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
 
 ```json
 {"tool": "javascript", "parallel_reads": 2}

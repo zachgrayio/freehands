@@ -64,7 +64,7 @@ impl Slash {
             Self::Skills => "Show skills and prompts",
             Self::Worktree => "Manage Git worktrees",
             Self::Outbox => "Outbox and activity",
-            Self::Code => "Code view · /code NAME switches provider",
+            Self::Code => "Code view · /code NAME or auto · /code view NAME selects a notebook",
             Self::Edits => "Inspect patches by turn",
             Self::Trace => "Inspect session events",
             Self::Processes => "Inspect subprocesses",
@@ -105,6 +105,7 @@ pub struct Prompt {
     pub(super) model_picker_open: bool,
     pub models: Vec<String>,
     pub code_modes: Vec<freehands::shell::ToolMode>,
+    pub notebooks: Vec<freehands::shell::ToolMode>,
     pub menu: Vec<String>,
     pub index: usize,
 }
@@ -188,7 +189,13 @@ impl Prompt {
                     let mut add = |arg: &str| choices.push(format!("/{name} {arg}"));
                     match name {
                         "theme" => Theme::value_variants().iter().for_each(|t| add(t.name())),
-                        "code" => self.code_modes.iter().for_each(|mode| add(mode.name())),
+                        "code" => {
+                            self.code_modes.iter().for_each(|mode| add(mode.name()));
+                            add("auto");
+                            for m in &self.notebooks {
+                                add(&format!("view {}", m.name()));
+                            }
+                        }
                         "mode" => ["self", "api"].into_iter().for_each(add),
                         "effort" => EFFORTS.into_iter().for_each(add),
                         "model" => {
@@ -223,6 +230,9 @@ impl Prompt {
         };
         if name.strip_prefix("model ") == Some(&self.current_model) {
             return "  Current model";
+        }
+        if name.starts_with("code view ") {
+            return "View notebook · keep all auto tools and bindings";
         }
         if name.starts_with("code ") {
             return "Switch session · resets live bindings";

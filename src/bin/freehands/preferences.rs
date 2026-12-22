@@ -4,6 +4,19 @@ use freehands::shell::ToolMode;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+pub fn parse_providers(list: &str) -> Result<Vec<ToolMode>> {
+    list.split(',')
+        .map(|id| {
+            let id = id.trim();
+            ensure!(
+                !id.is_empty(),
+                "--auto-providers requires a comma-separated list of provider IDs"
+            );
+            id.parse().map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
 pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const MAX_WAIT: u64 = 60000;
 pub fn check_wait(wait: u64) -> Result<()> {
@@ -13,8 +26,12 @@ pub fn check_wait(wait: u64) -> Result<()> {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct Launch {
-    /// Default code mode for new sessions. Use /code NAME to override it in one session.
+    /// Code mode for new sessions. Auto lets the agent choose per call.
+    #[schemars(extend("default" = "auto"))]
     pub tool: Option<ToolMode>,
+    /// Auto tabs in order. Reset for bundled providers only. Enable only trusted workers.
+    #[schemars(extend("minItems" = 1, "uniqueItems" = true))]
+    pub auto_providers: Option<Vec<ToolMode>>,
     /// Concurrent independent reads. Automatic: 4 with inspect support, otherwise 1.
     #[schemars(range(min = 1))]
     pub parallel_reads: Option<std::num::NonZeroUsize>,
@@ -47,13 +64,15 @@ impl CodeOptions {
         let mode = match self.tool.or(session) {
             Some(mode) => mode,
             None => serde_json::from_value::<Option<ToolMode>>(cfg["tool"].clone())?
-                .map_or_else(ToolMode::preferred, Ok)?,
+                .unwrap_or_else(ToolMode::auto),
         };
         let reads = match self.reads {
             Some(n) => Some(n),
             None => serde_json::from_value(cfg["parallel_reads"].clone())?,
         };
-        mode.register(home).await?;
+        if !mode.is_auto() {
+            mode.register(home).await?;
+        }
         Ok((mode, Self::limit(mode, reads)))
     }
     pub fn limit(mode: ToolMode, reads: Option<std::num::NonZeroUsize>) -> usize {

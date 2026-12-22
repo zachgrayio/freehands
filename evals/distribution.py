@@ -7,6 +7,9 @@ import tomllib
 from pathlib import Path
 
 CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript', 'cpp')
+# Auto is an explicit matrix arm, not another executable or a published default.
+MATRIX_TOOLS = (*CODE_MODES, 'auto')
+AUTO_PROVIDERS = (*CODE_MODES, 'sql')
 BAZEL_BINARY = Path(__file__).resolve().parents[1] / 'bazel-bin/src/bin/terminal'
 
 # @openai/codex 0.178.0, Linux x86-64
@@ -36,7 +39,18 @@ def matrix_modes(binary, tool=None):
     return CODE_MODES
 
 
+def providers(tool):
+    return AUTO_PROVIDERS if tool == 'auto' else (tool,)
+
+
 def distribution_files(binary, tool):
+    files = {}
+    for provider in providers(tool):
+        files.update(provider_files(binary, provider))
+    return files
+
+
+def provider_files(binary, tool):
     # Match ToolMode before using the ID in a path. Never upload an entire Cargo bin directory.
     if not re.fullmatch(r'[a-z0-9_-]{1,64}', tool):
         raise ValueError('Invalid code mode ID')

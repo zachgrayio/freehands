@@ -1,6 +1,7 @@
 name = "sql"
 label = "SQL (DuckDB)"
 protocol = 1
+auto_description = "Use DuckDB for data analysis over CSV, JSON and Parquet. Batch discovery and queries in one eval: FROM glob('data/*'); SELECT content FROM read_text('notes.md'); DESCRIBE FROM read_csv('data.csv'); Tables and views persist. Export with COPY."
 command = "../freehands_sql"
 table_cache = true
 description = "Execute DuckDB SQL. Eval retains tables and views. Inspect uses an independent empty database."

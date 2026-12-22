@@ -248,7 +248,8 @@ async fn fullscreen_inspectors_return_to_chat() -> anyhow::Result<()> {
 async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -322,7 +323,8 @@ async fn busy_inspector_ctrl_c_interrupts_instead_of_copying() -> anyhow::Result
 async fn live_inspector_completes_and_checks_drafts_in_the_tui() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    let (_server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -873,7 +875,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     drop(blank);
     let branch = "feat/empty";
     let (_server, mut term) =
-        super::pty::launch_terminal(&main, home, &["--worktree", branch]).await?;
+        super::pty::launch_terminal(&main, home, &["--worktree", branch, "--tool", "bash"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -1004,7 +1006,8 @@ async fn resumed_peer_shutdown_does_not_chmod_wake_sockets() -> anyhow::Result<(
     session.save().await?;
     let id = session.meta.id.clone();
     drop(session);
-    let (_server_b, mut b) = super::pty::launch_terminal(dir, home, &["--resume", &id]).await?;
+    let (_server_b, mut b) =
+        super::pty::launch_terminal(dir, home, &["--resume", &id, "--tool", "bash"]).await?;
     b.until("Resumed").await;
     let roster = || -> anyhow::Result<Vec<Value>> {
         let list = freehands::peer::run(home, dir, freehands::peer::Command::List)?;
@@ -1326,5 +1329,134 @@ async fn workspace_cleanup_in_terminal_checks_scope_cancel_and_trust() -> anyhow
     term.type_keys("\x1b");
     term.until("Ask anything").await;
     term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_auto_view_shows_inspections_without_replacing_live_bindings() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"auto_providers":["starlark","bash"]}"#,
+    )?;
+    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("use both providers\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "starlark");
+    assert_eq!(first["tools"][1]["name"], "bash");
+    term.type_keys("/code view starlark\r");
+    term.until("Read only during turn").await;
+    let live = json!([
+        {"type":"function_call","name":"starlark","call_id":"a","arguments":json!({"action":"eval","code":"live_var = 42"}).to_string()}
+    ]);
+    send(&mut ws, done("live", live)).await;
+    recv(&mut ws).await;
+    term.until("int = 42").await;
+    let calls = json!([
+        {"type":"function_call","name":"starlark","call_id":"b","arguments":json!({"action":"inspect","code":"6 * 9"}).to_string()},
+        {"type":"function_call","name":"bash","call_id":"c","arguments":json!({"action":"inspect","code":"echo $((1200+34))"}).to_string()}
+    ]);
+    send(&mut ws, done("mixed", calls)).await;
+    recv(&mut ws).await;
+    term.until("Inspect · isolated").await;
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Run cell").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code view bash\r");
+    term.until("1234").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_apply_waits_for_turn_and_reload_uses_the_current_file() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let config = home.path().join("config.json");
+    let initial = r#"{"auto_providers":["starlark","bash"]}"#;
+    fs::write(&config, initial)?;
+    let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    term.type_keys("first turn\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][1]["name"], "bash");
+    term.type_keys("/settings\r");
+    term.until("JSON · preview").await;
+    term.type_keys("\t\x01\x1b[200~{\"auto_providers\":[\"sql\",\"starlark\"]}\x1b[201~");
+    term.until("Modified").await;
+    term.type_keys("\x13");
+    term.until("Auto providers will update").await;
+    let call = json!([{"type":"function_call","name":"bash","call_id":"a","arguments":json!({"action":"inspect","code":"echo still_enabled"}).to_string()}]);
+    send(&mut ws, done("first", call)).await;
+    let next = recv(&mut ws).await;
+    assert!(
+        next["input"]
+            .as_array()
+            .expect("turn input")
+            .iter()
+            .any(|item| item["output"]
+                .as_str()
+                .is_some_and(|out| out.contains("still_enabled"))),
+        "{next}"
+    );
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Auto providers · sql, starlark").await;
+    term.type_keys("second turn\r");
+    let mut ws = connect(&server).await?;
+    let request = recv(&mut ws).await;
+    assert_eq!(request["tools"][0]["name"], "sql");
+    assert_eq!(request["tools"][1]["name"], "starlark");
+    send(&mut ws, done("end2", say("second finished"))).await;
+    term.until("second finished").await;
+    fs::write(&config, initial)?;
+    term.type_keys("/code auto\r");
+    term.until("Auto providers · starlark, bash").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_view_preserves_drafts_without_restricting_tools() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"auto_providers":["javascript","starlark"]}"#,
+    )?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/code auto\r");
+    term.until("live bindings reset").await;
+    term.type_keys("/code view starlark\r");
+    term.until("Run cell").await;
+    term.type_keys("star_draft = 123");
+    term.until("star_draft").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code view javascript\r");
+    term.until("Run cell").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code view starlark\r");
+    term.until("star_draft").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("show tools\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "javascript");
+    assert_eq!(first["tools"][1]["name"], "starlark");
+    assert_eq!(first["tools"].as_array().expect("tools").len(), 2);
+    send(&mut ws, done("end", say("done"))).await;
+    term.until("Worked for").await;
+    let sessions = freehands::session::browse(home.path(), None)?;
+    assert_eq!(sessions[0].code_mode.expect("session mode").name(), "auto");
     Ok(())
 }

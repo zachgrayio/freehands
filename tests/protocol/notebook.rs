@@ -630,7 +630,43 @@ async fn start_exec_in(
     let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
-    ensure!(first["tools"][0]["name"] == tool);
+    if tool == "auto" {
+        let names = first["tools"]
+            .as_array()
+            .context("tools")?
+            .iter()
+            .map(|t| &t["name"])
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["sql", "ocaml", "bash"]);
+        for (i, actions) in [
+            json!(["eval", "inspect", "help"]),
+            json!(["eval", "inspect", "stack", "pop", "help"]),
+            json!(["eval", "inspect", "help"]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let props = &first["tools"][i]["parameters"]["properties"];
+            assert_eq!(&props["action"]["enum"], actions);
+            assert!(props.get("description").is_none());
+            assert!(props.get("editing").is_none());
+        }
+        let prefix = first["input"][0].to_string();
+        assert!(
+            prefix.contains("Choose a provider per call") && !prefix.contains("Your only tool")
+        );
+        assert!(prefix.contains("parallel_capture") && !prefix.contains("21 * 2"));
+        assert!(prefix.contains("start with SQL when available"));
+        assert!(prefix.contains("managed jobs in ocaml."));
+        for (i, example) in ["read_csv", "parallel [[", "rg -nF"].iter().enumerate() {
+            let description = first["tools"][i]["description"]
+                .as_str()
+                .context("description")?;
+            assert!(description.contains(*example), "{description}");
+        }
+    } else {
+        ensure!(first["tools"][0]["name"] == tool);
+    }
     let spec = &first["tools"][0];
     assert!(spec.get("strict").is_none());
     let params = &spec["parameters"];
@@ -815,7 +851,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
 }
 
 #[tokio::test]
-async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
+async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
     let sample = dir.path().join("sample");
@@ -825,7 +861,8 @@ async fn default_notebook_persists_bindings_and_pops_without_replaying_writes() 
     std::fs::write(sample.join("b"), "first\nRetry one\nBackoff two")?;
     std::fs::write(sample.join(".gitignore"), "c\n")?;
     std::fs::write(sample.join("c"), "Retry ignored")?;
-    let (server, mut term) = pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    let (server, mut term) =
+        pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Ask anything").await;
@@ -1555,6 +1592,138 @@ print(wait(spawn('rg',args)).output.trim())"#;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_provider_overrides_are_ordered_and_process_local() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let config = home.path().join("config.json");
+    let original = r#"{"tool":"ocaml","auto_providers":["ocaml"]}"#;
+    std::fs::write(&config, original)?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    for (args, names) in [
+        (vec![], vec!["bash", "sql"]),
+        (
+            vec!["--auto-providers", "starlark,bash"],
+            vec!["starlark", "bash"],
+        ),
+        (vec!["--tool", "sql"], vec!["sql"]),
+    ] {
+        let mut child = tokio::process::Command::new(crate::host::executable())
+            .args(["--auth", "api", "exec"])
+            .args(args)
+            .arg("show providers")
+            .env("OPENAI_API_KEY", "test-key")
+            .env(
+                "OPENAI_BASE_URL",
+                format!("http://{}/v1", server.local_addr()?),
+            )
+            .env("FREEHANDS_HOME", home.path())
+            .env_remove("FREEHANDS_TOOL")
+            .env("FREEHANDS_AUTO_PROVIDERS", "bash,sql")
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .spawn()?;
+        let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+        let mut ws = accept_async(stream).await?;
+        let first = recv(&mut ws).await;
+        let tools = first["tools"].as_array().context("tools")?;
+        assert_eq!(tools.iter().map(|t| &t["name"]).collect::<Vec<_>>(), names);
+        send(&mut ws, done("end", say("done"))).await;
+        ensure!(
+            timeout(Duration::from_secs(5), child.wait())
+                .await??
+                .success()
+        );
+        assert_eq!(std::fs::read_to_string(&config)?, original);
+    }
+    for (args, reason) in [
+        (
+            vec!["--tool", "sql", "--auto-providers", "bash"],
+            "requires Auto",
+        ),
+        (
+            vec!["--auto-providers", "sql,sql"],
+            "Duplicate auto provider",
+        ),
+        (vec!["--auto-providers", "bash,"], "comma-separated"),
+        (vec!["--auto-providers", "auto"], "not a provider"),
+    ] {
+        let output = tokio::process::Command::new(crate::host::executable())
+            .arg("acp")
+            .args(args)
+            .env("FREEHANDS_HOME", home.path())
+            .env_remove("FREEHANDS_TOOL")
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        assert!(
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_cli_preserves_sql_across_other_calls_and_isolated_reset() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"auto_providers":["sql","ocaml","bash"]}"#,
+    )?;
+    let (_dir, _home, mut child, mut ws) = start_session("auto", home).await?;
+    let result = call_mode(
+        &mut ws,
+        "sql",
+        "table",
+        json!({"action":"eval", "code":"CREATE TEMP TABLE t AS SELECT 77 AS n"}),
+    )
+    .await?;
+    ensure!(result.contains("[new notebook 0]"), "{result}");
+    let calls = json!([
+        {"type":"function_call", "name":"bash", "call_id":"a", "arguments":json!({"action":"inspect","code":"echo mixed"}).to_string()},
+        {"type":"function_call", "name":"ocaml", "call_id":"b", "arguments":json!({"action":"inspect","code":"20 + 22;;"}).to_string()},
+    ]);
+    send(&mut ws, done("mixed", calls)).await;
+    let next = recv(&mut ws).await;
+    assert_eq!(next["previous_response_id"], "mixed");
+    for (i, expected) in ["mixed", "42"].iter().enumerate() {
+        assert!(
+            next["input"][i]["output"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected)),
+            "{next}"
+        );
+    }
+    let result = call_mode(
+        &mut ws,
+        "ocaml",
+        "timeout",
+        json!({"action":"eval","code":"while true do () done;;","timeout_s":1}),
+    )
+    .await?;
+    ensure!(result.contains("124"), "{result}");
+    let result = call_mode(
+        &mut ws,
+        "sql",
+        "read",
+        json!({"action":"eval","code":"SELECT * FROM t"}),
+    )
+    .await?;
+    ensure!(
+        result.contains("77") && result.contains("[cell 0]"),
+        "{result}"
+    );
+    send(&mut ws, done("end", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(10), child.wait())
             .await??
             .success()
     );

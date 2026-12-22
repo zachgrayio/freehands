@@ -35,19 +35,23 @@ impl Panel {
         self.send(Update::Opening(Box::new(meta.clone()))).await;
     }
     pub async fn listen(&self, agent: &Agent) {
+        self.listen_with_drafts(agent, None).await;
+    }
+    pub async fn listen_with_drafts(&self, agent: &Agent, drafts: Option<super::Drafts>) {
         self.send(Update::Session(
             Box::new(agent.session.meta.clone()),
             agent.peer_view(),
             agent.context_prefix(),
-            agent.notebook_view(),
+            super::Runtimes::new(agent),
+            drafts.map(Box::new),
         ))
         .await;
     }
     pub async fn settings(&self) {
         self.send(Update::Settings).await;
     }
-    pub async fn show(&self, tab: Tab) {
-        self.send(Update::View(tab)).await;
+    pub async fn show(&self, tab: Tab, language: Option<freehands::shell::ToolMode>) {
+        self.send(Update::View(tab, language)).await;
     }
     pub async fn working(&self, busy: bool) {
         self.send(Update::Working(busy)).await;
@@ -61,9 +65,22 @@ impl Panel {
             .unwrap_or(false)
             .then(|| *self.theme.borrow_and_update())
     }
+    pub fn take_auto(&mut self, session: &str) -> Option<freehands::agent::PreparedCodeMode> {
+        if !self.auto.has_changed().unwrap_or(false) {
+            return None;
+        }
+        let update = self.auto.borrow_and_update();
+        let (target, prepared) = update.as_ref()?;
+        (target == session).then(|| prepared.clone())
+    }
     pub async fn idle_signal(&mut self) -> host::Signal {
         tokio::select! {
             Ok(())=self.theme.changed()=>host::Signal::Theme(*self.theme.borrow_and_update()),
+            Ok(())=self.auto.changed()=> {
+                // The idle loop and turn boundaries both consume via take_auto.
+                self.auto.mark_changed();
+                host::Signal::Auto
+            }
             Some(r)=self.requests.recv()=>host::Signal::Request(r),
             else=>std::future::pending().await,
         }
@@ -90,14 +107,16 @@ impl Panel {
             }
             Request::Inspector {
                 session,
-                mode,
+                target,
                 tab,
                 command,
             } => (
                 tab,
                 command,
                 check(&session).and_then(|()| {
-                    ensure!(a.settings.tool == mode, "Code mode changed");
+                    if let Some(view) = target {
+                        a.select_view(&view)?;
+                    }
                     Ok(())
                 }),
             ),
@@ -121,6 +140,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
     let (theme, changes) = watch::channel(Theme::Phosphor);
     let (frame, frames) = watch::channel(None);
     let panel = Panel {
+        auto: watch::channel(None).1,
         requests: mpsc::channel(1).1,
         cancel: CancellationToken::new(),
         size: watch::channel((80, 32)).1,

@@ -21,7 +21,7 @@ use super::{
     host::{self, Terminal},
     shared::{markdown, theme},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
 pub(super) use feed::Feed;
 use freehands::{
     agent::{Agent, Control},
@@ -46,11 +46,14 @@ fn spinner(elapsed: Duration) -> &'static str {
 pub(super) struct Ui {
     theme: Theme,
     preferences: super::settings::Menu,
+    providers_pinned: bool,
+    pending_auto: Option<freehands::agent::PreparedCodeMode>,
     code_options: crate::preferences::CodeOptions,
     feed: Feed,
     drawer: drawer::Drawer,
     warnings: warnings::Warnings,
-    notebook_draft: ratatui_textarea::TextArea<'static>,
+    drafts: super::inspector::Drafts,
+    table_reports: Option<tokio::sync::mpsc::Receiver<String>>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
     // Follow-ups must not wake the active transport's steering inbox.
@@ -105,6 +108,13 @@ impl ModelLabel {
     }
 }
 
+async fn table_report(reports: &mut Option<tokio::sync::mpsc::Receiver<String>>) -> Option<String> {
+    match reports {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl Ui {
     async fn open_settings(&mut self, home: &std::path::Path, _term: &Terminal) {
         #[cfg(feature = "gui")]
@@ -112,7 +122,56 @@ impl Ui {
             panel.settings().await;
             return;
         }
-        self.preferences.open(home);
+        let scope = super::settings::Scope::for_session(
+            !self.prompt.notebooks.is_empty(),
+            self.providers_pinned,
+        );
+        self.preferences.open(home, scope);
+    }
+    fn applied(&mut self, applied: super::settings::Applied, busy: bool) {
+        self.theme = applied.theme;
+        if let Some(prepared) = applied.providers {
+            self.pending_auto = Some(prepared);
+            if busy {
+                self.interaction
+                    .notify("Auto providers will update after this turn");
+            }
+        } else {
+            self.interaction.notify("Settings applied");
+        }
+    }
+
+    async fn apply_auto(&mut self, a: &mut Agent, _term: &mut Terminal) -> bool {
+        #[cfg(feature = "gui")]
+        if let Terminal::Native { panel, .. } = _term
+            && let Some(prepared) = panel.take_auto(&a.session.meta.id)
+        {
+            self.pending_auto = Some(prepared);
+        }
+        let Some(prepared) = self.pending_auto.take() else {
+            return false;
+        };
+        if !a.settings.tool.is_auto() || self.providers_pinned {
+            return false;
+        }
+        if let Err(error) = a.reload_auto(prepared).await {
+            self.feed
+                .line(format!("Error: Auto update failed: {error:#}"));
+            return false;
+        }
+        self.prompt.notebooks = a.auto_notebooks().collect();
+        self.drafts.retain(&self.prompt.notebooks);
+        let names = self
+            .prompt
+            .notebooks
+            .iter()
+            .map(freehands::shell::ToolMode::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.feed.line(format!("Auto providers · {names}"));
+        #[cfg(feature = "gui")]
+        _term.listen(a).await;
+        true
     }
     fn attach_peers(&mut self, a: &Agent) {
         use freehands::session::undo::{PeerTurns, Snapshots};
@@ -150,22 +209,37 @@ impl Ui {
         term: &mut Terminal,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
+        self.wait_for(keys, term, "Working", work)
+            .await?
+            .context("Interrupted")
+    }
+
+    async fn wait_for<T>(
+        &mut self,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+        phase: &str,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<Option<T>> {
         tokio::pin!(work);
         let (control, _) = Control::new();
         let start = Instant::now();
         let mut tick = tokio::time::interval(turn::QUIET);
-        self.feed.phase = "Working".into();
         self.feed.bytes = 0;
         loop {
             tokio::select! {
-                result = &mut work => return result,
-                _ = tick.tick() => self.draw(term, Some((&control, start)))?,
+                biased;
+                result = &mut work => return result.map(Some),
+                _ = tick.tick() => {
+                    self.feed.phase = format!("{} {phase}", spinner(start.elapsed()));
+                    self.draw(term, Some((&control, start)))?;
+                }
                 event = prompt_event(keys) => {
                     tick.reset_immediately();
                     let input = match event {Some(Ok(e))=>self.handle(e, false), _=>Input::Quit};
                     match input {
-                        Input::Quit => {self.quitting = true; bail!("Interrupted")},
-                        Input::Cancel => bail!("Interrupted"),
+                        Input::Quit => {self.quitting = true; return Ok(None)},
+                        Input::Cancel => return Ok(None),
                         Input::Scroll(m) => self.feed.scroll(m),
                         Input::Submit(s) => self.prompt.set(&s),
                         _ => (),
@@ -195,6 +269,7 @@ impl Ui {
                 index = start_index(&cwd, stop.token());
                 indexing = true;
             }
+            self.apply_auto(&mut a, term).await;
             self.draw(term, None)?;
             let initial = initial_prompt.is_some();
             let input = tokio::select! {
@@ -205,6 +280,8 @@ impl Ui {
                     match signal {
                         host::Signal::Theme(theme)=> self.theme=theme,
                         #[cfg(feature="gui")]
+                        host::Signal::Auto => (),
+                        #[cfg(feature="gui")]
                         host::Signal::Request(request)=>{
                             if let Terminal::Native{panel,..}=term {
                                 panel.handle(request,&mut a,&mut self.feed).await;
@@ -213,13 +290,14 @@ impl Ui {
                     }
                     continue;
                 }
-                theme = self.preferences.changed() => {
-                    if let Some(theme)=theme {self.theme=theme;}
+                applied = self.preferences.changed() => {
+                    if let Some(applied)=applied {self.applied(applied, false);}
                     continue;
                 }
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.git_loaded()=>continue,
+                Some(note) = table_report(&mut self.table_reports) => { self.feed.line(note); continue; }
                 ()=branch::BranchWatch::changed(&mut self.branch)=>{
                     self.show_workspace(&cwd);
                     continue;

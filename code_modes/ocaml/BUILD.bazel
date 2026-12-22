@@ -4,7 +4,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel:opam.bzl", "ocaml_bytecode", "ocaml_sdk")
 
-exports_files(["plugin.toml"])
+exports_files(["plugin.toml", "toolchain/cygwin.sh", "toolchain/cygwin.sha256"])
 
 [py_binary(
     name = tool,
@@ -32,6 +32,10 @@ ocaml_sdk(
     bootstrap = "toolchain/bootstrap.sh",
     lock = ["toolchain/freehands.opam", "toolchain/freehands.opam.locked", "toolchain/windows.patch"],
     environment = OPAM_ENV,
+    cygwin = select({
+        "@platforms//os:windows": "@opam_cygwin//:root/etc/setup/installed.db",
+        "//conditions:default": None,
+    }),
     archives = select({
         "@platforms//os:windows": ["lib" + lib + ".lib" for lib in _LIBS] + ["flexdll_msvc64.obj"],
         "//conditions:default": ["lib" + lib + ".a" for lib in _LIBS],

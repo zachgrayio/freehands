@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from harbor.agents.base import AgentCapabilities, BaseAgent
 
-from ..distribution import distribution_files, installed_binary
+from ..distribution import distribution_files, installed_binary, providers
 
 
 class RustAgent(BaseAgent):
@@ -68,12 +68,13 @@ class RustAgent(BaseAgent):
         if version.return_code or (version.stdout or '').split()[-1:] != [self.version()]:
             raise RuntimeError('Freehands version mismatch or incompatible task image')
         # Check as the task user, with the same isolated home as exec, before metered work.
-        check = await environment.exec(shlex.join([
-            self.binary, '--home', str(self.environment_logs_dir / 'rust'),
-            'code_mode', 'check', self.tool,
-        ]))
-        if check.return_code:
-            raise RuntimeError(f'Cannot start Freehands provider: {self.tool}')
+        for provider in providers(self.tool):
+            check = await environment.exec(shlex.join([
+                self.binary, '--home', str(self.environment_logs_dir / 'rust'),
+                'code_mode', 'check', provider,
+            ]))
+            if check.return_code:
+                raise RuntimeError(f'Cannot start Freehands provider: {provider}')
 
     async def run(self, instruction, environment, context):
         # Fail closed: never fall back to a host credential or a task image's .env.

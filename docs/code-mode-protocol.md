@@ -4,6 +4,8 @@ A provider consists of a worker executable and a `plugin.toml` manifest. Freehan
 
 To use an installed language, see [Collaborative notebooks](collaborative-notebooks.md).
 
+`auto` is reserved for [host selection](collaborative-notebooks.md#auto-mode), not a provider ID. Auto handles `help` in the host; it does not send a new action to workers. User-installed providers participate only when explicitly listed in `auto_providers`.
+
 ## Register a provider
 
 **Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
@@ -52,6 +54,7 @@ diagnostics = true
 | `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH`. |
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
+| `auto_description` | Optional tool summary for auto mode (1-1,024 bytes, not blank). Describe when to choose the provider and give a short example. Defaults to the usual tool description. The editor example is not sent to the model. |
 | `prewarm_inspect` | Opt in to speculative initialization for slow inspectors (default false). Initialization must be side-effect free and must not cache workspace contents. After a response ending in unreserved inspections, the host prepares up to that many workers, subject to the read limit and a process-wide budget of four. Each runs at most one inspection. Startup failure disables speculation for the rest of the turn, not on-demand execution. |
 | `startup_timeout_s` | Execution worker handshake timeout in seconds. Default 10, clamped to 1–60. Does not extend the prompt or draft-check deadlines. |
 | `table_cache` | Set to `true` for a persistent provider that accepts a host-managed `table_path` on live `eval` requests. Defaults to false. |

@@ -20,7 +20,7 @@ impl Agent {
         target: &Path,
         returning_from: Option<&str>,
     ) -> Result<Snapshots> {
-        self.runner.notebook.reset().await?;
+        self.runner.reset().await?;
         let old = self.session.meta.clone();
         // After removal discovery can no longer derive an empty chat's title
         // from its linked branch. Preserve that label at the commit point.

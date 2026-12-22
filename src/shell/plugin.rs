@@ -64,6 +64,7 @@ struct Plugin {
     table_cache: bool,
     label: Option<String>,
     description: Option<String>,
+    auto_description: Option<String>,
     command_description: Option<String>,
     #[serde(default)]
     turn_scoped: bool,
@@ -165,6 +166,7 @@ fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolM
 }
 impl Plugin {
     fn read(file: &Path, id: &str) -> Result<Self> {
+        ensure!(id != "auto", "auto is a reserved selection, not a provider");
         let dir = file.parent().context("Missing plugin directory")?;
         let mut plugin: Plugin = toml::from_str(
             &std::fs::read_to_string(file)
@@ -187,6 +189,13 @@ impl Plugin {
                 && plugin.editor.keywords.len() <= 16384
                 && plugin.editor.example.len() <= 1024,
             "Oversized editor metadata"
+        );
+        ensure!(
+            plugin
+                .auto_description
+                .as_ref()
+                .is_none_or(|s| !s.trim().is_empty() && s.len() <= 1024),
+            "Invalid auto tool description"
         );
         let c = plugin.capabilities;
         if let Some(description) = &plugin.command_description {
@@ -225,6 +234,101 @@ impl Plugin {
     }
 }
 impl ToolMode {
+    /// Auto is a host selection, never a worker or a model tool name.
+    pub fn is_auto(self) -> bool {
+        self.name() == "auto"
+    }
+
+    /// Default session selection. This is not a worker ID.
+    ///
+    /// # Panics
+    /// Only if the ID capacity is reduced below the four bytes required by `auto`.
+    pub fn auto() -> Self {
+        Self(ArrayString::from("auto").expect("auto must fit in a tool ID"))
+    }
+
+    /// Providers shipped beside this executable, in default auto tab order.
+    /// User-installed workers must be explicitly selected, never inferred.
+    pub fn bundled() -> impl Iterator<Item = Self> {
+        BUNDLED.iter().map(|(mode, _)| *mode)
+    }
+
+    fn is_bundled_cpp(self) -> bool {
+        self.name() == "cpp" && Self::bundled().any(|mode| mode == self)
+    }
+
+    // The bundled C++ worker can answer Prompt without a usable system SDK.
+    // Share one disposable initialization across Auto sessions, not live cells.
+    async fn auto_probe(self, home: &Path) -> Result<()> {
+        self.register(home).await?;
+        if self.is_bundled_cpp() {
+            static CPP: tokio::sync::OnceCell<Result<(), String>> =
+                tokio::sync::OnceCell::const_new();
+            let result = CPP
+                .get_or_init(|| async {
+                    super::notebook::check_worker(self)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            if let Err(reason) = result {
+                anyhow::bail!("{reason}");
+            }
+        }
+        Ok(())
+    }
+
+    // Explicit lists still reject typos and missing providers. Only the bundled
+    // C++ runtime is optional when a usable alternative remains.
+    pub(crate) async fn auto_providers(
+        home: &Path,
+        mut candidates: Vec<Self>,
+        strict: bool,
+    ) -> Result<Vec<Self>> {
+        let mut seen = std::collections::HashSet::new();
+        if strict {
+            for mode in &candidates {
+                ensure!(!mode.is_auto(), "auto is not a provider ID");
+                ensure!(
+                    seen.insert(*mode),
+                    "Duplicate auto provider: {}",
+                    mode.name()
+                );
+            }
+        } else {
+            candidates.retain(|m| !m.is_auto() && seen.insert(*m));
+        }
+        use futures_util::{StreamExt, stream};
+        let mut failures = Vec::new();
+        let mut unavailable_cpp = None;
+        let mut providers = Vec::new();
+        let mut probes = stream::iter(candidates)
+            .map(|mode| async move { (mode, mode.auto_probe(home).await) })
+            .buffered(4);
+        while let Some((mode, result)) = probes.next().await {
+            match result {
+                Ok(()) => providers.push(mode),
+                Err(e) if mode.is_bundled_cpp() => {
+                    unavailable_cpp = Some(format!("cpp: {e:#}"));
+                }
+                Err(e) => failures.push(format!("{}: {e:#}", mode.name())),
+            }
+        }
+        if providers.is_empty() {
+            failures.extend(unavailable_cpp);
+        }
+        ensure!(
+            !providers.is_empty(),
+            "No usable auto providers. Check auto_providers and installed workers. {}",
+            failures.join("; ")
+        );
+        ensure!(
+            !strict || failures.is_empty(),
+            "Cannot enable auto providers: {}",
+            failures.join("; ")
+        );
+        Ok(providers)
+    }
     /// All available modes. Reading metadata never launches an executable.
     pub fn installed(home: &Path) -> Vec<Self> {
         let mut modes: Vec<_> = BUNDLED
@@ -299,6 +403,10 @@ impl ToolMode {
     }
     /// Negotiate a prompt once per provider, even when multiple sessions open together.
     pub async fn register(self, home: &Path) -> Result<()> {
+        ensure!(
+            !self.is_auto(),
+            "auto is a reserved selection, not a provider"
+        );
         if !BUNDLED.iter().any(|(id, _)| *id == self) {
             let (root, plugins) = USER.get_or_init(|| (home.to_owned(), discover(home)));
             ensure!(
@@ -359,7 +467,11 @@ impl ToolMode {
     }
     /// Default scheduling limit for independent reads.
     pub fn default_parallel_reads(self) -> usize {
-        if self.capabilities().inspect { 4 } else { 1 }
+        if self.is_auto() || self.capabilities().inspect {
+            4
+        } else {
+            1
+        }
     }
     /// Whether this mode has a collaborative notebook.
     pub fn is_notebook(self) -> bool {
@@ -397,8 +509,12 @@ impl ToolMode {
     pub(crate) fn command_description(self) -> Option<&'static str> {
         self.plugin()?.command_description.as_deref()
     }
-    pub(crate) fn description(self) -> Option<&'static str> {
-        self.plugin()?.description.as_deref()
+    pub(crate) fn description(self, auto: bool) -> Option<&'static str> {
+        let plugin = self.plugin()?;
+        if auto && let Some(description) = plugin.auto_description.as_deref() {
+            return Some(description);
+        }
+        plugin.description.as_deref()
     }
     pub(crate) fn terminator(self) -> &'static str {
         self.plugin().map_or("", |p| &p.terminator)

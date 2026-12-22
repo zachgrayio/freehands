@@ -13,6 +13,8 @@ pub(super) enum Signal {
     Theme(super::shared::theme::Theme),
     #[cfg(feature = "gui")]
     Request(super::gui::Request),
+    #[cfg(feature = "gui")]
+    Auto,
 }
 impl Terminal {
     #[cfg(feature = "gui")]

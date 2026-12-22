@@ -1,6 +1,7 @@
 name = "ocaml"
 label = "OCaml"
 protocol = 1
+auto_description = "Persistent typed notebook for reusable helpers, structured transformations and command pipelines. One phrase, e.g. let () = parallel [[\"git\";\"status\"];[\"ls\"]];;"
 prewarm_inspect = true
 command = "../freehands_ocaml"
 priority = 30

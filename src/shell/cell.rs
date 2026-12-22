@@ -30,11 +30,24 @@ impl Command {
     }
 }
 
+/// Model-facing action, including help handled by the host.
+#[non_exhaustive]
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellAction {
+    /// Read provider instructions without starting a worker.
+    Help,
+    /// Execute a supported worker action.
+    #[serde(untagged)]
+    Worker(Action),
+}
+
 /// Model request validated against the selected provider's capabilities.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cell {
-    action: Action,
+    #[schemars(with = "Action")]
+    action: CellAction,
     /// Source for eval or inspect. Omit for stack and pop.
     #[serde(default)]
     #[schemars(default, skip_serializing_if = "String::is_empty")]
@@ -60,17 +73,30 @@ pub struct Cell {
 impl Cell {
     /// Decode and check the request against the selected worker's contract.
     pub fn decode_for(json: &str, mode: ToolMode) -> Result<Args> {
+        Self::decode(json, mode, false)?
+            .ok_or_else(|| anyhow::anyhow!("Unsupported notebook action"))
+    }
+
+    // Help is host-only. Keep the worker action type and protocol unchanged.
+    pub(crate) fn decode(json: &str, mode: ToolMode, auto: bool) -> Result<Option<Args>> {
         let cell: Self = serde_json::from_str(json)?;
+        let CellAction::Worker(action) = cell.action else {
+            ensure!(
+                auto && cell.code.trim().is_empty() && cell.editing.is_empty(),
+                "Help requires auto mode and accepts neither code nor edits"
+            );
+            return Ok(None);
+        };
         let caps = mode.capabilities();
-        ensure!(caps.supports(cell.action), "Unsupported notebook action");
-        let command = match cell.action {
+        ensure!(caps.supports(action), "Unsupported notebook action");
+        let command = match action {
             Action::Eval | Action::Inspect => {
                 ensure!(
                     !cell.code.trim().is_empty(),
                     "Provide code for eval or inspect"
                 );
                 ensure!(
-                    !matches!(cell.action, Action::Inspect) || cell.editing.is_empty(),
+                    !matches!(action, Action::Inspect) || cell.editing.is_empty(),
                     "Use eval for edits; inspect is read-only"
                 );
                 ensure!(
@@ -93,13 +119,13 @@ impl Cell {
                 .into()
             }
         };
-        Ok(Args {
+        Ok(Some(Args {
             command,
             description: cell.description,
             editing: cell.editing,
             timeout_s: cell.timeout_s,
-            action: Some(cell.action),
+            action: Some(action),
             mode: Some(mode),
-        })
+        }))
     }
 }

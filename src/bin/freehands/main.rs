@@ -13,7 +13,7 @@ mod supervisor;
 mod ui;
 mod worktrees;
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use freehands::{
     auth::{Auth, BASE, Settings},
     config, mcp,
@@ -94,7 +94,7 @@ struct Options {
         num_args = 0..=1, require_equals = true, default_missing_value = "true"
     )]
     self_continuation: Option<bool>,
-    /// Choose an installed code mode (see code_mode list).
+    /// Choose a code mode (see code_mode list). Default: auto, per-call selection.
     #[arg(
         long = "tool",
         env = "FREEHANDS_TOOL",
@@ -102,6 +102,14 @@ struct Options {
         value_name = "TOOL"
     )]
     agent_tool: Option<freehands::shell::ToolMode>,
+    /// Use Auto with only these trusted providers, in tab order. Overrides config.json for this run.
+    #[arg(
+        long,
+        env = "FREEHANDS_AUTO_PROVIDERS",
+        global = true,
+        value_name = "ID,ID,..."
+    )]
+    auto_providers: Option<String>,
     /// Run up to N independent reads at once (default: inspect-capable providers 4, otherwise 1; bare flag: 4).
     #[arg(long, env = "FREEHANDS_PARALLEL_READS", global = true, value_name = "N", num_args = 0..=1, default_missing_value = "4")]
     parallel_reads: Option<std::num::NonZeroUsize>,
@@ -189,7 +197,8 @@ fn main() -> Result<std::process::ExitCode> {
 }
 
 async fn start() -> Result<()> {
-    let mut cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if let Some(Action::Fork { id, prompt }) = &mut cli.command {
         let o = &mut cli.options;
         anyhow::ensure!(
@@ -289,6 +298,25 @@ async fn start() -> Result<()> {
         }
         Action::Mcp { command } => mcp::run(&s.home, command).await,
         action @ (Action::Tui | Action::Acp | Action::Exec(_)) => {
+            // Explicit flags outrank the other option's environment default too.
+            if matches.value_source("auto_providers") == Some(ValueSource::CommandLine)
+                && matches.value_source("agent_tool") == Some(ValueSource::EnvVariable)
+            {
+                o.agent_tool = None;
+            } else if matches.value_source("agent_tool") == Some(ValueSource::CommandLine)
+                && o.agent_tool.is_some_and(|m| !m.is_auto())
+                && matches.value_source("auto_providers") == Some(ValueSource::EnvVariable)
+            {
+                o.auto_providers = None;
+            }
+            if let Some(list) = o.auto_providers.take() {
+                anyhow::ensure!(
+                    o.agent_tool.is_none_or(|m| m.is_auto()),
+                    "--auto-providers requires Auto; remove --tool or use --tool auto"
+                );
+                s.auto_providers_override = Some(preferences::parse_providers(&list)?);
+                o.agent_tool = Some(freehands::shell::ToolMode::auto());
+            }
             let supervisor = s.clone();
             let mut cfg = config(&s.home)?;
             // Overrides take precedence even if the overridden file value is invalid.
@@ -296,6 +324,11 @@ async fn start() -> Result<()> {
             if let Some(fields) = cfg.as_object_mut() {
                 if o.agent_tool.is_some() {
                     fields.remove("tool");
+                    if s.auto_providers_override.is_some()
+                        || o.agent_tool.is_some_and(|m| !m.is_auto())
+                    {
+                        fields.remove("auto_providers");
+                    }
                 }
                 if o.parallel_reads.is_some() {
                     fields.remove("parallel_reads");
@@ -315,8 +348,12 @@ async fn start() -> Result<()> {
                 s.tool = o
                     .agent_tool
                     .or(cfg.tool)
-                    .map_or_else(freehands::shell::ToolMode::preferred, Ok)?;
-                s.tool.register(&s.home).await?;
+                    .unwrap_or_else(freehands::shell::ToolMode::auto);
+                if s.tool.is_auto() {
+                    s.prepare_auto().await?;
+                } else {
+                    s.tool.register(&s.home).await?;
+                }
                 s.max_parallel_reads = preferences::CodeOptions::limit(
                     s.tool,
                     o.parallel_reads.or(cfg.parallel_reads),

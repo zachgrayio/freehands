@@ -220,6 +220,9 @@ crate.annotation(
 opam_environment = use_repo_rule("//bazel:opam.bzl", "opam_environment")
 opam_environment(name = "opam_host")
 
+cygwin = use_repo_rule("//bazel:cygwin.bzl", "cygwin")
+cygwin(name = "opam_cygwin")
+
 # Keep host pkg-config directories out of the hermetic link action.
 crate.annotation(crate = "libz-sys", crate_features = ["static"])
 crate.annotation(crate = "pcre2-sys", build_script_env = {"PCRE2_SYS_STATIC": "1"})

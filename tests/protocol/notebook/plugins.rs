@@ -40,6 +40,83 @@ fn install(home: &Path, script: &str) -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
+    // Stage a private bundle so this works both with and without a system SDK.
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+        .replace("name=\"python\"", "name=\"cpp\"")
+        .replace(
+            "        send(type=\"ready\"",
+            "        send(type=\"error\", message=\"missing SDK\") #",
+        );
+    install(dir.path(), &worker)?;
+    let modes = dir.path().join("code_modes");
+    let manifest = fs::read_to_string(modes.join("python.toml"))?
+        .replace("name = \"python\"", "name = \"cpp\"");
+    fs::write(modes.join("cpp.toml"), manifest)?;
+    fs::write(
+        modes.join("bash.toml"),
+        format!(
+            "name = 'bash'\nprotocol = 1\ncommand = {}\n",
+            serde_json::to_string(&provider("bash"))?
+        ),
+    )?;
+    let host = dir
+        .path()
+        .join(format!("freehands{}", std::env::consts::EXE_SUFFIX));
+    // Hard-link the binary, not the runfiles symlink: current_exe determines
+    // where the host looks for bundled manifests.
+    let source = fs::canonicalize(crate::host::executable())?;
+    if fs::hard_link(&source, &host).is_err() {
+        fs::copy(source, &host)?;
+    }
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut child = tokio::process::Command::new(&host)
+        .env_remove("FREEHANDS_TEST_HOST")
+        .env_remove("FREEHANDS_TOOL")
+        .args([
+            "--auth",
+            "api",
+            "exec",
+            "--auto-providers",
+            "cpp,bash",
+            "show providers",
+        ])
+        .env("FREEHANDS_HOME", &home)
+        .env("OPENAI_API_KEY", "test-key")
+        .env(
+            "OPENAI_BASE_URL",
+            format!("http://{}/v1", server.local_addr()?),
+        )
+        .current_dir(dir.path())
+        .kill_on_drop(true)
+        .spawn()?;
+    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let mut ws = accept_async(stream).await?;
+    let first = recv(&mut ws).await;
+    let tools = first["tools"].as_array().context("tools")?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "bash");
+    send(&mut ws, done("end", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    let output = Command::new(host)
+        .env_remove("FREEHANDS_TEST_HOST")
+        .args(["acp", "--auto-providers", "cpp"])
+        .env("FREEHANDS_HOME", home)
+        .output()?;
+    assert!(
+        !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("missing SDK"),
+        "{output:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
     let home = tempfile::tempdir()?;
     #[cfg(windows)]
@@ -448,6 +525,52 @@ with open('pid', 'w') as f:
             .await??
             .success()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_auto_prompt_at_startup_and_on_session_switch() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let marker = home.path().join("probing");
+    let worker = include_str!("../../../code_modes/examples/python/worker.py").replace(
+        "        send(type=\"prompt\"",
+        &format!("        open({}, 'w').close()\n        import time; time.sleep(30)\n        send(type=\"prompt\"", serde_json::to_string(&marker)?),
+    );
+    install(home.path(), &worker)?;
+    let config = home.path().join("config.json");
+    let auto = r#"{"auto_providers":["python"]}"#;
+    let launch = || super::super::pty::launch_terminal(dir.path(), home.path(), &[]);
+    let cancel = async |term: &mut super::super::pty::Terminal| -> Result<()> {
+        term.until("Preparing code modes").await;
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        term.type_keys("\x1b");
+        Ok(())
+    };
+    fs::write(&config, auto)?;
+    let (_, mut term) = launch().await?;
+    timeout(Duration::from_secs(6), cancel(&mut term)).await??;
+    timeout(Duration::from_secs(4), async {
+        while term.child.try_wait()?.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    fs::remove_file(&marker)?;
+    fs::write(&config, r#"{"tool":"bash"}"#)?;
+    let (_, mut term) = launch().await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+    fs::write(&config, auto)?;
+    term.type_keys("/reset\r");
+    timeout(Duration::from_secs(6), cancel(&mut term)).await??;
+    timeout(Duration::from_secs(4), term.until("Interrupted")).await?;
+    term.type_keys("/code bash\r");
+    term.until("Already using Bash").await;
     Ok(())
 }
 

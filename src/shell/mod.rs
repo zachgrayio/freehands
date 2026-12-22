@@ -6,19 +6,25 @@ use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
 pub(crate) mod cell;
-pub use cell::Cell;
+pub use cell::{Cell, CellAction};
 mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;
 pub use notebook::pool::InspectionStats;
-pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
+pub use notebook::{
+    InspectionState, NotebookCell, NotebookState, NotebookView, check_draft, check_worker,
+};
 
 mod plugin;
 pub use plugin::ToolMode;
 pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
     format!(
         "Use {} to invoke {exe:?} mcp tools SERVER or {exe:?} mcp call SERVER TOOL JSON.",
-        mode.label()
+        if mode.is_auto() {
+            "a command-capable provider"
+        } else {
+            mode.label()
+        }
     )
 }
 mod monitor;
@@ -60,9 +66,15 @@ impl Args {
         self.mode.unwrap_or(ToolMode::command_mode())
     }
 }
-/// The model always sees one tool. A runner controls where commands
+/// A runner controls where commands
 /// execute and which transcript path is visible in that environment.
 pub trait Runner: Sync {
+    /// Allocate independent slots for auto mode, without starting workers.
+    fn configure_auto(&mut self, _providers: &[ToolMode]) {}
+    /// Reset notification for one provider, not the entire session.
+    fn take_provider_reset(&self, _mode: ToolMode) -> bool {
+        false
+    }
     /// Maximum number of simultaneous read commands. Serial unless explicitly enabled.
     fn max_concurrency(&self) -> usize {
         1
@@ -111,10 +123,20 @@ pub trait Runner: Sync {
 pub struct Local {
     max_parallel_reads: usize,
     monitor: Option<monitor::Monitor>,
-    pub(crate) notebook: notebook::Notebook,
+    notebook: notebook::Notebook,
+    auto: Vec<(ToolMode, notebook::Notebook)>,
 }
 
 impl Runner for Local {
+    fn configure_auto(&mut self, providers: &[ToolMode]) {
+        self.auto = providers
+            .iter()
+            .map(|&m| (m, notebook::Notebook::default()))
+            .collect();
+    }
+    fn take_provider_reset(&self, mode: ToolMode) -> bool {
+        self.slot(mode).take_reset()
+    }
     async fn prepare_inspections(
         &mut self,
         mode: ToolMode,
@@ -124,13 +146,15 @@ impl Runner for Local {
         cancel: &CancellationToken,
     ) {
         let demand = demand.min(self.max_concurrency());
-        self.notebook
-            .pool
-            .prepare(mode, cwd, session, demand, cancel)
-            .await;
+        let slot = self
+            .auto
+            .iter_mut()
+            .find(|(m, _)| *m == mode)
+            .map_or(&mut self.notebook, |(_, n)| n);
+        slot.pool.prepare(mode, cwd, session, demand, cancel).await;
     }
     async fn finish_turn(&mut self) -> Result<()> {
-        self.notebook.finish_turn().await
+        self.cleanup(false).await
     }
     fn take_notebook_reset(&self) -> bool {
         self.notebook.take_reset()
@@ -199,6 +223,51 @@ async fn run(
 }
 
 impl Local {
+    pub(crate) fn slot(&self, mode: ToolMode) -> &notebook::Notebook {
+        self.auto
+            .iter()
+            .find(|(m, _)| *m == mode)
+            .map_or(&self.notebook, |(_, n)| n)
+    }
+    // Slot identity, live bindings and per-provider caches survive reordering.
+    // Only retire disabled workers, and never abandon the others on an error.
+    pub(crate) async fn reload_auto(&mut self, providers: &[ToolMode]) -> Result<()> {
+        let removed = self.auto.iter_mut().filter(|(m, _)| !providers.contains(m));
+        let results = futures_util::future::join_all(removed.map(|(_, slot)| slot.reset())).await;
+        for result in results {
+            result?;
+        }
+        self.auto.retain(|(m, _)| providers.contains(m));
+        for &mode in providers {
+            if !self.auto.iter().any(|(m, _)| *m == mode) {
+                self.auto.push((mode, notebook::Notebook::default()));
+            }
+        }
+        Ok(())
+    }
+    pub(crate) async fn reset(&mut self) -> Result<()> {
+        self.cleanup(true).await
+    }
+    async fn cleanup(&mut self, reset: bool) -> Result<()> {
+        // Drain every runtime even if another fails to shut down.
+        let slots = std::iter::once(&mut self.notebook).chain(self.auto.iter_mut().map(|(_, n)| n));
+        let results = futures_util::future::join_all(slots.map(|slot| async move {
+            if reset {
+                slot.reset().await
+            } else {
+                slot.finish_turn().await
+            }
+        }))
+        .await;
+        let mut errors = results.into_iter().filter_map(Result::err);
+        let Some(mut error) = errors.next() else {
+            return Ok(());
+        };
+        for other in errors {
+            error = error.context(format!("Additional shutdown error: {other:#}"));
+        }
+        Err(error)
+    }
     /// Create a local runner with the specified independent read concurrency.
     pub fn new(max_parallel_reads: usize) -> Self {
         Self {
@@ -209,10 +278,20 @@ impl Local {
     /// Wait for currently requested speculative startups to settle.
     pub async fn wait_for_inspectors(&self) {
         self.notebook.pool.wait_for_startup().await;
+        for (_, slot) in &self.auto {
+            slot.pool.wait_for_startup().await;
+        }
     }
     /// Snapshot this turn's speculative inspector activity.
     pub fn inspection_stats(&self) -> InspectionStats {
-        self.notebook.pool.stats()
+        let mut total = self.notebook.pool.stats();
+        for (_, slot) in &self.auto {
+            let stats = slot.pool.stats();
+            total.ready += stats.ready;
+            total.pending += stats.pending;
+            total.launched += stats.launched;
+        }
+        total
     }
     pub(crate) fn watch_process(&mut self) -> watch::Receiver<Option<Running>> {
         let (tx, rx) = watch::channel(None);
@@ -232,9 +311,16 @@ impl Local {
         let secs = args.timeout_s.unwrap_or(120);
         ensure!((1..=86400).contains(&secs), "Invalid timeout");
         ensure!(!cancel.is_cancelled(), "Interrupted");
-        self.notebook
+        let slot = self.slot(args.tool());
+        let inspection = matches!(args.action, Some(cell::Action::Inspect))
+            .then(|| slot.view.begin_inspection());
+        let result = slot
             .run(self.monitor.as_ref(), args, cwd, dir, path, cancel, env)
-            .await
+            .await;
+        if let Some(inspection) = inspection {
+            inspection.finish(args, &result);
+        }
+        result
     }
 }
 

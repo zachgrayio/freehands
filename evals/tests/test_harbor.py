@@ -82,6 +82,29 @@ class ExecTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.context.cost_usd)
         self.assertEqual(self.context.metadata['transcript_edits'], 1)
 
+    async def test_auto_installs_and_checks_each_real_provider(self):
+        modes = ('bash', 'ocaml', 'javascript', 'starlark', 'cpp', 'sql')
+        agent = RustAgent(**self.options, tool='auto')
+        with self.assertRaisesRegex(ValueError, 'Missing bundled manifest'):
+            await agent.setup(self.env)
+        self.assertFalse(self.files)
+        for mode in modes:
+            self.manifest.with_name(f'{mode}.toml').write_text(
+                f'name = "{mode}"\ncommand = "../freehands_{mode}"\n'
+            )
+            worker = self.worker.with_name(f'freehands_{mode}')
+            worker.write_bytes(mode.encode())
+            worker.chmod(0o755)
+        headers = self.worker.parent / 'clang_resources/include'
+        headers.mkdir(parents=True)
+        (headers / 'stddef.h').write_text('header')
+        self.env.exec.side_effect = [result(), result('freehands 0.1.0'), *(result() for _ in modes)]
+        await agent.setup(self.env)
+        self.assertEqual(len(self.files), 2 + 2 * len(modes))
+        self.assertNotIn(b'never-upload', self.files.values())
+        checks = self.env.exec.call_args_list[2:]
+        self.assertCountEqual([call.args[0].split('code_mode check ')[1] for call in checks], modes)
+
     async def test_cpp_stages_only_builtin_headers(self):
         binary = self.worker.with_name('freehands')
         self.assertNotIn('cpp', matrix_modes(binary))

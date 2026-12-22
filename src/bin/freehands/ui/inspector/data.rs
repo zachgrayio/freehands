@@ -45,7 +45,13 @@ fn records(dir: &Path, file: &str, mut visit: impl FnMut(Value)) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<Page> {
+pub(super) fn session(
+    dir: &Path,
+    m: &Meta,
+    tab: Tab,
+    prefix: String,
+    language: Option<freehands::shell::ToolMode>,
+) -> Result<Page> {
     if tab == Tab::Context {
         return context(dir, m, prefix);
     }
@@ -58,8 +64,7 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
         ),
     });
     let mut turn = 0;
-    let mut runtime = 0;
-    let mut depth = 0usize;
+    let mut runtimes = std::collections::HashMap::new();
     let mut timeline = Vec::new();
     records(dir, "journal.jsonl", |v| {
         let role = text(&v, "role");
@@ -76,12 +81,16 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]"
                 );
                 let mode = journal_mode(&v);
+                if language.is_some_and(|selected| selected != mode) {
+                    return;
+                }
                 let code = text(&v, "command");
                 let title = message
                     .split_once(" · exit ")
                     .map_or(message, |(title, _)| title);
                 let language = crate::ui::shared::syntax::extension(mode);
-                if !mode.is_notebook()
+                if title.ends_with(" provider help")
+                    || !mode.is_notebook()
                     || last.starts_with("[eval ")
                     || last.starts_with("[inspect ")
                 {
@@ -94,9 +103,10 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                     );
                     return;
                 }
-                if last.starts_with("[new notebook ") || runtime == 0 {
-                    runtime += 1;
-                    depth = 0;
+                let (runtime, depth) = runtimes.entry(mode).or_insert((0, 0usize));
+                if last.starts_with("[new notebook ") || *runtime == 0 {
+                    *runtime += 1;
+                    *depth = 0;
                 }
                 let reset = last.contains("notebook reset, effects may persist");
                 let label = if reset {
@@ -108,11 +118,11 @@ pub(super) fn session(dir: &Path, m: &Meta, tab: Tab, prefix: String) -> Result<
                         "stack" => "Stack".into(),
                         "pop" => {
                             let label = format!("Pop [{depth}]");
-                            depth = depth.saturating_sub(1);
+                            *depth = depth.saturating_sub(1);
                             label
                         }
                         _ => {
-                            depth += 1;
+                            *depth += 1;
                             format!("[{depth}]")
                         }
                     }

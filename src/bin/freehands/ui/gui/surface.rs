@@ -75,22 +75,19 @@ impl Desktop {
             return;
         }
         let worker = self.selected.and_then(|id| self.workers.get_mut(&id));
-        let draft = (self.inspector.tab == Tab::Notebook).then(|| self.inspector.leave_notebook());
-        self.inspector.open(
-            tab,
-            worker
-                .as_ref()
-                .is_some_and(|w| w.notebook.mode().is_notebook()),
-        );
         if let Some(w) = worker {
-            if let Some(draft) = draft {
-                w.draft = draft;
+            if self.inspector.tab == Tab::Notebook {
+                w.drafts = self.inspector.leave_notebook();
             }
             if tab == Tab::Notebook {
-                self.inspector.attach(w.notebook.clone());
                 self.inspector
-                    .enter_notebook(std::mem::take(&mut w.draft), w.evaluating);
+                    .open_code(&w.runtimes, &mut w.drafts, w.evaluating.is_some());
+                self.inspector.view_only = w.state != AgentState::Idle && w.evaluating.is_none();
+            } else {
+                self.inspector.open(tab, false);
             }
+        } else {
+            self.inspector.open(tab, false);
         }
         self.display.tab(tab);
         self.reload();
@@ -100,11 +97,6 @@ impl Desktop {
             return;
         }
         let worker = self.selected.and_then(|id| self.workers.get(&id));
-        if let Some(worker) = worker
-            && self.inspector.tab == Tab::Notebook
-        {
-            self.inspector.attach(worker.notebook.clone());
-        }
         self.inspector.load(
             &self.settings.home,
             worker.and_then(|w| w.session.as_deref()),
@@ -134,11 +126,13 @@ impl Desktop {
                     .id
                     .clone();
                 let jump = matches!(command, Command::Jump(_));
+                let target =
+                    (self.inspector.tab == Tab::Notebook).then(|| self.inspector.runtime().clone());
                 worker
                     .requests
                     .try_send(Request::Inspector {
                         session,
-                        mode: worker.notebook.mode(),
+                        target: target.clone(),
                         tab: self.inspector.tab,
                         command,
                     })
@@ -146,7 +140,7 @@ impl Desktop {
                 if self.inspector.tab == Tab::Notebook
                     && let Some(w) = self.selected.and_then(|id| self.workers.get_mut(&id))
                 {
-                    w.evaluating = true;
+                    w.evaluating = target;
                 }
                 self.inspector.pending = true;
                 if jump {

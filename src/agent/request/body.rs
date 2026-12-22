@@ -16,6 +16,8 @@ pub(super) enum Interface {
     Interactive,
     Headless,
     Command,
+    AutoInteractive,
+    AutoHeadless,
 }
 
 fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
@@ -41,7 +43,7 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
     let caps = mode.capabilities();
     let mut params = shell::Cell::json_schema(&mut schemars::SchemaGenerator::default()).to_value();
     let props = &mut params["properties"];
-    if interface == Interface::Headless {
+    if matches!(interface, Interface::Headless | Interface::AutoHeadless) {
         props
             .as_object_mut()
             .expect("cell properties")
@@ -52,6 +54,16 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
         .filter(|a| caps.supports(*a))
         .collect::<Vec<_>>();
     props["action"]["enum"] = serde_json::to_value(actions).expect("Code mode actions");
+    let auto = matches!(
+        interface,
+        Interface::AutoInteractive | Interface::AutoHeadless
+    );
+    if auto {
+        props["action"]["enum"]
+            .as_array_mut()
+            .expect("actions")
+            .push("help".into());
+    }
     let mut source = format!("{} source for eval", mode.label());
     if caps.inspect {
         source.push_str(" or inspect");
@@ -60,7 +72,7 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
     if !mode.terminator().is_empty() {
         source.push_str(&format!(" End with {}.", mode.terminator()));
     }
-    if caps.stack || caps.pop {
+    if auto || caps.stack || caps.pop {
         source.push_str(" Use an empty string for other actions.");
     }
     props["code"]["description"] = source.into();
@@ -71,31 +83,35 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
             "Timeout in seconds. Default: 120. A timeout resets the notebook."
         }.into();
     }
-    let description = mode.description().map(str::to_owned).unwrap_or_else(|| {
-        let mut description = format!(
-            "Evaluate {} code {}.",
-            mode.label(),
-            if caps.persistent {
-                "in the persistent notebook"
-            } else {
-                "in a fresh worker"
+    let description = mode
+        .description(auto)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let mut description = format!(
+                "Evaluate {} code {}.",
+                mode.label(),
+                if caps.persistent {
+                    "in the persistent notebook"
+                } else {
+                    "in a fresh worker"
+                }
+            );
+            description.push_str(
+                " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
+            );
+            if caps.inspect {
+                description.push_str(
+                    " Use inspect for independent read-only evaluations in fresh workers.",
+                );
             }
-        );
-        description.push_str(
-            " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
-        );
-        if caps.inspect {
+            if caps.stack {
+                description.push_str(" Use stack to list cells.");
+            }
+            if caps.pop {
+                description.push_str(" Use pop to restore previous bindings.");
+            }
             description
-                .push_str(" Use inspect for independent read-only evaluations in fresh workers.");
-        }
-        if caps.stack {
-            description.push_str(" Use stack to list cells.");
-        }
-        if caps.pop {
-            description.push_str(" Use pop to restore previous bindings.");
-        }
-        description
-    });
+        });
     [Tool::Function(FunctionTool {
         name: mode.name().into(),
         description: Some(description),
@@ -135,8 +151,17 @@ fn worker(mode: shell::ToolMode, interface: Interface) -> Arc<WorkerTools> {
         .or_insert_with(build)
         .clone()
 }
-pub(super) fn schema(mode: shell::ToolMode, interface: Interface) -> serde_json::Value {
-    worker(mode, interface).schema.clone()
+pub(super) fn schemas(modes: &[shell::ToolMode], interface: Interface) -> serde_json::Value {
+    serde_json::Value::Array(
+        modes
+            .iter()
+            .map(|&m| worker(m, interface).schema[0].clone())
+            .collect(),
+    )
+}
+#[cfg(test)]
+fn schema(mode: shell::ToolMode, interface: Interface) -> serde_json::Value {
+    schemas(&[mode], interface)
 }
 
 fn without_editing(mut tools: [Tool; 1]) -> [Tool; 1] {
@@ -181,7 +206,7 @@ pub(in crate::agent) struct Request {
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Text>,
     #[serde(skip)]
-    worker: Option<Arc<WorkerTools>>,
+    workers: Vec<Arc<WorkerTools>>,
     tools: Vec<Tool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::agent) max_output_tokens: Option<u64>,
@@ -205,8 +230,12 @@ impl Request {
         h.finalize().into()
     }
     pub(super) fn workspace(&mut self, tail: &str, advertise_editing: bool) {
-        if advertise_editing && let Some(worker) = &self.worker {
-            self.tools = worker.advisory.to_vec();
+        if advertise_editing {
+            self.tools = self
+                .workers
+                .iter()
+                .flat_map(|w| w.advisory.iter().cloned())
+                .collect();
         }
         self.history.peer_tail(tail);
     }
@@ -215,11 +244,11 @@ impl Request {
         instructions: String,
         runner_context: &str,
         window: u64,
-        mode: shell::ToolMode,
+        modes: &[shell::ToolMode],
         interface: Interface,
     ) -> Self {
         let m = &session.meta;
-        let worker = worker(mode, interface);
+        let workers: Vec<_> = modes.iter().map(|&mode| worker(mode, interface)).collect();
         // Keep the stable SELF prompt in the cacheable history. Stored Responses
         // need fresh top-level instructions even when chaining by response ID.
         let (prefix, instructions, threshold) = match m.mode {
@@ -235,8 +264,11 @@ impl Request {
                 context: m.reasoning_context(),
             },
             text: m.verbosity().map(|verbosity| Text { verbosity }),
-            tools: worker.base.to_vec(),
-            worker: Some(worker),
+            tools: workers
+                .iter()
+                .flat_map(|w| w.base.iter().cloned())
+                .collect(),
+            workers,
             max_output_tokens: None,
             parallel_tool_calls: true,
             context_management: threshold.map(|compact_threshold| {
@@ -263,7 +295,7 @@ impl Request {
                 context: None,
             },
             text: None,
-            worker: None,
+            workers: vec![],
             tools: vec![],
             max_output_tokens: None,
             parallel_tool_calls: true,
@@ -391,7 +423,7 @@ mod tests {
                     String::new(),
                     "",
                     s.meta.window(),
-                    "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                    &["bash".parse::<shell::ToolMode>().expect("provider ID")],
                     Interface::Interactive,
                 ))?;
                 assert_eq!(body["reasoning"]["effort"], "high");
@@ -433,7 +465,7 @@ mod tests {
                 prompt.into(),
                 runner,
                 100000,
-                "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                &["bash".parse::<shell::ToolMode>().expect("provider ID")],
                 Interface::Interactive,
             )
         };
@@ -476,7 +508,7 @@ mod tests {
                     "unchanged".into(),
                     "",
                     100000,
-                    "bash".parse::<shell::ToolMode>().expect("provider ID"),
+                    &["bash".parse::<shell::ToolMode>().expect("provider ID")],
                     Interface::Interactive,
                 )
             };

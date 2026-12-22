@@ -1,7 +1,7 @@
 //! Prepare a replacement session before switching the chat to it.
 use super::{Agent, EventStream, Mode, Result, Session, Slash, Terminal, Ui};
 use crate::ui::chat::startup;
-use anyhow::ensure;
+use anyhow::{Context as _, ensure};
 use clap::ValueEnum;
 use freehands::workspace::Context;
 impl Ui {
@@ -44,7 +44,13 @@ impl Ui {
             self.wait(keys, term, a.settings.token(next.meta.mode, None))
                 .await?;
         }
-        let selection = self.code_options.resolve(home, next.meta.code_mode).await?;
+        let selection = self
+            .wait(
+                keys,
+                term,
+                self.code_options.resolve(home, next.meta.code_mode),
+            )
+            .await?;
         let (trusted, context) = if resume {
             let Some(project) =
                 startup::project(home, &next.meta.cwd, selection.0, self.theme, keys, term).await?
@@ -86,6 +92,9 @@ impl Ui {
     ) -> Result<()> {
         let mut settings = a.settings.clone();
         (settings.tool, settings.max_parallel_reads) = selection;
+        self.wait_for(keys, term, "Preparing code modes", settings.prepare_auto())
+            .await?
+            .context("Interrupted")?;
         let mut agent = Agent::new(settings, next, context.block);
         if self.code_options.tool.is_none() {
             agent.session.meta.code_mode = Some(selection.0);

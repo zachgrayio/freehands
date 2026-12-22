@@ -27,48 +27,69 @@ impl Menu {
             Constraint::Length(1),
         ])
         .areas(area);
-        let state = if self.job.is_some() {
+        let state = if self.committing {
+            "Applying…"
+        } else if self.job.is_some() {
             if page.original.is_some() {
-                "Saving…"
+                "Checking providers…"
             } else {
                 "Loading…"
             }
-        } else if page.dirty() {
-            "● Unsaved"
+        } else if page.invalid.is_some() {
+            "Check settings"
+        } else if page.dirty()
+            || matches!(page.focus, Focus::Providers(_) if page.providers != page.configured_providers())
+        {
+            "● Modified"
         } else {
             ""
         };
-        Line::from(vec![
-            " Global settings  ".bold().fg(p.accent),
-            state.fg(p.warn),
-        ])
-        .render(title, buf);
+        Line::from(vec![" Settings  ".bold().fg(p.accent), state.fg(p.warn)]).render(title, buf);
         path.render(location, buf);
-        let edit = if page.focus == Focus::Json {
-            " Fields ⇥ "
-        } else {
-            " Edit JSON ⇥ "
-        };
-        let mut x = actions.x;
-        for (label, hit) in [
-            (" Save ^S ", Hit::Save),
-            (" Discard ^D ", Hit::Discard),
-            (edit, Hit::Edit),
-            (" Reset Del ", Hit::Reset),
-        ] {
+        let wide = actions.width >= 60;
+        let button = |label: &str, hit: Hit, x: u16, buf: &mut Buffer| {
             let width = (label.width() as u16).min(actions.right().saturating_sub(x));
-            if width == 0 {
-                break;
-            }
-            let button = Rect::new(x, actions.y, width, actions.height);
-            page.hits.push((button, hit));
-            let style = if matches!(hit, Hit::Save) {
+            let area = Rect::new(x, actions.y, width, actions.height);
+            let disabled = self.committing
+                || (self.job.is_some() && !matches!(hit, Hit::Cancel))
+                || (matches!(hit, Hit::Apply)
+                    && (page.original.is_none() || page.invalid.is_some()));
+            let style = if disabled {
+                Style::new().fg(p.muted).bg(p.panel)
+            } else if matches!(hit, Hit::Apply) {
                 Style::new().fg(p.base).bg(p.accent).bold()
             } else {
                 Style::new().fg(p.text).bg(p.panel)
             };
-            Span::styled(label, style).render(button, buf);
-            x += width + 1;
+            Span::styled(label, style).render(area, buf);
+            (area, hit)
+        };
+        // Keep both primary actions visible, even when the JSON pane collapses.
+        let apply = if wide { " Apply  Ctrl+S " } else { " Apply " };
+        let cancel = if wide { " Cancel  Ctrl+D " } else { " Cancel " };
+        let group = (apply.width() + cancel.width() + 1) as u16;
+        let x = actions.right().saturating_sub(group).max(actions.x);
+        page.hits.push(button(cancel, Hit::Cancel, x, buf));
+        page.hits.push(button(
+            apply,
+            Hit::Apply,
+            x + cancel.width() as u16 + 1,
+            buf,
+        ));
+        let edit = if page.focus == Focus::Json {
+            " Fields ⇥ "
+        } else {
+            " JSON ⇥ "
+        };
+        let mut left = actions.x;
+        for (label, hit) in [(edit, Hit::Edit), (" Reset  Del ", Hit::Reset)] {
+            if left + label.width() as u16 >= x
+                || (page.focus == Focus::Json && matches!(hit, Hit::Reset))
+            {
+                break;
+            }
+            page.hits.push(button(label, hit, left, buf));
+            left += label.width() as u16 + 1;
         }
         if page.original.is_none() {
             Paragraph::new(page.message.as_str())
@@ -140,24 +161,43 @@ impl Menu {
                 buf.set_style(area, Style::new().bg(p.panel));
                 style_composer(&mut page.entry, p, false);
                 (&page.entry).render(area, buf);
-                " [Apply]".fg(p.good).render(apply, buf);
-                "[Cancel]".fg(p.muted).render(cancel, buf);
-                page.hits
-                    .extend([(apply, Hit::Apply), (cancel, Hit::Cancel)]);
-                "Enter apply · Esc cancel"
+                " [Done]".fg(p.good).render(apply, buf);
+                "[Back]".fg(p.muted).render(cancel, buf);
+                page.hits.extend([(apply, Hit::Done), (cancel, Hit::Back)]);
+                "Enter done · Esc back"
+            }
+            Focus::Providers(_) => {
+                let [desc, buttons] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(help);
+                let hint = if page.scope == super::Scope::Live {
+                    "Enable only trusted workers. Disabled notebooks lose bindings and drafts."
+                } else {
+                    "Only enable workers you trust. Delete restores the bundled providers."
+                };
+                Line::raw(hint).fg(p.muted).render(desc, buf);
+                let [apply, cancel, count] = Layout::horizontal([
+                    Constraint::Length(9),
+                    Constraint::Length(9),
+                    Constraint::Fill(1),
+                ])
+                .areas(buttons);
+                " [Done]".fg(p.good).render(apply, buf);
+                " [Back]".fg(p.muted).render(cancel, buf);
+                Line::raw(format!("  {} enabled", page.providers.len()))
+                    .fg(p.accent)
+                    .render(count, buf);
+                page.hits.extend([(apply, Hit::Done), (cancel, Hit::Back)]);
+                "↑↓ move · Space toggle · Del reset · Enter done · Esc back"
             }
             Focus::Confirm => {
-                "Discard unsaved changes?"
-                    .bold()
-                    .fg(p.warn)
-                    .render(help, buf);
+                "Discard changes?".bold().fg(p.warn).render(help, buf);
                 "Enter discard · Esc keep editing"
             }
             Focus::Json => {
                 "Edit JSON · Tab to return to fields · Ctrl+A select all · Ctrl+U undo"
                     .fg(p.muted)
                     .render(help, buf);
-                "Ctrl+S save · Ctrl+D discard"
+                "Ctrl+S apply · Ctrl+D cancel"
             }
             _ => {
                 let desc = field.spec["description"].as_str().unwrap_or_default();
@@ -167,18 +207,37 @@ impl Menu {
                     .wrap(Wrap { trim: false })
                     .render(help, buf);
                 if matches!(page.focus, Focus::Choice(_)) {
-                    "↑↓ choose · Enter apply · Esc cancel"
+                    "↑↓ choose · Enter done · Esc back"
                 } else {
-                    "↑↓ move · Enter edit · Tab JSON · Esc close · Restart to apply all defaults"
+                    "↑↓ move · Enter edit · Tab JSON · Ctrl+S apply · Esc close"
                 }
             }
         };
-        let (s, color) = if page.focus == Focus::Confirm {
+        let (s, color) = if self.committing {
+            ("Applying settings…", p.muted)
+        } else if self.job.is_some() {
+            ("Checking providers… · Esc cancel", p.muted)
+        } else if page.focus == Focus::Confirm {
             (hint, p.warn)
         } else if !page.message.is_empty() {
             (page.message.as_str(), p.warn)
         } else if let Some(e) = &page.invalid {
             (e.as_str(), p.error)
+        } else if (page.providers_changed() || matches!(page.focus, Focus::Providers(_)))
+            && page.scope == super::Scope::Pinned
+        {
+            (
+                "Launch override active · Apply changes defaults only",
+                p.warn,
+            )
+        } else if page.providers_changed()
+            && page.scope == super::Scope::Live
+            && matches!(page.focus, Focus::Form | Focus::Json)
+        {
+            (
+                "Disabled notebooks lose bindings and drafts when this session is idle",
+                p.warn,
+            )
         } else {
             (hint, p.muted)
         };
@@ -201,6 +260,13 @@ impl Editor {
             let current = f.value(&self.data);
             let label = match f.kind {
                 Kind::Map => "+ Add".to_owned(),
+                Kind::Providers => {
+                    if current.is_none_or(serde_json::Value::is_null) {
+                        "Bundled ▾".into()
+                    } else {
+                        format!("{} enabled ▾", self.configured_providers().len())
+                    }
+                }
                 Kind::Group => "".to_owned(),
                 _ => {
                     let mut value = match current {
@@ -243,6 +309,41 @@ impl Editor {
                 .right_aligned()
                 .fg(color)
                 .render(value, buf);
+        }
+        if let Focus::Providers(index) = self.focus {
+            let n = self.plugins.len().min(height);
+            let start = area.y + (self.selected - self.top + 1).min(height - n) as u16;
+            let width = area.width;
+            let top = (index + 1).saturating_sub(n);
+            for (i, mode) in self.plugins.iter().enumerate().skip(top).take(n) {
+                let row = Rect::new(area.right() - width, start + (i - top) as u16, width, 1);
+                self.hits.push((row, Hit::Option(i)));
+                Clear.render(row, buf);
+                let order = self.providers.iter().position(|m| m == mode);
+                let enabled = order.is_some();
+                let style = if i == index {
+                    Style::new().bg(p.accent).fg(p.base).bold()
+                } else {
+                    Style::new()
+                        .bg(p.panel)
+                        .fg(if enabled { p.good } else { p.text })
+                };
+                buf.set_style(row, style);
+                let check = if enabled { "[x]" } else { "[ ]" };
+                let origin = if super::ToolMode::bundled().any(|m| m == *mode) {
+                    ""
+                } else {
+                    " · custom"
+                };
+                let label = format!("   {check} {}{origin}", mode.name());
+                let room = label.width() + 10 < usize::from(width);
+                Line::raw(label).render(row, buf);
+                if room && let Some(n) = order {
+                    Line::raw(format!("Tab {}  ", n + 1))
+                        .right_aligned()
+                        .render(row, buf);
+                }
+            }
         }
         if let Focus::Choice(index) = self.focus
             && let Kind::Choice(items) = &self.fields[self.selected].kind
