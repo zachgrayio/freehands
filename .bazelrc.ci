@@ -11,6 +11,8 @@ common:ci --remote_download_toplevel --remote_timeout=10m
 
 # The generator pairs --config=ci with one native platform config.
 build:ci_checks --config=ci_linux --config=checks
+# Overlap remote cache lookups without oversubscribing the small agent on misses.
+build:ci_checks --jobs=32 --local_resources=cpu=HOST_CPUS
 build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
 build:ci_macos --repository_cache=/Users/Shared/freehands-repos
 build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
