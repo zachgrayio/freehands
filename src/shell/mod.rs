@@ -10,7 +10,7 @@ pub use cell::Cell;
 mod notebook;
 pub(crate) use notebook::login::path as notebook_path;
 pub use notebook::login::prepare_notebook;
-pub(crate) use notebook::pool;
+pub use notebook::pool::{InspectionStats, InspectionTurn};
 pub use notebook::{NotebookCell, NotebookState, NotebookView, check_draft, check_worker};
 
 mod plugin;
@@ -67,9 +67,9 @@ pub trait Runner: Sync {
     fn max_concurrency(&self) -> usize {
         1
     }
-    /// Whether inspections run on local workers in the calling turn task.
-    fn local_inspections(&self) -> bool {
-        false
+    /// Prepare a turn scope. Custom runners default to cold inspections.
+    fn inspection_turn(&self, _mode: ToolMode, _cwd: &Path, _session: &Path) -> InspectionTurn {
+        InspectionTurn::default()
     }
     /// Stop and join outstanding work before returning control to the user.
     fn finish_turn(&mut self) -> impl Future<Output = Result<()>> + Send {
@@ -107,8 +107,8 @@ pub struct Local {
 }
 
 impl Runner for Local {
-    fn local_inspections(&self) -> bool {
-        true
+    fn inspection_turn(&self, mode: ToolMode, cwd: &Path, session: &Path) -> InspectionTurn {
+        InspectionTurn::local(mode, cwd, session, self.max_concurrency())
     }
     async fn finish_turn(&mut self) -> Result<()> {
         self.notebook.finish_turn().await
@@ -180,7 +180,8 @@ async fn run(
 }
 
 impl Local {
-    pub(crate) fn new(max_parallel_reads: usize) -> Self {
+    /// Create a local runner with the specified independent read concurrency.
+    pub fn new(max_parallel_reads: usize) -> Self {
         Self {
             max_parallel_reads,
             ..Self::default()

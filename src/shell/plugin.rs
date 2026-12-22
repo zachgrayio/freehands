@@ -385,7 +385,8 @@ impl ToolMode {
     pub fn capabilities(self) -> Capabilities {
         self.plugin().map(|p| p.capabilities).unwrap_or_default()
     }
-    pub(crate) fn prewarm_inspect(self) -> bool {
+    /// Whether this provider opts into speculative inspection startup.
+    pub fn prewarm_inspect(self) -> bool {
         self.plugin()
             .is_some_and(|p| p.prewarm_inspect && p.capabilities.inspect)
     }

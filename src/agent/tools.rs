@@ -176,7 +176,7 @@ impl<R: shell::Runner> Agent<R> {
                 None => run.await,
             };
             if inspecting && !c.cancel.is_cancelled() {
-                shell::pool::replenish(commands);
+                shell::InspectionTurn::finish_wave(commands);
             }
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.

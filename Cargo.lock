@@ -10493,11 +10493,15 @@ name = "worker_bench"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "freehands",
  "freehands_code_mode",
+ "futures-util",
  "memchr",
  "serde_json",
  "simdutf8",
  "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

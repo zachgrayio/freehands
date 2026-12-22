@@ -23,6 +23,7 @@ REQUEST_TEMPLATES = glob(["src/agent/request/*.txt"])
 
 rust_library(
     name = "core",
+    visibility = ["//tools/worker_bench:__pkg__"],
     crate_name = "freehands",
     srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
     compile_data = REQUEST_TEMPLATES + ["src/session/models.json"],

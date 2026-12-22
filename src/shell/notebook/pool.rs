@@ -50,7 +50,69 @@ impl Context {
     }
 }
 
+/// Counts for the current turn. A launch is speculative, not necessarily consumed.
+#[derive(Clone, Copy, Default, Debug)]
+#[non_exhaustive]
+pub struct InspectionStats {
+    /// Initialization tasks started by the pool.
+    pub launched: usize,
+    /// Live workers already initialized when claimed.
+    pub ready: usize,
+    /// Live workers claimed before their initialization task finished.
+    pub pending: usize,
+}
+
+/// Owned local inspection policy for one turn. The default disables prewarming.
+#[derive(Default)]
+pub struct InspectionTurn(Option<(ToolMode, PathBuf, PathBuf, usize)>);
+
+impl InspectionTurn {
+    pub(crate) fn local(mode: ToolMode, cwd: &Path, session: &Path, limit: usize) -> Self {
+        Self(
+            mode.prewarm_inspect()
+                .then(|| (mode, cwd.into(), session.into(), limit)),
+        )
+    }
+
+    /// Run the turn on the calling task, then drain speculative workers. The
+    /// second result reports cleanup errors independently of the turn result.
+    pub async fn run<T>(
+        self,
+        cancel: &CancellationToken,
+        turn: impl Future<Output = T>,
+    ) -> (T, Result<()>) {
+        // Keep large agent futures out of the task-local wrapper.
+        let turn = Box::pin(turn);
+        if let Some((mode, cwd, session, limit)) = self.0
+            && !cancel.is_cancelled()
+        {
+            during(mode, cwd, session, limit, cancel, turn).await
+        } else {
+            (turn.await, Ok(()))
+        }
+    }
+
+    /// Replenish only after the entire inspection wave has drained.
+    pub fn finish_wave(demand: usize) {
+        let _ = ACTIVE.try_with(|p| p.borrow_mut().fill(demand));
+    }
+
+    /// Await initialization of the currently requested inspectors, including failed launches.
+    pub async fn wait_for_startup() {
+        if let Ok(tasks) = ACTIVE.try_with(|p| p.borrow().starting.clone()) {
+            tasks.wait().await;
+        }
+    }
+
+    /// Snapshot the calling turn's pool activity. Zero outside a pooled turn.
+    pub fn stats() -> InspectionStats {
+        ACTIVE.try_with(|p| p.borrow().stats).unwrap_or_default()
+    }
+}
+
 struct Pool {
+    starting: tokio_util::task::TaskTracker,
+    stats: InspectionStats,
     context: Arc<Context>,
     limit: usize,
     target: usize,
@@ -61,8 +123,9 @@ impl Pool {
     fn fill(&mut self, demand: usize) {
         self.target = self.target.max(demand.min(self.limit));
         while self.workers.len() < self.target {
+            self.stats.launched += 1;
             self.workers.push(AbortOnDropHandle::new(tokio::spawn(
-                self.context.clone().start(),
+                self.starting.track_future(self.context.clone().start()),
             )));
         }
     }
@@ -86,7 +149,7 @@ impl Pool {
     }
 }
 
-pub(crate) async fn during<T>(
+async fn during<T>(
     mode: ToolMode,
     cwd: PathBuf,
     session: PathBuf,
@@ -100,7 +163,11 @@ pub(crate) async fn during<T>(
         session,
         stop: cancel.child_token(),
     });
+    let starting = tokio_util::task::TaskTracker::new();
+    starting.close(); // wait() completes whenever all launches settle; refill may add more.
     let mut pool = Pool {
+        starting,
+        stats: InspectionStats::default(),
         context,
         limit: limit.min(4),
         target: 0,
@@ -128,11 +195,6 @@ pub(crate) async fn during<T>(
         .await
 }
 
-/// Replenish after the wave has drained, never alongside active inspectors.
-pub(crate) fn replenish(demand: usize) {
-    let _ = ACTIVE.try_with(|p| p.borrow_mut().fill(demand));
-}
-
 pub(super) async fn take(mode: ToolMode, cwd: &Path, session: &Path) -> Result<Option<Worker>> {
     if super::super::writers::has_reservation() {
         return Ok(None);
@@ -141,10 +203,20 @@ pub(super) async fn take(mode: ToolMode, cwd: &Path, session: &Path) -> Result<O
         .try_with(|p| p.borrow_mut().claim(mode, cwd, session))
         .ok()
         .flatten();
-    if let Some(task) = launch
-        && let Some(mut worker) = task.await??
-    {
+    if let Some(task) = launch {
+        let ready = task.is_finished();
+        let Some(mut worker) = task.await?? else {
+            return Ok(None);
+        };
         if matches!(worker.child.inner_mut().try_wait(), Ok(None)) {
+            ACTIVE.with(|pool| {
+                let stats = &mut pool.borrow_mut().stats;
+                if ready {
+                    stats.ready += 1;
+                } else {
+                    stats.pending += 1;
+                }
+            });
             return Ok(Some(worker));
         }
         worker.shutdown().await?;
@@ -154,7 +226,7 @@ pub(super) async fn take(mode: ToolMode, cwd: &Path, session: &Path) -> Result<O
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE, during, replenish};
+    use super::{ACTIVE, InspectionTurn, during};
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
@@ -208,9 +280,9 @@ mod tests {
                 async {
                     let size = || ACTIVE.with(|pool| pool.borrow().workers.len());
                     assert_eq!(size(), initial);
-                    replenish(10);
+                    InspectionTurn::finish_wave(10);
                     assert_eq!(size(), peak);
-                    replenish(1);
+                    InspectionTurn::finish_wave(1);
                     assert_eq!(size(), peak);
                     tokio::task::yield_now().await;
                 },

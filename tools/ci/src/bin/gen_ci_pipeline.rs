@@ -155,6 +155,7 @@ fn generate_with(mac_inputs: &str, windows_inputs: &str) -> Result<String> {
                 commands: [
                     bazel_build { target_patterns: runtime!("//:freehands_cpp_dist"), config: "ci_linux", compilation_mode: "opt" },
                     bazel_run { target_patterns: runtime!("//tools/worker_bench:protocol"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] },
+                    bazel_run { target_patterns: runtime!("//tools/worker_bench:inspectors"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] },
                     bazel_run { target_patterns: runtime!("//tools/worker_bench:helpers"), config: "ci_linux", compilation_mode: "opt", args: ["--bench"] }
                 ]
             },

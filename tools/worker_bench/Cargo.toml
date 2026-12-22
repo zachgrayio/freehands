@@ -5,6 +5,10 @@ edition.workspace = true
 publish = false
 
 [dev-dependencies]
+freehands = { path = "../.." }
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio-util.workspace = true
 criterion.workspace = true
 freehands_code_mode = { workspace = true, features = ["worker"] }
 memchr.workspace = true
@@ -18,4 +22,8 @@ harness = false
 
 [[bench]]
 name = "protocol"
+harness = false
+
+[[bench]]
+name = "inspectors"
 harness = false
