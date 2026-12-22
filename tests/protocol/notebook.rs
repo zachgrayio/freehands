@@ -287,7 +287,7 @@ fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
     std::fs::write(dir.path().join("target/diagnostic"), "generated")?;
     std::fs::write(dir.path().join("source"), "source")?;
     for (flags, expected) in [(&[][..], false), (&["--no-ignore"][..], true)] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_freehands"))
+        let output = std::process::Command::new(crate::host::executable())
             .current_dir(dir.path())
             .env_remove("RIPGREP_CONFIG_PATH")
             .args(["rg", "--files"])
