@@ -19,7 +19,9 @@ if not exe or not Path(exe).is_file():
 # below the 46-byte socket prefix budget even with that extra component.
 @contextmanager
 def short_temp():
-    parent = Path(Path(exe).anchor) / "fh"
+    # Iceoryx2 Directory::create reconstructs absolute paths from C:\ on
+    # Windows. Keep only test fixtures here, not Bazel's output tree or SDK.
+    parent = Path("C:/fh")
     try:
         parent.mkdir(exist_ok=True)
     except PermissionError:
