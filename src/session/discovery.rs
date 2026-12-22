@@ -322,6 +322,10 @@ fn relocate(home: &Path, id: &str) -> Result<(PathBuf, PathBuf)> {
     let (dir, _lock, cwd) = locked(home, id)?;
     #[cfg(windows)]
     drop(_lock);
+    Ok((move_to_trash(home, id, dir)?, cwd))
+}
+
+fn move_to_trash(home: &Path, id: &str, dir: PathBuf) -> Result<PathBuf> {
     let trash = home.join("trash");
     fs::create_dir_all(&trash)?;
     let mut dest = trash.join(id);
@@ -329,7 +333,46 @@ fn relocate(home: &Path, id: &str) -> Result<(PathBuf, PathBuf)> {
         dest = trash.join(format!("{id}-{}", Uuid::new_v4()));
     }
     fs::rename(dir, &dest)?;
-    Ok((dest, cwd))
+    Ok(dest)
+}
+
+// Claim every session before moving even one. Keep all locks across the
+// folder operation. The global Windows move gate is only needed for the
+// handoff, not while Git runs or a directory tree is being removed.
+pub(crate) struct TrashBatch {
+    rows: Vec<(String, PathBuf, LockGuard)>,
+}
+
+impl TrashBatch {
+    pub(crate) fn claim(
+        home: &Path,
+        expected: &std::collections::BTreeMap<String, PathBuf>,
+    ) -> Result<Self> {
+        #[cfg(windows)]
+        let _gate = move_gate(home, false)?;
+        let mut rows = Vec::new();
+        for (id, folder) in expected {
+            let (dir, guard, cwd) = locked(home, id).context("Session changed or still in use")?;
+            ensure!(cwd == *folder, "Session moved; please confirm again");
+            rows.push((id.clone(), dir, guard));
+        }
+        if !rows.is_empty() {
+            fs::create_dir_all(home.join("trash"))?;
+        }
+        Ok(Self { rows })
+    }
+
+    pub(crate) fn commit(self, home: &Path) -> Result<()> {
+        #[cfg(windows)]
+        let _gate = move_gate(home, true)?;
+        for (id, dir, _guard) in self.rows {
+            #[cfg(windows)]
+            drop(_guard);
+            move_to_trash(home, &id, dir)
+                .with_context(|| format!("Could not move session {id} to trash"))?;
+        }
+        Ok(())
+    }
 }
 
 /// Trash a session and return its last saved folder, read under the session lock.

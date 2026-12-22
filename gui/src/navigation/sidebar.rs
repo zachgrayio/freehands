@@ -44,6 +44,7 @@ pub(super) fn preview(rows: &[SessionEntry]) -> impl Iterator<Item = &SessionEnt
 }
 
 pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
+    let show_leftovers = RwSignal::new(false);
     let filter = RwSignal::new_local(String::new());
     let query = Memo::new(move |_| filter.with(|s| s.trim().to_lowercase()));
     view! {
@@ -61,11 +62,18 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
             SidebarSeparator()
             SidebarContent {
                 SidebarGroup {
-                    SidebarGroupLabel {
-                        text {"Workspaces"}
+                    ContextMenu {
+                        ContextMenuTrigger(class="session-target") {
+                            SidebarGroupLabel { text {"Workspaces"} }
+                        }
+                        ContextMenuContent {
+                            MenuItem(on_select=UnsyncCallback::new(move |()| show_leftovers.update(|v| *v = !*v))) {
+                                {move || if show_leftovers.get() { "Hide leftover folders" } else { "Show leftover folders" }}
+                            }
+                        }
                     }
                     SidebarGroupContent {SidebarMenu {
-                        for group in move || nav.state.with(|s|s.workspaces.iter().map(|g|g.path.clone()).collect::<Vec<_>>()), key=|path:&PathBuf|path.clone() {
+                        for group in move || nav.state.with(|s| workspace_paths(&s.workspaces,&s.leftovers,show_leftovers.get())), key=|path:&PathBuf|path.clone() {
                             {workspace_group(nav, group,query,filter)}
                         }
                     }}
@@ -82,6 +90,22 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
             SidebarRail()
         }
     }
+}
+
+pub(super) fn workspace_paths(
+    groups: &[Workspace],
+    leftovers: &[PathBuf],
+    show: bool,
+) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = groups.iter().map(|g| g.path.clone()).collect();
+    if show {
+        for path in leftovers {
+            if !paths.contains(path) {
+                paths.push(path.clone());
+            }
+        }
+    }
+    paths
 }
 
 fn workspace_group(
@@ -192,53 +216,61 @@ fn workspace_group(
     };
     view! {
         SidebarMenuItem(class="folder",class:hidden=hidden) {
-            row(class="folder-header") {
-                column(class="folder-title") {
-                    ContextMenu {
-                        ContextMenuTrigger(class="session-target") {
-                            SidebarMenuButton(label=label, on:click=move |_| {
-                                if filtering() {
-                                    search_folded.update(|v| *v = !*v);
-                                    return;
+            ContextMenu {
+                ContextMenuTrigger(class="session-target") {
+                    column(class="session-target") {
+                        row(class="folder-header") {
+                            column(class="folder-title") {
+                                SidebarMenuButton(label=label, on:click=move |_| {
+                                    if filtering() {
+                                        search_folded.update(|v| *v = !*v);
+                                        return;
+                                    }
+                                    nav.folded.update(|paths| {
+                                        if !paths.remove(&path) { paths.insert(path.clone()); }
+                                    });
+                                }) {
+                                    Icon(icon=Signal::derive_local(move || {
+                                        if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
+                                    }), size=IconSize::Sm)
+                                    text(class="recent selected") {{name}}
+                                    spacer()
+                                    text(class="active-count", class:hidden=move || count.get()==0) {
+                                        {move || format!("{} active", count.get())}
+                                    }
                                 }
-                                nav.folded.update(|paths| {
-                                    if !paths.remove(&path) { paths.insert(path.clone()); }
-                                });
-                            }) {
-                                Icon(icon=Signal::derive_local(move || {
-                                    if folded.get() { CHEVRON_RIGHT } else { CHEVRON_DOWN }
-                                }), size=IconSize::Sm)
-                                text(class="recent selected") {{name}}
-                                spacer()
-                                text(class="active-count", class:hidden=move || count.get()==0) {
-                                    {move || format!("{} active", count.get())}
+                            }
+                            DropdownMenu {
+                                DropdownMenuTrigger(variant=ButtonVariant::Ghost,size=ButtonSize::IconSm,disabled=disabled,a11y:label="Create in workspace") {
+                                    Icon(icon=PLUS,size=IconSize::Sm)
+                                }
+                                DropdownMenuContent {
+                                    MenuItem(on_select=new_session) {"New session"}
+                                    MenuItem(on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
                                 }
                             }
                         }
-                        ContextMenuContent {
-                            MenuItem(disabled=disabled,on_select=new_session) {"New session"}
-                            MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
-                            if removable {
-                                MenuSeparator()
-                                MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
-                                    nav.request(Action::InspectWorktree(target.get_untracked()));
-                                })) {"Remove worktree…"}
-                            }
-                        }
+                        text(class="folder-path") {{compact}}
                     }
                 }
-                DropdownMenu {
-                    DropdownMenuTrigger(variant=ButtonVariant::Ghost,size=ButtonSize::IconSm,disabled=disabled,a11y:label="Create in workspace") {
-                        Icon(icon=PLUS,size=IconSize::Sm)
-                    }
-                    DropdownMenuContent {
-                        MenuItem(on_select=new_session) {"New session"}
-                        MenuItem(on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
+                ContextMenuContent {
+                    MenuItem(disabled=disabled,on_select=new_session) {"New session"}
+                    MenuItem(disabled=disabled,on_select=UnsyncCallback::new(move |()|worktree.set(true))) {"New worktree"}
+                    MenuSeparator()
+                    MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
+                        nav.request(Action::InspectSessions(target.get_untracked()));
+                    })) {"Delete sessions…"}
+                    MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
+                        nav.request(Action::InspectFolder(target.get_untracked()));
+                    })) {"Delete folder…"}
+                    if removable {
+                        MenuItem(disabled=disabled,destructive=true,on_select=UnsyncCallback::new(move |()| {
+                            nav.request(Action::InspectWorktree(target.get_untracked()));
+                        })) {"Remove worktree…"}
                     }
                 }
             }
             {worktree_dialog(nav,target,worktree,filter)}
-            text(class="folder-path") {{compact}}
             SidebarMenuSub(class="sessions",class:hidden=move ||folded.get()) {
                 for id in move || {
                     if folded.get() { Vec::new() } else {

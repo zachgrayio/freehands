@@ -1,5 +1,8 @@
 //! Start and retire workers, route sidebar actions and apply worker updates.
-use super::{Cleanup, Desktop, Panel, Request, Update, Worker, Write};
+use super::{
+    Cleanup, CleanupKind, Deletion, Desktop, Panel, PendingDeletion, Preview, Request, Update,
+    Worker, Write,
+};
 use crate::ui::{chat, clean, events::EventStream, host::Terminal, shared::theme::Theme};
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
@@ -169,30 +172,38 @@ impl Desktop {
                         preview.root() == path && !launch.starts_with(preview.root()),
                         "Cannot remove this workspace"
                     );
-                    Ok(Write::Offer(
-                        uuid::Uuid::new_v4().to_string(),
-                        Box::new(preview),
-                    ))
+                    Ok(Write::Offer(Preview::Worktree(Box::new(preview))))
                 });
             }
-            Action::RemoveWorktree(id) => {
-                ensure!(
-                    self.cleanup.as_ref().is_some_and(|(key, _)| key == &id),
-                    "Worktree confirmation expired"
-                );
-                let (_, preview) = self.cleanup.take().context("Missing confirmation")?;
-                ensure!(
-                    !self.workers.values().any(|w| w
-                        .session
-                        .as_ref()
-                        .is_some_and(|m| m.cwd.starts_with(preview.root()))),
-                    "Worktree in use"
-                );
-                let home = self.settings.home.clone();
-                self.writes.spawn_local(async move {
-                    preview.remove(&home).await?;
-                    Ok(Write::Done)
-                });
+            Action::InspectSessions(path) => {
+                self.inspect_workspace(path, CleanupKind::DeleteSessions)
+            }
+            Action::InspectFolder(path) => self.inspect_workspace(path, CleanupKind::DeleteFolder),
+            Action::CancelCleanup(id) => {
+                self.cleanup.take_if(|(key, _)| *key == id);
+            }
+            Action::ConfirmCleanup(id) => {
+                let (_, preview) = self
+                    .cleanup
+                    .take_if(|(key, _)| *key == id)
+                    .context("Confirmation expired. Select the workspace again.")?;
+                match preview {
+                    Preview::Worktree(preview) => {
+                        ensure!(
+                            !self.workers.values().any(|w| w
+                                .session
+                                .as_ref()
+                                .is_some_and(|m| m.cwd.starts_with(preview.root()))),
+                            "Worktree in use"
+                        );
+                        let home = self.settings.home.clone();
+                        self.writes.spawn_local(async move {
+                            preview.remove(&home).await?;
+                            Ok(Write::Done)
+                        });
+                    }
+                    Preview::Workspace(plan, _) => self.delete_workspace(plan)?,
+                }
             }
             Action::Theme(name) => {
                 let theme = Theme::from_str(name, true).map_err(anyhow::Error::msg)?;
@@ -205,6 +216,69 @@ impl Desktop {
         }
         Ok(())
     }
+    fn inspect_workspace(&mut self, path: PathBuf, kind: CleanupKind) {
+        let home = self.settings.home.clone();
+        let launch = self.launch.clone();
+        let running: Vec<_> = self
+            .workers
+            .values()
+            .filter_map(|w| w.session.as_ref())
+            .map(|m| (m.id.clone(), m.cwd.clone()))
+            .collect();
+        self.writes.spawn_blocking(move || {
+            let plan = Deletion::inspect(
+                &home,
+                &launch,
+                path,
+                kind == CleanupKind::DeleteFolder,
+                running
+                    .iter()
+                    .map(|(id, path)| (id.as_str(), path.as_path())),
+            )?;
+            Ok(Write::Offer(Preview::Workspace(Box::new(plan), kind)))
+        });
+    }
+
+    fn delete_workspace(&mut self, plan: Box<Deletion>) -> Result<()> {
+        ensure!(self.deleting.is_none(), "Another deletion is pending");
+        ensure!(
+            !self.external.iter().any(|id| plan.contains(id)),
+            "End sessions in other windows first"
+        );
+        let mut waiting = std::collections::HashSet::new();
+        for (&id, worker) in &self.workers {
+            let meta = worker
+                .session
+                .as_ref()
+                .context("Wait for starting sessions before deleting")?;
+            ensure!(
+                plan.includes(&meta.cwd) == plan.contains(&meta.id),
+                "Sessions changed; please confirm again"
+            );
+            if plan.contains(&meta.id) {
+                waiting.insert(id);
+            }
+        }
+        for id in &waiting {
+            if let Some(worker) = self.workers.get_mut(id) {
+                worker.stop();
+            }
+        }
+        self.deleting = Some(PendingDeletion { plan, waiting });
+        self.delete_when_closed();
+        Ok(())
+    }
+
+    fn delete_when_closed(&mut self) {
+        if let Some(pending) = self.deleting.take_if(|p| p.waiting.is_empty()) {
+            let launch = self.launch.clone();
+            self.writes.spawn_local(async move {
+                pending.plan.execute(&launch).await?;
+                Ok(Write::Done)
+            });
+        }
+    }
+
     fn trash(&mut self, session: String) {
         let home = self.settings.home.clone();
         let launch = self.launch.clone();
@@ -215,7 +289,7 @@ impl Desktop {
                 .context("Session deleted; could not check worktree")?
                 && !launch.starts_with(preview.root())
             {
-                return Ok(Write::Offer(session, Box::new(preview)));
+                return Ok(Write::Offer(Preview::Worktree(Box::new(preview))));
             }
             Ok(Write::Done)
         });
@@ -229,6 +303,16 @@ impl Desktop {
             if self.inspector.tab != Tab::Processes {
                 self.view(Tab::Chat);
             }
+        }
+        if let Some(pending) = self.deleting.as_mut()
+            && pending.waiting.remove(&id)
+        {
+            if result.is_err() {
+                self.deleting = None;
+            } else {
+                self.delete_when_closed();
+            }
+            return result;
         }
         result?;
         if let Some(session) = worker.and_then(|w| w.trash_on_exit) {

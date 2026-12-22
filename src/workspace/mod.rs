@@ -1,6 +1,8 @@
 //! Trust policy and shared workspace file access.
 mod changes;
 mod context;
+mod delete;
+pub use delete::Deletion;
 mod scan;
 pub mod worktree;
 use crate::{config, configure};

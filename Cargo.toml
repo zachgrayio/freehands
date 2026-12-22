@@ -62,6 +62,7 @@ reqwest = { version = "0.13", features = ["json", "stream", "form", "http2"] }
 ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
 rkyv = "0.8"
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "which-command"] }
+same-file = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -170,6 +171,7 @@ reqwest.workspace = true
 ripgrep.workspace = true
 rkyv.workspace = true
 rmcp.workspace = true
+same-file.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
