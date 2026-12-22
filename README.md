@@ -161,6 +161,8 @@ A [separate comparison](docs/benchmarks.md#peerbench) used three scenarios with 
 ## Known Issues
 
 - The worktree management is a little brittle and needs cleaned up, the convenience methods there don't always succeed. (But you don't need it if you use peering!)
+- GUI Workspaces list shows stale workspaces after sessions are removed
+- branch change in TUI isn't reflected until the end of a turn
 
 ## Providers and Integrations
 
