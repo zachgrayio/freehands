@@ -1,5 +1,6 @@
 //! Session discovery and management. Only validated IDs become path components.
 use super::{Meta, Session, journal};
+use crate::storage::LockGuard;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -229,13 +230,13 @@ fn move_gate_checked(home: &Path, moving: bool, cancel: Cancellation<'_>) -> Res
     Ok(gate)
 }
 
-fn locked(home: &Path, id: &str) -> Result<(PathBuf, fs::File, PathBuf)> {
+fn locked(home: &Path, id: &str) -> Result<(PathBuf, LockGuard, PathBuf)> {
     ensure!(
         Uuid::parse_str(id)?.to_string() == id,
         "Expected a full session ID"
     );
     let dir = home.join("sessions").join(id);
-    let guard = lock_session(&dir)?;
+    let guard = LockGuard(lock_session(&dir)?);
     let meta = metadata(&dir, None).context("Session changed")?;
     Ok((dir, guard, meta.cwd))
 }
@@ -361,4 +362,32 @@ pub fn browse_paths<'a>(
         .collect();
     rows.sort_by_key(|m| std::cmp::Reverse(m.updated));
     Ok(rows)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn management_lock_releases_even_if_an_unrelated_descriptor_survives() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let mut session = Session::open(
+        home,
+        home,
+        super::Mode::Local,
+        "model".into(),
+        "low".into(),
+        None,
+    )?;
+    session.rename("Mine")?;
+    let id = session.meta.id.clone();
+    drop(session);
+
+    let (dir, guard, _) = locked(home, &id)?;
+    // Simulate a concurrent fork retaining the descriptor until exec.
+    let _descriptor = guard.0.try_clone()?;
+    assert!(trash(home, &id).is_err());
+    write_title(&dir, "Revised", None)?;
+    drop(guard);
+    assert_eq!(resolve(home, &id)?.title, "Revised");
+    trash(home, &id)?;
+    Ok(())
 }
