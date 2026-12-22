@@ -926,8 +926,12 @@ async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Resul
         .map(|v| {
             let data = &v["data"];
             (
-                data["provider"].as_str().unwrap(),
-                data["action"].as_str().unwrap(),
+                data["provider"]
+                    .as_str()
+                    .expect("tool_call provider must be a string"),
+                data["action"]
+                    .as_str()
+                    .expect("tool_call action must be a string"),
             )
         })
         .collect();
