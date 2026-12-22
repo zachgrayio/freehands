@@ -23,12 +23,87 @@ copy_file(
 )
 
 copy_to_directory(
-    name = "clang_headers",
-    srcs = ["@llvm-project//clang:builtin_headers_files"],
+    name = "cpp_sysroot",
+    srcs = select({
+        "//bazel:windows_x86_64": ["@cpp_mingw//:sysroot"],
+        "//bazel:macos_aarch64": [
+            "@llvm-project//libcxx:libcxx_headers_include_search_directory",
+            "@zig_config//:lib/libc/include/any-macos-any",
+        ],
+        "//bazel:linux_x86_64": [
+            "@llvm-project//libcxx:libcxx_headers_include_search_directory",
+            "@zig_config//:lib/libc/include/x86-linux-gnu",
+            "@zig_config//:lib/libc/include/generic-glibc",
+            "@zig_config//:lib/libc/include/x86-linux-any",
+            "@zig_config//:lib/libc/include/any-linux-any",
+        ],
+    }),
     include_external_repositories = ["**"],
-    root_paths = ["clang/lib/Headers"],
-    out = "clang_resources/include",
+    replace_prefixes = {
+        "libcxx/libcxx_headers_include_search_directory": "include/c++/v1",
+        "lib/libc/include": "include",
+    },
+    out = "sysroot",
+    tags = ["manual"],
+)
+
+# Keep the license tree separate from header search paths.
+copy_to_directory(
+    name = "cpp_sdk_licenses",
+    srcs = select({
+        "//bazel:windows_x86_64": [
+            "@cpp_mingw//:notices",
+            "//code_modes/cpp:licenses/GPL-2.0.txt",
+            "//code_modes/cpp:licenses/LGPL-2.1.txt",
+        ],
+        "//bazel:linux_x86_64": [
+            "@cpp_zig_notices//:Zig.txt",
+            "@cpp_zig_notices//:glibc-LICENSES.txt",
+            "//code_modes/cpp:licenses/GPL-2.0.txt",
+            "//code_modes/cpp:licenses/LGPL-2.1.txt",
+            "//code_modes/cpp:licenses/Linux-syscall-note.txt",
+            "//code_modes/cpp:licenses/MIT.txt",
+            "//code_modes/cpp:licenses/BSD-3-Clause.txt",
+        ],
+        "//bazel:macos_aarch64": [
+            "@cpp_zig_notices//:Zig.txt",
+            "//code_modes/cpp:licenses/APSL-2.0.txt",
+        ],
+    }),
+    root_paths = ["code_modes/cpp/licenses", "x86_64-w64-mingw32/share/mingw32"],
+    include_external_repositories = ["**"],
+    replace_prefixes = {"LICENSE.TXT": "LLVM-MinGW.txt"},
+    out = "sdk_licenses",
+    tags = ["manual"],
+)
+
+copy_to_directory(
+    name = "cpp_licenses",
+    srcs = [
+        "//code_modes/cpp:NOTICES.md",
+        "@cpp_llvm_notices//:LLVM.txt",
+        "@cpp_llvm_notices//:Clang.txt",
+        "@cpp_llvm_notices//:BLAKE3.txt",
+        "@cpp_llvm_notices//:compiler-rt.txt",
+        "@cpp_llvm_notices//:libcxx.txt",
+        "@cpp_llvm_notices//:libcxxabi.txt",
+        "@cpp_llvm_notices//:libunwind.txt",
+        ":cpp_sdk_licenses",
+    ],
+    root_paths = ["code_modes/cpp", "src/bin/sdk_licenses"],
+    include_external_repositories = ["**"],
+    out = "licenses",
+    tags = ["manual"],
+)
+
+copy_to_directory(
+    name = "clang_headers",
+    srcs = [":cpp_licenses", ":cpp_sysroot", "@llvm-project//clang:builtin_headers_files"],
+    include_external_repositories = ["**"],
+    replace_prefixes = {"clang/lib/Headers": "include"},
+    out = "clang_resources",
     visibility = ["//code_modes/cpp:__pkg__", "//evals:__pkg__", "//tools/distribution:__pkg__"],
+    tags = ["manual"],
 )
 
 rust_binary(

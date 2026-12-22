@@ -1,5 +1,11 @@
 # Third-party notices
 
+Third-party code, headers, libraries and other materials retain their own
+copyrights and license terms. The Freehands project license does not replace
+those terms. Keep the applicable notices with redistributed copies.
+
+See the [C++ notebook notices](code_modes/cpp/NOTICES.md) for LLVM, Clang and the bundled platform SDK.
+
 See [JavaScript provider notices](code_modes/javascript/NOTICES.md) for V8, rusty_v8 and Oxc.
 
 See [SQL provider notices](code_modes/sql/NOTICES.md) for DuckDB, Unicode data and bundled components.
@@ -7,8 +13,6 @@ See [SQL provider notices](code_modes/sql/NOTICES.md) for DuckDB, Unicode data a
 For the optional native GUI see [ZGUI Gallery and Geist notices](gui/README.md#credits-and-licenses).
 
 See [embedded OCaml component notices](code_modes/ocaml/NOTICES.md) for the notebook runtime and libraries.
-
-For the C++ provider's embedded Clang and LLVM runtime, see `LLVM-LICENSE.txt` in packaged and installed distributions (Apache-2.0 with LLVM Exception).
 
 The SELF prompt (`src/agent/request/prompt.txt`) and Bash description guidance
 (`code_modes/bash/prompt.txt`) are from [Microsoft Freehand v0.1.5](https://github.com/microsoft/freehand/tree/v0.1.5/src/freehand)

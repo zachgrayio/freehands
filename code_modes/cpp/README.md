@@ -12,6 +12,25 @@ bazel run -c opt //:freehands -- --tool cpp
 
 In **Code** (`/code`), submit `int x = 21;` and then `x * 2` as separate cells. The second prints `42`. Use top-level statements, not `main()`. Omit the last semicolon to display a scalar result. Include headers you need, such as `<filesystem>`.
 
+## Bundled SDK
+
+All builds, tests and releases use the same notebook SDK. Keep the entire
+`clang_resources` directory next to `freehands_cpp`, including `sysroot`,
+Clang's builtin `include` tree, the [third-party notices](NOTICES.md) and
+license texts in `licenses/`. Clang uses explicit paths with `-nostdinc`.
+The notebook does not launch Zig or fall back to a host development SDK.
+
+- **Windows x64:** LLVM-MinGW UCRT headers, libc++ and libunwind DLLs. The
+  worker still needs the Visual C++ runtime, not the SDK or import libraries.
+  Clang emits MinGW ABI IR; the native COFF backend keeps ORC initializer and
+  unwind sections. [mingw_jit.h](mingw_jit.h) binds DLL data and wraps cell
+  initializers so exceptions don't escape into the MSVC host. This is not a
+  general MinGW linker; not all CRT functions or Windows libraries are exposed.
+- **Linux x64:** Zig's glibc and kernel headers (glibc 2.36 baseline), with
+  LLVM-project libc++, libc++abi and libunwind linked into the worker.
+- **macOS arm64:** Zig's Darwin C headers and LLVM-project libc++ headers.
+  Symbols come from the OS runtimes. This is not the Apple framework SDK.
+
 ## What runs where
 
 ```mermaid
@@ -46,8 +65,8 @@ In solo `exec`, the Rust bridge forwards `fh::spawn`, `fh::poll`, `fh::wait` and
 
 ## Linking and recovery
 
-- **Windows x64:** [JITLink](windows_jit.h) uses the embedded ORC COFF runtime and MSVC libraries. The [memory mapper](windows_jit_memory.h) keeps code and unwind records in range across cells. It reserves address space and commits pages on demand.
-- **Linux and macOS:** Clang selects the executor. Linux needs compatible libstdc++ headers and runtime; macOS needs an Apple SDK. Windows needs MSVC and the Windows SDK. Keep `clang_resources` beside the worker.
+- **Windows x64:** [JITLink](windows_jit.h) uses the embedded ORC COFF runtime and MinGW cell ABI. The [memory mapper](windows_jit_memory.h) keeps code and unwind records in range across cells. It reserves address space and commits pages on demand.
+- **Linux and macOS:** Clang selects the executor using the [bundled SDK](#bundled-sdk).
 - **Failures:** The [LLVM patches](../../MODULE.bazel) let later cells retry rejected declarations without executing discarded code. This is not undo. A crash or timeout can lose bindings; files and other side effects remain. Finish threads and directly launched subprocesses before returning. There is no `stack`, `pop`, binding preview or draft checking.
 
-After changing Clang, the JIT or the prelude, run `bazel test -c opt //code_modes/cpp:smoke`. The [smoke test](smoke.py) exercises the real worker across cells.
+After changing Clang, the JIT or the prelude, run `bazel test //code_modes/cpp:smoke`. The [smoke test](smoke.py) exercises the real worker across cells.

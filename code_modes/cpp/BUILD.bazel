@@ -1,9 +1,11 @@
 load(":orc_rt.bzl", "runtime_resource")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
 
 load("@rules_python//python:defs.bzl", "py_test")
 
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+load("//code_modes:providers.bzl", "cpp_worker")
 
 platform(
     name = "runtime_platform",
@@ -26,25 +28,40 @@ rust_static_library(
     tags = ["manual"],
 )
 
-filegroup(
+cpp_worker(
     name = "smoke_worker",
-    srcs = ["//src/bin:providers"],
-    output_group = "cpp",
+    providers = "//src/bin:providers",
 )
 
 py_test(
     name = "smoke",
     srcs = ["smoke.py"],
-    args = ["$(rlocationpath :smoke_worker)"],
+    args = [
+        "$(rlocationpath :smoke_worker)",
+        "$(rlocationpath licenses.json)",
+        "$(rlocationpath plugin.toml)",
+    ],
     deps = ["@rules_python//python/runfiles"],
-    data = [":smoke_worker", "//src/bin:clang_headers"],
+    data = [":smoke_worker", "//src/bin:clang_headers", "licenses.json", "plugin.toml"],
 )
 
-exports_files(["plugin.toml"])
+exports_files(["plugin.toml", "NOTICES.md", "licenses.json"] + glob(["licenses/*.txt"]))
+
+# Include even the runtime objects not referenced by the worker. Cells can
+# use any part of libc++, e.g. filesystem and thread, via ORC process lookup.
+_LINUX_RUNTIME = ["libcxx", "libcxxabi", "libunwind"]
+
+[cc_import(
+    name = lib + "_jit",
+    static_library = "@llvm-project//%s:%s.static.gnu_link_name" % (lib, lib),
+    alwayslink = True,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+) for lib in _LINUX_RUNTIME]
 
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
+    srcs = ["main.cpp", "mingw_jit.h", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
     additional_compiler_inputs = ["jobs.txt", "prompt.txt"],
     additional_linker_inputs = select({
         "@platforms//os:windows": [":runtime_resource"],
@@ -55,10 +72,17 @@ cc_binary(
         "//conditions:default": ["-fexceptions"],
     }),
     linkopts = select({
-        "@platforms//os:windows": ["$(execpath :runtime_resource)"],
-        "//conditions:default": [],
-    }) + select({
+        # The embedded COFF runtime needs the worker's security cookie;
+        # formatted stdio is inline in UCRT headers, not in ucrtbase.dll.
         "@platforms//os:windows": [
+            "$(execpath :runtime_resource)",
+            "/EXPORT:__security_cookie,DATA",
+            "/EXPORT:__security_check_cookie",
+            "/EXPORT:printf",
+            "/EXPORT:fprintf",
+            "/EXPORT:vfprintf",
+            "/EXPORT:snprintf",
+            "/EXPORT:sscanf",
             "/STACK:16777216",
             "/EXPORT:atexit",
             "/DEFAULTLIB:synchronization.lib",
@@ -101,7 +125,12 @@ cc_binary(
     }),
     tags = ["manual"],
     visibility = ["//visibility:public"],
-    deps = [
+    # Resolve libc++ from the whole archives before the Rust staticlib.
+    # Otherwise lld can extract duplicate libc++ members from libprelude.a.
+    deps = select({
+        "@platforms//os:linux": [":" + lib + "_jit" for lib in _LINUX_RUNTIME],
+        "//conditions:default": [],
+    }) + [
         ":prelude",
         "@llvm-project//clang:frontend",
         "@llvm-project//clang:interpreter",

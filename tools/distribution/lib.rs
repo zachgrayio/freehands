@@ -68,7 +68,7 @@ impl Runfiles {
 
 pub(crate) struct Distribution {
     host: PathBuf,
-    clang_include: PathBuf,
+    clang_resources: PathBuf,
     providers: Vec<Provider>,
     notices: Vec<Notice>,
 }
@@ -122,7 +122,7 @@ impl Distribution {
                 manifest: rf.resolve(manifest_rel)?,
             });
         }
-        let clang_include = rf.resolve(env!("FH_CLANG_HEADERS"))?;
+        let clang_resources = rf.resolve(env!("FH_CLANG_HEADERS"))?;
         let mut notices = vec![Notice {
             src: rf.resolve(env!("FH_LLVM_LICENSE"))?,
             dest: PathBuf::from("LLVM-LICENSE.txt"),
@@ -136,7 +136,7 @@ impl Distribution {
         }
         Ok(Self {
             host,
-            clang_include,
+            clang_resources,
             providers,
             notices,
         })
@@ -153,7 +153,7 @@ impl Distribution {
                 &dir.join("code_modes").join(format!("{}.toml", p.id)),
             )?;
         }
-        copy_tree(&self.clang_include, &dir.join("clang_resources/include"))?;
+        copy_tree(&self.clang_resources, &dir.join("clang_resources"))?;
         let notices = dir.join("notices");
         for notice in &self.notices {
             copy(&notice.src, &notices.join(&notice.dest))?;
@@ -172,11 +172,8 @@ impl Distribution {
                 notice.dest.display()
             );
         }
+        verify_cpp_resources(dir)?;
         let resources = dir.join("clang_resources");
-        ensure!(
-            resources.join("include/stddef.h").is_file(),
-            "Missing staged Clang headers"
-        );
 
         let exe = dir.join(host_name());
         self.verify_list(&exe, dir)?;
@@ -241,6 +238,35 @@ impl Distribution {
         );
         Ok(())
     }
+}
+
+// Check the installed layout, not just the list of files Bazel intended to copy.
+fn verify_cpp_resources(dir: &Path) -> Result<()> {
+    let resources = dir.join("clang_resources");
+    ensure!(
+        resources.join("include/stddef.h").is_file(),
+        "Missing staged Clang headers"
+    );
+    ensure!(
+        resources.join("sysroot/include/c++/v1/vector").is_file(),
+        "Missing bundled C++ sysroot"
+    );
+    let licenses: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../../code_modes/cpp/licenses.json"))?;
+    for group in ["common", env::consts::OS] {
+        let names = licenses
+            .get(group)
+            .with_context(|| format!("Missing C++ license list: {group}"))?;
+        for name in names {
+            let file = resources.join("licenses").join(name);
+            ensure!(
+                file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0),
+                "Missing or empty C++ notice: {}",
+                file.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 impl Provider {

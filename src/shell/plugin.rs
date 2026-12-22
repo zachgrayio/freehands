@@ -265,7 +265,7 @@ impl ToolMode {
         self.name() == "cpp" && Self::bundled().any(|mode| mode == self)
     }
 
-    // The bundled C++ worker can answer Prompt without a usable system SDK.
+    // The C++ worker can answer Prompt even if its bundled SDK is missing.
     // Share one disposable initialization across Auto sessions, not live cells.
     async fn auto_probe(self, home: &Path) -> Result<()> {
         self.register(home).await?;

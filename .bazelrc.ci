@@ -15,4 +15,5 @@ build:ci_checks --config=ci_linux --config=checks
 build:ci_checks --jobs=32 --local_resources=cpu=HOST_CPUS
 build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
 build:ci_macos --repository_cache=/Users/Shared/freehands-repos
-build:ci_windows --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0 --copt=/DNDEBUG --strip=always
+# No shared repository mount on Windows. Limit progress during LLVM builds.
+common:ci_windows --show_progress_rate_limit=60

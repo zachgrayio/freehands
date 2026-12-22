@@ -10,6 +10,7 @@ _MANIFESTS = ["//code_modes/%s:plugin.toml" % m for m in MODES]
 
 _NOTICES = [
     "//:THIRD_PARTY_NOTICES.md",
+    "//code_modes/cpp:NOTICES.md",
     "//code_modes/javascript:NOTICES.md",
     "//code_modes/ocaml:NOTICES.md",
     "//code_modes/ocaml:PCRE2-LICENCE.md",
@@ -25,6 +26,7 @@ rust_library(
     name = "distribution",
     srcs = ["lib.rs", "archive.rs", "//bazel:runfiles.rs"],
     crate_root = "lib.rs",
+    compile_data = ["//code_modes/cpp:licenses.json"],
     data = [
         "//src/bin:clang_headers",
         "//src/bin:freehands",

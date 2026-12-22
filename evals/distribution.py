@@ -1,6 +1,7 @@
 """Locate an installed Freehands provider and pin the Codex distribution for both suites."""
 
 import hashlib
+import json
 import os
 import re
 import tomllib
@@ -69,14 +70,36 @@ def provider_files(binary, tool):
             raise ValueError(f'Expected an installed executable: {path}')
     files = {'freehands': binary, f'code_modes/{manifest.name}': manifest, worker.name: worker}
     if tool == 'cpp':
-        # Only ship Clang's builtin headers, never arbitrary siblings or symlink targets.
-        headers = binary.parent / 'clang_resources/include'
-        if headers.parent.is_symlink() or headers.is_symlink() or not (headers / 'stddef.h').is_file():
+        # Stage only the builtin headers, sysroot headers and notices.
+        resources = binary.parent / 'clang_resources'
+        headers = resources / 'include'
+        if resources.is_symlink() or not (headers / 'stddef.h').is_file():
             raise ValueError(f'Missing bundled Clang headers: {headers}')
-        for entry in headers.rglob('*'):
-            if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
-                raise ValueError(f'Unexpected Clang resource: {entry}')
-        files['clang_resources/include'] = headers
+        sdk = resources / 'sysroot'
+        if sdk.is_symlink():
+            raise ValueError(f'Unexpected Clang resource: {sdk}')
+        for tree in (headers, sdk / 'include'):
+            if tree.is_symlink() or not tree.is_dir():
+                raise ValueError(f'Unexpected Clang resource: {tree}')
+            for entry in tree.rglob('*'):
+                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                    raise ValueError(f'Unexpected Clang resource: {entry}')
+            files[tree.relative_to(binary.parent).as_posix()] = tree
+        # The licensing directory is uploaded as a tree. Only transfer the
+        # notices in the package inventory, never arbitrary files or links.
+        licenses = resources / 'licenses'
+        inventory = Path(__file__).resolve().parents[1] / 'code_modes/cpp/licenses.json'
+        groups = json.loads(inventory.read_text(encoding='utf-8'))
+        required = set(groups['common'] + groups['linux'])
+        if licenses.is_symlink() or not licenses.is_dir():
+            raise ValueError(f'Missing C++ notices: {licenses}')
+        if {entry.name for entry in licenses.iterdir()} != required:
+            raise ValueError(f'Missing or unexpected C++ notices: {licenses}')
+        for name in required:
+            notice = licenses / name
+            if notice.is_symlink() or not notice.is_file() or not notice.stat().st_size:
+                raise ValueError(f'Invalid C++ notice: {notice}')
+        files['clang_resources/licenses'] = licenses
     return files
 
 

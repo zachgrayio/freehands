@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from python.runfiles import Runfiles
 
@@ -50,6 +51,32 @@ def template_recovery(cell):
     cell('std::cout << word << ":" << both;', 'hello world:worldworld')
 
 
+def bundled_session(cell):
+    # Keep the same process and interpreter throughout. Each iteration must
+    # compile and run a new cell, not loop inside a single JIT function.
+    cell('''#include <span>
+#include <typeinfo>
+#include <vector>
+struct CellError : std::runtime_error { using std::runtime_error::runtime_error; };
+std::vector<int> history;
+int append_value(int n) {
+    history.push_back(n);
+    return std::span<const int>(history).back();
+}
+void fail_cell() { throw CellError("from earlier cell"); }''', '')
+    for n in range(1, 2049):
+        cell(f'printf("value=%d;", append_value({n}));', f'value={n};')
+        if n % 256 == 0:
+            cell('append_value(-1); unknown_value;', 'error:', 1)
+            cell('try { fail_cell(); } catch (const std::exception &e) { '
+                 'if (typeid(e) == typeid(CellError)) puts(dynamic_cast<const CellError &>(e).what()); }',
+                 'from earlier cell')
+            cell('fail_cell();', 'C++ exception', 1)
+            cell('printf("size=%d;", int(history.size()));', f'size={n};')
+    cell('for (int i = 0; i < 2048; ++i) if (history.at(i) != i + 1) fail_cell(); '
+         'puts("history intact");', 'history intact')
+
+
 def failed_cell_recovery(cell):
     # Neither global initializers nor top-level statements from a rejected
     # cell should run with the next valid input. Earlier lazy code must live.
@@ -85,7 +112,24 @@ def failed_cell_recovery(cell):
 
 
 # Windows uses a manifest instead of a runfiles directory.
-worker = pathlib.Path(Runfiles.Create().Rlocation(sys.argv[1], source_repo=''))
+runfiles = Runfiles.Create()
+worker = pathlib.Path(runfiles.Rlocation(sys.argv[1], source_repo=''))
+inventory = pathlib.Path(runfiles.Rlocation(sys.argv[2], source_repo=''))
+licenses = json.loads(inventory.read_text(encoding='utf-8'))
+manifest = pathlib.Path(runfiles.Rlocation(sys.argv[3], source_repo=''))
+startup_timeout = tomllib.loads(manifest.read_text(encoding='utf-8'))['startup_timeout_s']
+platform = {'linux': 'linux', 'darwin': 'macos', 'win32': 'windows'}[sys.platform]
+resources = worker.parent / 'clang_resources'
+assert (resources / 'sysroot/include/c++/v1/vector').is_file()
+for name in licenses['common'] + licenses[platform]:
+    notice = resources / 'licenses' / name
+    assert notice.is_file() and notice.stat().st_size, f'Missing or empty C++ notice: {notice}'
+
+# A developer SDK must not be needed on the target machine.
+for key in ('INCLUDE', 'LIB', 'CPATH', 'CPLUS_INCLUDE_PATH', 'VCINSTALLDIR', 'WindowsSdkDir'):
+    os.environ.pop(key, None)
+os.environ['SDKROOT'] = str(worker.parent / 'missing-sdk')
+
 
 with tempfile.TemporaryDirectory() as tmp:
     cwd = pathlib.Path(tmp) / 'work'
@@ -94,9 +138,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (cwd / 'file.txt').touch()
     output = pathlib.Path(tmp) / 'cell-π.txt'
 
-    def raw(payload):
-        proc = subprocess.run([worker], input=len(payload).to_bytes(4, 'big') + payload,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    def raw(payload, timeout):
+        try:
+            proc = subprocess.run([worker], input=len(payload).to_bytes(4, 'big') + payload,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f'{payload!r} timed out after {timeout}s: '
+                                 f'stdout={(exc.stdout or b"")[:512]!r}, '
+                                 f'stderr={(exc.stderr or b"")[-4096:]!r}') from exc
         if len(proc.stdout) < 4 or len(proc.stdout)-4 != int.from_bytes(proc.stdout[:4], 'big'):
             raise AssertionError(f'{worker_exit(proc.returncode)}: stdout={proc.stdout[:512]!r}, '
                                  f'stderr={proc.stderr[-4096:]!r}')
@@ -105,15 +154,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert proc.returncode == expected, (worker_exit(proc.returncode), proc.stderr[-4096:])
         return reply
 
-    def once(**message):
-        return raw(json.dumps(message).encode())
+    def once(*, timeout=30, **message):
+        return raw(json.dumps(message).encode(), timeout)
 
-    assert raw(b'{')['type'] == 'error'
+    assert raw(b'{', timeout=30)['type'] == 'error'
     prompt = once(type='prompt', protocol=1)
     assert prompt['name'] == 'cpp' and 'fh::spawn' in prompt['jobs']
     assert 'fh::spawn' not in prompt['instructions']
     assert once(type='initialize', protocol=99)['type'] == 'error'
-    ready = once(type='initialize', protocol=1)  # clean EOF shutdown
+    # Unlike the supervisor's startup deadline, run() includes clean EOF
+    # shutdown. Allow the same 10 seconds for exit as the persistent workers.
+    ready = once(type='initialize', protocol=1, timeout=startup_timeout + 10)
     assert ready['type'] == 'ready' and ready['capabilities']['managed_jobs'], ready
 
     def send(**msg):
@@ -164,14 +215,28 @@ with tempfile.TemporaryDirectory() as tmp:
         assert send(type='initialize', protocol=1)['type'] == 'ready'
         template_recovery(cell)
         failed_cell_recovery(cell)
-        if sys.platform == 'win32':
-            listing = cell('''#include <filesystem>
+        cell('''#ifndef _LIBCPP_VERSION
+#error bundled cells require libc++
+#endif
+#if defined(_WIN32) && !defined(__MINGW32__)
+#error bundled Windows cells require MinGW
+#endif
+#include <thread>
+int joined = 0;
+std::thread child([] { joined = 42; }); child.join(); std::cout << joined;''', '42')
+        cell('''#include <filesystem>
+try { (void)std::filesystem::file_size("missing"); }
+catch (const std::filesystem::filesystem_error &) { puts("caught from runtime"); }''',
+             'caught from runtime')
+        cell('try { throw 1; } catch (double) { puts("wrong catch"); }', 'C++ exception', 1)
+        cell('std::cout << joined;', '42')
+        listing = cell('''#include <filesystem>
 #include <set>
 std::set<std::string> entries;
 for (auto &e : std::filesystem::directory_iterator("."))
     entries.insert(e.path().filename().string() + (e.is_directory() ? "/" : ""));
 for (auto &s : entries) puts(s.c_str());''', 'folder/')
-            assert listing.splitlines() == ['file.txt', 'folder/'], listing
+        assert listing.splitlines() == ['file.txt', 'folder/'], listing
         cell('int x = 21;', '')
         cell('x * 2', '42')
         # Printing a scalar can defer a temporary's destructor until Clang
@@ -281,6 +346,7 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
             (dict(op='cancel', id=3), None),
         ])
         cell('fh::spawn({});', 'empty command', 1)
+        bundled_session(cell)
         cell('puts("alive");', 'alive')
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])

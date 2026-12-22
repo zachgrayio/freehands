@@ -54,7 +54,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
-| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 interpreter. See [local SDK requirements](../code_modes/cpp/README.md#linking-and-recovery). | — |
+| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 interpreter. See [bundled SDK](../code_modes/cpp/README.md#bundled-sdk). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
@@ -78,7 +78,7 @@ New sessions default to **auto**. Enter `/code auto` between turns to switch bac
 
 To choose a subset for one run, use `freehands exec --auto-providers sql,ocaml "Summarize the CSV files"` or set `FREEHANDS_AUTO_PROVIDERS=sql,ocaml`. The list implies Auto and sets the tool and tab order. The flag overrides the environment, which overrides `config.json`. An explicit single `--tool` overrides the environment list. Do not combine a single `--tool` with `--auto-providers`.
 
-Only list providers you trust to execute. At startup, Freehands probes provider instructions, skips unavailable defaults, and fails if none remain. Auto checks the bundled C++ interpreter once per process. If it cannot initialize, Auto skips C++ even in an explicit list, without changing your settings. Run `freehands code_mode check cpp` for diagnostics. Restart after fixing the SDK. Other providers in an explicit list must be available. **Apply** in settings updates the current Auto session between turns unless a launch list pins it. To reload an externally edited list, run `/code auto`. A failed provider check leaves the current notebooks intact.
+Only list providers you trust to execute. At startup, Freehands probes provider instructions, skips unavailable defaults, and fails if none remain. Auto checks the bundled C++ interpreter once per process. If it cannot initialize, Auto skips C++ even in an explicit list, without changing your settings. Run `freehands code_mode check cpp` for diagnostics. Restore the bundled `clang_resources` directory if it is missing, then restart. Other providers in an explicit list must be available. **Apply** in settings updates the current Auto session between turns unless a launch list pins it. To reload an externally edited list, run `/code auto`. A failed provider check leaves the current notebooks intact.
 
 Each live interpreter starts on first use. The model can request full provider instructions with `action: "help"` without executing code. All languages share one read limit and one speculative worker budget. Stateful calls run in order. Managed jobs stop at the end of the turn.
 

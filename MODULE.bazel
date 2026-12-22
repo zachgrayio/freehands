@@ -4,6 +4,37 @@ bazel_dep(name = "bazel_lib", version = "3.2.2")
 bazel_dep(name = "zstd", version = "1.5.7.bcr.1")
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "llvm", version = "0.8.28")
+
+# Runtime data only. Don't change the compiler used to build Freehands.
+bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+zig = use_extension("//bazel:cpp_sdk.bzl", "cpp_sdk")
+use_repo(zig, "zig_config")
+
+# Use matching headers and runtimes from LLVM-MinGW. Never run the Windows
+# compiler: Linux agents can stage this same bundle for Windows targets.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "cpp_mingw",
+    urls = ["https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip"],
+    sha256 = "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797",
+    strip_prefix = "llvm-mingw-20261215-ucrt-x86_64",
+    build_file_content = """
+filegroup(
+    name = "sysroot",
+    srcs = glob(["include/**"]) + [
+        "bin/libc++.dll",
+        "bin/libunwind.dll",
+    ],
+    visibility = ["//visibility:public"],
+)
+filegroup(
+    name = "notices",
+    srcs = ["LICENSE.TXT"] + glob(["x86_64-w64-mingw32/share/mingw32/COPYING*"]),
+    visibility = ["//visibility:public"],
+)
+""",
+)
+
 bazel_dep(name = "rules_rs", version = "0.2.7")
 bazel_dep(name = "platforms", version = "1.1.0")
 
@@ -43,6 +74,30 @@ llvm.configure(
     ],
 )
 use_repo(llvm, "llvm-project")
+
+# Read the actual source trees. Do not fetch a second copy of either compiler.
+notices = use_repo_rule("//bazel:cpp_licenses.bzl", "notices")
+notices(
+    name = "cpp_llvm_notices",
+    root = "@llvm-project//:BUILD.bazel",
+    files = {
+        "LLVM.txt": "llvm/LICENSE.TXT",
+        "BLAKE3.txt": "llvm/lib/Support/BLAKE3/LICENSE",
+        "Clang.txt": "clang/LICENSE.TXT",
+        "compiler-rt.txt": "compiler-rt/LICENSE.TXT",
+        "libcxx.txt": "libcxx/LICENSE.TXT",
+        "libcxxabi.txt": "libcxxabi/LICENSE.TXT",
+        "libunwind.txt": "libunwind/LICENSE.TXT",
+    },
+)
+notices(
+    name = "cpp_zig_notices",
+    root = "@zig_config//:BUILD",
+    files = {
+        "Zig.txt": "LICENSE",
+        "glibc-LICENSES.txt": "lib/libc/glibc/LICENSES",
+    },
+)
 
 # This tag replaces the minimal SDK selection. Keep its defaults alongside
 # the frameworks linked by winit, the renderer and the clipboard backend.
