@@ -19,6 +19,8 @@ use_repo(python, "python_3_11")
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(
     module_name = "llvm",
+    patches = ["//bazel:hermetic_llvm.patch"],
+    patch_strip = 1,
     remote = "https://github.com/zachgrayio/hermetic-llvm.git",
     commit = "dbdce2ca93c76becc1100f6ec0070c52f6dda463",
 )
@@ -32,6 +34,14 @@ single_version_override(
 )
 
 llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+# Keep the pinned archive and upstream patches; apply our interpreter fixes last.
+llvm.configure(
+    targets = [],
+    patches = [
+        "//bazel:clang_repl_cleanups.patch",
+        "//bazel:llvm_orc_libunwind.patch",
+    ],
+)
 use_repo(llvm, "llvm-project")
 
 # This tag replaces the minimal SDK selection. Keep its defaults alongside

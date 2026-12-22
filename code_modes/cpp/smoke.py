@@ -44,6 +44,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert send(type='initialize', protocol=1)['type'] == 'ready'
         cell('int x = 21;', '')
         cell('x * 2', '42')
+        # Displaying a scalar must still destroy temporaries in the expression.
+        cell('int destroyed = 0; struct Temp { ~Temp() { ++destroyed; } int n; };', '')
+        cell('Temp{37}.n + 5', '42')
+        cell('destroyed', '1')
         cell('int broken = ;', 'error:', 1)
         cell('x + 2', '23')
         cell('#include <stdio.h>\n#include <stdlib.h>', '')
