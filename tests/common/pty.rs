@@ -121,6 +121,9 @@ pub(crate) async fn launch_terminal(
     cmd.env_remove("FREEHANDS_AUTO_PROVIDERS");
     cmd.env_remove("FREEHANDS_SELF_CONTINUATION");
     cmd.env("TERM", "xterm-256color");
+    // The test terminal doesn't negotiate graphics. Avoid a startup probe
+    // racing the first prompt for console input on a busy host.
+    cmd.env("FREEHANDS_IMAGES", "blocks");
     cmd.env("FREEHANDS_HOME", home);
     cmd.env("OPENAI_API_KEY", "test-key");
     cmd.env(

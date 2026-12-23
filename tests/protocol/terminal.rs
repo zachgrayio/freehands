@@ -1103,21 +1103,9 @@ async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result
         .expect("forked conversation");
     assert_eq!(child.forked_from.as_ref(), Some(&parent.meta.id));
     term.type_keys("/fork\r");
-    // The first fork's Resumed divider can repaint during switching. Only the
-    // next worker's divider can contain its new session ID.
-    let next = timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(m) = freehands::session::all(home)?
-                .into_iter()
-                .find(|m| m.forked_from.as_ref() == Some(&child.id))
-            {
-                return anyhow::Ok(m);
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await??;
-    term.until(&next.id[..8]).await;
+    // Wait for the new chat, not a repaint of the first fork or a session
+    // directory that's been published but hasn't been opened in the UI yet.
+    term.until(&format!("Forked from {}", &child.id[..8])).await;
     // The loopback server hasn't answered model discovery. The saved choice
     // must be usable immediately, even on this second-generation fork.
     term.type_keys("/model\r");
