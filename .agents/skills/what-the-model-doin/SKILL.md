@@ -27,4 +27,6 @@ Prefer a few surprising, well-documented cases over a provider checklist. Look f
 
 For each main example show actual model-authored source from the definition and the later use, with turn references and an observed result. Format for readability, mark omissions, and redact sensitive values. Do not invent connecting code or present a reconstruction as verbatim. Explain what changed between cells; skip generic wrappers and routine filters. Separate examples from corpus counts. If nothing qualifies, say so and stop rather than substituting generic agent behavior.
 
+Use the appendable format in `docs/what-the-model-doin.md`. Start each standalone entry with a horizontal rule (`---`), then `## What the helper did (language, task or project)`. Lead with `**Problem.**` and the specific obstacle, then show the definition, later use and verified result. Keep scope notes before the entries so each example can be appended without editing older observations.
+
 Save the sanitized report to `/tmp/what-the-model-doin.md` (system temp directory elsewhere) by atomically replacing it with a private temporary file. Give the user the path. Do not edit the checkout or publish unless separately requested.

@@ -1,10 +1,45 @@
 # What the model kept in its notebook
 
-On a shared Reqwest task, an edit matched two places. Instead of generating the entire patch again, the model turned its own draft into an array and narrowed the ambiguous replacement.
+**What can a model do differently when its tools remember the last call?** This running log collects cases where a model defined a helper or kept a result in one [code mode](code-modes.md) cell, then used it in a later cell to solve a concrete problem. The test: would the later cell still work in a fresh interpreter with the same files and prelude?
 
-These are excerpts from model-written [notebook cells](code-modes.md), formatted for readability. Turn numbers refer to captures within each trial. The interesting part is the gap between cells: the model could decide what to do with a value **after** seeing the result that produced it.
+## Add an observation
+
+Append one entry at the end of this page in a pull request, or [open an issue](https://github.com/zachgrayio/freehands/issues/new) with the same details. Use a descriptive title, not a sequence number. Include only short, redacted excerpts you can share. Leave out raw transcripts, session IDs, private paths, credentials and task answers.
+
+```markdown
+---
+
+## What the helper did (language, task or project)
+
+**Problem.** What was difficult, expensive or uncertain?
+
+**Definition.** Show the earlier cell and name the binding it created.
+
+**Reuse.** Show the later cell. What did the model learn or change in between?
+
+**Result.** Give a verified outcome or limitation and cite the turns or public source.
+```
+
+## Inspect your own runs
+
+In a trusted checkout, run [the skill](../.agents/skills/what-the-model-doin/SKILL.md) in Freehands:
+
+```text
+/what-the-model-doin
+/what-the-model-doin <session-id>
+```
+
+The skill requires Python 3.12 or later. The first command scans local evals under `$RUNS` (default `~/benchmark-runs`). The second accepts a full ID or a unique prefix of at least eight hex digits and limits analysis to that benchmark or local Freehands session. The report goes to `/tmp/what-the-model-doin.md`. Raw traces are private and are not included in Git. See [eval setup](../evals/README.md) to collect new runs.
+
+### About the initial examples
+
+We screened 6,918 successful notebook evaluations from 444 sessions (394 Harbor, 50 PeerBench), including historical runs beyond the [published matrix](benchmarks.md). These are candidates, not counts of reuse. We required two successful evaluations in the same provider and session. Each example above has a later use of an earlier model-defined binding. We checked saved outputs, including intervening failures. Bytes are not measured token or time savings.
+
+---
 
 ## Recover a patch as data (OCaml, Reqwest)
+
+**Problem.** A replacement matched two blocks of code. How could the model target just one without regenerating the patch?
 
 At `t011`, `replace_once` reported matches at lines 2640 and 2793. The failed cell did not save its bindings. The model retrieved a previous draft from its own transcript as text. In `t013` it extracted the OCaml raw strings, numbered them and printed a short preview of each:
 
@@ -30,7 +65,11 @@ edits c [pieces.(0), pieces.(1);
 
 `cut` returned the text from the start of `impl ClientRef` up to the ambiguous block. Adding that same prefix on both sides made the match specific without changing the prefix. The model also wrote `pieces.(9)` as the middleware module. In `t015`, all eight cookie tests passed and the no-default-features check succeeded.
 
+---
+
 ## Add a check retroactively (OCaml, warranty benchmark)
+
+**Problem.** The model had already submitted a decision when it worked out how to check the reply. Resubmitting it would repeat a side effect.
 
 The model started a ledger in `t012`. Its `submit` function checked the next expected ID and saved the request and response together. Here are the stateful parts:
 
@@ -59,7 +98,11 @@ let () = List.iter check !submitted
 
 In `t016` the model pulled a generated reference out of the fifteenth response for a later request. In `t017` it rechecked all 20 pairs and verified the ID order without resubmitting anything. The signature check only tested presence, not authenticity.
 
+---
+
 ## Ask a second question of the same three jobs (JavaScript, SymPy #14248)
+
+**Problem.** Tests failed after the edit. Were the failures new, or did the clean baseline have them too?
 
 Three jobs produced 75,616 bytes of logs. In `t020` the model kept their results in `completed` and compared the working tree's unit tests and doctests against a clean baseline:
 
@@ -85,7 +128,11 @@ print(countErrors(completed[0].output));
 print(countErrors(completed[2].output));
 ```
 
-## A snapshot that grew one edit at a time (OCaml, TOML #862)
+---
+
+## Keep a first-edit snapshot (OCaml, TOML #862)
+
+**Problem.** The model needed a diff against the state it found, even for files edited repeatedly or already modified before the session.
 
 In `t020`, the model made every replacement remember the file's contents **before its first edit**. Subsequent replacements read the current file but never moved that baseline.
 
@@ -109,7 +156,11 @@ let diff () = Hashtbl.iter (fun f text ->
 
 `diff ()` in `t027` showed nine changed files. The model never had to predict the full file list or assume the checkout started clean.
 
-### A similar idea tripped over frozen bindings in Starlark
+---
+
+## When a helper remembers the wrong snapshot (Starlark, Cargo #16585)
+
+**Problem.** A new file had been added to the snapshot dictionary, but the existing diff helper could not find it.
 
 On Cargo #16585, `diff` closed over a dictionary of originals. In `t031` the model extended that dictionary by rebinding it:
 
@@ -128,39 +179,32 @@ diff(lints)  # Key not found
 
 The old function still saw the earlier dictionary. The model defined `show_diff` against the newer binding in `t035`, and the diff appeared. A helper that takes the snapshot as an argument would avoid this dependency on when it was defined.
 
-## Other live bindings
+---
 
-- **C++ / Tree-sitter #5276:** `t007` defined a generic lambda over job handles. Eight later cells used it to check different combinations of builds and tests. The handle stayed live when the answer was `pending`.
+## Check several live jobs without blocking (C++, Tree-sitter #5276)
 
-  ```cpp
-  auto showjob = [](auto& j) {
-    if (fh::poll(j)) {
-      auto r = fh::wait(j);
-      std::cout << r.code << " "
-                << r.output.substr(r.output.size() > 700 ? r.output.size() - 700 : 0) << "\n";
-    } else std::cout << "pending\n";
-  };
-  // t008
-  showjob(sdk); showjob(binOpt); showjob(build);
-  // t016
-  showjob(tests);
-  ```
+**Problem.** The model needed to track several builds and tests while continuing to inspect source, without waiting on an unfinished job.
 
-- **SQL / DABstep 2528:** `t005` saved payments and monthly totals as `pay` and `mo`. `t006` added the rule view `cand`. `t008` joined them into `matches`. In `t010`, the model regrouped `pay` by transaction type and used integer millionths to check the row-level calculation from `matches`. The 35-byte result included `verified = true`.
+`t007` defined a generic lambda over job handles. Eight later cells used it to check different combinations of builds and tests. The handle stayed live when the answer was `pending`.
 
-## Scope
-
-We screened 6,918 successful notebook evaluations from 444 sessions (394 Harbor, 50 PeerBench), including historical runs beyond the [published matrix](benchmarks.md). These are candidates, not counts of reuse. We required two successful evaluations in the same provider and session. Each example above has a later use of an earlier model-defined binding. We checked saved outputs, including intervening failures. Bytes are not measured token or time savings.
-
-A persistent Python REPL could do this too. The difference from a succession of standalone programs is that the model could add the second operation later without saving and reloading intermediate objects, replaying requests or restarting jobs.
-
-## Inspect your own runs
-
-In a trusted checkout, run [the skill](../.agents/skills/what-the-model-doin/SKILL.md) in Freehands:
-
-```text
-/what-the-model-doin
-/what-the-model-doin <session-id>
+```cpp
+auto showjob = [](auto& j) {
+  if (fh::poll(j)) {
+    auto r = fh::wait(j);
+    std::cout << r.code << " "
+              << r.output.substr(r.output.size() > 700 ? r.output.size() - 700 : 0) << "\n";
+  } else std::cout << "pending\n";
+};
+// t008
+showjob(sdk); showjob(binOpt); showjob(build);
+// t016
+showjob(tests);
 ```
 
-The skill requires Python 3.12 or later. The first command scans local evals under `$RUNS` (default `~/benchmark-runs`). The second accepts a full ID or a unique prefix of at least eight hex digits and limits analysis to that benchmark or local Freehands session. The report goes to `/tmp/what-the-model-doin.md`. Raw traces are private and are not included in Git. See [eval setup](../evals/README.md) to collect new runs.
+---
+
+## Verify a fee calculation two ways (SQL, DABstep 2528)
+
+**Problem.** Could the model cross-check a row-level fee calculation without reconstructing the input tables and eligibility rules?
+
+`t005` saved payments and monthly totals as `pay` and `mo`. `t006` added the rule view `cand`. `t008` joined them into `matches`. In `t010`, the model regrouped `pay` by transaction type and used integer millionths to check the row-level calculation from `matches`. The 35-byte result included `verified = true`.
