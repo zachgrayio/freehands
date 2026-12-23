@@ -127,8 +127,16 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
     for (width, http) in [(80, true), (40, true), (80, false)] {
         ui.http = http;
         let mut t = Terminal::new(TestBackend::new(width, 28)).expect("test terminal");
-        t.draw(|f| ui.render(f, Some((&control, Instant::now()))))
-            .expect("draw ui");
+        t.draw(|f| {
+            ui.render(
+                f,
+                Some(Activity {
+                    control: Some(&control),
+                    start: Instant::now(),
+                }),
+            )
+        })
+        .expect("draw ui");
         let rows: Vec<String> = t
             .backend()
             .buffer()
@@ -145,8 +153,9 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
         assert!(rows[i - 3].contains("queued question"));
         assert!(rows[i - 2].trim().is_empty() && rows[i - 1].trim().is_empty());
         let protocol = if http { "http2" } else { "ws" };
-        let label = if http { "next step" } else { "steer" };
-        assert!(rows[i - 3].contains(label));
+        // Waiting for the first response isn't a live steering window, even on WS.
+        assert!(rows[i - 3].contains("next step"));
+        assert!(rows[i + 4].contains("Next step"));
         assert!(
             rows[i].contains("╭─ • Thinking") && rows[i].contains(&format!("• {protocol} —ms ─╮"))
         );
@@ -284,4 +293,92 @@ fn busy_enter_queues_and_ctrl_enter_steers() {
     assert!(matches!(ui.handle(enter(KeyModifiers::CONTROL),false),Input::Steer(s) if s=="now"));
     ui.prompt.set("idle");
     assert!(matches!(ui.handle(enter(KeyModifiers::CONTROL),true),Input::Submit(s) if s=="idle"));
+}
+
+#[test]
+fn portable_priority_shortcut_respects_idle_search_and_multiline() {
+    use crate::ui::chat::Input;
+    let mut ui = sample();
+    let priority = InputEvent::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+    ui.prompt.set("part");
+    for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+        ui.handle(
+            InputEvent::Key(KeyEvent::new(KeyCode::Enter, modifier)),
+            false,
+        );
+        ui.handle(InputEvent::Paste("next".into()), false);
+    }
+    key(&mut ui, KeyCode::F(4));
+    assert!(matches!(ui.handle(priority.clone(), false), Input::None));
+    key(&mut ui, KeyCode::Esc);
+    assert!(matches!(ui.handle(priority.clone(),false),Input::Steer(s) if s=="part\nnext\nnext"));
+    ui.prompt.set("idle");
+    assert!(matches!(ui.input(priority),Input::Submit(s) if s=="idle"));
+    #[cfg(target_os = "macos")]
+    {
+        ui.prompt.set("cmd");
+        let cmd = InputEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SUPER));
+        assert!(matches!(ui.handle(cmd,false),Input::Steer(s) if s=="cmd"));
+    }
+}
+
+#[test]
+fn composer_clicks_use_the_displayed_queue_and_leave_drafts_intact() {
+    use crate::ui::chat::Input;
+    let mut ui = sample();
+    let (control, _rx) = Control::new();
+    let press = |ui: &mut Ui, busy: bool, label: &str, width: u16| {
+        let mut t = Terminal::new(TestBackend::new(width, 24)).expect("test terminal");
+        t.draw(|f| {
+            ui.render(
+                f,
+                busy.then_some(Activity {
+                    control: Some(&control),
+                    start: Instant::now(),
+                }),
+            )
+        })
+        .expect("draw");
+        let (x, y) = t
+            .backend()
+            .buffer()
+            .content
+            .chunks(width as usize)
+            .enumerate()
+            .find_map(|(y, row)| {
+                let text: String = row.iter().map(|c| c.symbol()).collect();
+                let before = text.split_once(label)?.0;
+                Some((before.chars().count() as u16, y as u16))
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let event = |kind| {
+            InputEvent::Mouse(MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        assert!(matches!(
+            ui.handle(event(MouseEventKind::Down(Left)), !busy),
+            Input::None
+        ));
+        ui.handle(event(MouseEventKind::Up(Left)), !busy)
+    };
+    ui.prompt.set("send");
+    assert!(matches!(press(&mut ui,false,"↑ Send",80),Input::Submit(s) if s=="send"));
+    ui.prompt.set("later");
+    assert!(matches!(press(&mut ui,true," Queue ",80),Input::Submit(s) if s=="later"));
+    ui.prompt.set("now");
+    assert!(matches!(press(&mut ui,true,"Next step",40),Input::Steer(s) if s=="now"));
+    ui.prompt.set("draft");
+    ui.followups
+        .extend(["hidden", "/already expanded\nsecond line", "keep", "last"].map(str::to_string));
+    assert!(
+        matches!(press(&mut ui,true," ↗ ",40),Input::Promote(s) if s=="/already expanded\nsecond line")
+    );
+    assert!(matches!(press(&mut ui, true, " × ", 40), Input::None));
+    assert_eq!(ui.followups, ["keep", "last"]);
+    assert!(matches!(press(&mut ui, true, " ■ ", 24), Input::Cancel));
+    assert_eq!(ui.prompt.area.lines(), ["draft"]);
 }

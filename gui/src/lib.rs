@@ -199,6 +199,8 @@ fn workspace(
 ) -> impl IntoView {
     let clipboard = use_clipboard();
     let input = pane.input.clone();
+    let frames = pane.frame.clone();
+    let hint = RwSignal::new("");
     let face = pane.face.clone();
     let zoom = RwSignal::new(grid::Zoom::default());
     let surface_zoom = pane.zoom.clone();
@@ -249,6 +251,7 @@ fn workspace(
                     {navigation::tabs(nav,roster)}
                     column(class="pane",node_ref=focus,tabindex=Focus::Sequential,a11y:role=Role::Group,a11y:label="Freehands session",
                     on:key_down=move |ev| {
+                        hint.set("");
                         let key=if ev.modifiers.primary() {&ev.key_without_modifiers} else {&ev.key};
                         if ev.modifiers.primary() && !ev.modifiers.alt()
                             && let Some(next) = [ev.key.inserted_text(), key.inserted_text()].into_iter().flatten()
@@ -270,14 +273,23 @@ fn workspace(
                     column(class="grid",node_ref=field,
                         on:pointer_down=move |ev| {
                             if ev.button!=Some(PointerButton::Primary) {return;}
+                            hint.set("");
                             focus.focus();
                             ev.capture_pointer();
                             dragging.set(true);
                             if let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Down(Left)) {down.send(e);}
                         },
                         on:pointer_move=move |ev| {
-                            if dragging.get_untracked() && let Some(e)=input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,Mouse::Drag(Left)) {drag.send(e);}
+                            let kind = if dragging.get_untracked() { Mouse::Drag(Left) } else { Mouse::Moved };
+                            let Some(Event::Mouse(m)) = input::mouse(field,zoom.get_untracked(),ev.position.x.0,ev.position.y.0,kind) else {return};
+                            if kind == Mouse::Moved {
+                                let pos = ratatui::layout::Position::new(m.column, m.row);
+                                let next = frames.borrow().as_ref().and_then(|frame| frame.hints.iter()
+                                    .find(|(area,_)| area.contains(pos)).map(|(_,text)| *text)).unwrap_or("");
+                                if hint.get_untracked() != next {hint.set(next);}
+                            } else { drag.send(Event::Mouse(m)); }
                         },
+                        on:pointer_leave=move |_| hint.set(""),
                         on:pointer_up=move |ev| {
                             if !dragging.get_untracked() {return;}
                             dragging.set(false);
@@ -294,6 +306,7 @@ fn workspace(
                         }
                     ) {
                         {surface.into_view()}
+                        text(class="grid-tip", class:hidden=move || hint.get().is_empty()) {{move || hint.get()}}
                     }
                     }
                 }
@@ -399,7 +412,8 @@ const STYLE: &str = css!("
 .heading,.recent {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;}
 .heading {font-size:14px;font-weight:600;}
 .pane {flex:1;min-width:0;min-height:0;padding:8px;background-color:var(--zui-color-background);}
-.grid {flex:1;width:100%;min-height:0;overflow:hidden;}");
+.grid {flex:1;width:100%;min-height:0;overflow:hidden;}
+.grid-tip {position:absolute;right:16px;bottom:4px;background-color:var(--zui-color-background);color:var(--zui-color-foreground);border:1px solid var(--zui-color-border);padding:4px 8px;border-radius:5px;font-size:13px;}");
 
 const ICON: &[u8] = include_bytes!("../../icons/freehands.png");
 // Keep the registered URL alive while ZGUI decodes the sidebar asynchronously.

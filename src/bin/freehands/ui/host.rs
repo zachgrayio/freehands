@@ -47,6 +47,8 @@ pub(super) struct Graphics {
     #[cfg(feature = "gui")]
     pub images: Vec<freehands_gui::Placement>,
     #[cfg(feature = "gui")]
+    pub hints: Vec<(ratatui::layout::Rect, &'static str)>,
+    #[cfg(feature = "gui")]
     pub size: Option<freehands_gui::GridSize>,
 }
 

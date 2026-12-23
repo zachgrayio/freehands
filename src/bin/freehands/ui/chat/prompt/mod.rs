@@ -88,6 +88,8 @@ pub enum Input {
     Cancel,
     Submit(String),
     Steer(String),
+    // Already expanded when queued; do not interpret it as a command again.
+    Promote(String),
     Scroll(Scroll),
     Recall,
     None,

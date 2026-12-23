@@ -1,7 +1,10 @@
 //! Input queue, cancellation and progress delivery shared with frontends.
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{Notify, mpsc};
@@ -73,7 +76,22 @@ pub enum Event {
 struct Inbox {
     queue: Mutex<VecDeque<String>>,
     ready: Notify,
+    steerable: AtomicBool,
 }
+
+// The hint must disappear even if cancellation drops the socket future.
+pub(super) struct SteeringWindow<'a>(&'a AtomicBool);
+impl SteeringWindow<'_> {
+    pub(super) fn set(&self, available: bool) {
+        self.0.store(available, Ordering::Relaxed);
+    }
+}
+impl Drop for SteeringWindow<'_> {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 pub(crate) trait Observer: Send + Sync {
     // Terminal tool status is delivered only after the command checkpoint,
     // so an editor never has to reopen an already completed tool call.
@@ -132,6 +150,14 @@ impl Control {
             inbox: Arc::default(),
             cancel,
         }
+    }
+    /// Whether the active response currently accepts a live steering attempt.
+    /// A display hint only: enqueue remains safe across phase changes.
+    pub fn can_steer(&self) -> bool {
+        self.inbox.steerable.load(Ordering::Relaxed)
+    }
+    pub(super) fn steering_window(&self) -> SteeringWindow<'_> {
+        SteeringWindow(&self.inbox.steerable)
     }
     /// Append a queued follow-up or steering message to the inbox.
     ///

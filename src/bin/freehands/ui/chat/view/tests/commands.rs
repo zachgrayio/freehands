@@ -125,7 +125,7 @@ fn legacy_output_is_not_mistaken_for_a_command_and_long_lines_are_bounded() {
     ui.feed.tool("Old record", "");
     ui.feed.tool_result(
         "Old record",
-        &format!("$ not a command {}end", "猫".repeat(800)),
+        &format!("$ not a command {}tail-marker", "猫".repeat(800)),
     );
     let closed = snapshot(&mut ui, 45, 18);
     assert!(!closed.contains("not a command"));
@@ -136,7 +136,7 @@ fn legacy_output_is_not_mistaken_for_a_command_and_long_lines_are_bounded() {
     click(&mut ui, &preview, "▸ Output (1 line)");
     let preview = snapshot(&mut ui, 45, 18);
     assert!(preview.contains("$ not a command"));
-    assert!(!preview.contains("end"));
+    assert!(!preview.contains("tail-marker"));
 }
 
 #[test]

@@ -197,6 +197,7 @@ impl Ui {
         let mut quit = false;
         let mut draw_error = None;
         loop {
+            self.composer.clear();
             let start = Instant::now();
             self.feed.user(&text);
             self.feed.bytes = 0;
@@ -279,6 +280,7 @@ impl Ui {
                                 }
                                 control.cancel.cancel();
                             }
+                            Input::Promote(text) => control.enqueue(text),
                             Input::Recall => if let Some(t) = control.recall().or_else(||self.followups.pop_back()) { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
                             Input::Submit(s) | Input::Steer(s) if s == "/copy" => self.start_copy(),

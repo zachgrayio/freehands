@@ -34,6 +34,8 @@ impl GridSize {
 pub struct GridFrame {
     pub buffer: Grid,
     pub images: Vec<Placement>,
+    /// Hit areas in grid cells. Pointer motion stays local to the window.
+    pub hints: Vec<(Rect, &'static str)>,
 }
 
 #[derive(Clone)]

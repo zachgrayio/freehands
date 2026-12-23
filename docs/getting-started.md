@@ -128,7 +128,14 @@ For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDE
 
 ## Steering and request reuse
 
-Enter queues a follow-up. Ctrl+Enter steers the current turn when supported. If steering is rejected, the message waits for the next step. ChatGPT login defaults to WebSockets and can fall back to HTTP/2 before submission, never after sending a WebSocket request. `--chatgpt-websocket=false` selects HTTP/2 and queues messages for the next step.
+Press **Enter** to send. While the agent works, choose when it should receive your message:
+
+- **Queue** (Enter) waits for the turn to finish. Click **↗** on a queued message to prioritize it or **×** to remove it. Alt+Up recalls the latest pending message into the composer.
+- **Steer** (Ctrl+G or Ctrl+Enter, also Cmd+Enter on macOS) tries to reach the active response. The same button reads **Next step** when live steering is unavailable, including during tool execution. If steering is rejected, the message waits for the next step. If the turn finishes first, it becomes a follow-up.
+
+Use Ctrl+G if your terminal treats Ctrl+Enter as Enter. Shift+Enter or Alt+Enter inserts a newline where supported. **Stop** (Esc) interrupts the turn; prioritizing a message does not stop a running command.
+
+ChatGPT login defaults to WebSockets and can fall back to HTTP/2 before submission, never after sending a WebSocket request. `--chatgpt-websocket=false` selects HTTP/2 and uses **Next step** instead of **Steer**.
 
 SELF uses `store: false`. On the same live WebSocket it can send just new input. Editing earlier history or reconnecting sends full history again. Use `--self-continuation=false` to always send full history without disabling steering. Non-loopback custom providers require `--self-continuation=true` to opt in.
 
