@@ -244,6 +244,12 @@ fn warnings_only_appear_after_output_and_remain_outside_chat() {
     mouse(&mut ui, MouseEventKind::Up(Left), 5, 1);
     assert!(snapshot(&mut ui, 80, 24).contains("Copied to clipboard"));
     assert_eq!(ui.interaction.selection.clipboard, "first");
+    click(&mut ui, &screen, "Submit Issue");
+    assert_eq!(
+        ui.warnings.opened,
+        Some("https://github.com/zachgrayio/freehands/issues/new")
+    );
+    assert_eq!(ui.interaction.selection.clipboard, "first");
     click(&mut ui, &screen, "Copy to clipboard");
     assert_eq!(
         ui.interaction.selection.clipboard,
@@ -251,7 +257,8 @@ fn warnings_only_appear_after_output_and_remain_outside_chat() {
     );
     let long = "a warning that wraps across several lines";
     tx.send_replace(long.bytes().collect());
-    assert!(snapshot(&mut ui, 24, 10).contains(" Copy "));
+    let narrow = snapshot(&mut ui, 24, 10);
+    assert!(narrow.contains(" Copy ") && narrow.contains("Submit Issue"));
     ui.input(InputEvent::Key(KeyEvent::new(
         KeyCode::Char('c'),
         KeyModifiers::CONTROL,

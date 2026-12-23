@@ -8,12 +8,18 @@ use ratatui::{
 use std::collections::VecDeque;
 use tokio::sync::watch;
 
+// Never prefill issue reports: even a single warning can contain private paths.
+const NEW_ISSUE: &str = "https://github.com/zachgrayio/freehands/issues/new";
+
 pub(super) struct Warnings {
     pub log: watch::Receiver<VecDeque<u8>>,
     pub open: bool,
     from_end: u16,
     pub body: Rect,
     copy: Rect,
+    issue: Rect,
+    #[cfg(test)]
+    pub opened: Option<&'static str>,
 }
 impl Default for Warnings {
     fn default() -> Self {
@@ -23,6 +29,9 @@ impl Default for Warnings {
             from_end: 0,
             body: Rect::default(),
             copy: Rect::default(),
+            issue: Rect::default(),
+            #[cfg(test)]
+            opened: None,
         }
     }
 }
@@ -34,6 +43,19 @@ impl Warnings {
     fn text(&self) -> String {
         let bytes: Vec<_> = self.log.borrow().iter().copied().collect();
         clean(&String::from_utf8_lossy(&bytes))
+    }
+
+    fn open_link(&mut self, url: &'static str) {
+        #[cfg(not(test))]
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = webbrowser::open(url) {
+                eprintln!("Could not open {url}: {error}");
+            }
+        });
+        #[cfg(test)]
+        {
+            self.opened = Some(url);
+        }
     }
 
     pub fn input(&mut self, event: Event, interaction: &mut Interaction) {
@@ -68,6 +90,13 @@ impl Warnings {
                     interaction.copy(&self.text());
                     return;
                 }
+                MouseEventKind::Down(MouseButton::Left)
+                    if self.issue.contains(Position::new(m.column, m.row)) =>
+                {
+                    interaction.notify("Opening GitHub. No warnings included.");
+                    self.open_link(NEW_ISSUE);
+                    return;
+                }
                 MouseEventKind::ScrollUp => 3,
                 MouseEventKind::ScrollDown => -3,
                 _ => return,
@@ -84,28 +113,39 @@ impl Warnings {
         } else {
             " Warnings "
         };
-        let button = if screen.width >= 32 {
+        let copy = if screen.width >= 32 {
             " Copy to clipboard "
         } else {
             " Copy "
         };
+        let hints = if screen.width >= 56 {
+            " ↑↓ scroll · End latest · F5/Esc close "
+        } else if screen.width >= 28 {
+            " Esc close "
+        } else {
+            ""
+        };
         let block = Block::bordered()
             .border_style(p.warn)
             .title(title)
-            .title_bottom(" ↑↓ scroll · End latest · F5/Esc close ");
+            .title_bottom(hints);
         let area = block.inner(screen);
         self.body = area;
         f.render_widget(block, screen);
-        let width = button.len() as u16;
-        self.copy = if area.width > title.len() as u16 + width && !area.is_empty() {
-            Rect::new(area.right() - width, screen.y, width, 1)
-        } else {
-            Rect::default()
+        let mut button = |label: &str, y: u16, left: &str| {
+            let width = label.len() as u16;
+            if area.is_empty() || area.width < width + Line::from(left).width() as u16 {
+                return Rect::default();
+            }
+            let rect = Rect::new(area.right() - width, y, width, 1);
+            f.render_widget(label.fg(p.base).bg(p.accent).bold(), rect);
+            rect
         };
+        self.copy = button(copy, screen.y, title);
+        self.issue = button(" Submit Issue ", area.bottom(), hints);
         if area.is_empty() {
             return;
         }
-        f.render_widget(button.fg(p.base).bg(p.accent).bold(), self.copy);
         let text = self.text().replace('\t', "    ");
         let pane = Paragraph::new(text).wrap(Wrap { trim: false });
         let last = pane
