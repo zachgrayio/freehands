@@ -37,7 +37,7 @@ Defaults in [config.json](getting-started.md#settings):
 ```
 
 - `FREEHANDS_PEER_CLAIM_WAIT_MS` overrides the reservation wait (0 to 60,000 ms).
-- `--peer-share` lets a peer request up to 8 KiB of recent conversation via `freehands peer context`. Leave it off to withhold excerpts; public plans, tool descriptions and path activity are still shared, so never include secrets in them.
+- `--peer-share` (or `/peers share on|off` in chat) lets a peer request up to 8 KiB of recent conversation via `freehands peer context`. Leave it off to withhold excerpts; public plans, tool descriptions and path activity are still shared, so never include secrets in them.
 - Setting `"advertise_editing": false`, `FREEHANDS_ADVERTISE_EDITING=false`, or `--advertise-editing=false` omits the `editing` schema field and falls back to workspace-wide reservations. Without write declarations, changes during commands are recorded as **Unknown** (and external changes as **External**), neither granting automatic Undo nor an ACP tool diff.
 
 ## Write intent starts with the model
@@ -70,6 +70,7 @@ Peers see changed plans in a short [peer digest](../src/peer/notes.rs) appended 
 
 ```bash
 freehands peer context a1b2c3d4
+freehands peer diff a1b2c3d4
 freehands peer say --to a1b2c3d4 'Will codec_core support streaming?'
 ```
 
@@ -113,5 +114,5 @@ When a stale write is rejected, Freehands does not execute the command and may i
 ## Checkpoints, Undo and lifecycle
 
 - **Private Git snapshots:** [Embedded libgit2](../src/session/undo/embedded.rs) checkpoints each command or read batch in a private repository without touching your project's index or commits. Final [tree comparison](../src/session/undo/evidence.rs) publishes which paths actually changed and advances the session's generation once per batch. Declaring a Git-ignored file explicitly in `editing` checks existence, size and mtime and emits a path-only `Ignored:` notice without creating a patch or Undo entry.
-- **Per-peer Undo attribution:** Comparing declared paths with before/after checkpoints attributes verified peer writes, showing a green **Peer edited** notice and excluding peer or uncertain changes from local `/undo`. Between turns, the terminal shows a read-only **Peer - Turn changes** card for completed peer prompts with verified edits.
+- **Per-peer Undo attribution:** Comparing declared paths with before/after checkpoints attributes verified peer writes, showing a green **Peer edited** notice and excluding peer or uncertain changes from local `/undo`. Between turns, chat shows a read-only **Peer `<id>` · Turn changes** card for completed peer prompts with verified edits.
 - **Membership and crash recovery:** Joining, leaving or resuming creates a new epoch/instance. Timeouts never release a claim: [crash recovery](../src/peer/roster/gate/recovery.rs) verifies the owner and tracked children have exited and reconciles the workspace before retiring the writer. [Worktree moves](../src/peer/lifecycle.rs) reserve affected checkouts in a stable order and switch peer groups cleanly.
