@@ -17,13 +17,15 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single code tool and manages its own working context.
 
-Freehands extends the single-tool approach across multiple programming languages with [Auto mode](docs/collaborative-notebooks.md#auto-mode) (default), allowing the agent to select the most suitable language for a given task—such as [SQL (DuckDB)](code_modes/sql/README.md) for analytics—directly emitting code evaluated by the runtime without installing tools or writing wrapper scripts to invoke through Bash. It also introduces [peering](docs/peering.md), letting independent agents work concurrently on overlapping tasks in one checkout without separate worktrees or a subsequent merge.
+We extend this paradigm by giving the model not just one code tool but an array of code modes which it can select from per task, interacting with the OS and project with the most suitable tool for the job at hand, as well as a stateful notebook for each runtime that allows the model to build up it's own abstractions and helpers throughout the session as needed. In the spirit of the original paper, the harness does not dictate any of this; it empowers the model to manage it's own workflow as it sees fit.
+
+Additionally, we introduce an simple, low-overhead collaboration protocol that allows multiple sessions in the same local workspace to easily cooridnate conflitcting tasks without disrupting one another, obviating the need for git worktrees per session and all the pain associated with them.
 
 ## Novel Contributions
 
-- **[Peering](docs/peering.md)** coordinates concurrent edits through path reservations and change tracking, rejecting stale writes so agents revise plans against current files.
-- **[Collaborative Notebooks](docs/collaborative-notebooks.md)** give the agent persistent interpreters (OCaml, JavaScript, Starlark, C++, SQL) alongside Bash. You can follow its work or run your own cells in the same live session.
 - **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets you add a new interpreter as a standalone executable without modifying the host.
+- **[Peering](docs/peering.md)** coordinates concurrent edits through path reservations and change tracking, rejecting stale writes so agents revise plans against current files **eliminating the need for worktrees**, unless you prefer them, in which case they're fully supported.
+- **[Collaborative Notebooks](docs/collaborative-notebooks.md)** give the agent persistent interpreters (OCaml, JavaScript, Starlark, C++, SQL included) alongside Bash. You can follow its work or run your own cells in the same live session.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
 ## Getting started
@@ -33,6 +35,10 @@ Freehands extends the single-tool approach across multiple programming languages
 Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, and `clang_resources/`.
 
 Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
+
+#### Windows support
+
+Unlike the reference implementation of the original research, Freehands is a high-performance native application with first-class Windows support.
 
 ### 2. Sign in and launch
 
@@ -112,15 +118,10 @@ Pass rates cover all 16 tasks; time, calls, input tokens and cost cover the 14 t
 - **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** all pairs passed 9/10 checks; peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and reasoning tokens by **27.0%** in C++.
 - **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all modes passed 9/10 checks; OCaml cut input tokens by **50.0%** and estimated cost by **20.5%** vs Codex.
 
-## Known Issues
-
-- Worktree management convenience commands are still rough around the edges (peering is the recommended workflow for concurrent tasks).
-- The desktop workspace list can show stale entries after sessions are removed.
-- Git branch changes in the TUI update at the end of a turn.
-
 ## Providers and Integrations
 
-- Currently supports OpenAI via API key or ChatGPT OAuth. PRs are welcome.
+- Currently supports OpenAI via API key or ChatGPT OAuth, but other providers have been proven out via standard adapter tools
+- Native support for other providers is on the roadmap, and PRs are welcome
 
 ## License
 
