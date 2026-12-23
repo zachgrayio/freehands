@@ -622,6 +622,7 @@ impl<R: shell::Runner> Agent<R> {
     }
     async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
         self.edits(c).await?;
+        self.trim_expired(c).await?;
         if self.settings.tool.is_auto() {
             ensure!(
                 !self.settings.providers().is_empty(),

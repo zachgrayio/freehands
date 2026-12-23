@@ -62,6 +62,10 @@ pub struct Meta {
     pub context: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) compaction_usage: Option<Usage>,
+    // When the provider last read the history, in Unix seconds. Unlike
+    // `updated`, local saves do not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reply: Option<u64>,
     /// Cumulative estimated cost in USD.
     pub cost: f64,
     /// Set when any call lacked known pricing metadata.

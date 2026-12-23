@@ -85,6 +85,14 @@ pub(crate) enum CacheTtl {
     #[serde(rename = "1h")]
     OneHour,
 }
+impl CacheTtl {
+    pub(crate) fn seconds(self) -> u64 {
+        match self {
+            Self::FiveMinutes => 300,
+            Self::OneHour => 3600,
+        }
+    }
+}
 
 impl Meta {
     pub(crate) fn model_choices(&self) -> Vec<&str> {

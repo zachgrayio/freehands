@@ -2,8 +2,9 @@
 //! Adapted from Freehand's runtime/compaction.py; see THIRD_PARTY_NOTICES.md.
 mod estimate;
 mod policy;
+use estimate::chars;
+pub(super) use estimate::tokens;
 pub(crate) use estimate::{LocalContext, Usage};
-use estimate::{chars, tokens};
 #[cfg(test)]
 mod tests;
 

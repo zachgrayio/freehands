@@ -156,6 +156,7 @@ impl<R: shell::Runner> Agent<R> {
                 }
             }
             s.meta.account(&r["usage"]);
+            s.meta.last_reply = Some(crate::now());
             let compacted =
                 s.meta.mode == Mode::Api && output.iter().any(|v| v["type"] == "compaction");
             if compacted {

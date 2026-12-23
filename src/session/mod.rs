@@ -13,6 +13,7 @@ mod pending;
 mod store;
 #[cfg(test)]
 mod tests;
+mod trim;
 pub mod undo;
 
 pub(crate) use discovery::{AccessError, TrashBatch, active_under, inventory, rename_checked};
