@@ -1,6 +1,6 @@
 //! Active turn scheduling, progress rendering and steering input.
 use super::EventStream;
-use super::{Input, Terminal, Ui, feed::clean, prompt_event};
+use super::{Input, Terminal, Ui, feed::clean, prompt_event, view::status::Outcome};
 use anyhow::Result;
 use freehands::{
     agent::{Agent, Control, Event as Update},
@@ -329,6 +329,9 @@ impl Ui {
             self.status(&a).await?;
             if result.is_err() || control.cancel.is_cancelled() {
                 self.connection.interrupted = true;
+                if !control.cancel.is_cancelled() {
+                    self.outcome = Outcome::Error;
+                }
                 self.feed.line(format!(
                     "╰─ {}",
                     result
@@ -353,6 +356,7 @@ impl Ui {
                 start.elapsed().as_secs_f32()
             ));
             let Some(next) = control.pop().or_else(|| self.followups.pop_front()) else {
+                self.outcome = Outcome::Done;
                 break;
             };
             text = next;

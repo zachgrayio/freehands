@@ -52,6 +52,8 @@ impl Ui {
             )
             .await?;
         let (trusted, context) = if resume {
+            // The trust prompt emits OSC 7501 directly; force the next draw to replace it.
+            self.last_status.clear();
             let Some(project) =
                 startup::project(home, &next.meta.cwd, selection.0, self.theme, keys, term).await?
             else {

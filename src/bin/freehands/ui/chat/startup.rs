@@ -133,6 +133,11 @@ pub(super) async fn project(
     let trusted = if let Some(t) = project.trusted {
         t
     } else {
+        match term {
+            Terminal::Console(console) => view::status::trust(console.backend_mut()),
+            #[cfg(feature = "gui")]
+            Terminal::Native { .. } => {}
+        }
         loop {
             term.draw(|f| {
                 view::trust(

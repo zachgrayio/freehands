@@ -32,6 +32,7 @@ use prompt::{Input, Prompt};
 pub(super) use startup::drive;
 use std::time::{Duration, Instant};
 use theme::Theme;
+pub(super) use view::status::clear as clear_status;
 
 const DOT: char = '•';
 const EMPTY_DOT: char = '◦';
@@ -64,6 +65,8 @@ pub(super) struct Ui {
     refresh_workspace: bool,
     folder: String,
     last_title: String,
+    last_status: String,
+    outcome: view::status::Outcome,
     interaction: Interaction,
     draw_rate: view::DrawRate,
     connection: interaction::Connection,
