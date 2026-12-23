@@ -116,6 +116,14 @@ impl<R: shell::Runner> Agent<R> {
         );
         if self.settings.base != crate::auth::BASE && s.meta.model.contains("claude") {
             body.history.late_developer_as_user();
+            // A person may pause between messages. A headless run does not.
+            let default = if self.settings.headless {
+                crate::session::CacheTtl::FiveMinutes
+            } else {
+                crate::session::CacheTtl::OneHour
+            };
+            body.history
+                .cache_for(self.settings.claude_cache_ttl.unwrap_or(default));
         }
         body
     }

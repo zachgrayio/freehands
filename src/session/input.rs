@@ -3,9 +3,35 @@
 use super::{Mode, Session};
 use anyhow::{Result, ensure};
 use async_openai::types::responses::IncludeEnum;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::sync::Arc;
+
+/// Prompt cache lifetime requested for Claude models on a custom base URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CacheTtl {
+    /// Cheaper writes, for work without long pauses.
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    /// Costlier writes that survive a pause between messages.
+    #[serde(rename = "1h")]
+    OneHour,
+    /// Send no cache markers and leave placement to the endpoint.
+    #[serde(rename = "provider")]
+    Provider,
+}
+impl CacheTtl {
+    /// Accepted configuration values.
+    pub const NAMES: [&str; 3] = ["5m", "1h", "provider"];
+}
+impl std::str::FromStr for CacheTtl {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Self::deserialize(Value::from(s))
+            .map_err(|_| format!("expected one of {}", Self::NAMES.join(", ")))
+    }
+}
 
 #[derive(Serialize)]
 pub(crate) struct ModelInput {
@@ -39,6 +65,7 @@ struct History {
     // Claude bridges hoist developer messages into the system prompt. One added
     // mid-conversation would then change the cached prefix on every request.
     late_developer_as_user: bool,
+    cache_ttl: Option<CacheTtl>,
 }
 
 impl Session {
@@ -60,6 +87,7 @@ impl Session {
                 peer_context: None,
                 results: None,
                 late_developer_as_user: false,
+                cache_ttl: None,
             }),
         }
     }
@@ -95,6 +123,13 @@ impl ModelInput {
     pub(crate) fn late_developer_as_user(&mut self) {
         if let Items::History(h) = &mut self.input {
             h.late_developer_as_user = true;
+        }
+    }
+    /// Mark the end of the system prompt and of the stable history for caching.
+    /// Bridges that place their own breakpoints leave marked requests alone.
+    pub(crate) fn cache_for(&mut self, ttl: CacheTtl) {
+        if let Items::History(h) = &mut self.input {
+            h.cache_ttl = (ttl != CacheTtl::Provider).then_some(ttl);
         }
     }
     pub(crate) fn standalone(prompt_cache_key: String, prompt: String) -> Self {
@@ -186,8 +221,29 @@ impl History {
                     || item["encrypted_content"]
                         .as_str()
                         .is_some_and(|v| !v.is_empty()))
-                .then_some(LocalItem { item, as_user })
+                .then_some(LocalItem {
+                    item,
+                    as_user,
+                    cache_ttl: None,
+                })
             })
+    }
+    fn local_items(&self) -> Vec<LocalItem<'_>> {
+        let mut items: Vec<_> = self.sendable().collect();
+        if self.cache_ttl.is_some() {
+            // Peer context is rebuilt for every request, so never cache past it.
+            let stable = items.len() - usize::from(self.peer_context.is_some());
+            let system = items[..stable]
+                .iter()
+                .take_while(|v| v.item["role"] == "developer" && !v.as_user)
+                .count();
+            for range in [0..system, system..stable] {
+                if let Some(last) = items[range].iter_mut().rfind(|v| v.cacheable()) {
+                    last.cache_ttl = self.cache_ttl;
+                }
+            }
+        }
+        items
     }
 }
 impl Serialize for History {
@@ -198,13 +254,26 @@ impl Serialize for History {
         if !self.local {
             return serializer.collect_seq(self.items.iter().chain(self.peer_context.iter()));
         }
-        serializer.collect_seq(self.sendable())
+        serializer.collect_seq(self.local_items())
     }
 }
 
 struct LocalItem<'a> {
     item: &'a Value,
     as_user: bool,
+    cache_ttl: Option<CacheTtl>,
+}
+// Anthropic rejects a marker on blank text.
+fn cacheable_part(part: &Value) -> bool {
+    part["type"] == "input_text" && part["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+}
+impl LocalItem<'_> {
+    fn cacheable(&self) -> bool {
+        self.item["type"] == "message"
+            && self.item["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(cacheable_part))
+    }
 }
 impl Serialize for LocalItem<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -214,14 +283,97 @@ impl Serialize for LocalItem<'_> {
         ) && let Some(fields) = self.item.as_object()
         {
             let user = Value::from("user");
+            let content = self.cache_ttl.map(|ttl| {
+                let mut content = self.item["content"].clone();
+                if let Some(part) = content
+                    .as_array_mut()
+                    .and_then(|parts| parts.iter_mut().rfind(|v| cacheable_part(v)))
+                {
+                    part["cache_control"] = serde_json::json!({"type": "ephemeral", "ttl": ttl});
+                }
+                content
+            });
             serializer.collect_map(fields.iter().filter(|(key, _)| *key != "id").map(
                 |(key, value)| {
-                    let replace = self.as_user && key == "role";
-                    (key, if replace { &user } else { value })
+                    let value = match key.as_str() {
+                        "role" if self.as_user => &user,
+                        "content" => content.as_ref().unwrap_or(value),
+                        _ => value,
+                    };
+                    (key, value)
                 },
             ))
         } else {
             self.item.serialize(serializer)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{message, tool_output};
+
+    fn marked(items: Vec<Value>, peer: &str, ttl: CacheTtl) -> Vec<(usize, Value)> {
+        let mut input = ModelInput {
+            prompt_cache_key: String::new(),
+            store: false,
+            include: None,
+            previous_response_id: None,
+            input: Items::History(History {
+                items: Arc::new(items),
+                local: true,
+                anchor: None,
+                start: 0,
+                developer_prefix: Some(message("developer", "system")),
+                runner_context: None,
+                peer_context: None,
+                results: None,
+                late_developer_as_user: true,
+                cache_ttl: None,
+            }),
+        };
+        input.peer_tail(peer);
+        input.cache_for(ttl);
+        let wire = serde_json::to_value(&input).expect("input");
+        let items = wire["input"].as_array().expect("items").iter().enumerate();
+        items
+            .flat_map(|(i, v)| {
+                let parts = v["content"].as_array().into_iter().flatten();
+                parts.filter_map(move |p| Some((i, p.get("cache_control")?["ttl"].clone())))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cache_markers_stop_before_peer_context_and_skip_unmarkable_items() {
+        let items = vec![
+            message("developer", "project"),
+            message("user", "go"),
+            message("developer", "meter"),
+            message("user", " "),
+            tool_output("c", "out"),
+        ];
+        let at = |a: usize, b: usize, ttl: &str| vec![(a, ttl.into()), (b, ttl.into())];
+        for peer in ["", "peers changed"] {
+            assert_eq!(
+                marked(items.clone(), peer, CacheTtl::OneHour),
+                at(1, 3, "1h")
+            );
+            assert_eq!(
+                marked(items.clone(), peer, CacheTtl::FiveMinutes),
+                at(1, 3, "5m")
+            );
+            assert!(marked(items.clone(), peer, CacheTtl::Provider).is_empty());
+        }
+    }
+
+    #[test]
+    fn cache_ttl_names_parse() {
+        for name in CacheTtl::NAMES {
+            let ttl: CacheTtl = name.parse().expect("name");
+            assert_eq!(serde_json::to_value(ttl).expect("json"), name);
+        }
+        assert!("2h".parse::<CacheTtl>().is_err());
     }
 }

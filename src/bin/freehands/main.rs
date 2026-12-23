@@ -119,6 +119,14 @@ struct Options {
     /// Advertise the optional editing field in workspace sessions.
     #[arg(long, env = "FREEHANDS_ADVERTISE_EDITING", global = true, action = clap::ArgAction::Set)]
     advertise_editing: Option<bool>,
+    /// Claude prompt cache lifetime on a custom base URL: 5m, 1h or provider (default: 1h, exec: 5m).
+    #[arg(
+        long,
+        env = "FREEHANDS_CLAUDE_CACHE_TTL",
+        global = true,
+        value_name = "TTL"
+    )]
+    claude_cache_ttl: Option<freehands::session::CacheTtl>,
     #[arg(long, env = "OPENAI_MODEL", global = true)]
     model: Option<String>,
     #[arg(long, env = "OPENAI_REASONING_EFFORT", global = true)]
@@ -336,6 +344,9 @@ async fn start() -> Result<()> {
                 if o.advertise_editing.is_some() {
                     fields.remove("advertise_editing");
                 }
+                if o.claude_cache_ttl.is_some() {
+                    fields.remove("claude_cache_ttl");
+                }
                 if wait.is_some() {
                     fields.remove("peer_claim_wait_ms");
                 }
@@ -384,6 +395,7 @@ async fn start() -> Result<()> {
                 .advertise_editing
                 .or(cfg.advertise_editing)
                 .unwrap_or(true);
+            s.claude_cache_ttl = o.claude_cache_ttl.or(cfg.claude_cache_ttl);
             let wait = wait
                 .map(|v| v.parse::<u64>())
                 .transpose()?

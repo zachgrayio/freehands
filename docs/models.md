@@ -32,6 +32,16 @@ Freehands resolves each field independently. An exact model override takes prece
 
 To leave both options to the provider, set `verbosity` to `provider` and `reasoning_context` to `auto` without per-model preferences.
 
+## Claude prompt caching
+
+For Claude models on a custom base URL, SELF requests mark two cache breakpoints: the end of the system prompt and the end of the stable history. `claude_cache_ttl` in `config.json`, `--claude-cache-ttl` or `FREEHANDS_CLAUDE_CACHE_TTL` sets their lifetime:
+
+- `1h`: survives pauses between messages. Default for interactive sessions.
+- `5m`: cheaper cache writes. Default for `exec`.
+- `provider`: send no markers. Use this if an endpoint rejects `cache_control` or should place its own.
+
+Anthropic charges 2x the input price to write a one-hour entry and 1.25x for five minutes, so `1h` pays off when a session has pauses of 5 to 60 minutes.
+
 ## Context limits and pricing
 
 These values serve different purposes. The [Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra) entry illustrates the distinction:

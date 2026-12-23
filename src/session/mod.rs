@@ -20,6 +20,7 @@ pub use discovery::{
     all, browse, browse_paths, list, remove, rename, resolve, trash, trash_with_folder,
 };
 pub use events::LogEvent;
+pub use input::CacheTtl;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
 pub use models::{ContextLimits, Models};

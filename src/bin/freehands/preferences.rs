@@ -1,5 +1,6 @@
 //! The file-backed startup options. CLI and environment overrides are not persisted.
 use anyhow::{Result, ensure};
+use freehands::session::CacheTtl;
 use freehands::shell::ToolMode;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,6 +43,9 @@ pub struct Launch {
     pub reasoning_effort: Option<String>,
     /// Offer the write-intent field to workspace sessions. Defaults to true.
     pub advertise_editing: Option<bool>,
+    /// Claude prompt cache lifetime on a custom base URL. Defaults to 1h, or 5m for exec.
+    #[schemars(with = "Option<String>", extend("enum" = CacheTtl::NAMES))]
+    pub claude_cache_ttl: Option<CacheTtl>,
     /// Maximum peer reservation wait in milliseconds. Defaults to 5000.
     #[schemars(range(max = MAX_WAIT))]
     pub peer_claim_wait_ms: Option<u64>,

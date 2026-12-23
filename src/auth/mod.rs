@@ -66,6 +66,8 @@ pub struct Settings {
     pub peering: bool,
     /// Offer the optional write-intent field to workspace sessions.
     pub advertise_editing: bool,
+    /// Claude prompt cache lifetime on custom endpoints. Default: 5m headless, otherwise 1h.
+    pub claude_cache_ttl: Option<crate::session::CacheTtl>,
     /// Allow explicit peer requests for recent excerpts.
     pub peer_share: bool,
     /// Maximum reservation wait.
@@ -180,6 +182,7 @@ impl Settings {
             auto_providers_override: None,
             auto_tools: vec![],
             advertise_editing: true,
+            claude_cache_ttl: None,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),
             http,

@@ -708,12 +708,38 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
             assert_eq!(meter["role"], role);
             assert_eq!(second.get("previous_response_id").is_some(), incremental);
             if !incremental {
+                // Markers move forward. They are not part of the cached content.
+                let plain = |items: &[Value]| {
+                    let mut items = items.to_vec();
+                    for part in items.iter_mut().filter_map(|v| v["content"].get_mut(0)) {
+                        part.as_object_mut().expect("part").remove("cache_control");
+                    }
+                    items
+                };
                 let before = first["input"].as_array().context("input")?;
-                assert_eq!(&input[..before.len()], before.as_slice());
+                assert_eq!(plain(&input[..before.len()]), plain(before));
                 let instructions =
                     |items: &[Value]| items.iter().filter(|v| v["role"] == "developer").count();
                 assert_eq!(instructions(input) == instructions(before), rewritten);
             }
+            let marks = |items: &[Value]| -> Vec<(usize, Value)> {
+                let mark = |v: &Value| v["content"][0].get("cache_control").cloned();
+                items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| Some((i, mark(v)?)))
+                    .collect()
+            };
+            let marked = marks(input);
+            if rewritten {
+                let hour = json!({"type":"ephemeral","ttl":"1h"});
+                assert!(marked.iter().all(|(_, v)| *v == hour));
+                assert_eq!(marked.last().context("mark")?.0, input.len() - 1);
+                assert_eq!(marked.len(), if incremental { 1 } else { 2 });
+            } else {
+                assert!(marked.is_empty());
+            }
+            assert!(!serde_json::to_string(agent.session.items())?.contains("cache_control"));
             // The transcript keeps the original role.
             assert!(agent.session.items().iter().any(|v| {
                 v["role"] == "developer" && v.to_string().contains("[harness] turn 1")
