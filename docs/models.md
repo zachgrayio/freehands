@@ -42,7 +42,7 @@ For Claude models on a custom base URL, SELF requests mark up to three cache bre
 
 Anthropic charges 2x the input price to write a one-hour entry and 1.25x for five minutes, so `1h` pays off when a session has pauses of 5 to 60 minutes. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
 
-Once that lifetime has passed, the next message pays to write the whole history again. Freehands first shortens old tool outputs over 2,000 characters, if that removes at least 10,000 estimated tokens. It keeps your messages, the agent's replies and the most recent work intact. Each shortened output points to its full text in the session's `outputs/` folder. If the provider rejects the shorter history, Freehands restores the original. Set `"trim_expired_context": false` in `config.json` to turn this off. It never applies with `provider`, because the lifetime is then unknown.
+Once that lifetime has passed, the next message pays to write the whole history again. Freehands first shortens old tool outputs over 2,000 characters, if that removes at least 10,000 estimated tokens. It keeps your messages, the agent's replies and the most recent work intact. Each shortened output points to its full text in the session's `outputs/` folder. If the provider rejects the shorter history, Freehands restores the original. Set `"trim_expired_context": false` in `config.json` to turn this off. It never applies with `provider`, because the lifetime is then unknown. Changing the lifetime does not affect a cache that is already written.
 
 ## Context limits and pricing
 
