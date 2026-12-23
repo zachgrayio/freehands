@@ -250,3 +250,26 @@ fn catalog_prioritizes_tables_and_distinguishes_attached_databases() -> Result<(
     assert_eq!(table.context("ANSI text")?.widths, [3]);
     Ok(())
 }
+
+#[cfg(duckdb_batch)]
+#[test]
+fn only_select_batches_reuse_bindings() -> Result<()> {
+    let mut db = Database::open(false)?;
+    db.preview("CREATE TEMP MACRO twice(n) AS n*2; SELECT twice(1)")?;
+    let before = db.bindings();
+    assert!(before.iter().any(|(_, name, _)| name == "twice"));
+    db.preview("SELECT '; DROP MACRO twice'; /* SET */ FROM range(2)")?;
+    assert!(!db.catalog_dirty.get());
+    assert_eq!(db.bindings(), before);
+
+    db.preview("SELECT 1; SET VARIABLE x=42; SELECT 2")?;
+    assert!(db.bindings().iter().any(|(_, name, _)| name == "x"));
+    assert!(
+        db.preview("DROP MACRO twice; SELECT error('late')")
+            .is_err()
+    );
+    assert!(!db.bindings().iter().any(|(_, name, _)| name == "twice"));
+    db.preview("RESET VARIABLE x")?;
+    assert!(db.bindings().is_empty());
+    Ok(())
+}

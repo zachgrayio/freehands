@@ -47,6 +47,7 @@ impl fmt::Write for Preview {
 struct Database {
     connection: Connection,
     last_catalog: Vec<Binding>,
+    catalog_dirty: std::cell::Cell<bool>,
 }
 impl Database {
     fn open(check_only: bool) -> Result<Self> {
@@ -65,6 +66,7 @@ impl Database {
         Ok(Self {
             connection,
             last_catalog: Vec::new(),
+            catalog_dirty: std::cell::Cell::new(false),
         })
     }
 
@@ -86,6 +88,7 @@ impl Database {
         live: bool,
         cache: Option<&str>,
     ) -> Result<(String, Option<wire::TablePreview>)> {
+        self.catalog_dirty.set(true);
         let mut stmt = self.connection.prepare(code)?;
         Self::render(stmt.stream_arrow([])?, live, cache)
     }
@@ -106,6 +109,11 @@ impl Database {
             let n = index + 1;
             let context = || format!("statement {n}");
             let mut stmt = statement.with_context(context)?;
+            // Earlier statements can commit even if a later one fails. Only
+            // SELECT leaves notebook bindings unchanged; RETURNING isn't SELECT.
+            if !stmt.is_select() {
+                self.catalog_dirty.set(true);
+            }
             let batches = stmt.stream_arrow([]).with_context(context)?;
             // Keep a final acknowledgement only if there were no result sets.
             if !batches.is_query_result() && (n < count || last.is_some()) {
@@ -331,8 +339,11 @@ impl Database {
     // An aborted transaction can reject the metadata query itself. Distinguish
     // that from a successful empty catalog (e.g. DROP of the last table).
     fn bindings(&mut self) -> Vec<Binding> {
-        if let Ok(snapshot) = self.catalog() {
+        if self.catalog_dirty.get()
+            && let Ok(snapshot) = self.catalog()
+        {
             self.last_catalog = snapshot;
+            self.catalog_dirty.set(false);
         }
         self.last_catalog.clone()
     }
