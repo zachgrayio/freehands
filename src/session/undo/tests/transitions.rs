@@ -177,7 +177,10 @@ async fn mixed_fast_forward_keeps_independent_edits_and_withholds_ambiguous_over
     let summary = turn.finish().await?;
     assert_eq!(summary.actions.len(), 2);
     assert!(!summary.text.contains("added-") && !summary.text.contains("ambiguous"));
-    assert!(summary.text.contains("tracked"));
+    assert!(!summary.text.contains("tracked"));
+    let git = summary.git_updates[0].patch(&p.session.dir).await?;
+    assert!(git.contains("+ambiguous") && git.contains("added-1"));
+    assert!(!git.contains("earlier") && !git.contains("separate"));
     p.undo().await?;
     assert_eq!(p.read("tracked"), "ambiguous\n");
     assert_eq!(p.read("added-1"), "upstream\n");
@@ -350,5 +353,115 @@ async fn quitting_a_merge_and_committing_as_one_parent_is_not_a_git_update() -> 
     let summary = turn.finish().await?;
     assert!(summary.git_updates.is_empty() && summary.actions.is_empty());
     assert!(summary.text.contains("tracked"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebase_overlap_keeps_verified_patches_without_claiming_the_paths() -> Result<()> {
+    let mut p = Project::new()?;
+    p.session.save().await?;
+    let dir = &p.repo.root;
+    init(dir).await?;
+    // Ten paths merge cleanly. One is also formatted after the conflict.
+    let write_files = |top: &str, bottom: &str| {
+        for i in 0..10 {
+            p.write(
+                &format!("file {i}"),
+                format!("{top}\n2\n3\n4\n5\n6\n{bottom}\n"),
+            );
+        }
+    };
+    write_files("top", "bottom");
+    project_git(dir, &["add", "."]).await?;
+    commit_file(dir, "original\n").await?;
+    project_git(dir, &["branch", "topic"]).await?;
+    write_files("upstream", "bottom");
+    p.write("incoming", "only upstream\n");
+    project_git(dir, &["add", "."]).await?;
+    commit_file(dir, "theirs\n").await?;
+    project_git(dir, &["branch", "updated"]).await?;
+    project_git(dir, &["checkout", "-q", "topic"]).await?;
+    write_files("top", "local");
+    p.write("tracked", "ours\n");
+    let turn = p.repo.clone().checkpoint_for("rebase", true).await?;
+    let before = turn.boundary().await?;
+    project_git(dir, &["commit", "-qam", "topic"]).await?;
+    turn.verified(&before, true, None).await?;
+    let before = turn.boundary().await?;
+    assert!(project_git(dir, &["rebase", "updated"]).await.is_err());
+    assert!(p.read("tracked").contains("<<<<<<<"));
+    let (inline, observed) = turn.verified(&before, true, None).await?;
+    assert!(observed.edited.is_empty() && inline.actions.is_empty());
+    let before = turn.boundary().await?;
+    p.write("tracked", "resolved\n");
+    project_git(dir, &["add", "tracked"]).await?;
+    turn.verified(&before, true, None).await?;
+    let before = turn.boundary().await?;
+    project_git(dir, &["-c", "core.editor=:", "rebase", "--continue"]).await?;
+    turn.verified(&before, true, None).await?;
+    let before = turn.boundary().await?;
+    p.write("file 9", "upstream\n2\n3\n4\n5\n6\nformatted\n");
+    turn.verified(&before, true, None).await?;
+
+    let diff = turn.finish().await?;
+    assert_eq!(diff.git_updates.len(), 1);
+    let update: GitUpdate = serde_json::from_slice(&serde_json::to_vec(&diff.git_updates[0])?)?;
+    let patch = update.patch(&p.session.dir).await?;
+    assert_eq!(patch.matches("@@ -").count(), 12, "{patch}");
+    assert!(patch.contains("+<<<<<<<") && patch.contains("+upstream"));
+    assert!(!patch.contains("+resolved") && !patch.contains("+formatted"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(p.session.dir.join("snapshots.json"))?)?;
+    let owners = saved[0]["evidence"]["ownership"]
+        .as_object()
+        .expect("saved owners");
+    assert_eq!(owners.len(), 11);
+    assert!(owners.values().all(|owner| owner == "Unknown"));
+    assert!(diff.actions.is_empty() && diff.peer_notices.is_empty());
+    assert!(p.repo.preview(None).await?.steps.is_empty());
+    assert!(
+        !diff.text.contains("Unknown:") && !diff.text.contains("file 0"),
+        "{}",
+        diff.text
+    );
+    assert_eq!(diff.text.matches("@@ -").count(), 2);
+    assert!(diff.text.contains("+resolved") && diff.text.contains("+formatted"));
+    assert_eq!(p.repo.changes(false, "").await?, *diff.text);
+    // A later unexplained change to the same path is not covered by Git.
+    p.write("file 0", "external\n");
+    assert_eq!(
+        p.repo.changes(false, "file 0").await?.trim(),
+        "Unknown: file 0"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn git_overlap_does_not_relabel_a_peer_or_an_unclaimed_write() -> Result<()> {
+    let p = fixture(2).await?;
+    let peer = p.peer().await?;
+    let turn = p.repo.clone().checkpoint_for("mixed", true).await?;
+    let before = turn.boundary().await?;
+    project_git(&p.repo.root, &["merge", "--ff-only", "incoming"]).await?;
+    p.write("tracked", "mixed\n");
+    p.write("unclaimed", "unknown\n");
+    turn.verified(&before, true, Some(&[])).await?;
+
+    let remote = Snapshots::new(&peer)?.checkpoint_for("peer", true).await?;
+    let before = remote.boundary().await?;
+    p.write("theirs", "peer\n");
+    remote
+        .verified(&before, true, Some(&["theirs".into()]))
+        .await?;
+    remote.finish().await?;
+    let diff = turn.finish().await?;
+    assert_eq!(diff.text.lines().count(), 2, "{}", diff.text);
+    assert!(!diff.text.contains("tracked"));
+    assert!(diff.text.contains("Unknown: unclaimed"));
+    assert!(
+        diff.text
+            .contains(&format!("Peer {} edited theirs", &peer.meta.id[..8]))
+    );
+    assert!(diff.actions.is_empty());
     Ok(())
 }
