@@ -71,7 +71,8 @@ impl Drop for TerminalGuard {
             DisableBracketedPaste,
             // Clear a stale spinner even on terminals without a title stack.
             crossterm::terminal::SetTitle(""),
-            crossterm::style::Print("\x1b[23;0t")
+            crossterm::style::Print("\x1b[23;0t"),
+            crossterm::style::Print(chat::clear_status())
         );
         #[cfg(not(windows))]
         let _ = crossterm::execute!(

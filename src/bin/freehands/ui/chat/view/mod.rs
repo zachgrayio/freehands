@@ -1,4 +1,5 @@
 mod footer;
+pub(in crate::ui) mod status;
 mod title;
 use super::{DOT, Ui, theme::Palette};
 use freehands::agent::Control;
@@ -81,7 +82,8 @@ impl Ui {
         }
         match terminal {
             super::Terminal::Console(term) => {
-                self.update_title(term.backend_mut(), busy.map(|(_, start)| start.elapsed()))
+                self.update_title(term.backend_mut(), busy.map(|(_, start)| start.elapsed()));
+                self.update_status(term.backend_mut(), busy.is_some());
             }
             #[cfg(feature = "gui")]
             super::Terminal::Native { .. } => {}
