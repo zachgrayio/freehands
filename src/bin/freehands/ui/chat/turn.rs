@@ -10,10 +10,7 @@ use freehands::{
     },
     workspace,
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 // The elapsed timer and command meter need only a heartbeat. An arriving
 // update brings the next frame forward; input never waits for that deadline.
@@ -28,17 +25,8 @@ struct CompletedTurn {
 }
 
 async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Result<CompletedTurn> {
-    let repo = Snapshots::new(&agent.session);
-    let label: String = text.chars().take(200).collect();
-    let (tx, rx) = tokio::sync::watch::channel(None);
-    control.workspace = Some(rx);
-    // The first model request runs concurrently with the initial snapshot.
     // Only tool execution needs to wait for the before image.
-    let start = async move {
-        let turn = Arc::new(repo?.checkpoint_for(&label, true).await?);
-        let _ = tx.send(Some(turn.clone()));
-        Ok::<_, anyhow::Error>(turn)
-    };
+    let start = control.checkpoint(Snapshots::new(&agent.session), &text);
     let (turn, result) = tokio::join!(start, agent.turn(text, &control));
     let dir = agent.session.meta.cwd.clone();
     let stop = control.cancel.clone();
@@ -49,7 +37,10 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
             .collect()
     });
     let changes = async {
-        let mut diff = turn?.finish().await?;
+        let Some(turn) = turn else {
+            return Ok(Diff::default());
+        };
+        let mut diff = turn.finish().await?;
         for update in &diff.git_updates {
             agent
                 .session
@@ -144,6 +135,13 @@ impl Ui {
             Update::Steered(text) => {
                 self.feed.end_response();
                 self.feed.user_message(&text);
+            }
+            Update::SnapshotWarning { reason, impact } => {
+                self.feed.end_response();
+                self.feed.note(&format!(
+                    "Warning: snapshots unavailable: {}. {impact}",
+                    clean(&reason)
+                ));
             }
             Update::Line(t) | Update::Retry(t) => {
                 self.feed.end_response();

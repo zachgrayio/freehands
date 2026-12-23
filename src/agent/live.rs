@@ -81,10 +81,16 @@ impl Live {
         declared: Option<&[String]>,
     ) -> F::Output {
         self.verified = None;
-        self.before = self.turn.boundary().await.ok().map(|id| {
-            let ignored = self.turn.ignored_targets(declared.unwrap_or_default());
-            (id, commands, ignored)
-        });
+        self.before = match self.turn.boundary().await {
+            Ok(id) => {
+                let ignored = self.turn.ignored_targets(declared.unwrap_or_default());
+                Some((id, commands, ignored))
+            }
+            Err(error) => {
+                c.snapshot_warning(error).await;
+                None
+            }
+        };
         let _ = self.signals.try_recv();
         // Later calls in a bounded wave can start after an earlier call exits.
         // Never attach an inline preview to one of those calls. Verify the
@@ -152,8 +158,7 @@ impl Live {
             }
             Err(e) => {
                 self.latest = None;
-                c.emit(Event::Line(format!("Cannot checkpoint command: {e}")))
-                    .await;
+                c.snapshot_warning(e).await;
                 None
             }
         }
