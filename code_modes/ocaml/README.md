@@ -24,22 +24,21 @@ bazel build //code_modes/ocaml:freehands_ocaml  # Worker only
 bazel run //:freehands -- code_mode check ocaml # Build and verify with the host
 ```
 
-Bazel builds a cacheable SDK from the locked opam packages. Only an SDK miss
-needs native bootstrap tools and network access. The temporary switch is deleted
-after export; no user OCaml installation is used. Bazel then runs the SDK
-compiler in a separate action to generate C from the embedded bytecode.
-`cc_binary` compiles and links it with the runtime and redirect stubs using the
-registered LLVM toolchain (clang-cl and lld-link on Windows). Editing notebook
-sources or prompts does not invalidate the SDK.
+Bazel fetches the pinned, prebuilt OCaml 5.3 SDK archive via `@ocaml_sdk` (no
+local OCaml, opam or Cygwin installation is required) and runs
+[bytecode.py](toolchain/bytecode.py) in a sandboxed action to generate C from
+the embedded bytecode. `cc_binary` compiles and links it with the runtime and
+redirect stubs using the registered LLVM toolchain (clang-cl and lld-link on
+Windows).
 
-See [full source build](../../bazel/README.md#full-source-build-ocaml-sdk) to
-run `code_modes/ocaml/toolchain/sdk.py` locally.
+To build the OCaml SDK itself from source instead of using the prebuilt archive,
+see [full source build](../../bazel/README.md#full-source-build-ocaml-sdk).
 
 ## Toolchain and dependency updates
 
-[freehands.opam](toolchain/freehands.opam) declares the direct dependencies. [freehands.opam.locked](toolchain/freehands.opam.locked) pins the dependency closure, with MSVC packages filtered to Windows. The [bootstrap](toolchain/bootstrap.sh) verifies the opam binary and source archives for the pinned [Shexp snapshot](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patched Windows packages. The [Windows patch](toolchain/windows.patch) fixes Shexp's pipe handling and executable lookup, a GCC-only attribute in Base and a missing Posixat stub. Opam's private Cygwin installation is build-time only.
+[freehands.opam](toolchain/freehands.opam) declares the direct dependencies. [freehands.opam.locked](toolchain/freehands.opam.locked) pins the dependency closure, with MSVC packages filtered to Windows. [bootstrap.sh](toolchain/bootstrap.sh) verifies the opam binary and source archives for the pinned [Shexp snapshot](https://github.com/janestreet/shexp/tree/d7c292e917c1f4d9547d1d325684bb157a40325f) and patched Windows packages. [windows.patch](toolchain/windows.patch) fixes Shexp's pipe handling and executable lookup, a GCC-only attribute in Base and a missing Posixat stub.
 
-To update dependencies, regenerate the lock with `opam lock ./freehands.opam` in each updated switch, merge the Windows-only entries with `os = "win32"` filters and review the diff. Changes to the manifest, lock, bootstrap or patch invalidate the cached setup. These pins reproduce package versions, not byte-identical native binaries.
+To update dependencies, regenerate the lock with `opam lock ./freehands.opam` in each updated switch, merge the Windows-only entries with `os = "win32"` filters, push a new `ocaml-sdk-vN` tag (see [.buildkite/README.md](../../.buildkite/README.md#ocaml-sdk-releases)) and paste the published `ocaml_sdk.prebuilt(...)` block into `MODULE.bazel`.
 
 ## Distribution
 

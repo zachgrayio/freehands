@@ -20,7 +20,7 @@ def _providers(ctx):
     ]
 
 # A native filegroup selects the output group but inherits every worker's
-# runfiles, so even the C++ smoke test bootstraps the private OCaml SDK.
+# runfiles, pulling unrelated workers into the C++ smoke test.
 def _cpp_worker(ctx):
     files = ctx.attr.providers[OutputGroupInfo].cpp
     return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]

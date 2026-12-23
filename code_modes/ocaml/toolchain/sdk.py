@@ -244,37 +244,32 @@ def run_bootstrap(
     sdk: Path,
     headers: Path,
     archives: list[Path],
-    *,
-    standalone: bool,
 ) -> None:
     """Build a fresh locked switch in a short temp dir and export relocatable outputs."""
     bash = find_bash()
     # Keep Windows paths short for opam and its private Cygwin install.
-    if not standalone or (WINDOWS and len(str(Path.cwd())) <= 60):
-        base_dir = Path.cwd()
-    else:
-        base_dir = Path(tempfile.gettempdir())
+    base_dir = Path.cwd() if WINDOWS and len(str(Path.cwd())) <= 60 else Path(tempfile.gettempdir())
     with tempfile.TemporaryDirectory(dir=base_dir, prefix="o") as tmp:
         opam_root = Path(tmp).resolve()
         env = dict(os.environ, OPAMROOT=opam_root.as_posix())
-        if standalone:
-            # Prevent opportunistic linking against Homebrew or host libraries such as libzstd.
-            for key in (
-                "PKG_CONFIG_PATH",
-                "PKG_CONFIG_LIBDIR",
-                "CPATH",
-                "C_INCLUDE_PATH",
-                "CPLUS_INCLUDE_PATH",
-                "LIBRARY_PATH",
-                "FREEHANDS_CYGWIN",
-            ):
-                env.pop(key, None)
-            if not WINDOWS:
-                env["PKG_CONFIG"] = "/usr/bin/false"
-        if WINDOWS:
-            if not standalone and "FREEHANDS_CYGWIN_DB" in env:
-                db = Path(env.pop("FREEHANDS_CYGWIN_DB")).resolve(strict=True)
-                env["FREEHANDS_CYGWIN"] = str(db.parents[2])
+        # Prevent opportunistic linking against Homebrew or host libraries such as libzstd.
+        for key in (
+            "PKG_CONFIG_PATH",
+            "PKG_CONFIG_LIBDIR",
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "CPLUS_INCLUDE_PATH",
+            "LIBRARY_PATH",
+        ):
+            env.pop(key, None)
+        if not WINDOWS:
+            site = opam_root / "config.site"
+            site.write_text("with_zstd=no\nac_cv_lib_zstd_ZSTD_createCCtx=no\n")
+            env["CONFIG_SITE"] = str(site)
+            env["PKG_CONFIG"] = "/usr/bin/false"
+            env["with_zstd"] = "no"
+            env["ac_cv_lib_zstd_ZSTD_createCCtx"] = "no"
+        else:
             # Python uppercases Windows env keys; Cygwin's msvs-detect uses case-sensitive printenv.
             if "PROGRAMFILES(X86)" in env:
                 env["ProgramFiles(x86)"] = env.pop("PROGRAMFILES(X86)")
@@ -293,7 +288,6 @@ def build_into(stage: Path) -> None:
         stage / "ocaml_sdk",
         stage / "runtime/caml",
         archives,
-        standalone=True,
     )
 
 
@@ -375,12 +369,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="Write an unpacked SDK directory into DIR for a local full-source Bazel build.",
     )
-    mode.add_argument(
-        "--bazel-export",
-        nargs="+",
-        metavar="PATH",
-        help=argparse.SUPPRESS,
-    )
     parser.add_argument(
         "--skip-portability-check",
         action="store_true",
@@ -391,12 +379,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.bazel_export is not None:
-        paths = [Path(p) for p in args.bazel_export]
-        if len(paths) < 4:
-            raise RuntimeError("--bazel-export requires bootstrap, sdk, headers, and archives")
-        run_bootstrap(paths[0], paths[1], paths[2], paths[3:], standalone=False)
-    elif args.dir is not None:
+    if args.dir is not None:
         build_directory(args.dir, check_portable=False)
     else:
         build_archive(args.out or Path.cwd(), check_portable=not args.skip_portability_check)
