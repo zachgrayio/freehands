@@ -112,7 +112,9 @@ impl ModelInput {
         (self.prompt_cache_key, self.previous_response_id)
     }
     pub(crate) fn can_resume(&self) -> bool {
-        matches!(&self.input,Items::History(h) if h.local && h.peer_context.is_none() && h.results.is_none())
+        // Peer digests are deltas, not part of the prefix. The socket parent keeps
+        // earlier digests; a full replay includes only the current one.
+        matches!(&self.input, Items::History(h) if h.local && h.results.is_none())
     }
     pub(crate) fn resume(&mut self, anchor: uuid::Uuid, through: usize, id: String) -> bool {
         let Items::History(h) = &mut self.input else {

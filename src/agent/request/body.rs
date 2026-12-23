@@ -502,9 +502,9 @@ mod tests {
                 None,
             )?;
             s.push(crate::session::message("user", "stable input"));
-            let request = || {
+            let request = |session: &Session| {
                 Request::turn(
-                    &s,
+                    session,
                     "unchanged".into(),
                     "",
                     100000,
@@ -512,19 +512,22 @@ mod tests {
                     Interface::Interactive,
                 )
             };
-            let base = to_value(request())?;
-            let mut solo = request();
+            let base = to_value(request(&s))?;
+            let mut solo = request(&s);
             solo.history.peer_tail("");
-            assert_eq!(serde_json::to_vec(&solo)?, serde_json::to_vec(&request())?);
+            assert_eq!(
+                serde_json::to_vec(&solo)?,
+                serde_json::to_vec(&request(&s))?
+            );
             assert!(base["tools"][0]["parameters"]["properties"]["editing"].is_null());
-            let mut vanilla = request();
+            let mut vanilla = request(&s);
             vanilla.workspace("peer-only-markdown", false);
             let plain = to_value(vanilla)?;
             assert_eq!(plain["tools"], base["tools"]);
             assert!(plain["input"].to_string().contains("peer-only-markdown"));
-            let mut live = request();
+            let mut live = request(&s);
             live.workspace("peer-only-markdown", true);
-            assert!(!live.history.can_resume());
+            assert_eq!(live.history.can_resume(), mode == Mode::Local);
             assert_eq!(live.history.full_len().is_some(), mode == Mode::Local);
             let mut wire = to_value(&live)?;
             assert!(wire["tools"][0]["parameters"]["properties"]["editing"].is_object());
@@ -537,16 +540,30 @@ mod tests {
             assert_eq!(wire["input"], base["input"]);
             assert_eq!(wire["instructions"], base["instructions"]);
             assert_eq!(wire["prompt_cache_key"], base["prompt_cache_key"]);
-            let mut latched = request();
+            let mut latched = request(&s);
             latched.workspace("", true);
             assert_eq!(latched.history.can_resume(), mode == Mode::Local);
             assert_eq!(wire, to_value(latched)?);
-            s.save().await?;
             if mode == Mode::Local {
-                assert!(
-                    !std::fs::read_to_string(s.dir.join("transcript.json"))?
-                        .contains("peer-only-markdown")
+                let anchor = s.mark_prefix();
+                let through = s.items().len();
+                let delta = crate::session::message("user", "next step");
+                s.push(delta.clone());
+                let mut next = request(&s);
+                next.workspace("new digest", true);
+                assert_eq!(live.signature(), next.signature());
+                assert!(next.history.can_resume());
+                assert!(next.history.resume(anchor, through, "parent".into()));
+                let wire = to_value(next)?;
+                assert_eq!(wire["previous_response_id"], "parent");
+                assert_eq!(
+                    wire["input"],
+                    serde_json::json!([delta, crate::session::message("developer", "new digest")])
                 );
+                s.save().await?;
+                let transcript = std::fs::read_to_string(s.dir.join("transcript.json"))?;
+                assert!(!transcript.contains("peer-only-markdown"));
+                assert!(!transcript.contains("new digest"));
             }
         }
         Ok(())
