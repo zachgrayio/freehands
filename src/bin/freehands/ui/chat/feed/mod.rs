@@ -1,5 +1,6 @@
 //! Convert journal entries and incremental Markdown into display rows.
 mod fold;
+mod mermaid;
 mod render;
 mod search;
 use fold::Fold;
@@ -24,7 +25,6 @@ pub(super) fn plain_patch(raw: std::sync::Arc<String>) -> std::sync::Arc<String>
 // Keep the cached spans independent of the active theme. Color the visible
 // viewport at draw time so a theme change also updates scrollback.
 use super::markdown::FlatMarkdown;
-#[derive(Clone, Copy)]
 enum Kind {
     Body,
     Banner(usize),
@@ -34,6 +34,7 @@ enum Kind {
     User,
     Continuation,
     Branch,
+    Diagram(Box<mermaid::Diagram>),
     Rail,
     Done,
     Error,
@@ -71,7 +72,7 @@ pub struct Feed {
     pub(super) search: Option<Box<search::Search>>,
     partial: String,
     block: String,
-    fence: Option<char>,
+    fence: Option<(char, usize)>,
     pub thinking: bool,
     pub phase: String,
     pub waiting: Option<Instant>,
@@ -234,8 +235,11 @@ impl Feed {
     fn render_markdown(&mut self, s: &str, streaming: bool) {
         let start = self.lines.len();
         let raw = clean(s);
-        let md =
-            tui_markdown::from_str_with_options(&raw, &tui_markdown::Options::new(FlatMarkdown));
+        self.markdown_rows(&raw, start);
+        self.message(start, raw, streaming);
+    }
+    fn markdown_lines(&mut self, md: Text<'_>, start: usize) {
+        let branch = self.lines.len() == start;
         let mut first = true;
         for l in md.lines {
             if first && l.width() == 0 {
@@ -251,10 +255,16 @@ impl Feed {
                     l.style.patch(span.style),
                 ))
             }
-            self.push(if first { Kind::Branch } else { Kind::Rail }, line);
+            self.push(
+                if first && branch {
+                    Kind::Branch
+                } else {
+                    Kind::Rail
+                },
+                line,
+            );
             first = false;
         }
-        self.message(start, raw, streaming);
     }
     pub fn end_response(&mut self) {
         self.flush();
@@ -263,11 +273,17 @@ impl Feed {
     pub fn flush(&mut self) {
         self.block.push_str(&std::mem::take(&mut self.partial));
         self.fence = None;
-        if !self.block.trim().is_empty() {
-            let block = std::mem::take(&mut self.block);
-            self.render_markdown(&block, true)
+        if self.block.is_empty() {
+            return;
+        }
+        let block = std::mem::take(&mut self.block);
+        if block.trim().is_empty() {
+            // Preserve blank lines after a closing fence in the copy picker.
+            if self.streaming {
+                self.message(self.lines.len(), block, true);
+            }
         } else {
-            self.block.clear()
+            self.render_markdown(&block, true)
         }
     }
     pub(super) fn delta(&mut self, d: &str) {
@@ -279,17 +295,15 @@ impl Feed {
             let l = std::mem::take(&mut self.partial);
             self.block.push_str(&l);
             let t = l.trim();
-            if let Some(mark) = t
-                .chars()
-                .next()
-                .filter(|_| t.starts_with("```") || t.starts_with("~~~"))
-            {
-                if self.fence == Some(mark) {
+            if let Some((mark, len)) = self.fence {
+                if t.len() >= len && t.trim_matches(mark).is_empty() {
                     self.flush()
-                } else if self.fence.is_none() {
-                    self.fence = Some(mark)
                 }
-            } else if self.fence.is_none() && t.is_empty() {
+            } else if t.starts_with("```") || t.starts_with("~~~") {
+                // A shorter fence inside a Markdown example is literal code.
+                let mark = t.as_bytes()[0] as char;
+                self.fence = Some((mark, t.len() - t.trim_start_matches(mark).len()));
+            } else if t.is_empty() {
                 self.flush()
             }
         }

@@ -97,6 +97,14 @@ impl Row {
             }
             Kind::User => " ▸ ",
             Kind::Continuation => "   ",
+            Kind::Diagram(ref diagram) => {
+                let prefix = if diagram.first { " │─ " } else { " │  " };
+                let body = diagram.text(width.saturating_sub(4));
+                return (
+                    Line::from(prefix.fg(p.edge)),
+                    Paragraph::new(body).fg(p.code).wrap(Wrap { trim: false }),
+                );
+            }
             Kind::Branch => " │─ ",
             Kind::Rail => " │  ",
             Kind::Done => {
@@ -150,7 +158,7 @@ impl Row {
         if matches!(self.kind, Kind::User | Kind::Continuation) {
             f.buffer_mut().set_style(area, Style::new().bg(p.panel));
         }
-        if matches!(self.kind, Kind::Branch | Kind::Rail) {
+        if matches!(self.kind, Kind::Branch | Kind::Rail | Kind::Diagram(_)) {
             for dy in 0..height {
                 f.render_widget(" │".fg(p.edge), Rect::new(area.x, y + dy, indent, 1));
             }

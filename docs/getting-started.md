@@ -28,6 +28,8 @@ Run `freehands` in your project directory for the terminal UI (one session per p
 
 Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](code-modes.md#share-a-repl).
 
+Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` block to see an [inline diagram drawn with text characters](images/mermaid-chat.png). Put the fence at the top level, outside lists and quotes. If the diagram is unsupported, too large or too wide for the window, chat shows its source. Copying the whole reply preserves the Markdown.
+
 | Goal | Command |
 |---|---|
 | Choose a project in the desktop app | `freehands --gui` |

@@ -91,6 +91,10 @@ fn append_rows(text: &mut String, rows: &[Row]) {
         if !text.is_empty() {
             text.push('\n');
         }
+        if let super::Kind::Diagram(diagram) = &row.kind {
+            // Search labels even before the diagram enters the viewport.
+            text.push_str(&diagram.source);
+        }
         for span in &row.line.spans {
             text.push_str(&span.content);
         }

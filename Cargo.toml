@@ -54,6 +54,7 @@ indexmap = "2"
 itertools = "0.14"
 libc = "0.2"
 memchr = "2"
+mermaid-text = "0.58"
 notify = "8.2"
 oxc_allocator = "0.163"
 oxc_ast = "0.163"
@@ -171,6 +172,7 @@ ignore.workspace = true
 indexmap.workspace = true
 itertools.workspace = true
 memchr.workspace = true
+mermaid-text.workspace = true
 notify.workspace = true
 process-wrap.workspace = true
 ratatui = { workspace = true, features = ["default", "unstable-rendered-line-info"] }
