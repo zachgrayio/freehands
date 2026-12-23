@@ -144,6 +144,15 @@ let environment initial =
   Printtyp.wrap_printing_env ~error:true env (fun () -> walk (Env.summary env));
   `List !rows
 
+let pop () =
+  match !stack with
+  | [] -> None
+  | (title, env, values) :: rest ->
+    List.iter (fun (key, value) -> Toploop.setvalue key value) values;
+    Toploop.toplevel_env := env;
+    stack := rest;
+    Some title
+
 let handle initial request =
   let open Yojson.Safe.Util in
   let field name = member name request |> to_string in
@@ -154,12 +163,9 @@ let handle initial request =
   | "stack" ->
     List.iteri (fun i (title, _, _) -> Printf.printf "#%d %s\n" (i+1) title) (List.rev !stack);
     Printf.printf "%d cells\n" (List.length !stack); true
-  | "pop" -> (match !stack with
-    | [] -> print_endline "Notebook is empty"; false
-    | (title, env, values) :: rest ->
-      List.iter (fun (key, value) -> Toploop.setvalue key value) values;
-      Toploop.toplevel_env := env;
-      stack := rest;
+  | "pop" -> (match pop () with
+    | None -> print_endline "Notebook is empty"; false
+    | Some title ->
       Printf.printf "Removed %s. Files and process effects are unchanged.\n" title; true)
   | _ -> failwith "Unknown notebook operation"
 
@@ -174,6 +180,46 @@ external dup2 : Unix.file_descr -> Unix.file_descr -> unit = "freehands_redirect
 let redirect file dest =
   let fd = Unix.openfile file [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
   dup2 fd dest; Unix.close fd
+
+(* Drain even after overflow or a failed write: a blocked producer cannot
+   finish its cell. Check the limit before buffering or writing to disk. *)
+let pipe_output emit produce =
+  let reader, writer = Unix.pipe ~cloexec:true () in
+  let limit = 4 * 1024 * 1024 in
+  let remaining = ref limit and error = ref None and finished = Atomic.make false in
+  let drain () =
+    let chunk = Bytes.create 65536 in
+    (* A descendant can inherit the writer. The supervisor cannot clean it up
+       until we reply, so after the producer returns only drain pending data. *)
+    let rec loop pending =
+      let stopping = Atomic.get finished in
+      if pending < limit then
+        match Unix.select [reader] [] [] (if stopping then 0. else 0.01) with
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop pending
+        | [], _, _ -> if not stopping then loop pending
+        | _ ->
+          match Unix.read reader chunk 0 (Bytes.length chunk) with
+          | 0 -> ()
+          | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop pending
+          | n ->
+            if !error = None && !remaining >= 0 then (
+              remaining := !remaining - n;
+              if !remaining >= 0 then (try emit chunk 0 n with exn -> error := Some exn));
+            loop (if stopping then pending + n else 0)
+    in
+    (try loop 0 with exn -> error := Some exn);
+    Unix.close reader in
+  let thread = Thread.create drain () in
+  let result = Fun.protect ~finally:(fun () -> Atomic.set finished true; Unix.close writer; Thread.join thread)
+    (fun () -> produce writer) in
+  Option.iter raise !error;
+  result, !remaining < 0
+
+let capture_output produce =
+  let buf = Buffer.create 4096 in
+  let result, overflow = pipe_output (Buffer.add_subbytes buf) produce in
+  if overflow then failwith "Command output exceeds 4 MiB";
+  result, Buffer.contents buf
 
 (* Protocol v1: a big-endian byte count followed by one UTF-8 JSON object. *)
 let receive input =
@@ -293,6 +339,15 @@ let check source =
     `List [`Assoc ["start", `Int start; "end", `Int stop; "message", `String (diagnostic_text message)]]
   in result
 
+let with_cell_output path f =
+  Out_channel.with_open_gen [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 path (fun out ->
+    pipe_output (output out) (fun writer ->
+      dup2 writer Unix.stdout;
+      dup2 Unix.stdout Unix.stderr;
+      Fun.protect ~finally:(fun () ->
+        redirect Filename.null Unix.stdout;
+        dup2 Unix.stdout Unix.stderr) f))
+
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
   let reply = Unix.out_channel_of_descr (Unix.dup ~cloexec:true Unix.stdout) in
@@ -315,6 +370,9 @@ let serve () =
   if not (preload "let notebook_rpc : string -> string = fun _ -> failwith \"No runner\";;")
     then failwith "Cannot initialize notebook RPC";
   Toploop.setvalue "notebook_rpc" (Obj.repr (notebook_rpc input reply));
+  if not (preload "let capture_output : (Unix.file_descr -> 'a) -> 'a * string = fun _ -> failwith \"No pipe\";;")
+    then failwith "Cannot initialize bounded capture";
+  Toploop.setvalue "capture_output" (Obj.repr capture_output);
   if not (preload (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
   Env.summary !Toploop.toplevel_env in
   let hello = receive input in
@@ -352,23 +410,25 @@ let serve () =
       | _ -> failwith "Unexpected host request" in
     let request = next () in
     let path = Yojson.Safe.Util.(member "output" request |> to_string) in
-    redirect path Unix.stdout;
-    dup2 Unix.stdout Unix.stderr;
-    Sys.chdir cwd;
-    let overrides = Yojson.Safe.Util.(member "env" request |> to_list |> List.map (function
-      | `List [`String key; `String value] -> key,value
-      | _ -> failwith "Invalid command environment")) in
-    let ok = Fun.protect ~finally:(fun () -> restore_vars baseline)
-      (fun () ->
-        List.iter (fun (key,value) -> Unix.putenv key value) overrides;
-        try handle initial request with exn -> report exn; false) in
-    Format.pp_print_flush Format.std_formatter ();
-    Format.pp_print_flush Format.err_formatter ();
-    if not ok && Yojson.Safe.Util.member "action" request = `String "eval" then
-      print_endline "Cell failed. New bindings were not saved; side effects may persist.";
-    flush_all ();
-    redirect Filename.null Unix.stdout;
-    dup2 Unix.stdout Unix.stderr;
+    let ok, overflow = with_cell_output path (fun () ->
+      Sys.chdir cwd;
+      let overrides = Yojson.Safe.Util.(member "env" request |> to_list |> List.map (function
+        | `List [`String key; `String value] -> key,value
+        | _ -> failwith "Invalid command environment")) in
+      let ok = Fun.protect ~finally:(fun () -> restore_vars baseline)
+        (fun () ->
+          List.iter (fun (key,value) -> Unix.putenv key value) overrides;
+          try handle initial request with exn -> report exn; false) in
+      Format.pp_print_flush Format.std_formatter ();
+      Format.pp_print_flush Format.err_formatter ();
+      if not ok && Yojson.Safe.Util.member "action" request = `String "eval" then
+        print_endline "Cell failed. New bindings were not saved; side effects may persist.";
+      flush_all ();
+      ok) in
+    if overflow then (
+      if ok && Yojson.Safe.Util.member "action" request = `String "eval" then ignore (pop ());
+      Out_channel.with_open_bin path (fun out -> output_string out "Cell output exceeds 4 MiB\n"));
+    let ok = ok && not overflow in
     let snapshot =
       if Yojson.Safe.Util.member "action" request = `String "inspect" then `List []
       else try environment initial with _ -> `List [] in

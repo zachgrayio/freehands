@@ -11,13 +11,13 @@ use starlark::{
     values::{list::UnpackList, none::NoneType},
 };
 use std::{
+    cell::Cell,
     fs::File,
     io::{self, Write},
-    process::Command,
     rc::Rc,
 };
 
-use wire::worker::{self, jobs, resolve};
+use wire::worker::{self, jobs};
 
 #[derive(ProvidesStaticType)]
 struct Environment {
@@ -62,19 +62,18 @@ fn primitives(builder: &mut GlobalsBuilder) {
     }
 
     fn read(path: &str) -> anyhow::Result<String> {
-        let text = std::fs::read_to_string(path)?;
-        Ok(text)
+        worker::read_text(path)
     }
     fn read_lines(path: &str, start: i32, count: i32) -> anyhow::Result<String> {
         worker::read_lines(path, start, count)
     }
     fn read_many(paths: UnpackList<String>, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
-        worker::read_many(&paths.items, &environment(eval)?.out.0)?;
+        worker::read_many(&paths.items, &environment(eval)?.out)?;
         Ok(NoneType)
     }
     fn parallel(commands: Commands, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
         let env = environment(eval)?;
-        worker::parallel(argv(commands), &env.vars, &env.out.0)?;
+        worker::parallel(argv(commands), &env.vars, &env.out)?;
         Ok(NoneType)
     }
     fn parallel_capture(
@@ -84,6 +83,7 @@ fn primitives(builder: &mut GlobalsBuilder) {
         worker::parallel_capture(argv(commands), &environment(eval)?.vars)
     }
     fn write(path: &str, text: &str) -> anyhow::Result<NoneType> {
+        anyhow::ensure!(text.len() <= worker::TEXT_LIMIT, "String exceeds 16 MiB");
         std::fs::write(path, text)?;
         Ok(NoneType)
     }
@@ -93,20 +93,7 @@ fn primitives(builder: &mut GlobalsBuilder) {
         eval: &mut Evaluator,
     ) -> anyhow::Result<(i32, String, String)> {
         let env = environment(eval)?;
-        let (program, args) = resolve(program, args.items)?;
-        let out = Command::new(program)
-            .args(args)
-            .envs(env.vars.iter().map(|(k, v)| (k, v)))
-            .output()?;
-        let text = |bytes| {
-            String::from_utf8(bytes)
-                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
-        };
-        Ok((
-            out.status.code().unwrap_or(-1),
-            text(out.stdout),
-            text(out.stderr),
-        ))
+        worker::run(program, args.items, &env.vars)
     }
     fn spawn(
         program: &str,
@@ -128,10 +115,39 @@ fn primitives(builder: &mut GlobalsBuilder) {
     }
 }
 
-struct Output(File);
+struct Output {
+    file: File,
+    remaining: Cell<usize>,
+}
+
+impl Output {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            remaining: Cell::new(worker::OUTPUT_LIMIT),
+        }
+    }
+}
+
+// All cell output shares one budget, including the last expression and batch helpers.
+impl Write for &Output {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self.remaining.get();
+        if buf.len() > left {
+            return Err(io::Error::other("Cell output exceeds 4 MiB"));
+        }
+        let n = (&self.file).write(buf)?;
+        self.remaining.set(left - n);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+}
+
 impl PrintHandler for Output {
-    fn println(&self, text: &str) -> starlark::Result<()> {
-        writeln!(&self.0, "{text}").map_err(starlark::Error::new_other)
+    fn println(mut self: &Self, text: &str) -> starlark::Result<()> {
+        writeln!(self, "{text}").map_err(starlark::Error::new_other)
     }
 }
 struct Checkpoint {
@@ -188,21 +204,21 @@ impl Notebook {
         code: String,
         env: &Environment,
     ) -> Result<()> {
-        let out = &env.out;
+        let mut out = &env.out;
         match action {
             Action::Pop => {
                 let cell = self.0.pop().context("Notebook is empty")?;
                 writeln!(
-                    &out.0,
+                    out,
                     "Removed {}. Files and process effects are unchanged.",
                     cell.title
                 )?;
             }
             Action::Stack => {
                 for (i, cell) in self.0.iter().enumerate() {
-                    writeln!(&out.0, "#{} {}", i + 1, cell.title)?;
+                    writeln!(out, "#{} {}", i + 1, cell.title)?;
                 }
-                writeln!(&out.0, "{} cells", self.0.len())?;
+                writeln!(out, "{} cells", self.0.len())?;
             }
             Action::Eval | Action::Inspect => {
                 let ast = parse(code).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -221,7 +237,7 @@ impl Notebook {
                         eval.extra = Some(env);
                         let result = eval.eval_module(ast, globals).map_err(runtime_error)?;
                         if !result.is_none() {
-                            writeln!(&out.0, "{}", result.to_repr())?;
+                            writeln!(out, "{}", result.to_repr())?;
                         }
                     }
                     if action == Action::Inspect {
@@ -334,13 +350,13 @@ fn main() -> Result<()> {
                 ..
             } if ready => {
                 let env = Environment {
-                    out: Output(File::create(output.as_ref())?),
+                    out: Output::new(File::create(output.as_ref())?),
                     vars: env
                         .into_iter()
                         .map(|(k, v)| (k.into_owned(), v.into_owned()))
                         .collect(),
                 };
-                let out = &env.out;
+                let mut out = &env.out;
                 let status = match book.execute(
                     &globals,
                     action,
@@ -350,12 +366,14 @@ fn main() -> Result<()> {
                 ) {
                     Ok(()) => 0,
                     Err(e) => {
-                        writeln!(&out.0, "{e:#}")?;
-                        if action == Action::Eval {
-                            writeln!(
-                                &out.0,
-                                "Cell failed. New bindings were not saved; side effects may persist."
-                            )?;
+                        let message = if action == Action::Eval {
+                            "\nCell failed. New bindings were not saved; side effects may persist."
+                        } else {
+                            ""
+                        };
+                        // A full output file must not turn a cell error into a worker exit.
+                        if writeln!(out, "{e:#}{message}").is_err() {
+                            std::fs::write(output.as_ref(), "Cell output exceeds 4 MiB\n")?;
                         }
                         1
                     }

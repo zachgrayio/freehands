@@ -226,6 +226,28 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         assert_eq!(bindings[0].1, "x");
         assert_eq!(bindings[0].2, expected);
     }
+    // Reuse the live interpreter: overflow must not commit the shadowing binding.
+    for (code, limit) in [
+        (
+            "let x = print_string (String.make 4194305 'a'); 0;;",
+            "Cell output exceeds 4 MiB",
+        ),
+        (
+            "capture (Sh.print (String.make 4194305 'a'));;",
+            "Command output exceeds 4 MiB",
+        ),
+        (r#"write "lines" (String.make 16777217 'a');;"#, "16 MiB"),
+    ] {
+        let path = dir.path().join("output");
+        let reply = exchange(json!({"type":"execute", "action":"eval", "code":code,
+            "description":"limit", "env":[], "output":path}))?;
+        assert_eq!(reply["status"], 1);
+        assert_eq!(reply["depth"], 1);
+        assert_eq!(reply["bindings"][0][2], "int = 21");
+        assert!(std::fs::metadata(&path)?.len() <= 4194304);
+        assert!(std::fs::read_to_string(path)?.contains(limit));
+    }
+    assert!(!dir.path().join("lines").exists());
     std::fs::write(dir.path().join("session.ml"), "let answer = 42")?;
     for (action, code, expected) in [
         (

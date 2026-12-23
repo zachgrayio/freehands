@@ -5,12 +5,10 @@ use freehands_code_mode::worker;
 use std::{
     fs::{self, File},
     io::{self, Write},
-    process::{Command, Stdio},
 };
 use v8::{FunctionCallbackArguments, Local, PinScope, Value};
 
-const TEXT_LIMIT: usize = 16 * 1024 * 1024;
-const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+use worker::{OUTPUT_LIMIT, TEXT_LIMIT};
 pub struct Io {
     pub out: File,
     pub env: Vec<(String, String)>,
@@ -29,30 +27,6 @@ impl Write for Io {
     fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
-}
-
-fn run(io: &Io, program: String, args: Vec<String>) -> Result<(i32, String, String)> {
-    let mut child = Command::new(&program)
-        .args(args)
-        .envs(io.env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("Cannot run {program}"))?;
-    let stdout = child.stdout.take().context("Missing stdout")?;
-    let stderr = child.stderr.take().context("Missing stderr")?;
-    let (stdout, stderr) = std::thread::scope(|s| {
-        let err = s.spawn(move || worker::capture_pipe(stderr));
-        let out = worker::capture_pipe(stdout);
-        (
-            out,
-            err.join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("stderr reader failed"))),
-        )
-    });
-    let status = child.wait()?;
-    Ok((status.code().unwrap_or(-1), stdout?, stderr?))
 }
 
 fn text(scope: &PinScope, value: Local<Value>) -> Result<String> {
@@ -194,9 +168,8 @@ fn invoke<'s>(
             let program = text(scope, args.get(1))?;
             let values = strings(scope, args.get(2), &mut program.len())?;
             if op == "run" {
-                let (program, values) = worker::resolve(&program, values)?;
                 let io = scope.get_slot::<Io>().context("Outside a cell")?;
-                let (code, stdout, stderr) = run(io, program, values)?;
+                let (code, stdout, stderr) = worker::run(&program, values, &io.env)?;
                 return output(scope, code, &[("stdout", &stdout), ("stderr", &stderr)]);
             }
             let timeout_s = integer(args.get(3))?;
