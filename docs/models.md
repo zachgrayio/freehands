@@ -32,15 +32,23 @@ Freehands resolves each field independently. An exact model override takes prece
 
 To leave both options to the provider, set `verbosity` to `provider` and `reasoning_context` to `auto` without per-model preferences.
 
-## Claude prompt caching
+## Prompt cache lifetime
 
-For Claude models on a custom base URL, SELF requests mark up to three cache breakpoints: the end of the system prompt, the end of the previous request and the end of the stable history. `claude_cache_ttl` in `config.json`, `--claude-cache-ttl` or `FREEHANDS_CLAUDE_CACHE_TTL` sets their lifetime:
+By default, the provider or proxy decides how long a prompt stays cached. For Claude, that is usually five minutes, so a longer pause means paying to write the whole conversation again. To keep it for an hour, set `prompt_cache_ttl` for the exact model ID:
 
-- `1h`: survives pauses between messages. Default for interactive sessions.
-- `5m`: cheaper cache writes. Default for `exec`.
-- `provider`: send no markers. Use this if an endpoint rejects `cache_control` or should place its own.
+```json
+{
+  "model_overrides": {
+    "claude-opus-5-6": { "prompt_cache_ttl": "1h" }
+  }
+}
+```
 
-Anthropic charges 2x the input price to write a one-hour entry and 1.25x for five minutes, so `1h` pays off when a session has pauses of 5 to 60 minutes. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
+- `provider`: send nothing. This is the default.
+- `5m`: Anthropic charges 1.25x the input price to write the cache.
+- `1h`: 2x to write. Worth it for long conversations with pauses of 5 to 60 minutes. Short or uninterrupted sessions cost more.
+
+This currently affects only SELF requests to Claude models on a custom base URL. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
 
 ## Context limits and pricing
 

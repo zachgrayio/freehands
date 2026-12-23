@@ -679,17 +679,24 @@ async fn interrupted_upgrade_retries_before_the_only_submission() -> Result<()> 
 
 #[tokio::test]
 async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Result<()> {
-    for (model, base, rewritten, headless) in [
-        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true, false),
-        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true, true),
-        ("m", "http://127.0.0.1:8317/v1", false, false),
-        ("claude-opus-5-5", BASE, false, false),
+    let bridge = "http://127.0.0.1:8317/v1";
+    for (model, base, rewritten, ttl) in [
+        ("claude-opus-5-5", bridge, true, None),
+        ("claude-opus-5-5", bridge, true, Some("provider")),
+        ("claude-opus-5-5", bridge, true, Some("5m")),
+        ("claude-opus-5-5", bridge, true, Some("1h")),
+        ("m", bridge, false, Some("1h")),
+        ("claude-opus-5-5", BASE, false, Some("1h")),
     ] {
         for incremental in [false, true] {
-            let (_dir, listener, mut agent) = setup(incremental).await?;
+            let (dir, listener, mut agent) = setup(incremental).await?;
             agent.settings.base = base.into();
-            agent.settings.headless = headless;
-            agent.session.meta.model = model.into();
+            crate::atomic(
+                &dir.path().join("config.json"),
+                &json!({"model_overrides": {model: {"prompt_cache_ttl": ttl}}}),
+            )?;
+            let (home, effort) = (dir.path(), "low".into());
+            agent.session = Session::open(home, home, Mode::Local, model.into(), effort, None)?;
             let role = if rewritten { "user" } else { "developer" };
             let server = async {
                 let mut ws = accept_async(listener.accept().await?.0).await?;
@@ -733,12 +740,11 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
                     .collect()
             };
             let marked = marks(input);
-            if rewritten {
-                let ttl = if headless { "5m" } else { "1h" };
+            if let Some(ttl) = ttl.filter(|ttl| rewritten && *ttl != "provider") {
                 let expected = json!({"type":"ephemeral","ttl":ttl});
                 assert!(marked.iter().all(|(_, v)| *v == expected));
                 assert_eq!(marked.last().context("mark")?.0, input.len() - 1);
-                assert_eq!(marked.len(), if incremental { 1 } else { 3 });
+                assert_eq!(marked.len(), if incremental { 1 } else { 2 });
             } else {
                 assert!(marked.is_empty());
             }

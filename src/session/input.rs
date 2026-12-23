@@ -1,37 +1,11 @@
 //! Serialize the wire view straight from a stable transcript snapshot. Local
 //! history retains provider IDs that must not be sent back on a new request.
-use super::{Mode, Session};
+use super::{CacheTtl, Mode, Session};
 use anyhow::{Result, ensure};
 use async_openai::types::responses::IncludeEnum;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 use std::sync::Arc;
-
-/// Prompt cache lifetime requested for Claude models on a custom base URL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum CacheTtl {
-    /// Cheaper writes, for work without long pauses.
-    #[serde(rename = "5m")]
-    FiveMinutes,
-    /// Costlier writes that survive a pause between messages.
-    #[serde(rename = "1h")]
-    OneHour,
-    /// Send no cache markers and leave placement to the endpoint.
-    #[serde(rename = "provider")]
-    Provider,
-}
-impl CacheTtl {
-    /// Accepted configuration values.
-    pub const NAMES: [&str; 3] = ["5m", "1h", "provider"];
-}
-impl std::str::FromStr for CacheTtl {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
-        Self::deserialize(Value::from(s))
-            .map_err(|_| format!("expected one of {}", Self::NAMES.join(", ")))
-    }
-}
 
 #[derive(Serialize)]
 pub(crate) struct ModelInput {
@@ -125,11 +99,11 @@ impl ModelInput {
             h.late_developer_as_user = true;
         }
     }
-    /// Mark the system prompt, the previous request and the stable history for caching.
+    /// Mark the system prompt and the stable history for caching.
     /// Bridges that place their own breakpoints leave marked requests alone.
     pub(crate) fn cache_for(&mut self, ttl: CacheTtl) {
         if let Items::History(h) = &mut self.input {
-            h.cache_ttl = (ttl != CacheTtl::Provider).then_some(ttl);
+            h.cache_ttl = Some(ttl);
         }
     }
     pub(crate) fn standalone(prompt_cache_key: String, prompt: String) -> Self {
@@ -237,13 +211,7 @@ impl History {
                 .iter()
                 .take_while(|v| v.item["role"] == "developer" && !v.as_user)
                 .count();
-            // The provider only searches a few blocks back from a marker. Mark the
-            // previous request's end too, or a large tool batch hides its entry.
-            let previous = items[system..stable]
-                .iter()
-                .rposition(|v| v.generated())
-                .map_or(system, |i| system + i);
-            for range in [0..system, system..previous, previous..stable] {
+            for range in [0..system, system..stable] {
                 if let Some(last) = items[range].iter_mut().rfind(|v| v.cacheable()) {
                     last.cache_ttl = self.cache_ttl;
                 }
@@ -274,13 +242,6 @@ fn cacheable_part(part: &Value) -> bool {
     part["type"] == "input_text" && part["text"].as_str().is_some_and(|s| !s.trim().is_empty())
 }
 impl LocalItem<'_> {
-    fn generated(&self) -> bool {
-        self.item["role"] == "assistant"
-            || matches!(
-                self.item["type"].as_str(),
-                Some("reasoning" | "function_call")
-            )
-    }
     fn cacheable(&self) -> bool {
         self.item["type"] == "message"
             && self.item["content"]
@@ -377,35 +338,6 @@ mod tests {
                 marked(items.clone(), peer, CacheTtl::FiveMinutes),
                 at(1, 3, "5m")
             );
-            assert!(marked(items.clone(), peer, CacheTtl::Provider).is_empty());
         }
-    }
-
-    #[test]
-    fn a_large_tool_batch_keeps_the_previous_request_marked() {
-        let mut items = vec![message("user", "go"), message("developer", "meter 1")];
-        for i in 0..30 {
-            items.push(serde_json::json!({
-                "type": "function_call", "name": "bash", "call_id": i.to_string(), "arguments": "{}"
-            }));
-        }
-        for i in 0..30 {
-            items.push(tool_output(&i.to_string(), "out"));
-        }
-        items.push(message("developer", "meter 2"));
-        let at: Vec<_> = marked(items, "peers", CacheTtl::OneHour)
-            .into_iter()
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(at, [0, 2, 63]);
-    }
-
-    #[test]
-    fn cache_ttl_names_parse() {
-        for name in CacheTtl::NAMES {
-            let ttl: CacheTtl = name.parse().expect("name");
-            assert_eq!(serde_json::to_value(ttl).expect("json"), name);
-        }
-        assert!("2h".parse::<CacheTtl>().is_err());
     }
 }
