@@ -273,30 +273,18 @@ pub(in crate::shell) fn alone(leader: i32) -> io::Result<bool> {
         libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
     };
     let group_only = n == 1 && pids[0] == leader;
-    // A detached child cannot be drained with a group signal. Do not send
-    // Drain: an unsupported request could make the worker exit and orphan it.
-    let mut direct = [0i32; 256];
-    // SAFETY: writable array, byte capacity, no retained pointers.
-    let children = unsafe {
-        libc::proc_listchildpids(
-            leader,
-            direct.as_mut_ptr().cast(),
-            size_of_val(&direct) as i32,
-        )
-    };
-    if children < 0 || children as usize >= direct.len() {
-        return Err(io::Error::other("Cannot verify worker children"));
-    }
-    for &child in &direct[..children as usize] {
-        // SAFETY: only query membership; the supervisor owns teardown.
-        if unsafe { libc::getpgid(child) } != leader {
-            return Err(io::Error::other(
-                "Notebook left a detached subprocess running",
-            ));
-        }
-    }
     if !group_only {
         return Ok(false);
+    }
+    // A detached direct child is invisible to the group query. A busy
+    // census sends the supervisor a cleanup request before worker Drain.
+    let mut child = 0i32;
+    // SAFETY: one writable PID slot suffices to detect a nonempty list.
+    let children = unsafe {
+        libc::proc_listchildpids(leader, (&raw mut child).cast(), size_of::<i32>() as i32)
+    };
+    if children < 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(children == 0)
 }

@@ -18,6 +18,29 @@ fn tree_fixture() -> Result<()> {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
     }
+    #[cfg(unix)]
+    if mode == "direct-session" {
+        // A direct child, not an orphan. Darwin doesn't adopt grandchildren.
+        // SAFETY: only change this fixture's session and query its parent.
+        let parent = unsafe {
+            ensure!(
+                libc::setsid() > 0,
+                "setsid: {}",
+                std::io::Error::last_os_error()
+            );
+            libc::getppid()
+        };
+        let file = fs::File::create("leaf-lock")?;
+        file.lock()?;
+        fs::write("leaf-ready", b"ready")?;
+        // Bound the fixture even on a broken worker that exits before draining.
+        let until = Instant::now() + Duration::from_secs(10);
+        // SAFETY: getppid takes no arguments.
+        while unsafe { libc::getppid() } == parent && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        return Ok(());
+    }
     if std::env::var_os("FREEHANDS_FIXTURE_LEAF").is_some() {
         let file = fs::File::create("leaf-lock")?;
         file.lock()?;
@@ -466,6 +489,12 @@ async fn foreground_helper_cleanup_preserves_bindings_and_managed_build() -> Res
     foreground_cleanup("exit").await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_session_child_preserves_bindings_and_managed_build() -> Result<()> {
+    foreground_cleanup("direct-session").await
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn detached_foreground_helper_preserves_bindings_and_managed_build() -> Result<()> {
@@ -517,9 +546,21 @@ async fn foreground_cleanup(mode: &str) -> Result<()> {
     let text = eval(&mut ws, "start", start).await?;
     ensure!(text.contains("val build : int"), "{text}");
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
-    let code = format!(
-        r#"let result = run {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
-    );
+    let code = if mode == "direct-session" {
+        format!(
+            r#"let result =
+  let _pid = Unix.create_process {exe} [|{exe}; "--ignored"; "--exact"; "notebook::jobs::tree_fixture"|]
+    Unix.stdin Unix.stdout Unix.stderr in
+  let rec ready n = if Sys.file_exists "leaf-ready" then 0
+    else if n = 0 then failwith "helper did not start"
+    else (Unix.sleepf 0.01; ready (n - 1)) in
+  ready 400;;"#
+        )
+    } else {
+        format!(
+            r#"let result = run {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
+        )
+    };
     let text = eval(&mut ws, "foreground", &code).await?;
     ensure!(text.contains("val result : int = 0"), "{text}");
     ensure!(dir.path().join("leaf-ready").exists());
