@@ -90,7 +90,12 @@ let evaluate initial description code =
   let env = !Toploop.toplevel_env in
   let values = bindings initial env in
   let ok = execute ~show:true code in
-  if ok then stack := (description, env, values) :: !stack;
+  if ok then begin
+    (* Later cells are popped first. Only runtime slots overwritten by this
+       cell need restoring; the old environment hides newly introduced names. *)
+    let changed = List.filter (fun (key, value) -> Toploop.getvalue key != value) values in
+    stack := (description, env, changed) :: !stack
+  end;
   ok
 
 (* A private snapshot for the local inspector. Never run a printer on an
