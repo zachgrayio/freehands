@@ -121,6 +121,7 @@ impl Ui {
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
         if self.warnings.open {
             self.warnings.draw(f, p);
+            self.overlay(f, p, self.warnings.body);
             return;
         }
         let mut area = screen.inner(Margin::new(if screen.width >= 60 { 2 } else { 0 }, 0));
@@ -184,7 +185,7 @@ impl Ui {
         f.render_widget(Paragraph::new(options), menu);
         let inset = Margin::new(1, 0);
         self.footer(f, footer.inner(inset), project.inner(inset), p);
-        self.overlay(f, p);
+        self.overlay(f, p, screen);
         self.draw_context(f, p);
     }
 

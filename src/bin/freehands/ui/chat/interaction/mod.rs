@@ -47,7 +47,7 @@ impl Interaction {
             std::future::pending().await
         }
     }
-    fn copy(&mut self, text: &str) -> bool {
+    pub(super) fn copy(&mut self, text: &str) -> bool {
         match self.selection.write_clipboard(text) {
             Ok(()) => {
                 self.notify("Copied to clipboard");
@@ -78,7 +78,10 @@ impl Ui {
             return Input::None;
         }
         if self.warnings.open {
-            self.warnings.input(event);
+            self.warnings.input(event, &mut self.interaction);
+            if !self.warnings.open {
+                self.interaction.toast = None;
+            }
             return Input::None;
         }
         let ui = &mut self.interaction;

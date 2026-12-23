@@ -237,7 +237,26 @@ fn warnings_only_appear_after_output_and_remain_outside_chat() {
     let screen = snapshot(&mut ui, 80, 24);
     assert!(screen.contains("last warning") && !screen.contains("[31m"));
     key(&mut ui, KeyCode::Home);
-    assert!(snapshot(&mut ui, 80, 24).contains("first"));
+    let screen = snapshot(&mut ui, 80, 24);
+    assert!(screen.contains("first"));
+    mouse(&mut ui, MouseEventKind::Down(Left), 1, 1);
+    mouse(&mut ui, MouseEventKind::Drag(Left), 5, 1);
+    mouse(&mut ui, MouseEventKind::Up(Left), 5, 1);
+    assert!(snapshot(&mut ui, 80, 24).contains("Copied to clipboard"));
+    assert_eq!(ui.interaction.selection.clipboard, "first");
+    click(&mut ui, &screen, "Copy to clipboard");
+    assert_eq!(
+        ui.interaction.selection.clipboard,
+        format!("first\n{}last warning", "line\n".repeat(30))
+    );
+    let long = "a warning that wraps across several lines";
+    tx.send_replace(long.bytes().collect());
+    assert!(snapshot(&mut ui, 24, 10).contains(" Copy "));
+    ui.input(InputEvent::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(ui.interaction.selection.clipboard, long);
     key(&mut ui, KeyCode::Esc);
-    assert!(!snapshot(&mut ui, 80, 24).contains("first"));
+    assert!(!snapshot(&mut ui, 80, 24).contains(long));
 }
