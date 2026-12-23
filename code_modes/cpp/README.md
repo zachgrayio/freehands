@@ -46,7 +46,7 @@ flowchart LR
     Output --> Host
 ```
 
-[main.cpp](main.cpp) handles the [worker protocol](../../docs/code-mode-protocol.md), initializes Clang and loads the prelude once per interpreter. `eval` retains declarations. `inspect` gets the same prelude but no live bindings. [Prewarming](../../docs/collaborative-notebooks.md) can hide setup time without reusing an interpreter that ran a cell.
+[main.cpp](main.cpp) handles the [worker protocol](../../docs/code-mode-protocol.md), initializes Clang and loads the prelude once per interpreter. `eval` retains declarations. `inspect` gets the same prelude but no live bindings. [Prewarming](../../docs/code-modes.md) can hide setup time without reusing an interpreter that ran a cell.
 
 ```mermaid
 sequenceDiagram

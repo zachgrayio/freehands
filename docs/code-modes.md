@@ -1,6 +1,8 @@
-# Collaborative notebooks
+# Code modes
 
-In OCaml, JavaScript, Starlark, C++ and SQL, you and the agent share a live interpreter. Open **Code** (`/code` in the terminal) to follow the agent's work or run your own cells between turns without a model request.
+A code mode is a language runtime the model invokes directly as its tool. New sessions default to [Auto mode](#auto-mode), letting the model pick the right code mode for each step rather than forcing every task through a shell.
+
+Persistent code modes (`persistent = true` in the [provider protocol](code-mode-protocol.md#handshake)—OCaml, JavaScript, Starlark, C++ and SQL) use a **collaborative notebook model**: keeping a live interpreter across turns empowers the model to hold data in memory and build up reusable helpers and abstractions throughout a session, while letting you follow its cells or run your own in **Code** (`/code`) without a model request. Non-persistent modes like Bash start fresh on each call.
 
 **Code runs as your user, without a sandbox.** Only use trusted projects and providers.
 
@@ -63,6 +65,10 @@ Run `freehands code_mode list` to see installed modes. To add one, see the [prov
 
 New sessions default to **auto**. Enter `/code auto` between turns to switch back from a single provider. The agent chooses a provider for each operation, not for the repository language. It can reuse one notebook or call several providers in one response. For example, it can inspect files with Bash while running a JavaScript inspection, build a table in SQL, edit a file with OCaml and query the same SQL table later. All providers see the same workspace files. Bindings, jobs and interpreter resets belong to individual providers.
 
+![Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes in one session](images/auto.png)
+
+![Code view after that Auto chat showing all six live language tabs, the OCaml cell and its files binding in Environment](images/code-auto.png)
+
 `freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 
 - `/code` opens **Code**. Click a language tab, scroll over the tab strip, press **Alt+1** through **Alt+9**, or cycle with **Ctrl+PageUp** / **Ctrl+PageDown**. `/code view NAME` opens an enabled provider directly, even during a turn (read-only). Switching tabs does not start an interpreter, change the agent's tools, or clear another draft. With one provider the strip is hidden.
@@ -93,7 +99,7 @@ Each live interpreter starts on first use. The model can request full provider i
 
 ## Execution and settings
 
-The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved OCaml or C++ inspections, Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
+The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved inspections for providers with `prewarm_inspect` enabled (C++, OCaml, JavaScript and Starlark), Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
 
 Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and finally auto, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
 

@@ -32,8 +32,8 @@ The [Buildkite generator](../.buildkite/README.md) runs with Cargo before Bazel 
 Each platform uses one compilation mode and one CI configuration throughout the job.
 BuildBuddy stores action results; only dependency downloads use hosted cache volumes.
 
-See [Protocol benchmarks](../code_modes/README.md#protocol-benchmarks) for the
-fixture format and worker performance results on Windows and Linux.
+See [Protocol benchmarks](../docs/code-mode-protocol.md#protocol-benchmarks) for the
+benchmark commands and fixture format.
 
 Bazel caches Rust test binaries per target via `rust_test` (libtest).
 The Windows suite runs the core IPC fixtures in independent processes.

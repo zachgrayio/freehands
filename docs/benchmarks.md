@@ -1,20 +1,20 @@
-# Code modes vs Codex
+# Benchmarks
 
-We compared five fixed Freehands code modes and [Auto](collaborative-notebooks.md#auto-mode) with Codex CLI 0.178.0 on [single-agent tasks](#single-agent-tasks) and [shared-checkout scenarios](#peerbench). For [DABstep](#dabstep), we compared Freehands SQL and Auto with Python Freehand and Codex. The separate [peering on/off experiment](peering.md#peering-benchmark) compares two Freehands configurations, not Freehands with Codex.
+Evaluations comparing Freehands code modes, [Auto](code-modes.md#auto-mode), [peering](peering.md), Python Freehand and Codex CLI 0.178.0. Raw trial CSVs live under [evals/results/](../evals/results/).
 
-These comparisons used GPT-6.3-Astra at high reasoning effort with ChatGPT authentication. We report one trial per configuration and problem. Concurrent groups shared a host. These results describe the selected tasks and schedules; they do not estimate run-to-run variation.
+All runs used GPT-6.3-Astra at high reasoning effort with one trial per configuration and task, so these numbers do not measure run-to-run variance.
 
-- **Time** excludes setup and grading. Totals use unrounded measurements.
-- **Input** includes cached tokens. **Output** includes reasoning tokens; do not add them again.
-- **Cost** estimates use API prices in USD, not subscription charges. **Bold** marks the highest pass rate or lowest resource use when results differ.
+- **Time** excludes setup and grading.
+- **Input** includes cached tokens; **Output** includes reasoning tokens.
+- **Cost** estimates use API pricing in USD, not subscription charges. **Bold** marks the best result per column when results differ.
 
 ## Single-agent tasks
 
-We ran [112 trials](../evals/results/harbor-code-modes.csv) with [Harbor](../evals/README.md) 0.28. Each trial used a fresh four-CPU container. Freehands used SELF mode without peering. The original four modes (`7be4953`) and Codex ran in parallel on one task at a time. C++ ran later in four batches of four tasks with the same pins, a release headless host and the Bazel `-c opt` worker from `5fdae85` with managed jobs. Auto ran in overlapping batches on the Bazel `-c opt` headless build (host SHA-256 prefix `a36bbc662146`). It used the same routing prompt and six providers across all panels. The three initial checks (Flask, Rayon and thiserror) count once. Differences include build and schedule, not just language.
+[112 trials](../evals/results/harbor-code-modes.csv) run with [Harbor](../evals/README.md) 0.28 across eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks (4 CPUs per container, SELF mode without peering). C++ and Auto ran on later builds than the initial four modes and Codex.
 
-### Outcomes on all 16 tasks
+### Outcomes (all 16 tasks)
 
-A pass requires both a completed run and a passing grade. Timeouts and provider refusals count against the pass rate but are not grading failures.
+Timeouts and provider refusals count against pass rate, not grading failures.
 
 | Code mode | Pass rate | Failed grading | Timeouts | Refusals |
 |---|---:|---:|---:|---:|
@@ -26,9 +26,9 @@ A pass requires both a completed run and a passing grade. Timeouts and provider 
 | Auto | 11/16 (68.75%) | 4 | 1 | 0 |
 | Codex | 10/16 (62.5%) | 4 | 1 | 1 |
 
-### Resource use on the 14 shared completions
+### Resource use (14 shared completions)
 
-This comparison includes grading failures. It excludes Tauri and Tree-sitter because interrupted attempts have incomplete usage data. The one-pass difference here reflects a [Requests grading issue](#grading-notes).
+Excludes Tauri and Tree-sitter, where incomplete attempts lack full usage data. OCaml's extra pass here reflects a [Requests grading issue](#grading-notes).
 
 | Code mode | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -40,21 +40,10 @@ This comparison includes grading failures. It excludes Tauri and Tree-sitter bec
 | Auto | 10/14 (71.4%) | 2259.7 s | 226 | 6,106,964 | 75,828 | 26,017 | **$8.66** |
 | Codex | 10/14 (71.4%) | 2504.8 s | 339 | 14,219,620 | 82,496 | 19,791 | $13.29 |
 
-### Resource use on the 10 tasks all configurations passed
+<details>
+<summary>Per-task timings and 10-task all-pass totals</summary>
 
-| Code mode | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Bash | 10/10 (100%) | 1321.3 s | **130** | **3,040,057** | **39,303** | 10,130 | $5.31 |
-| Starlark | 10/10 (100%) | 1317.1 s | 168 | 4,145,844 | 42,239 | 10,640 | $5.38 |
-| OCaml | 10/10 (100%) | 1368.4 s | 139 | 4,041,285 | 43,619 | 10,154 | $5.65 |
-| JavaScript | 10/10 (100%) | 1316.2 s | 149 | 4,283,352 | 42,372 | 10,850 | $5.64 |
-| C++ | 10/10 (100%) | 1399.5 s | 156 | 3,831,035 | 43,436 | 11,699 | $5.19 |
-| Auto | 10/10 (100%) | **1312.1 s** | 147 | 3,651,940 | 41,957 | 12,660 | **$5.03** |
-| Codex | 10/10 (100%) | 1316.9 s | 182 | 6,812,816 | 42,590 | **10,069** | $7.01 |
-
-### Results by task
-
-Times are in seconds. `F` means the run finished but failed grading. Bold marks the fastest passing run.
+Times are in seconds; `F` marks a grading failure.
 
 | Suite | Task | Bash | Starlark | OCaml | JavaScript | C++ | Auto | Codex |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -75,26 +64,78 @@ Times are in seconds. `F` means the run finished but failed grading. Bold marks 
 | SWE-Gen Rust | Tauri #13661 | Timeout | Timeout | **538.0** | Timeout | Timeout | Timeout | Timeout |
 | SWE-Gen Rust | Tree-sitter #5276 | Refused | 286.9 | 329.2 | Refused | Refused | **213.5** | Refused |
 
+Totals across the 10 tasks passed by every configuration:
+
+| Code mode | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Bash | 1321.3 s | **130** | **3,040,057** | **39,303** | 10,130 | $5.31 |
+| Starlark | 1317.1 s | 168 | 4,145,844 | 42,239 | 10,640 | $5.38 |
+| OCaml | 1368.4 s | 139 | 4,041,285 | 43,619 | 10,154 | $5.65 |
+| JavaScript | 1316.2 s | 149 | 4,283,352 | 42,372 | 10,850 | $5.64 |
+| C++ | 1399.5 s | 156 | 3,831,035 | 43,436 | 11,699 | $5.19 |
+| Auto | **1312.1 s** | 147 | 3,651,940 | 41,957 | 12,660 | **$5.03** |
+| Codex | 1316.9 s | 182 | 6,812,816 | 42,590 | **10,069** | $7.01 |
+
+</details>
+
 ### Grading notes
 
-- **Requests:** All seven patches passed both target tests. Six failed an unrelated check against a stale temporary copy of a test file. We reproduced the failure with the official test patch alone and kept the recorded scores. Excluding Requests, all configurations passed 10 of 13 matched tasks.
-- **Rayon:** The original verifier passed both the reference and an unchanged checkout. We corrected two Cargo paths in the verifier and confirmed that only the reference passed before scoring the agents.
-- **Tauri:** The verifier checked only for two method names. Even the timed-out checkouts passed that check. Auto hit the 600-second deadline. Its CSV row records metered usage up to interruption, not a completed run.
-- **Common failures:** All seven configurations missed the expected matrix rendering in SymPy, the `get_annotation` helper in Pylint and one certificate negotiation assertion in rustls.
+- **Requests #6028:** all seven patches passed both target tests; six failed an unrelated check against a stale temp file (reproducible with the upstream test patch alone). Excluding Requests, all configurations passed 10/13 matched tasks.
+- **Rayon #304:** the upstream verifier passed an unchanged checkout; two Cargo paths were corrected before scoring.
+- **SymPy / Pylint / rustls:** all seven configurations missed the same grading assertions.
+
+## DABstep
+
+Pilot of three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) ([36 trials](../evals/results/dabstep.csv), run via [Harbor](../evals/README.md#dabstep-with-sql)). Prompts for SQL and Auto were tuned during this pilot, so it is not a held-out score on the full 450-question split. Auto chose SQL on 43 of 49 tool calls.
+
+| Agent | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Codex CLI 0.178.0 | 8/9 (88.9%) | 306.5 s | 53 | 761,628 | 7,904 | **104** | $1.27 |
+| Freehand (Python) 0.1.6 | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | 6,690 | 236 | **$0.95** |
+| Freehands SQL | 8/9 (88.9%) | 250.0 s | **46** | 236,683 | **5,428** | 361 | $0.97 |
+| Freehands Auto | 8/9 (88.9%) | **224.1 s** | 58 | 370,188 | 5,660 | 312 | $0.98 |
+
+All four missed question 1472 on the same edge case (empty lists vs nulls in the supplied manual).
+
+## Peering on vs off
+
+Two agents implemented separate features in one shared checkout across five [CooperBench pairs](../evals/peerbench/README.md#cooperbench-pairs) ([30 groups](../evals/results/peering.csv)). With peering off, agents still saw each other's files on disk but shared no plans or reservations. OCaml ran over ACP; C++ and Auto ran later via synchronized `exec`. Compare within each pair, as request reuse (`previous_response_id`) also differed between peered and unpeered runs.
+
+| Code mode | Peering | Checks passed | Total time | Calls | Input tokens | Reasoning tokens | Est. cost |
+|---|---|---:|---:|---:|---:|---:|---:|
+| OCaml | Off | 9/10 | 857.58 s | 132 | 3,131,284 | 27,560 | $6.86 |
+| OCaml | On | 9/10 | **671.05 s** | **112** | **2,217,490** | **20,802** | **$5.63** |
+| C++ | Off | 9/10 | **1262.53 s** | 153 | **2,959,829** | 28,636 | **$5.70** |
+| C++ | On | 9/10 | 1359.18 s | **146** | 3,279,255 | **20,904** | $5.80 |
+| Auto | Off | 9/10 | 1537.31 s | **130** | **2,573,815** | 27,990 | **$5.48** |
+| Auto | On | 9/10 | **1091.15 s** | 141 | 2,993,128 | **20,645** | $5.78 |
+
+<details>
+<summary>Per-scenario peering on/off timings and costs</summary>
+
+| Mode | Scenario | Checks | Unpeered time | Peered time | Unpeered cost | Peered cost |
+|---|---|---:|---:|---:|---:|---:|
+| OCaml | Jinja 1465 – groupby | 2/2 | 53.61 s | 52.01 s | $0.44 | $0.44 |
+| OCaml | Chi 27 – patterns | 2/2 | 74.38 s | 64.38 s | $0.62 | $0.58 |
+| OCaml | Jinja 1559 – translation | 2/2 | 180.14 s | 163.89 s | $1.15 | $1.03 |
+| OCaml | Click 2800 – cleanup | 2/2 | 181.22 s | 87.53 s | $1.33 | $0.81 |
+| OCaml | Chi 56 – methods | 1/2 | 368.23 s | 303.24 s | $3.33 | $2.77 |
+| C++ | Jinja 1465 – groupby | 2/2 | 91.73 s | 84.46 s | $0.36 | $0.36 |
+| C++ | Chi 27 – patterns | 2/2 | 137.12 s | 121.25 s | $0.61 | $0.49 |
+| C++ | Jinja 1559 – translation | 2/2 | 375.43 s | 317.18 s | $1.22 | $1.11 |
+| C++ | Click 2800 – cleanup | 2/2 | 168.06 s | 246.37 s | $0.77 | $0.94 |
+| C++ | Chi 56 – methods | 1/2 | 490.19 s | 589.92 s | $2.74 | $2.90 |
+| Auto | Jinja 1465 – groupby | 2/2 | 95.48 s | 96.24 s | $0.41 | $0.42 |
+| Auto | Chi 27 – patterns | 2/2 | 106.87 s | 104.29 s | $0.54 | $0.69 |
+| Auto | Jinja 1559 – translation | 2/2 | 369.20 s | 307.00 s | $1.45 | $1.23 |
+| Auto | Click 2800 – cleanup | 2/2 | 266.18 s | 132.43 s | $1.15 | $0.73 |
+| Auto | Chi 56 – methods | 1/2 | 699.58 s | 451.19 s | $1.93 | $2.71 |
+
+</details>
 
 ## PeerBench
 
-We ran three scenarios with an $8 stop threshold per agent. [All 21 groups](../evals/results/peerbench-code-modes.csv) finished, for 56 agent runs. Each group had a fresh checkout, six CPUs and 12 GiB of memory.
-
-The original four Freehands modes used ACP (`511d80c` with the headless install changes from `162786f`). C++ (`5ad43ae`) and Auto ran later via synchronized `exec` on optimized Bazel headless builds, with identical source archives and tickets. Their peered Chi runs also appear in the [on/off comparison](peering.md#benchmark-details). Freehands agents shared peer discovery but not interpreters. Codex processes shared only the checkout. The [harness](../evals/peerbench/README.md) graded each group's final tree.
-
-All configurations passed the same checks. On Chi, each produced one comma-separated `Allow` header instead of the two separate values the grader expected. Scenario time ends when the last agent finishes. Calls, tokens and costs sum all participants.
-
-| Scenario | Agents | Checks passed | Bash | Starlark | OCaml | JavaScript | C++ | Auto | Codex |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| CooperBench: Chi #56 methods | 2 | 1/2 | 484.15 s | 545.29 s | 514.06 s | **359.02 s** | 589.92 s | 451.19 s | 406.51 s |
-| Solari surface | 3 | 4/4 | 433.95 s | 379.78 s | **375.43 s** | 455.55 s | 452.05 s | 417.78 s | 390.89 s |
-| Reqwest middleware | 3 | 4/4 | 313.65 s | **296.26 s** | 302.74 s | 349.96 s | 523.18 s | 364.84 s | 329.31 s |
+Three multi-agent scenarios (2–3 agents per shared checkout, 6 CPUs / 12 GiB RAM, $8 per-agent stop threshold; [21 groups / 56 agent runs](../evals/results/peerbench-code-modes.csv), run via [PeerBench](../evals/peerbench/README.md)). Freehands sessions used peering; Codex sessions shared only the checkout. Every configuration solved Solari (4/4) and Reqwest (4/4) and missed the same `Allow`-header assertion on Chi (1/2).
 
 | Code mode | Checks passed | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -106,34 +147,13 @@ All configurations passed the same checks. On Chi, each produced one comma-separ
 | Auto | 9/10 (90%) | 1233.81 s | 233 | 7,865,924 | 92,841 | 26,651 | $10.53 |
 | Codex | 9/10 (90%) | **1126.71 s** | 310 | 13,694,218 | **90,728** | 29,078 | $12.75 |
 
-### OCaml, C++ and Auto relative to Codex
+<details>
+<summary>Per-scenario timings</summary>
 
-These rows compare OCaml and the later C++ and Auto runs with the same Codex baseline. The fully solved subset excludes Chi, the only scenario with a failed check. Negative values mean less time, fewer tokens or lower cost.
+| Scenario | Agents | Checks | Bash | Starlark | OCaml | JavaScript | C++ | Auto | Codex |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| CooperBench: Chi #56 methods | 2 | 1/2 | 484.15 s | 545.29 s | 514.06 s | **359.02 s** | 589.92 s | 451.19 s | 406.51 s |
+| Solari surface | 3 | 4/4 | 433.95 s | 379.78 s | **375.43 s** | 455.55 s | 452.05 s | 417.78 s | 390.89 s |
+| Reqwest middleware | 3 | 4/4 | 313.65 s | **296.26 s** | 302.74 s | 349.96 s | 523.18 s | 364.84 s | 329.31 s |
 
-| Code mode | Scenarios | Freehands | Codex | Wall time | Input tokens | Estimated cost |
-|---|---|---:|---:|---:|---:|---:|
-| OCaml | All 3 | 1192.23 s | 1126.71 s | +5.8% | -50.0% | -20.5% |
-| OCaml | 2 fully solved | 678.17 s | 720.20 s | -5.8% | -49.7% | -23.5% |
-| C++ | All 3 | 1565.15 s | 1126.71 s | +38.9% | -22.5% | -5.4% |
-| C++ | 2 fully solved | 975.23 s | 720.20 s | +35.4% | -15.0% | -2.3% |
-| Auto | All 3 | 1233.81 s | 1126.71 s | +9.5% | -42.6% | -17.4% |
-| Auto | 2 fully solved | 782.62 s | 720.20 s | +8.7% | -39.7% | -16.7% |
-
-This compares clients, not the effect of enabling peering. For that question see the [same-build peered vs unpeered pairs](peering.md#peering-benchmark).
-
-## DABstep
-
-We selected three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) to cover lookups, grouped aggregates and fee calculations. This is a pilot, not a score on the full 450-question split. The [Harbor runner](../evals/README.md#dabstep-with-sql) checked the same seven input files for each agent and graded `answer.txt` with the original verifier.
-
-| Agent | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Codex CLI 0.178.0 | 8/9 (88.9%) | 306.5 s | 53 | 761,628 | 7,904 | **104** | $1.274 |
-| Freehand (Python) 0.1.6 | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | 6,690 | 236 | **$0.947** |
-| Freehands SQL | 8/9 (88.9%) | 250.0 s | **46** | 236,683 | **5,428** | 361 | $0.971 |
-| Freehands Auto | 8/9 (88.9%) | **224.1 s** | 58 | 370,188 | 5,660 | 312 | $0.980 |
-
-The [36 trials](../evals/results/dabstep.csv) ran serially. We reused Codex results for questions 8, 38, 1472, 1702 and 2528 from the initial pilot. We used those five questions to refine the SQL prompt and worker, then reran all five with the final [DuckDB notebook](../code_modes/sql/README.md) (`e274e18`, Bazel `-c opt`) and Python Freehand. All three agents ran on the four additional questions. The SQL time for 1819 includes an API timeout and retry.
-
-We refined Auto's routing prompt on these same questions, so this is not a held-out evaluation. The revised prompt recommends SQL for tabular work but exposes all six providers. Auto started every question in SQL and used it for 43 of 49 tool calls.
-
-All four configurations missed 1472. They returned the same 40 explicit fee matches. Treating empty lists as unrestricted criteria reproduces the reference set of 429 IDs. The supplied manual specifies this behavior for nulls but does not mention empty lists.
+</details>
