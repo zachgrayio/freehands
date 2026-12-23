@@ -32,6 +32,8 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     assert!(!running.contains("Command") && !running.contains("Show all"));
     assert!(running.contains("running…"));
     ui.event(Update::ToolResult {
+        processes: Default::default(),
+        output_file: None,
         id: "first".into(),
         summary: "Inspect repo · exit 0".into(),
         output: "\x1b]52;c;secret\x07hello\nlast line".into(),
@@ -247,6 +249,8 @@ fn concurrent_calls_complete_in_their_original_rows() {
     assert!(first.contains(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']));
     tx.send_replace((Some(4.2), None));
     ui.event(Update::ToolResult {
+        processes: Default::default(),
+        output_file: None,
         id: "second".into(),
         summary: "second completed".into(),
         output: "b".into(),
@@ -299,6 +303,8 @@ fn concurrent_calls_complete_in_their_original_rows() {
         }
     }
     ui.event(Update::ToolResult {
+        processes: Default::default(),
+        output_file: None,
         id: "first".into(),
         summary: "first completed".into(),
         output: "a".into(),
@@ -427,7 +433,11 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
             .parse::<freehands::shell::ToolMode>()
             .expect("provider ID"),
         "failed",
-        (Some(12.0), Some(8.0)),
+        {
+            let mut sample = freehands::shell::ProcessReport::default();
+            sample.usage = (Some(12.0), Some(8.0));
+            sample
+        },
     );
     for arrow in ["▸", "▾"] {
         let screen = snapshot(&mut ui, 80, 20);
@@ -469,6 +479,8 @@ fn untitled_notebook_command_is_compact_until_expanded_or_sampled() {
     assert!(metered.contains("OCaml") && metered.contains("CPU") && metered.contains("RAM"));
     tx.send_replace((None, None));
     ui.event(Update::ToolResult {
+        processes: Default::default(),
+        output_file: None,
         id: "cell".into(),
         summary: "let x = 1;; · exit 0 · 0.0s".into(),
         output: "val x : int = 1".into(),

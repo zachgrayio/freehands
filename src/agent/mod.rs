@@ -52,6 +52,21 @@ fn reset_note(mode: shell::ToolMode) -> String {
     )
 }
 
+/// A direct invocation's journal preview. This never becomes a model tool response.
+#[non_exhaustive]
+pub struct UserResult {
+    /// Provider exit status.
+    pub exit: i32,
+    /// Journal summary with timing.
+    pub summary: String,
+    /// Bounded text preview.
+    pub output: String,
+    /// Same invocation identity as the published notebook cell.
+    pub output_file: std::path::PathBuf,
+    /// Final foreground usage and observed processes, for local display only.
+    pub processes: shell::ProcessReport,
+}
+
 /// Single-owner coding agent combining model transport, session state, and a command runner.
 pub struct Agent<R = shell::Local> {
     peer: Option<crate::peer::Peering>,
@@ -254,19 +269,20 @@ impl Agent {
         code: &str,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<i32> {
-        self.user_notebook(Some(code), cancel).await
+        Ok(self.user_notebook(Some(code), cancel).await?.exit)
     }
 
     /// Restore the top binding checkpoint without replaying any code.
     pub async fn pop_cell(&mut self, cancel: tokio_util::sync::CancellationToken) -> Result<i32> {
-        self.user_notebook(None, cancel).await
+        Ok(self.user_notebook(None, cancel).await?.exit)
     }
 
-    async fn user_notebook(
+    /// Run a direct cell (or pop for None) and return its display result.
+    pub async fn user_notebook(
         &mut self,
         phrase: Option<&str>,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<i32> {
+    ) -> Result<UserResult> {
         use shell::Runner;
         let mode = self.notebook_view().mode();
         ensure!(
@@ -324,7 +340,7 @@ impl Agent {
         } else {
             format!("[harness] The user ran a {} command. Workspace files may have changed.", mode.name())
         });
-        tracking.finish(&self.session).await;
+        let processes = tracking.finish(&self.session).await;
         let (output, exit_code) = result?;
         self.session
             .log_event(LogEvent::ToolCall {
@@ -332,11 +348,12 @@ impl Agent {
                 action: shell::CellAction::Worker(args.action.unwrap_or(shell::cell::Action::Eval)),
                 command: code.into(),
                 exit_code,
-                output_file: path,
+                output_file: path.clone(),
                 duration_s,
             })
             .await?;
-        self.session
+        let (summary, output) = self
+            .session
             .record_tool(
                 format!("User REPL · exit {exit_code} · {duration_s:.1}s"),
                 mode,
@@ -347,7 +364,13 @@ impl Agent {
             )
             .await?;
         release?;
-        Ok(exit_code)
+        Ok(UserResult {
+            processes,
+            exit: exit_code,
+            summary,
+            output,
+            output_file: path,
+        })
     }
 
     /// Create an agent using the local tool runner.

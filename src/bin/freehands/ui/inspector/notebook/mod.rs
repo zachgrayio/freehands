@@ -1,13 +1,14 @@
 //! The live worksheet is a read-only projection of the interpreter plus a
 //! separate composer. Inspection and saved previews are never live bindings.
-mod grid;
 mod panes;
 mod render;
+mod table;
 mod tabs;
 pub(super) use tabs::Languages;
 pub(in crate::ui) use tabs::{Archive, Drafts, Runtimes};
 
-use super::{Arc, Command, Inspector, Intent, Syntax, clean, editor};
+use super::{Arc, Command, Inspector, Intent, Syntax, clean};
+use crate::ui::shared::{editor, grid};
 use crossterm::event::{Event, KeyCode as Key, KeyModifiers, MouseButton, MouseEventKind as Mouse};
 use freehands::shell::{NotebookCell, NotebookView};
 use ratatui::layout::{Position, Rect};
@@ -131,7 +132,7 @@ impl Inspector {
         }
         let export = matches!(action, grid::Action::Export);
         self.start_grid_job(move || {
-            let (rows, notice) = page.load(&cell, export)?;
+            let (rows, notice) = table::load(page, &cell, export)?;
             Ok(GridUpdate {
                 index,
                 cell: Arc::downgrade(&cell),

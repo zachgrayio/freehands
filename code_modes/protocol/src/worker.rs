@@ -10,6 +10,55 @@ pub use batch::{
     read_text, run,
 };
 
+// Each worker serves one cell at a time. Parallel helpers share this bounded
+// list and the main loop drains it once when emitting the cell's completion.
+static LAUNCHES: std::sync::Mutex<Vec<wire::Launch>> = std::sync::Mutex::new(Vec::new());
+
+/// Spawn a foreground helper and record a display-only preview on success.
+pub fn launch(cmd: &mut std::process::Command) -> io::Result<std::process::Child> {
+    let child = cmd.spawn()?;
+    let Ok(mut records) = LAUNCHES.lock() else {
+        return Ok(child);
+    };
+    if records.len() < 64 {
+        let program = cmd.get_program().to_string_lossy();
+        let mut command = String::new();
+        for arg in std::iter::once(cmd.get_program()).chain(cmd.get_args()) {
+            let arg = arg.to_string_lossy();
+            let arg = arg.strip_prefix(include_str!("../rg.bash")).unwrap_or(&arg);
+            if command.len().saturating_add(arg.len()) > 2048 {
+                command.clear();
+                break;
+            }
+            if !command.is_empty() {
+                command.push(' ');
+            }
+            if arg.is_empty() || arg.contains(char::is_whitespace) || arg.contains('"') {
+                command.push_str(&format!("{arg:?}"));
+            } else {
+                command.push_str(arg);
+            }
+        }
+        if command.len() > 2048 {
+            command.clear();
+        }
+        records.push(wire::Launch {
+            pid: child.id(),
+            program: program.chars().take(256).collect(),
+            command,
+        });
+    }
+    Ok(child)
+}
+
+/// Drain this cell’s foreground launches for the completion frame.
+pub fn take_launches() -> Vec<wire::Launch> {
+    LAUNCHES
+        .lock()
+        .map(|mut records| std::mem::take(&mut *records))
+        .unwrap_or_default()
+}
+
 // Resolve both foreground commands and host-owned jobs the same way. Bash
 // must check its own PATH after startup files, not the worker's PATH.
 pub fn resolve(program: &str, mut args: Vec<String>) -> Result<(String, Vec<String>)> {

@@ -1,3 +1,4 @@
+mod composer;
 mod footer;
 pub(in crate::ui) mod status;
 mod title;
@@ -65,7 +66,6 @@ pub(super) fn trust(f: &mut Frame, p: Palette, path: &str, armed: bool) {
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
-use crate::ui::shared::composer::{composer_border, style_composer};
 impl Ui {
     pub fn draw(
         &mut self,
@@ -136,62 +136,33 @@ impl Ui {
         }
         // Keep the footer rows together, with the margin below the path.
         area.height -= u16::from(screen.height >= 12);
-        let padding = if area.width >= 32 { 3 } else { 1 };
-        // Two border cells and two cells for the prompt marker.
-        let input_width = area.width.saturating_sub(4 + 2 * padding).max(1);
-        let searching = self.feed.search.is_some();
-        let rows = if searching {
-            1
-        } else {
-            self.prompt.rows(input_width)
-        };
-        let h = rows.clamp(1, 8.min((area.height as usize / 3).max(1))) as u16;
         let control = busy.and_then(|a| a.control);
         let queued = self.queued(control);
         let queue_height = queued.len() as u16 + u16::from(!queued.is_empty());
-        // The two-column /help sheet and its prompt need 18 rows at 80×24.
-        let reserve = if self.feed.showing_help() { 18 } else { 10 };
-        let spare = area.height.saturating_sub(h + 4 + queue_height + reserve);
-        let inset = u16::from(spare >= 3);
-        let gap = (spare - 2 * inset).min(2);
-        let input_height = h + 2 + 2 * inset;
-        let reserved = input_height + gap + queue_height + 2;
-        let options = self.options(p, area.width, area.height.saturating_sub(reserved + 2));
+        let composer =
+            composer::ComposerLayout::measure(self, area, queue_height, busy.is_some(), p);
         let [body, queue, _, input, menu, footer, project] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(queue_height),
-            Constraint::Length(gap),
-            Constraint::Length(input_height),
-            Constraint::Length(options.len() as u16),
+            Constraint::Length(composer.gap),
+            Constraint::Length(composer.height),
+            Constraint::Length(composer.menu_height()),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
         let body = self.drawer.draw(f, body, p);
-        self.feed.draw(f, body, p);
-        let border = composer_border(p);
-        let inner = border.inner(input).inner(Margin::new(padding, inset));
-        f.render_widget(border, input);
-        let left = self.connection_badge(f, input, p);
-        if let Some(a) = busy {
-            self.activity(f, left, a.start, p);
-        }
-        let [caret, editor] =
-            Layout::horizontal([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
-        let picking = self.feed.selected().is_some();
-        let (marker, field) = match &mut self.feed.search {
-            Some(search) => ("/", &mut search.editor),
-            None => ("▸", &mut self.prompt.area),
-        };
-        f.render_widget(marker.fg(p.accent).bold(), caret);
-        style_composer(field, p, picking);
-        f.render_widget(&*field, editor);
-        if !searching && !picking && (busy.is_none() || control.is_some()) {
+        self.notebook.draw(&mut self.feed, f, body, p);
+        composer.draw(self, f, input, menu, busy.map(|a| a.start), p);
+        if self.feed.search.is_none()
+            && self.feed.selected().is_none()
+            && !self.notebook.composer.active()
+            && (busy.is_none() || control.is_some())
+        {
             let live = control.is_some_and(Control::can_steer);
             self.composer.queue(f, queue, queued, live, p);
             self.composer.buttons(f, input, control.is_some(), live, p);
         }
-        f.render_widget(Paragraph::new(options), menu);
         let inset = Margin::new(1, 0);
         self.footer(f, footer.inner(inset), project.inner(inset), p);
         self.overlay(f, p, screen);

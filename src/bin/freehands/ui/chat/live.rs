@@ -41,8 +41,12 @@ impl Views {
             (Ok(Slash::Peers), "" | "list") | (Ok(Slash::Outbox), "") => Tab::Outbox,
             (Ok(Slash::Trace), "") => Tab::Trace,
             (Ok(Slash::Edits), "") => Tab::Edits,
+            (Ok(Slash::Notebook), "") => {
+                ui.toggle_notebook();
+                return;
+            }
             (Ok(Slash::Code), "") => Tab::Notebook,
-            (Ok(Slash::Code), arg) if arg.starts_with("view ") => {
+            (Ok(Slash::Code | Slash::Notebook), arg) if arg.starts_with("view ") => {
                 let name = arg[5..].trim();
                 let Some(view) = self.notebook.views.iter().find(|v| v.mode().name() == name)
                 else {

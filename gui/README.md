@@ -4,6 +4,7 @@
 
 The workspace chooser does not start an agent until you open or create a session. Switching sessions leaves open agents running; closing the window stops them.
 
+- **Notebook:** use `/notebook` in Chat or start with `--gui --notebook` for [inline cells and the multi-runtime inspector](../docs/code-modes.md#inline-notebook).
 - **Code:** follow the agent's cells or [run your own](../docs/code-modes.md#share-a-repl) between turns.
 - **Context:** [review and edit the working transcript](../docs/getting-started.md#shared-context) without changing chat history.
 - **Peers:** follow [plans, reservations and edits](../docs/peering.md#try-it) from other sessions in the same checkout.

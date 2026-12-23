@@ -27,8 +27,8 @@ pub enum Slash {
     Mcp,
     Peers,
     Outbox,
-    #[value(alias = "notebook")]
     Code,
+    Notebook,
     Edits,
     Trace,
     #[value(alias = "subprocesses")]
@@ -64,7 +64,8 @@ impl Slash {
             Self::Skills => "Show skills and prompts",
             Self::Worktree => "Manage Git worktrees",
             Self::Outbox => "Outbox and activity",
-            Self::Code => "Code view · /code NAME or auto · /code view NAME selects a notebook",
+            Self::Notebook => "Toggle inline cells",
+            Self::Code => "Open Code · NAME switches",
             Self::Edits => "Inspect patches by turn",
             Self::Trace => "Inspect session events",
             Self::Processes => "Inspect subprocesses",
@@ -87,6 +88,7 @@ pub enum Input {
     Quit,
     Cancel,
     Submit(String),
+    RunCell,
     Steer(String),
     // Already expanded when queued; do not interpret it as a command again.
     Promote(String),
@@ -167,6 +169,14 @@ impl Prompt {
             .rsplit(char::is_whitespace)
             .next()?
             .strip_prefix('@')
+    }
+    pub(super) fn ghost(&self) -> Option<&str> {
+        let choice = self.menu.get(self.index)?;
+        if let Some(mention) = choice.strip_prefix('@') {
+            mention.strip_prefix(self.mention()?)
+        } else {
+            choice.strip_prefix(self.area.lines().first()?.as_str())
+        }
     }
     pub fn suggest(&mut self) {
         self.close();

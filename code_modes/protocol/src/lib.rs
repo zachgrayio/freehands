@@ -139,6 +139,16 @@ impl TablePreview {
     }
 }
 
+/// Optional, display-only reports of direct child launches that may have
+/// already exited by the first resource sample. Never use these IDs for control.
+#[derive(Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Launch {
+    pub pid: u32,
+    pub program: String,
+    pub command: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Worker {
@@ -161,6 +171,8 @@ pub enum Worker {
     },
     Completed {
         status: i32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        launches: Vec<Launch>,
         #[serde(default)]
         depth: usize,
         #[serde(default)]

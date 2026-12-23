@@ -51,6 +51,9 @@ struct Options {
     /// Open the native workspace instead of the terminal.
     #[arg(long, global = true)]
     gui: bool,
+    /// Interleave provider cells and results with chat in the terminal or desktop.
+    #[arg(long, global = true)]
+    notebook: bool,
     /// Launch in a new managed Git worktree.
     #[arg(long,global=true, conflicts_with_all=["latest","resume"],value_name="BRANCH")]
     worktree: Option<Option<String>>,
@@ -216,6 +219,10 @@ async fn start() -> Result<()> {
     let _gui_output = cli.options.gui.then(ui::capture::start).transpose()?;
     legacy::on_start(&cli)?;
     let mut o = cli.options;
+    anyhow::ensure!(
+        !o.notebook || matches!(cli.command, None | Some(Action::Tui)),
+        "--notebook is only available for interactive sessions"
+    );
     if o.gui {
         anyhow::ensure!(
             matches!(cli.command, None | Some(Action::Tui)),

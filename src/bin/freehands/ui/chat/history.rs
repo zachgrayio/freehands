@@ -41,16 +41,16 @@ impl super::Ui {
     }
 }
 
-type Sample = (Option<f64>, Option<f64>);
+use freehands::shell::{ProcessInfo, ProcessReport};
 
 // Resource records arrive in completion order, whereas tool_call and the
 // journal are written in submission order. Join by output file, not by
-// command text: parallel calls often run identical commands. Only retain
-// pending samples, never the (potentially large) process trees.
+// command text: parallel calls often run identical commands. Keep only
+// compact identities; process arguments are not written to disk.
 fn samples<'a>(
     dir: &Path,
     stop: &'a CancellationToken,
-) -> impl Iterator<Item = (String, Sample)> + 'a {
+) -> impl Iterator<Item = (String, ProcessReport)> + 'a {
     #[derive(serde::Deserialize)]
     struct Event {
         kind: String,
@@ -62,6 +62,8 @@ fn samples<'a>(
         command: Option<String>,
         cpu: Option<f64>,
         ram: Option<f64>,
+        #[serde(default)]
+        members: Vec<ProcessInfo>,
     }
     let path = dir.join("events.jsonl");
     let mut reader = path
@@ -89,7 +91,20 @@ fn samples<'a>(
             };
             match kind.as_str() {
                 "resources" => {
-                    pending.insert(data.output_file, (data.cpu, data.ram));
+                    let mut report = ProcessReport::default();
+                    report.usage = (data.cpu, data.ram);
+                    report.members = data
+                        .members
+                        .into_iter()
+                        .take(128)
+                        .map(|mut m| {
+                            if let Some((_, name)) = m.image.rsplit_once(['/', '\\']) {
+                                m.image = name.to_owned();
+                            }
+                            m
+                        })
+                        .collect();
+                    pending.insert(data.output_file, report);
                 }
                 "tool_call" => {
                     let sample = pending.remove(&data.output_file).unwrap_or_default();

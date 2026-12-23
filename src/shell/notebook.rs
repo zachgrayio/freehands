@@ -68,8 +68,10 @@ pub struct NotebookCell {
     pub code: String,
     /// Raw result without protocol status.
     pub output: String,
-    /// Structured data for live cells only.
-    pub table: Option<protocol::TablePreview>,
+    /// Unique invocation output. Match display events by path, never by source text.
+    pub output_file: Option<std::path::PathBuf>,
+    /// Bounded preview only. Keeping it for display does not pin the private row cache.
+    pub table: Option<Arc<protocol::TablePreview>>,
     /// Private live-only row cache, removed with the final cell snapshot.
     pub table_file: Option<tempfile::TempPath>,
     /// Whether the interpreter rejected the phrase.
@@ -458,6 +460,7 @@ impl Worker {
                     self.send(&Host::JobResult { result }).await?;
                 }
                 Response::Completed {
+                    launches,
                     status,
                     depth,
                     bindings,
@@ -480,6 +483,13 @@ impl Worker {
                             && detail.len() <= 4096),
                         "Invalid notebook binding"
                     );
+                    if !launches.is_empty() {
+                        #[cfg(unix)]
+                        let pid = Some(self.leader);
+                        #[cfg(windows)]
+                        let pid = self.child.id();
+                        monitor::history::launches(path, pid, launches);
+                    }
                     break (status, depth, bindings, table);
                 }
                 _ => anyhow::bail!("Unexpected worker response"),
@@ -962,7 +972,8 @@ impl Notebook {
                             .as_ref()
                             .filter(|t| t.cached_rows > t.rows.len())
                             .and(table_file),
-                        table,
+                        output_file: Some(path.to_owned()),
+                        table: table.map(Arc::new),
                         failed: code != 0,
                         elapsed: started.elapsed(),
                         completed_at: Instant::now(),

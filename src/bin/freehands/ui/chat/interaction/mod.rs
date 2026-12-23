@@ -73,6 +73,21 @@ impl Ui {
         self.handle(event, true)
     }
     pub(super) fn handle(&mut self, event: Event, idle: bool) -> Input {
+        // An edit, a focus change, or opening a different UI while a check is
+        // pending must not let a delayed result execute an abandoned cell.
+        if matches!(&event,Event::Key(k) if k.kind!=KeyEventKind::Release)
+            || matches!(
+                &event,
+                Event::FocusLost
+                    | Event::Paste(_)
+                    | Event::Mouse(crossterm::event::MouseEvent {
+                        kind: MouseEventKind::Down(_),
+                        ..
+                    })
+            )
+        {
+            self.notebook.composer.cancel_submit();
+        }
         if self.preferences.active() {
             self.preferences.input(event);
             return Input::None;
@@ -107,6 +122,24 @@ impl Ui {
                 }
                 None => Input::None,
             };
+        }
+        if self.feed.notebook()
+            && let Some(input) = self.notebook.composer.pick(&event)
+        {
+            ui.selection.cancel();
+            return input;
+        }
+        if self.feed.notebook() && self.notebook.input(&event, &mut self.feed) {
+            ui.selection.cancel();
+            return Input::None;
+        }
+        if self.feed.notebook()
+            && self.feed.search.is_none()
+            && self.feed.selected().is_none()
+            && let Some(input) = self.notebook.composer.input(&event, idle)
+        {
+            ui.selection.cancel();
+            return input;
         }
         match event {
             Event::Resize(..) => {

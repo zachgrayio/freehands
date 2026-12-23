@@ -199,6 +199,8 @@ with tempfile.TemporaryDirectory() as tmp:
             start_new_session=sys.platform != 'win32', stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=stderr) as proc:
 
+        bindings = {}
+
         def cell(code, expected, status=0, env=None, jobs=()):
             reply = send(type='execute', action='eval', code=code, description='',
                          output=str(output), env=env or [])
@@ -208,12 +210,21 @@ with tempfile.TemporaryDirectory() as tmp:
             assert output.stat().st_size <= 4 * 1024 * 1024
             text = output.read_text(encoding='utf-8')
             output.unlink()
+            bindings.clear()
+            bindings.update((name, (group, detail)) for group, name, detail in reply.pop('bindings'))
             assert reply == {'type': 'completed', 'status': status}, (code, reply, text[:500])
             assert expected in text, (code, text[:500])
             return text
 
         assert send(type='initialize', protocol=1)['type'] == 'ready'
         template_recovery(cell)
+        assert bindings['word'][0] == 'Values' and bindings['twice'][0] == 'Functions', bindings
+        assert bindings['Holder'][0] == 'Types' and 'broken_twice' not in bindings, bindings
+        assert 'std' not in bindings and 'fh' not in bindings, bindings
+        cell('auto list_project = [] { return 7; };', '')
+        assert bindings['list_project'][0] == 'Functions', bindings
+        cell('int failed_helper() { return missing; }', 'error:', 1)
+        assert 'failed_helper' not in bindings and 'list_project' in bindings
         failed_cell_recovery(cell)
         cell('''#ifndef _LIBCPP_VERSION
 #error bundled cells require libc++
@@ -348,6 +359,16 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
         cell('fh::spawn({});', 'empty command', 1)
         bundled_session(cell)
         cell('puts("alive");', 'alive')
+        # Refresh one name, then evict the next oldest. A code-only input must
+        # not bring any evicted names back from earlier translation units.
+        cell(''.join(f'extern int binding_{i};' for i in range(512)), '')
+        assert len(bindings) == 512 and 'binding_0' in bindings
+        cell('extern int binding_0; extern int binding_512;', '')
+        assert len(bindings) == 512 and 'binding_1' not in bindings
+        assert list(bindings)[-2:] == ['binding_0', 'binding_512']
+        snapshot = list(bindings.items())
+        cell('puts("done");', 'done')
+        assert list(bindings.items()) == snapshot
         reply = send(type='execute', action='inspect', code='x', description='',
                      output=str(output), env=[])
         assert reply['type'] == 'error' and not output.exists()

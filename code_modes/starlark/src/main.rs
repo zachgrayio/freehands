@@ -385,6 +385,7 @@ fn main() -> Result<()> {
                     .transpose()?
                     .unwrap_or_default();
                 Worker::Completed {
+                    launches: worker::take_launches(),
                     table: None,
                     status,
                     depth: book.0.len(),

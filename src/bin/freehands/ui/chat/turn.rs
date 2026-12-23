@@ -120,6 +120,8 @@ impl Ui {
                 self.feed.waiting = None
             }
             Update::ToolResult {
+                processes,
+                output_file,
                 id,
                 summary,
                 output,
@@ -127,7 +129,15 @@ impl Ui {
                 // A command can also initialize a repository, or run on a
                 // filesystem without notifications. Retry once per batch.
                 self.refresh_workspace |= self.branch.is_none();
-                self.feed.finish_tool(&id, &summary, &output);
+                self.feed.complete_tool(
+                    &id,
+                    &summary,
+                    &output,
+                    processes,
+                    output_file
+                        .as_deref()
+                        .map(|path| (self.notebook.views.as_slice(), path)),
+                );
                 self.feed.tool_phase();
             }
             Update::Workspace(patch) => self.feed.inline_diff(super::feed::plain_patch(patch)),

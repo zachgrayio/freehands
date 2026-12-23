@@ -1499,3 +1499,43 @@ async fn auto_view_preserves_drafts_without_restricting_tools() -> anyhow::Resul
     assert_eq!(sessions[0].code_mode.expect("session mode").name(), "auto");
     Ok(())
 }
+
+#[tokio::test]
+async fn notebook_auto_renders_live_tables_and_toggles_without_changing_tools() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--notebook", "--auto-providers", "sql,starlark"],
+    )
+    .await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Filter bindings").await;
+    term.type_keys("run both providers\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "sql");
+    assert_eq!(first["tools"][1]["name"], "starlark");
+    let calls = json!([
+        {"type":"function_call","name":"sql","call_id":"query","arguments":json!({"action":"eval","code":"SELECT i AS price FROM range(12) t(i)"}).to_string()},
+        {"type":"function_call","name":"starlark","call_id":"star","arguments":json!({"action":"eval","code":"notebook_test = 726"}).to_string()}
+    ]);
+    send(&mut ws, done("mixed", calls)).await;
+    recv(&mut ws).await;
+    term.until("6/12 rows").await;
+    send(&mut ws, done("done", say("Completed both."))).await;
+    term.until("Worked for").await;
+    term.type_keys("/notebook\r");
+    term.until("Tasks (2)").await;
+    term.type_keys("/notebook\r");
+    term.until("6/12 rows").await;
+    term.type_keys("check providers\r");
+    let second = recv(&mut ws).await;
+    assert_eq!(second["tools"], first["tools"]);
+    send(&mut ws, done("finish", say("Still auto."))).await;
+    term.until("Still auto.").await;
+    Ok(())
+}

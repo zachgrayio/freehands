@@ -26,7 +26,7 @@ pub(super) struct Sampler {
     job: JobObjectHandle,
     cpus: u32,
     memory: u64,
-    pub(super) members: Vec<serde_json::Value>,
+    pub(super) members: super::Members,
 }
 
 impl Sampler {
@@ -48,7 +48,7 @@ impl Sampler {
             job,
             cpus,
             memory: info.ullTotalPhys,
-            members: Vec::new(),
+            members: Default::default(),
         })
     }
 
@@ -72,7 +72,7 @@ impl Sampler {
         }
         // Job accounting includes CPU charged to already-exited children, in 100 ns units.
         let cpu = (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7 / self.cpus as f64;
-        self.members.clear();
+        self.members.rows.clear();
         let ram = working_set(job, info.ActiveProcesses as usize, &mut self.members)
             .filter(|_| self.memory > 0)
             .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
@@ -241,7 +241,7 @@ pub(in crate::shell) fn notebook_members(
     Some(extra)
 }
 
-fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>) -> Option<u64> {
+fn working_set(job: HANDLE, active: usize, members: &mut super::Members) -> Option<u64> {
     let mut total = 0;
     let mut found = false;
     for pid in pids(job, active)? {
@@ -263,8 +263,11 @@ fn working_set(job: HANDLE, active: usize, members: &mut Vec<serde_json::Value>)
                     size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
                 ) != 0
             {
-                if let Some(row) = process_info(handle, pid, stats.WorkingSetSize) {
-                    members.push(row);
+                if let Some(mut row) = process_info(handle, pid, stats.WorkingSetSize) {
+                    let key = (pid as u64, row["created"].as_u64().unwrap_or_default());
+                    members.capture(key, || command_line(handle));
+                    row["parent"] = parent(handle).into();
+                    members.rows.push(row);
                 }
                 total += stats.WorkingSetSize as u64;
                 found = true;
@@ -301,4 +304,68 @@ fn process_info(handle: HANDLE, pid: usize, bytes: usize) -> Option<serde_json::
     Some(
         serde_json::json!({"pid":pid,"created":ticks(start),"image":String::from_utf16_lossy(&image[..len as usize]),"duration_s":elapsed as f64/1e7,"cpu":100.*(ticks(kernel)+ticks(user)) as f64/elapsed.max(1) as f64,"bytes":bytes,"running":true}),
     )
+}
+
+// Both queries operate on the same limited-rights handle already verified by
+// IsProcessInJob. Never open a parent or read arbitrary process memory.
+fn parent(handle: HANDLE) -> Option<usize> {
+    use windows_sys::{
+        Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation},
+        Win32::System::Threading::PROCESS_BASIC_INFORMATION,
+    };
+    let mut info = PROCESS_BASIC_INFORMATION::default();
+    // SAFETY: live job member and a correctly sized class-specific result.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            ProcessBasicInformation,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+            null_mut(),
+        )
+    };
+    (status >= 0).then_some(info.InheritedFromUniqueProcessId)
+}
+
+fn command_line(handle: HANDLE) -> Option<String> {
+    use windows_sys::{
+        Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
+        Win32::Foundation::UNICODE_STRING,
+    };
+    // Pointer-aligned local buffer. Oversized or unavailable lines are omitted.
+    let mut storage = vec![0usize; 16384 / size_of::<usize>()];
+    let mut written = 0;
+    let capacity = size_of_val(storage.as_slice());
+    // SAFETY: live verified member. The output buffer is writable and aligned
+    // for UNICODE_STRING; the class returns the text in this same buffer.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            ProcessCommandLineInformation,
+            storage.as_mut_ptr().cast(),
+            capacity as u32,
+            &mut written,
+        )
+    };
+    if status < 0 || written as usize > capacity || (written as usize) < size_of::<UNICODE_STRING>()
+    {
+        return None;
+    }
+    // SAFETY: validate the returned offset against local storage before use;
+    // never dereference the pointer supplied in the result.
+    let header = unsafe { &*storage.as_ptr().cast::<UNICODE_STRING>() };
+    let offset = (header.Buffer as usize).checked_sub(storage.as_ptr() as usize)?;
+    let length = usize::from(header.Length);
+    if offset < size_of::<UNICODE_STRING>()
+        || offset % 2 != 0
+        || length % 2 != 0
+        || offset.checked_add(length)? > written as usize
+    {
+        return None;
+    }
+    // SAFETY: validated an aligned in-buffer UTF-16 range above.
+    let text = unsafe {
+        std::slice::from_raw_parts(storage.as_ptr().cast::<u16>().add(offset / 2), length / 2)
+    };
+    Some(String::from_utf16_lossy(text))
 }

@@ -14,5 +14,7 @@ example = "int answer = 6 * 7;\nanswer"
 
 [capabilities]
 persistent = true
+bindings = true
+diagnostics = true
 managed_jobs = true
 inspect = true

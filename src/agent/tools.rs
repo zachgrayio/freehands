@@ -348,6 +348,8 @@ impl Help {
             })
             .await;
             c.emit(Event::ToolResult {
+                output_file: None,
+                processes: Default::default(),
                 id: self.id.clone(),
                 summary: title.clone(),
                 output: out.clone(),
@@ -409,10 +411,12 @@ async fn run_wave(
                 .await
                 .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
             let duration_s = start.elapsed().as_secs_f32();
-            tracking.finish(s).await;
+            let processes = tracking.finish(s).await;
             let summary = format!("{title} · exit {code} · {duration_s:.1}s");
             if c.has_display() {
                 c.emit(Event::ToolResult {
+                    processes,
+                    output_file: Some(job.path.clone()),
                     id: job.id.clone(),
                     summary: summary.clone(),
                     output: out.clone(),

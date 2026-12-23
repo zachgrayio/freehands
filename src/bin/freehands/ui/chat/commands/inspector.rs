@@ -78,8 +78,13 @@ impl Command {
                 Ok("Saved transcript.json · chat history unchanged".into())
             }
             Command::Eval(code) => {
-                let exit = a.user_cell(&code, cancel).await?;
-                anyhow::ensure!(exit == 0, "Evaluation failed · draft retained");
+                let view = a.notebook_view();
+                feed.user_start(&view, &code, None);
+                let result = a.user_notebook(Some(&code), cancel).await;
+                anyhow::ensure!(
+                    feed.user_done(&view, result)? == 0,
+                    "Evaluation failed · draft retained"
+                );
                 Ok(String::new())
             }
             Command::Pop => {

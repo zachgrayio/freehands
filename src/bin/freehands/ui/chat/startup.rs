@@ -52,6 +52,7 @@ pub(in crate::ui) async fn drive(
         theme,
         ..Default::default()
     };
+    ui.feed.set_notebook(options.notebook);
     let prepare = async {
         (settings.tool, settings.max_parallel_reads) = code_options
             .resolve(&settings.home, session.meta.code_mode)
@@ -273,6 +274,9 @@ impl Ui {
                 .listen_with_drafts(a, Some(std::mem::take(&mut self.drafts)))
                 .await;
         }
+        feed.set_notebook(self.feed.notebook());
+        self.notebook = Default::default();
+        self.notebook.attach(a);
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

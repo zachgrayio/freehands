@@ -1,4 +1,6 @@
 // Native Freehands v1 worker. Keep the JIT in this supervised process.
+#include "bindings.h"
+#include "diagnostics.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Interpreter/Interpreter.h"
 #include "llvm/Support/JSON.h"
@@ -331,7 +333,8 @@ int main(int, char **argv) {
     sendFrame(out, Object{{"type", "error"}, {"message", message}});
     return 1;
   };
-  bool used = false, inspected = false;
+  Bindings bindings;
+  bool used = false, inspected = false, checkOnly = false;
   std::unique_ptr<clang::Interpreter> interp;
   for (;;) {
     unsigned char header[4];
@@ -364,7 +367,8 @@ int main(int, char **argv) {
                                     {"name", "cpp"}, {"instructions", prompt}, {"jobs", jobs}});
     }
     if (!interp && type == "initialize") {
-      auto created = initialize(argv[0]);
+      checkOnly = request->getBoolean("check_only").value_or(false);
+      auto created = checkOnly ? draftParser() : initialize(argv[0]);
       if (!created) {
 #ifdef _WIN32
         auto message = jitErrorMessage(created.takeError());
@@ -377,8 +381,14 @@ int main(int, char **argv) {
       interp = std::move(*created);
       if (!sendFrame(out, Object{{"type", "ready"}, {"protocol", 1}, {"name", "cpp"},
                                  {"capabilities", Object{{"persistent", true}, {"inspect", true},
-                                                         {"managed_jobs", true}}}}))
+                                                         {"managed_jobs", true}, {"bindings", true},
+                                                         {"diagnostics", true}}}}))
         return 1;
+    } else if (interp && checkOnly) {
+      auto code = request->getString("code");
+      if (type != "check" || !code) return reject("Expected draft to check");
+      return !sendFrame(out, Object{{"type", "diagnostics"},
+                                    {"errors", checkDraft(*interp, *code)}});
     } else if (interp && type == "execute") {
       if (used && request->getString("action") == "inspect") {
         sendFrame(out, Object{{"type", "error"}, {"message", "inspect requires a fresh worker"}});
@@ -395,7 +405,9 @@ int main(int, char **argv) {
         sendFrame(out, Object{{"type", "error"}, {"message", "Invalid cell or failed output/environment setup or restoration"}});
         return 1;
       }
-      if (!sendFrame(out, Object{{"type", "completed"}, {"status", *status}}))
+      if (!inspected && !*status) bindings.record(*interp);
+      if (!sendFrame(out, Object{{"type", "completed"}, {"status", *status},
+                                 {"bindings", bindings.snapshot()}}))
         return 1;
 #ifndef _WIN32
     } else if (interp && type == "drain") {
