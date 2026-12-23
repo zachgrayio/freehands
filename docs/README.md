@@ -1,6 +1,6 @@
 # Freehands documentation
 
-Start with [Getting started](getting-started.md) to install Freehands, sign in and open a project. Tools run with your permissions, without a sandbox or confirmation.
+Start with [Getting started](getting-started.md) to install Freehands, sign in and open a project. For an illustrated architectural walkthrough of the harness loop, code modes, OS process supervision and shared-memory peering, see [A Visual Guide to Freehands](visual-guide.md). Tools run with your permissions, without a sandbox or confirmation.
 
 ## Work with the agent
 
