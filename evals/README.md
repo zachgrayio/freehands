@@ -103,6 +103,49 @@ FREEHANDS_TEST_IMAGE=ubuntu:24.04 python -m unittest evals.tests.test_notebook  
 python -m evals.tests.check_self_edit --tool ocaml "$TASKS/t7"  # real task, no grader
 ```
 
+## Claude models
+
+Add `--model claude-fable-5-2` or `--model claude-opus-5-6` to the Harbor matrix, the 26-task runner or DABstep. Both run at the same high effort as the default `gpt-6.3-astra`. These runs cover Freehands only: Codex, Python Freehand, `--chatgpt-helper` and PeerBench are not supported.
+
+Requests go through [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) **8.1.36 or newer** on the Docker host. Configure an Anthropic **API key**, a separate client key and `cloak.mode: never`, and bind the proxy to loopback so task containers cannot reach it:
+
+```yaml
+config-version: 8
+server: {host: "127.0.0.1", port: 8317}
+access: {api-keys: ["<client-key>"]}
+api-keys:
+  claude:
+    - name: anthropic
+      keys:
+        - api-key: "<anthropic-api-key>"
+          cloak: {mode: "never"}
+```
+
+Only the proxy holds the Anthropic key, and only the meter holds the client key. Containers get the usual per-trial token. Preflight as below, then add `--run` and `--budget` for a **paid** run. Start with one cheap task:
+
+```bash
+export CLIPROXYAPI_KEY="<client-key>"   # --proxy-url overrides http://127.0.0.1:8317/v1
+claude=(--model claude-opus-5-6)
+
+python -m evals.harbor.matrix --tasks "$RUNS/swe16" "${claude[@]}" --tool auto --only v22 \
+    --run "$RUNS/opus-smoke" --budget 2
+
+python -m evals.harbor.matrix --tasks "$RUNS/swe16" "${claude[@]}" --tool auto   # or --tool ocaml
+"${dab[@]}" "${claude[@]}" --only 8 21 38 178 1472 1513 1702 1819 2528           # SQL; add --tool auto for Auto
+```
+
+The matrix requires `--tool` for Claude models. Give each model and mode its own run directory. `--budget` covers one run, so split a total limit between them.
+
+| USD per million tokens | Uncached input | Cached input | Output |
+|---|---:|---:|---:|
+| `claude-fable-5-2` | 10.00 | 0.20 | 40.00 |
+| `claude-opus-5-6` | 5.00 | 0.20 | 20.00 |
+
+- **Costs are upper estimates.** The proxy reports cache writes as ordinary input, so all uncached input is charged at the 5-minute write rate, which `freehands exec` uses by default. The base input rates are $8 and $4. There is no long-context surcharge.
+- **Reasoning tokens are recorded as unknown.** The proxy only guesses them; output tokens already include them.
+- **The model is recorded** in `usage.jsonl`, the matrix `results.csv` and exports.
+- **Live runs first check the proxy's model list.** This is free, but it cannot confirm the proxy version, cloaking or which Anthropic credential is in use.
+
 ## Live trials and accounting
 
 **Live trials consume API credits or subscription quota.** Keep raw runs outside Git—logs can contain prompts, commands, credentials and model output. Set `OPENAI_API_KEY` on the host or use [host login](#optional-host-chatgpt-login). Only temporary tokens enter containers; run on an isolated host.
@@ -115,7 +158,7 @@ OUT=$(mktemp -d "$RUNS/harbor-XXXXXX")
 
 The 26-task runner runs serially (`--override-cpus N` sets CPUs per agent; `--include-python` adds Python Freehand). Resume between trials with the same command, directory and binaries; partial jobs or token mismatches stop the run for inspection.
 
-The [meter](meter.py) stops before the next request (not mid-request) and concurrent requests can overshoot `--budget`. Estimates use $8/M input, $0.40/M cached read, $10/M cache write, and $40/M output including reasoning (above 272k input tokens: doubled input rates and $60/M output). The API route caps responses at 32,768 output tokens.
+The [meter](meter.py) stops before the next request (not mid-request) and concurrent requests can overshoot `--budget`. For the default model, estimates use $8/M input, $0.40/M cached read, $10/M cache write, and $40/M output including reasoning (above 272k input tokens: doubled input rates and $60/M output). The API route caps responses at 32,768 output tokens.
 
 ### Optional host ChatGPT login
 

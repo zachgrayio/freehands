@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from statistics import mean, median
 
+from ..meter import CLAUDE, MODEL, token_cost
+
 SUITES = {
     't': 'Terminal-Bench',
     'v': 'SWE-bench Verified',
@@ -20,7 +22,8 @@ ARMS = ('self', 'codex')
 
 
 def arms_for(checks):
-    arms = ('self',) if 'dabstep' in checks and 'codex_version' not in checks else ARMS
+    solo = checks.get('model') in CLAUDE or ('dabstep' in checks and 'codex_version' not in checks)
+    arms = ('self',) if solo else ARMS
     return (*arms, 'python') if 'python_freehand_version' in checks else arms
 
 
@@ -85,6 +88,9 @@ def extract(root, *, partial=False):
     plan = checks.get('auth') == 'chatgpt'
     if any((r.get('auth') == 'chatgpt') != plan for r in usage):
         raise ValueError('Meter authentication does not match the run plan')
+    model = checks.get('model', MODEL)
+    if any(r.get('model', MODEL) != model for r in usage):
+        raise ValueError('Metered model does not match the run plan')
     arms = arms_for(checks)
     jobs = {f'{key}-{arm}' for key in checks['selected'] for arm in arms}
     actual = {f.name for f in (root / 'jobs').iterdir() if f.is_dir()}
@@ -161,6 +167,7 @@ def extract(root, *, partial=False):
                     **counts,
                     estimated_usd=round(sum(c['usd'] for c in calls), 7),
                     flat_usd=round(
+                        token_cost(model, *counts.values()) if model in CLAUDE else
                         (10 * counts['input'] - 9 * counts['cached'] + 50 * counts['output']) / 1e6,
                         7,
                     ),

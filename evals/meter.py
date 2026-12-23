@@ -7,8 +7,10 @@ import os
 import secrets
 import subprocess
 import time
+import urllib.request
 from collections import Counter
 from contextlib import AsyncExitStack, asynccontextmanager
+from urllib.parse import urlsplit
 
 import aiohttp
 import zstandard
@@ -19,6 +21,15 @@ from .distribution import AUTO_PROVIDERS
 MODEL = 'gpt-6.3-astra'
 EFFORT = 'high'
 URL = 'https://api.openai.com/v1/responses'
+# Optional models, reached through a CLIProxyAPI on the host's loopback interface.
+# USD per million tokens: uncached input (at the 5-minute cache write rate), cached, output.
+CLAUDE = {
+    'claude-fable-5-2': (10, 0.2, 40),
+    'claude-opus-5-6': (5, 0.2, 20),
+}
+# Freehands does not know this limit, and without it never compacts automatically.
+CLAUDE_CONTEXT = 1_000_000
+PROXY_URL = 'http://127.0.0.1:8317/v1'
 LIMIT = 32 << 20
 OUTPUT_CAP = 32_768
 
@@ -39,6 +50,40 @@ def auto_routes(output):
             'action': action if action in ('eval', 'inspect', 'help', 'stack', 'pop') else 'invalid',
         })
     return routes
+
+
+def token_cost(model, i, c, w, o):
+    if model in CLAUDE:
+        # The proxy reports cache writes as ordinary input. Charge all uncached
+        # input at the write rate, so the budget can only stop early.
+        uncached, cached, output = CLAUDE[model]
+        return ((i - c) * uncached + c * cached + o * output) / 1e6
+    return (
+        (max(0, i - c - w) * 8 + c * 0.4 + w * 10) * (2 if i > 272000 else 1)
+        + o * (60 if i > 272000 else 40)
+    ) / 1e6
+
+
+def proxy_url(value):
+    """Accept only a proxy on this host, so its key never crosses a network."""
+    url = urlsplit(value)
+    if (url.scheme != 'http' or url.hostname not in ('127.0.0.1', 'localhost', '::1')
+            or url.path.rstrip('/') != '/v1' or url.query or url.fragment or url.username):
+        raise ValueError('Expected a loopback URL such as ' + PROXY_URL)
+    return value.rstrip('/')
+
+
+def check_proxy(url, key, model):
+    # Lists the local catalog. This does not send an inference request.
+    request = urllib.request.Request(url + '/models', headers={'Authorization': 'Bearer ' + key})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=10) as res:
+            models = {m['id'] for m in json.load(res)['data']}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f'Cannot list CLIProxyAPI models: {exc}') from exc
+    if model not in models:
+        raise SystemExit(f'CLIProxyAPI does not offer {model}')
 
 
 def gateway():
@@ -214,9 +259,16 @@ async def plan_socket(helper):
 class Meter:
     output_cap = OUTPUT_CAP
 
-    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False, python=False, expected_tool=None):
+    def __init__(self, root, job, key, budget, *, plan_helper=None, codex=False, python=False, expected_tool=None,
+                 model=MODEL, url=None):
         if plan_helper is not None and key is not None:
             raise ValueError('Choose one authentication route')
+        if (model in CLAUDE) != (url is not None):
+            raise ValueError('Claude models, and only those, require a proxy URL')
+        if model not in (MODEL, *CLAUDE) or (model in CLAUDE and (plan_helper or codex or python)):
+            raise ValueError('Unsupported model or arm')
+        self.model = model
+        self.url = None if url is None else proxy_url(url) + '/responses'
         self.plan_helper = plan_helper
         self.codex = codex
         self.python = python
@@ -241,7 +293,7 @@ class Meter:
     def prepare(self, obj):
         self.check_budget()
         if (
-            obj.get('model') != MODEL
+            obj.get('model') != self.model
             or not isinstance(obj.get('reasoning'), dict)
             or obj['reasoning'].get('effort') != EFFORT
             or obj.get('service_tier') not in (None, 'auto', 'default')
@@ -318,10 +370,7 @@ class Meter:
         c, w = detail.get('cached_tokens', 0), detail.get('cache_write_tokens', 0)
         if not (0 <= c <= i and 0 <= w <= i and o >= 0):
             raise ValueError('Invalid token counts')
-        cost = (
-            (max(0, i - c - w) * 8 + c * 0.4 + w * 10) * (2 if i > 272000 else 1)
-            + o * (60 if i > 272000 else 40)
-        ) / 1e6
+        cost = token_cost(self.model, i, c, w, o)
         row = {'job': self.job, 'input': i, 'cached': c, 'write': w, 'output': o, 'usd': cost}
         row.update(self.diagnostics)
         if self.expected_tool == 'auto':
@@ -334,6 +383,10 @@ class Meter:
                 cache_write_reported='cache_write_tokens' in detail,
             )
         row['reasoning_tokens'] = (u.get('output_tokens_details') or {}).get('reasoning_tokens')
+        if self.model in CLAUDE:
+            # The proxy guesses reasoning from visible thinking text, which is usually
+            # empty. Output tokens already include it, so record the split as unknown.
+            row.update(model=self.model, reasoning_tokens=None)
         if event['type'] != 'response.completed':
             row['incomplete_reason'] = (response.get('incomplete_details') or {}).get('reason')
             # Only the last unfinished tool call, never messages or reasoning content.
@@ -503,7 +556,7 @@ class Meter:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600)) as client:
             if req.method == 'GET':
                 async with client.ws_connect(
-                    URL,
+                    self.url or URL,
                     headers=headers,
                     max_msg_size=LIMIT,
                     autoping=False,
@@ -518,7 +571,7 @@ class Meter:
                 payload = self.prepare(obj)
                 headers['Content-Type'] = 'application/json'
                 async with client.post(
-                    URL, data=payload.encode(), headers=headers, allow_redirects=False
+                    self.url or URL, data=payload.encode(), headers=headers, allow_redirects=False
                 ) as res:
                     # Python Freehand's upstream Harbor runtime requests plain JSON.
                     if not obj.get('stream'):

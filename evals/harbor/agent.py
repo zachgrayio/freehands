@@ -19,7 +19,8 @@ class RustAgent(BaseAgent):
 
     def __init__(
         self, *args, memory_mode='self', tool='ocaml', reasoning_effort='medium',
-        max_turns=1000, max_parallel_reads=None, compaction_threshold=None, **kwargs,
+        max_turns=1000, max_parallel_reads=None, compaction_threshold=None,
+        context_window=None, **kwargs,
     ):
         super().__init__(*args, **kwargs)
         if memory_mode not in ('self', 'api'):
@@ -33,6 +34,9 @@ class RustAgent(BaseAgent):
         self.threshold = None if compaction_threshold is None else int(compaction_threshold)
         if self.threshold is not None and (self.threshold < 1 or self.mode != 'self'):
             raise ValueError('compaction_threshold requires self mode and a positive token count')
+        self.context_window = None if context_window is None else int(context_window)
+        if self.context_window is not None and self.context_window < 1:
+            raise ValueError('context_window requires a positive token count')
         self.reads = max_parallel_reads if max_parallel_reads is not None else os.getenv('FREEHANDS_PARALLEL_READS')
         if self.max_turns < 1 or (self.reads is not None and int(self.reads) < 1):
             raise ValueError('Expected positive step and read limits')
@@ -94,6 +98,8 @@ class RustAgent(BaseAgent):
             args += ['--parallel-reads', str(int(self.reads))]
         if self.threshold is not None:
             args += ['--compaction-threshold', str(self.threshold)]
+        if self.context_window is not None:
+            args += ['--context-window', str(self.context_window)]
         if base.startswith('http://'):
             args.append('--allow-private-http')
         # Like codex exec, read the original prompt on stdin, never as shell syntax.

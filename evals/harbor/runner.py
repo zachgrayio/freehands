@@ -17,11 +17,39 @@ from harbor.models.task.task import Task
 
 from ..distribution import CODEX_FILES, digest, distribution_files, installed_binary
 from .export import arms_for, extract
-from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
+from ..meter import (
+    CLAUDE, CLAUDE_CONTEXT, EFFORT, MODEL, PROXY_URL, Meter, check_plan, check_proxy, gateway,
+    proxy_url, spent,
+)
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 HARBOR = Path(sys.executable).with_name('harbor')
+
+
+def model_options(parser):
+    parser.add_argument('--model', choices=(MODEL, *CLAUDE), default=MODEL,
+                        help='Claude models run Freehands only, through a host CLIProxyAPI')
+    parser.add_argument('--proxy-url', type=proxy_url, metavar='URL',
+                        help=f'Loopback CLIProxyAPI for Claude models (default: {PROXY_URL})')
+
+
+def check_model(parser, args):
+    if args.model not in CLAUDE:
+        if args.proxy_url:
+            parser.error('--proxy-url is only for Claude models')
+        return
+    if args.codex or args.include_python or args.chatgpt_helper or getattr(args, 'python_only', False):
+        parser.error('Claude models run Freehands only, without Codex, Python or --chatgpt-helper')
+    args.proxy_url = args.proxy_url or PROXY_URL
+
+
+def proxy_key(args):
+    key = os.getenv('CLIPROXYAPI_KEY') or dotenv_values(REPO / '.env').get('CLIPROXYAPI_KEY')
+    if not key:
+        raise SystemExit('Set CLIPROXYAPI_KEY to the client key of the host proxy')
+    check_proxy(args.proxy_url, key, args.model)
+    return key
 
 
 def check_harbor():
@@ -58,6 +86,7 @@ def check_helper(args, checks):
 
 def preflight(args, checks=None):
     is_dabstep = getattr(args, 'dabstep', False)
+    model = getattr(args, 'model', MODEL)
     if is_dabstep:
         from . import dabstep
 
@@ -71,7 +100,7 @@ def preflight(args, checks=None):
             if digest(HERE / 'selection.json') != checks['selection_sha256']:
                 raise SystemExit('Frozen selection changed')
         check_tasks(args, checks)
-    if not is_dabstep or args.codex:
+    if args.codex or not (is_dabstep or model in CLAUDE):
         for name, expected in CODEX_FILES.items():
             if digest(args.codex / name) != expected:
                 raise SystemExit(f'Wrong Codex distribution: {name}')
@@ -86,11 +115,13 @@ def preflight(args, checks=None):
                   provider_sha256={name: digest(path) for name, path in files.items()})
     checks['override_cpus'] = args.override_cpus
     check_helper(args, checks)
+    if model in CLAUDE:
+        checks.update(auth='cliproxyapi', context_window=CLAUDE_CONTEXT)
     bridge = gateway()
     comparison = 'vs Codex 0.178.0' if args.codex else ''
     if is_dabstep:
         comparison = (comparison + ' on DABstep').strip()
-    print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) {comparison}, Docker bridge {bridge}')
+    print(f'{model} {EFFORT}, Rust self ({args.tool}) {comparison}, Docker bridge {bridge}')
     if args.include_python:
         from .pinned_freehand import VERSION
 
@@ -104,9 +135,11 @@ def preflight(args, checks=None):
 async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
     root = args.run
     job = f'{task}-{arm}'
+    model = getattr(args, 'model', MODEL)
     meter = meter_type(
         root, job, key, args.budget, plan_helper=args.chatgpt_helper, codex=arm == 'codex',
         python=arm == 'python', expected_tool=args.tool if arm == 'self' else None,
+        model=model, url=args.proxy_url if model in CLAUDE else None,
     )
     port = await meter.start(bridge)
     try:
@@ -127,6 +160,8 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
             env['FREEHANDS_SELF_CONTINUATION'] = '1' if args.self_continuation else '0'
             adapter = 'dabstep:DABstepAgent' if is_dabstep else 'agent:RustAgent'
             agent = [f'evals.harbor.{adapter}', '--ak', 'memory_mode=self', '--ak', f'tool={args.tool}']
+            if model in CLAUDE:
+                agent += ['--ak', f'context_window={CLAUDE_CONTEXT}']
         elif arm == 'python':
             import freehand
 
@@ -153,7 +188,7 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
             '--job-name',
             job,
             '-m',
-            'openai/' + MODEL,
+            'openai/' + model,
             '--ak',
             'reasoning_effort=' + EFFORT,
             '-a',
@@ -176,9 +211,10 @@ async def launch(args, key, bridge, task, arm, *, meter_type=Meter):
 
 def audit(root):
     rows = extract(root, partial=True)
+    model = json.loads((root / 'extended-checks.json').read_text()).get('model', MODEL)
     for row in rows:
         if (
-            row['model'] != MODEL
+            row['model'] != model
             or row['effort'] != EFFORT
             or (row['arm'] == 'codex' and row['version'] != '0.178.0')
         ):
@@ -195,7 +231,7 @@ async def run(args, checks, bridge, key):
     with (root / 'pilot.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         plan = root / 'extended-checks.json'
-        checks.update(model=MODEL, effort=EFFORT)
+        checks.update(model=args.model, effort=EFFORT)
         if plan.exists():
             if json.loads(plan.read_text()) != checks:
                 raise SystemExit('Different run settings or binary; choose a new directory')
@@ -257,8 +293,10 @@ def main():
     parser.add_argument(
         '--budget', type=float, help='Estimated USD stop threshold for the whole run'
     )
+    model_options(parser)
     args = parser.parse_args()
-    if not args.dabstep and (args.fetch or not args.codex):
+    check_model(parser, args)
+    if not args.dabstep and (args.fetch or not (args.codex or args.model in CLAUDE)):
         parser.error('Paired runs require --codex; --fetch is only for --dabstep')
     args.tool = args.tool or ('sql' if args.dabstep else 'ocaml')
     if args.override_cpus is not None and args.override_cpus < 1:
@@ -268,7 +306,9 @@ def main():
     args.binary = args.binary or installed_binary()
     checks, bridge = preflight(args)
     if args.run:
-        if args.chatgpt_helper is not None:
+        if args.model in CLAUDE:
+            key = proxy_key(args)
+        elif args.chatgpt_helper is not None:
             check_plan(args.chatgpt_helper)
             key = None
         else:

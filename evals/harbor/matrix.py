@@ -13,7 +13,7 @@ from pathlib import Path
 from aiohttp import web
 
 from ..distribution import MATRIX_TOOLS, installed_binary, matrix_modes
-from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
+from ..meter import CLAUDE, EFFORT, MODEL, Meter, check_plan, gateway, spent
 from . import runner
 
 MANIFEST = Path(__file__).with_suffix('.json')
@@ -52,7 +52,8 @@ def plans(args):
         for t in tasks
     }
     base = dict(matrix=True, selection_sha256=runner.digest(MANIFEST),
-                selected=list(controls), controls=controls, model=MODEL, effort=EFFORT)
+                selected=list(controls), controls=controls,
+                model=getattr(args, 'model', MODEL), effort=EFFORT)
     configs = {}
     if args.python_only or args.include_python:
         from .pinned_freehand import VERSION
@@ -76,7 +77,11 @@ async def run(args, tasks, configs, bridge):
     root = args.run.resolve()
     if root.is_relative_to(runner.REPO):
         raise SystemExit('Keep private runs outside the checkout')
-    key = None if args.chatgpt_helper else os.environ.get('OPENAI_API_KEY')
+    model = getattr(args, 'model', MODEL)
+    if model in CLAUDE:
+        key = runner.proxy_key(args)
+    else:
+        key = None if args.chatgpt_helper else os.environ.get('OPENAI_API_KEY')
     if not key and not args.chatgpt_helper:
         raise SystemExit('Set OPENAI_API_KEY or pass --chatgpt-helper')
     if args.chatgpt_helper:
@@ -118,7 +123,10 @@ async def run(args, tasks, configs, bridge):
 
     with (root / 'results.csv').open('x', newline='') as out:
         writer = csv.writer(out)
-        writer.writerow('task arm status seconds calls input output reasoning_tokens usd'.split())
+        header = 'task arm status seconds calls input output reasoning_tokens usd'.split()
+        # Keep the published columns for the default model.
+        label = [model] if model in CLAUDE else []
+        writer.writerow(header + ['model'] * len(label))
         for task in tasks:
             if total >= args.budget:
                 raise SystemExit('Matrix budget reached')
@@ -126,7 +134,7 @@ async def run(args, tasks, configs, bridge):
             modes = list(configs)
             random.Random('42:' + task['id']).shuffle(modes)
             rows = await asyncio.gather(*(attempt(task, m, i) for i, m in enumerate(modes)))
-            writer.writerows(rows)
+            writer.writerows(row + label for row in rows)
             out.flush()
             total += sum(spent(path) for path in active)
             print(task['id'], 'cumulative estimated USD:', round(total, 4), flush=True)
@@ -150,10 +158,14 @@ def main():
     p.add_argument('--run', type=Path, help='Enable live execution in a new private directory')
     p.add_argument('--budget', type=float, help='Shared estimated USD threshold across all trials')
     p.set_defaults(self_continuation=True, override_cpus=4)
+    runner.model_options(p)
     args = p.parse_args()
+    runner.check_model(p, args)
+    if args.model in CLAUDE and not args.tool:
+        p.error('Claude models require --tool, one mode per run directory')
     if args.tool and args.python_only:
         p.error('--tool cannot be combined with --python-only')
-    if not args.python_only and not args.codex:
+    if not args.python_only and not args.codex and args.model not in CLAUDE:
         p.error('--codex is required unless using --python-only')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         p.error('--run requires a finite positive --budget')
