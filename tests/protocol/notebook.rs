@@ -235,6 +235,18 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         ),
         ("eval", r#"Sys.getenv_opt "FH_CELL_ONLY";;"#, "None"),
         (
+            "eval",
+            r#"let long = String.make 131071 'a' in
+            write "lines" (long ^ "\n\r\n\n" ^ long ^ "\000tail");
+            let lines start count = read_lines "lines" ~start ~count in
+            assert (lines 1 0 = "");
+            assert (lines 1 1 = long ^ "\n");
+            assert (lines 2 2 = "\r\n\n");
+            assert (lines 3 9 = "\n" ^ long ^ "\000tail\n");
+            assert (lines 5 1 = "");;"#,
+            "unit",
+        ),
+        (
             "inspect",
             "load_library (* comment *) (); print_int Session.answer;;",
             "42",
@@ -932,6 +944,18 @@ async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() ->
         let edit text = replace_once text ~pattern:"aa" ~with_:"x" in
         assert (count_matches "aaaaa" ~pattern:"aa" = 2);
         assert (count_matches "aaa" ~pattern:"aa" = 1);
+        assert (count_matches "πππ" ~pattern:"ππ" = 1);
+        assert (count_matches "abababacababac" ~pattern:"ababac" = 2);
+        assert (count_matches "" ~pattern:"abc" = 0);
+        let dense = String.make 65536 'a' in
+        let before = Gc.allocated_bytes () in
+        assert (count_matches dense ~pattern:"a" = 65536);
+        assert (count_matches dense ~pattern:"aa" = 32768);
+        (* Counting must not allocate one list cell per match. *)
+        assert (Gc.allocated_bytes () -. before < 65536.);
+        assert (replace_once "abc\000def" ~pattern:"c\000d" ~with_:"" = "abef");
+        assert (replace_once "abababac" ~pattern:"ababac" ~with_:"X" = "abX");
+        assert (replace_once "a" ~pattern:"a" ~with_:"bb" = "bb");
         (match edit "before\naa\r\n  aa" with
         | exception Invalid_argument msg ->
             assert (Base.String.is_substring msg ~substring:"2:1 and 3:3")

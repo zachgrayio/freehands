@@ -47,39 +47,108 @@ let write path text = Out_channel.with_open_bin path (fun out -> output_string o
 let read_lines ~start ~count path =
   if start < 1 || count < 0 then invalid_arg "read_lines: start >= 1 and count >= 0";
   In_channel.with_open_bin path (fun input ->
+    (* The same scanner as input_line. A negative size is a full buffer
+       without a newline; zero is EOF. Discard into a reusable scratch buffer. *)
+    let module Line = struct
+      external scan : in_channel -> int = "caml_ml_input_scan_line"
+    end in
+    let rec skip scratch lines =
+      if lines > 0 then (
+        let n = Line.scan input in
+        if n <> 0 then (
+          let size = abs n in
+          let scratch =
+            if size <= Bytes.length scratch then scratch
+            else Bytes.create (max size (2 * Bytes.length scratch)) in
+          (* scan has already buffered these bytes in the channel. *)
+          let got = Stdlib.input input scratch 0 size in
+          if got < size then really_input input scratch got (size - got);
+          skip scratch (if n > 0 then lines - 1 else lines)
+        )
+      )
+    in
+    if count > 0 then skip Bytes.empty (start - 1);
     let buf = Buffer.create 256 in
-    let rec loop line left =
+    let rec loop left =
       if left > 0 then match input_line input with
         | exception End_of_file -> ()
-        | _ when line < start -> loop (line + 1) left
-        | s -> Buffer.add_string buf s; Buffer.add_char buf '\n'; loop (line + 1) (left - 1)
-    in loop 1 count; Buffer.contents buf)
-let count_matches text ~pattern =
-  if pattern = "" then invalid_arg "count_matches: empty pattern";
-  List.length (Base.String.substr_index_all text ~pattern ~may_overlap:false)
-let replace_once text ~pattern ~with_ =
-  if pattern = "" then invalid_arg "replace_once: empty pattern";
-  let fail reason =
-    (* Bound and escape only the search term, never the input or replacement. *)
-    let preview = Base.String.prefix pattern 80 in
-    invalid_arg (Printf.sprintf "replace_once: %s for %S%s" reason preview
-      (if String.length pattern > 80 then "..." else "")) in
-  match Base.String.substr_index text ~pattern with
-  | None -> fail "no match"
-  | Some i ->
-    (* Even overlapping occurrences make a replacement ambiguous. *)
-    match Base.String.substr_index text ~pos:(i + 1) ~pattern with
-    | None -> Base.String.substr_replace_first text ~pattern ~with_
-    | Some j ->
-      let line = ref 1 and start = ref 0 in
-      let position from offset =
-        for k = from to offset - 1 do
-          if text.[k] = '\n' then (incr line; start := k + 1)
-        done;
-        Printf.sprintf "%d:%d" !line (offset - !start + 1) in
-      let first = position 0 i in
-      fail (Printf.sprintf "multiple matches (first two at %s and %s, line:byte)"
-        first (position i j))
+        | s -> Buffer.add_string buf s; Buffer.add_char buf '\n'; loop (left - 1)
+    in loop count; Buffer.contents buf)
+let count_matches, replace_once =
+  (* KMP: keep a prefix table, not a list of every match. The returned
+     search starts at a byte offset and returns -1 if there is no match. *)
+  let search text pattern =
+    let len = String.length pattern in
+    if len > String.length text then fun _ -> -1 else
+    let prefix = Array.make len 0 in
+    let rec advance matched byte =
+      if pattern.[matched] = byte then matched + 1
+      else if matched = 0 then 0
+      else advance prefix.(matched - 1) byte
+    in
+    for i = 1 to len - 1 do
+      prefix.(i) <- advance prefix.(i - 1) pattern.[i]
+    done;
+    let rec find pos matched =
+      if pos = String.length text then -1
+      else
+        let matched = advance matched text.[pos] in
+        if matched = len then pos + 1 - len else find (pos + 1) matched
+    in
+    fun pos -> find pos 0
+  in
+  let count_matches text ~pattern =
+    if pattern = "" then invalid_arg "count_matches: empty pattern";
+    if String.length pattern = 1 then (
+      let byte = pattern.[0] and n = ref 0 in
+      for i = 0 to String.length text - 1 do
+        if text.[i] = byte then incr n
+      done;
+      !n
+    ) else (
+      let find = search text pattern in
+      let rec count pos n =
+        match find pos with
+        | -1 -> n
+        | i -> count (i + String.length pattern) (n + 1)
+      in count 0 0
+    )
+  in
+  let replace_once text ~pattern ~with_ =
+    if pattern = "" then invalid_arg "replace_once: empty pattern";
+    let fail reason =
+      (* Bound and escape only the search term, never the input or replacement. *)
+      let preview = Base.String.prefix pattern 80 in
+      invalid_arg (Printf.sprintf "replace_once: %s for %S%s" reason preview
+        (if String.length pattern > 80 then "..." else "")) in
+    let find = search text pattern in
+    match find 0 with
+    | -1 -> fail "no match"
+    | i ->
+      (* Even overlapping occurrences make a replacement ambiguous. *)
+      match find (i + 1) with
+      | -1 ->
+        let after = i + String.length pattern in
+        let suffix = String.length text - after in
+        let next = i + String.length with_ in
+        let result = Bytes.create (next + suffix) in
+        Bytes.blit_string text 0 result 0 i;
+        Bytes.blit_string with_ 0 result i (String.length with_);
+        Bytes.blit_string text after result next suffix;
+        (* The fresh buffer never escapes as mutable bytes. *)
+        Bytes.unsafe_to_string result
+      | j ->
+        let line = ref 1 and start = ref 0 in
+        let position from offset =
+          for k = from to offset - 1 do
+            if text.[k] = '\n' then (incr line; start := k + 1)
+          done;
+          Printf.sprintf "%d:%d" !line (offset - !start + 1) in
+        let first = position 0 i in
+        fail (Printf.sprintf "multiple matches (first two at %s and %s, line:byte)"
+          first (position i j))
+  in
+  count_matches, replace_once
 let read_many paths =
   List.iter (fun path ->
     Printf.printf "--- %s ---\n" path;
