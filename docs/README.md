@@ -14,4 +14,5 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 - [Pluggable code mode protocol](code-mode-protocol.md): architecture, wire protocol v1, registering a third-party worker, and [protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) (see [code_modes/](../code_modes/README.md) for the bundled providers).
 - [Bazel builds and tests](../bazel/README.md) and [development workflow](getting-started.md#development). See the [UI source map](../src/bin/freehands/ui/README.md) for frontend code and the [Buildkite guide](../.buildkite/README.md) for maintainer CI.
 - [Benchmark results](benchmarks.md): compare coding modes with Codex, [SQL on DABstep](benchmarks.md#dabstep), and [peering on vs off](benchmarks.md#peering-on-vs-off).
+- [What the model built for itself](what-the-model-doin.md): reusable tools and patterns observed in benchmark sessions.
 - [Harbor](../evals/README.md) and [PeerBench](../evals/peerbench/README.md): reproduce the analyses, run offline checks or plan live trials.
