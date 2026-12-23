@@ -2,7 +2,7 @@
 use super::*;
 
 impl Project {
-    async fn peer(&self) -> Result<Session> {
+    pub(super) async fn peer(&self) -> Result<Session> {
         let mut peer = Session::open(
             self._tmp.path(),
             &self.repo.root,

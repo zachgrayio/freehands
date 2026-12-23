@@ -241,6 +241,7 @@ impl Tracker {
         }
         change.git_only =
             !change.affected.is_empty() && incoming.len() + exposed.len() == delta.deltas().len();
+        change.reported_mixed = completing.is_none() && !change.mixed.is_empty();
         let staged;
         let (source, external) = if let Some(merge) = completing {
             // The commit often has no worktree delta. Only the original clean
@@ -258,8 +259,22 @@ impl Tracker {
         } else {
             (&after, external)
         };
-        if !incoming.is_empty() {
-            let next = overlay(&db, &self.base, source, &incoming)?;
+        if !incoming.is_empty() || change.reported_mixed {
+            // Only clean incoming changes advance the Undo baseline. For review,
+            // include mixed paths as they changed during this Git command, not
+            // earlier edits or unrelated files changed by the same command.
+            let next = if incoming.is_empty() {
+                self.base.clone()
+            } else {
+                overlay(&db, &self.base, source, &incoming)?
+            };
+            let (before, after) = if change.reported_mixed {
+                incoming.extend(change.mixed.iter().map(PathBuf::from));
+                let shown = overlay(&db, &from, source, &incoming)?;
+                (from, shown)
+            } else {
+                (self.base.clone(), next.clone())
+            };
             let label = if old.branch == new.branch {
                 format!("{} → {:.7}", old.label(), new.id.to_string())
             } else {
@@ -272,8 +287,8 @@ impl Tracker {
             };
             self.updates.push(GitUpdate {
                 title: format!("{source} · {label}"),
-                before: self.base.clone(),
-                after: next.clone(),
+                before,
+                after,
             });
             self.base = next;
         }
@@ -288,6 +303,7 @@ impl Tracker {
 pub(super) struct Movement {
     pub affected: BTreeSet<String>,
     pub mixed: BTreeSet<String>,
+    pub reported_mixed: bool,
     pub git_only: bool,
 }
 
