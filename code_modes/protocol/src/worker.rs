@@ -146,6 +146,60 @@ pub fn replace_once(text: &str, pattern: &str, replacement: &str) -> anyhow::Res
     edited.push_str(&text[first + pattern.len()..]);
     Ok(edited)
 }
+
+// Group signals miss helpers that changed process group or session. Only
+// use procfs for discovery: pin each candidate, then ask the kernel if
+// that exact process is our child. Never fall back to kill(numeric_pid).
+#[cfg(target_os = "linux")]
+fn signal_helpers(signal: i32) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for task in tasks.flatten() {
+        let Ok(children) = std::fs::read_to_string(task.path().join("children")) else {
+            continue;
+        };
+        for pid in children
+            .split_ascii_whitespace()
+            .filter_map(|s| s.parse::<i32>().ok())
+        {
+            // SAFETY: pidfd_open returns a fresh owned descriptor on success.
+            // waitid writes to local storage and WNOWAIT leaves reaping to
+            // drain_helpers. Errors (including older kernels) leave the
+            // normal timeout and supervisor teardown in force.
+            unsafe {
+                if signal == libc::SIGTERM && libc::getpgid(pid) == libc::getpgrp() {
+                    continue;
+                }
+                let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0);
+                if fd < 0 {
+                    continue;
+                }
+                let fd = OwnedFd::from_raw_fd(fd as i32);
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                if libc::waitid(
+                    libc::P_PIDFD,
+                    fd.as_raw_fd() as _,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                ) == 0
+                    && info.si_pid() == 0
+                {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        fd.as_raw_fd(),
+                        signal,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0,
+                    );
+                }
+            }
+        }
+    }
+}
+
 // Only the idle worker may reap its adopted descendants. The host
 // verifies the census again and tears down the worker on any failure.
 #[cfg(unix)]
@@ -172,6 +226,8 @@ pub fn drain_helpers() -> Result<()> {
         );
     }
     let until = Instant::now() + Duration::from_millis(250);
+    #[cfg(target_os = "linux")]
+    signal_helpers(libc::SIGTERM);
     loop {
         // SAFETY: no command is in flight. No status is requested or read.
         let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
@@ -186,6 +242,12 @@ pub fn drain_helpers() -> Result<()> {
         }
         ensure!(Instant::now() < until, "Worker helper did not exit");
         if child == 0 {
+            // Allow graceful exit first, then catch newly adopted children
+            // on each pass within the existing drain deadline.
+            #[cfg(target_os = "linux")]
+            if until.saturating_duration_since(Instant::now()) <= Duration::from_millis(100) {
+                signal_helpers(libc::SIGKILL);
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }

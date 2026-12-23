@@ -236,6 +236,10 @@ let rec children_alive () =
   | exception Unix.Unix_error (Unix.ECHILD, _, _) -> false
   | exception Unix.Unix_error (Unix.EINTR, _, _) -> children_alive ()
 
+(* As in the Rust workers, use verified child pidfds for detached or
+   stubborn helpers. Only waitpid can confirm successful cleanup. *)
+external signal_helpers : force:bool -> unit = "freehands_signal_helpers"
+
 let drain_helpers () =
   (* setsid before exec makes the worker PID its private group ID. Never
      signal individual PIDs from a stale census, or the caller's group. *)
@@ -244,9 +248,11 @@ let drain_helpers () =
   let previous = Sys.signal Sys.sigterm Sys.Signal_ignore in
   Fun.protect ~finally:(fun () -> Sys.set_signal Sys.sigterm previous)
     (fun () -> Unix.kill (-pid) Sys.sigterm);
+  signal_helpers ~force:false;
   let rec reap attempts =
     if children_alive () then begin
       if attempts = 0 then failwith "Notebook helper did not exit";
+      if attempts <= 10 then signal_helpers ~force:true;
       Unix.sleepf 0.01; reap (attempts - 1)
     end in
   reap 25
