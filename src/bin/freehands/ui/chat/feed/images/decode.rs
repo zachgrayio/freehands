@@ -4,7 +4,7 @@ use super::Prepared;
 use crate::ui::host::ImageTarget;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType};
 use ratatui::layout::Size;
-use ratatui_image::{Resize, sliced::SlicedProtocol};
+use ratatui_image::{Resize, picker::Picker, sliced::SlicedProtocol};
 use resvg::{tiny_skia, usvg};
 use std::{
     fs,
@@ -45,26 +45,14 @@ impl Source {
     pub(super) fn encode(&self, target: &ImageTarget, bounds: Size) -> Option<Prepared> {
         match target {
             ImageTarget::Console(picker) => {
-                let cell = picker.font_size();
-                let pixels = Size::new(bounds.width * cell.width, bounds.height * cell.height);
-                SlicedProtocol::new_with_resize(
-                    picker,
-                    self.decode(pixels)?,
-                    bounds,
-                    Resize::Fit(Some(FilterType::Triangle)),
-                )
-                .ok()
-                .map(Prepared::Console)
+                let image = self.terminal_image(picker, bounds)?;
+                SlicedProtocol::new(picker, image, None)
+                    .ok()
+                    .map(Prepared::Console)
             }
             #[cfg(feature = "gui")]
             ImageTarget::Native(grid) => {
-                let image = self.decode(bounds)?;
-                let (w, h) = (u32::from(bounds.width), u32::from(bounds.height));
-                let image = if image.width() > w || image.height() > h {
-                    image.resize(w, h, FilterType::Lanczos3)
-                } else {
-                    image
-                };
+                let image = self.decode(bounds, FilterType::Lanczos3)?;
                 let size = Size::new(image.width() as u16, image.height() as u16);
                 let bitmap = freehands_gui::Bitmap::new(size, image.into_rgba8().into_raw())?;
                 Some(Prepared::Native(bitmap, grid.rows(size.height)))
@@ -72,7 +60,17 @@ impl Source {
         }
     }
 
-    fn decode(&self, size: Size) -> Option<DynamicImage> {
+    pub(super) fn terminal_image(&self, picker: &Picker, bounds: Size) -> Option<DynamicImage> {
+        let cell = picker.font_size();
+        let pixels = Size::new(bounds.width * cell.width, bounds.height * cell.height);
+        let image = self.decode(pixels, FilterType::Triangle)?;
+        // ratatui-image's iTerm2 slicer stretches to the supplied cell area
+        // even with Fit. Pad partial cells before passing the natural size.
+        let size = Resize::natural_size(&image, cell);
+        Some(Resize::Crop(None).resize(&image, cell, size, None))
+    }
+
+    fn decode(&self, size: Size, filter: FilterType) -> Option<DynamicImage> {
         if size.width == 0 || size.height == 0 {
             return None;
         }
@@ -88,7 +86,13 @@ impl Source {
                 if is_svg {
                     svg(std::str::from_utf8(&bytes).ok()?, size)
                 } else {
-                    raster(bytes)
+                    let image = raster(bytes)?;
+                    let (w, h) = (u32::from(size.width), u32::from(size.height));
+                    Some(if image.width() > w || image.height() > h {
+                        image.resize(w, h, filter)
+                    } else {
+                        image
+                    })
                 }
             }
         }

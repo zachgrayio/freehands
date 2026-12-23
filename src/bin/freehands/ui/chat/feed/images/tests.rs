@@ -225,3 +225,36 @@ async fn native_png_retains_intrinsic_pixels_until_it_needs_to_shrink() {
         assert_eq!(*rows, grid.rows(expected.height));
     }
 }
+
+#[test]
+fn terminal_raster_does_not_expand_to_fill_spare_cells() {
+    let dir = tempfile::tempdir().expect("workspace");
+    image::RgbImage::from_pixel(13, 11, image::Rgb([12, 34, 56]))
+        .save(dir.path().join("small.png"))
+        .expect("save PNG");
+    let source = Source::file(&Arc::from(dir.path()), "small.png").expect("local image");
+    let mut picker = Picker::halfblocks(); // 10 × 20 pixel cells
+    let bounds = Size::new(60, 20);
+    let pixels = source
+        .terminal_image(&picker, bounds)
+        .expect("PNG")
+        .into_rgba8();
+    assert_eq!(pixels.dimensions(), (20, 20));
+    assert_eq!(pixels.get_pixel(12, 10).0, [12, 34, 56, 255]);
+    assert_eq!(pixels.get_pixel(13, 10).0[3], 0);
+    assert_eq!(pixels.get_pixel(12, 11).0[3], 0);
+    for protocol in [
+        ProtocolType::Iterm2,
+        ProtocolType::Sixel,
+        ProtocolType::Kitty,
+        ProtocolType::Halfblocks,
+    ] {
+        picker.set_protocol_type(protocol);
+        let Some(Prepared::Console(image)) =
+            source.encode(&ImageTarget::Console(picker.clone()), bounds)
+        else {
+            panic!("missing preview");
+        };
+        assert_eq!(image.size(), Size::new(2, 1), "{protocol:?}");
+    }
+}

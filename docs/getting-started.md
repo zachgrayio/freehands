@@ -32,7 +32,7 @@ Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` b
 
 In a **trusted folder**, both chat UIs also preview top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs.
 
-Desktop chat draws images at display resolution and renders SVGs again when you resize the window or zoom.
+Both UIs shrink PNG, JPEG and WebP images to fit, but never enlarge them beyond their original pixel dimensions. Desktop chat renders SVGs at display resolution and renders them again when you resize the window or zoom.
 
 ![Desktop chat showing an inline SVG chart of request latency](images/gui-svg.png)
 
