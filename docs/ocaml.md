@@ -1,6 +1,6 @@
 # OCaml notebook
 
-The OCaml [code mode](collaborative-notebooks.md) lets you and the agent keep data in memory and send only the result to the model. **Code runs as your user without a sandbox.**
+The OCaml [code mode](code-modes.md) lets you and the agent keep data in memory and send only the result to the model. **Code runs as your user without a sandbox.**
 
 ## Keep the data, return the answer
 

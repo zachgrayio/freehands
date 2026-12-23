@@ -2,9 +2,9 @@
 
 A provider consists of a worker executable and a `plugin.toml` manifest. Freehands builds the model's tool schema from the manifest and runs the worker as a separate process. Bundled and third-party providers use the same protocol.
 
-To use an installed language, see [Collaborative notebooks](collaborative-notebooks.md).
+To use an installed language, see [Code modes](code-modes.md).
 
-`auto` is reserved for [host selection](collaborative-notebooks.md#auto-mode), not a provider ID. Auto handles `help` in the host; it does not send a new action to workers. User-installed providers participate only when explicitly listed in `auto_providers`.
+`auto` is reserved for [host selection](code-modes.md#auto-mode), not a provider ID. Auto handles `help` in the host; it does not send a new action to workers. User-installed providers participate only when explicitly listed in `auto_providers`.
 
 ## Register a provider
 
@@ -116,7 +116,7 @@ The host uses the manifest to build a schema before any code runs. Each new work
 
 | Flag | Contract |
 |---|---|
-| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call unless `turn_scoped` opts into turn-scoped reuse. |
+| `persistent` | Reuse one live worker per session, enabling the collaborative notebook model (shared cell worksheet, persistent state across turns, and optional `bindings`/`stack`/`pop`). Otherwise start a new worker for each call unless `turn_scoped` opts into turn-scoped reuse. |
 | `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
 | `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
 | `bindings` | Return the current binding snapshot with each result. |

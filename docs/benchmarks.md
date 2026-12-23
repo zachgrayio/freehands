@@ -1,6 +1,6 @@
 # Benchmarks
 
-Evaluations comparing Freehands code modes, [Auto](collaborative-notebooks.md#auto-mode), [peering](peering.md), Python Freehand and Codex CLI 0.178.0. Raw trial CSVs live under [evals/results/](../evals/results/).
+Evaluations comparing Freehands code modes, [Auto](code-modes.md#auto-mode), [peering](peering.md), Python Freehand and Codex CLI 0.178.0. Raw trial CSVs live under [evals/results/](../evals/results/).
 
 All runs used GPT-6.3-Astra at high reasoning effort with one trial per configuration and task, so these numbers do not measure run-to-run variance.
 

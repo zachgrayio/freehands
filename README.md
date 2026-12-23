@@ -17,15 +17,15 @@
 
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single code tool and manages its own working context.
 
-We extend this paradigm by giving the model not just one code tool but an array of code modes which it can select from per task, interacting with the OS and project with the most suitable tool for the job at hand, as well as a stateful notebook for each runtime that allows the model to build up it's own abstractions and helpers throughout the session as needed. In the spirit of the original paper, the harness does not dictate any of this; it empowers the model to manage it's own workflow as it sees fit.
+We extend this paradigm by giving the model not just one code tool but an array of [code modes](docs/code-modes.md) which it can select from per task, interacting with the OS and project with the most suitable tool for the job at hand, as well as a persistent notebook model for stateful runtimes that empowers the model to build up its own abstractions and helpers throughout the session as needed. In the spirit of the original paper, the harness does not dictate any of this; it empowers the model to manage its own workflow as it sees fit.
 
-Additionally, we introduce an simple, low-overhead collaboration protocol that allows multiple sessions in the same local workspace to easily cooridnate conflitcting tasks without disrupting one another, obviating the need for git worktrees per session and all the pain associated with them.
+Additionally, we introduce a simple, low-overhead collaboration protocol that allows multiple sessions in the same local workspace to easily coordinate conflicting tasks without disrupting one another, obviating the need for git worktrees per session and all the pain associated with them.
 
 ## Novel Contributions
 
 - **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets you add a new interpreter as a standalone executable without modifying the host.
 - **[Peering](docs/peering.md)** coordinates concurrent edits through path reservations and change tracking, rejecting stale writes so agents revise plans against current files **eliminating the need for worktrees**, unless you prefer them, in which case they're fully supported.
-- **[Collaborative Notebooks](docs/collaborative-notebooks.md)** give the agent persistent interpreters (OCaml, JavaScript, Starlark, C++, SQL included) alongside Bash. You can follow its work or run your own cells in the same live session.
+- **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
 ## Getting started
@@ -58,7 +58,7 @@ Check installed providers with `freehands code_mode list` or verify auth with `f
 
 ### 3. Start chatting
 
-Describe a task in plain language. In [Auto mode](docs/collaborative-notebooks.md#auto-mode) (default), Freehands picks the right code mode for each step—running Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) in one conversation with syntax-highlighted source and live resource meters right in the transcript.
+Describe a task in plain language. In [Auto mode](docs/code-modes.md#auto-mode) (default), Freehands picks the right code mode for each step—running Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) in one conversation with syntax-highlighted source and live resource meters right in the transcript.
 
 ![Midnight theme: one Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes inline](docs/images/auto.png)
 
@@ -74,21 +74,21 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ## Working with Freehands
 
+### Pluggable Code Mode Protocol
+
+Each bundled language runs as an isolated worker executable talking framed JSON over pipes. Add your own runtime without touching the host—start from the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+
 ### Peering
 
 Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—live plans, active path reservations and completed peer edits.
 
 ![Dracula theme: Peers shows two plans, a lock on export.js and the release of search.js](docs/images/peers.png)
 
-### Collaborative Notebooks
+### Code Modes
 
-Open **Code** (`/code`) to switch between every live notebook tab (`Alt+1`–`6`), inspect persistent bindings in **Environment**, or run your own cells between turns using the agent's variables and views—across [OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [Bash](docs/images/bash.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md).
+Persistent code modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md), alongside stateless [Bash](docs/images/bash.png)) use a collaborative notebook model so the model can retain data and build helpers across turns. Open **Code** (`/code`) to switch between every active language tab (`Alt+1`–`6`), inspect live bindings in **Environment**, or run your own cells between turns using the agent's variables and views.
 
 ![Midnight theme: the Code view after the Auto chat above, with all six language tabs active, the agent's OCaml cell and its live files binding in Environment](docs/images/code-auto.png)
-
-### Pluggable Code Mode Protocol
-
-Each bundled language runs as an isolated worker executable talking framed JSON over pipes. Add your own runtime without touching the host—start from the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
 
 ### View and Edit Context
 

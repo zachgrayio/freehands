@@ -1,6 +1,6 @@
 # Peering in a shared checkout
 
-Freehands sessions can work on overlapping tasks in one checkout. Each has its own conversation and [interpreter](collaborative-notebooks.md). Agents reserve paths before editing; if a peer changes a target while the model is planning, Freehands rejects the stale write so the agent can reread the file.
+Freehands sessions can work on overlapping tasks in one checkout. Each has its own conversation and [code modes](code-modes.md). Agents reserve paths before editing; if a peer changes a target while the model is planning, Freehands rejects the stale write so the agent can reread the file.
 
 See [Benchmark results](benchmarks.md#peering-on-vs-off) for peering on/off measurements and [PeerBench](benchmarks.md#peerbench) for multi-agent code-mode results.
 
@@ -42,7 +42,7 @@ Defaults in [config.json](getting-started.md#settings):
 
 ## Write intent starts with the model
 
-Workspace sessions expose an `editing` field on each [code mode](collaborative-notebooks.md) tool for paths a command intends to change, even when working alone. Reads need no `editing` field. For example:
+Workspace sessions expose an `editing` field on each [code mode](code-modes.md) tool for paths a command intends to change, even when working alone. Reads need no `editing` field. For example:
 
 ```json
 {

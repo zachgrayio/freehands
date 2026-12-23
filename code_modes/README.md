@@ -15,7 +15,7 @@ flowchart LR
     Host --> Jobs[Supervised background jobs]
 ```
 
-[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md), [C++](cpp/README.md) and [SQL (DuckDB)](sql/README.md) keep state across cells. [Bash](bash/README.md) starts a fresh shell per call. Inspections never inherit live bindings. See [Collaborative notebooks](../docs/collaborative-notebooks.md) for using and switching modes.
+[OCaml](ocaml/README.md), [Starlark](starlark/README.md), [JavaScript](javascript/README.md), [C++](cpp/README.md) and [SQL (DuckDB)](sql/README.md) keep state across cells as persistent notebook runtimes. [Bash](bash/README.md) starts a fresh shell per call. Inspections never inherit live bindings. See [Code modes](../docs/code-modes.md) for using and switching modes.
 
 ## Add a provider
 

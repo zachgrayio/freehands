@@ -1,6 +1,8 @@
-# Collaborative notebooks
+# Code modes
 
-In OCaml, JavaScript, Starlark, C++ and SQL, you and the agent share a live interpreter. Open **Code** (`/code` in the terminal) to follow the agent's work or run your own cells between turns without a model request.
+A code mode is a language runtime the model invokes directly as its tool. New sessions default to [Auto mode](#auto-mode), letting the model pick the right code mode for each step rather than forcing every task through a shell.
+
+Persistent code modes (`persistent = true` in the [provider protocol](code-mode-protocol.md#handshake)—OCaml, JavaScript, Starlark, C++ and SQL) use a **collaborative notebook model**: keeping a live interpreter across turns empowers the model to hold data in memory and build up reusable helpers and abstractions throughout a session, while letting you follow its cells or run your own in **Code** (`/code`) without a model request. Non-persistent modes like Bash start fresh on each call.
 
 **Code runs as your user, without a sandbox.** Only use trusted projects and providers.
 
