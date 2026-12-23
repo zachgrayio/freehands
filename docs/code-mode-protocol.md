@@ -213,7 +213,39 @@ For host-side regression coverage, see the [plugin integration tests](../tests/p
 
 ## Protocol benchmarks
 
-Run Criterion latency, batch throughput and host inspector-pool benchmarks locally against optimized builds ([Bazel setup](../bazel/README.md)):
+Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wire latencies are Criterion medians (and median verified calls/s over 5 closed-loop trials for throughput); SQL (DuckDB) was measured with the same 64 KiB `fixture.txt` wire-protocol workload.
+
+### Wire-protocol latency and throughput
+
+| Mode | Startup (`initialize`) | Warm `eval` | Prewarmed `inspect` | Cold `inspect` | Warm 64 KiB `read` | Warm `eval` throughput |
+|---|---:|---:|---:|---:|---:|---:|
+| **Starlark** | 5.40 ms | **208 µs** | **409 µs** | 5.85 ms | 322 µs | 1,078/s |
+| **JavaScript (V8)** | 7.12 ms | **265 µs** | 1.82 ms | 9.02 ms | 378 µs | 1,090/s |
+| **OCaml** | 140 ms | **929 µs** | 960 µs | 146 ms | 1.25 ms | 261/s |
+| **SQL (DuckDB)** | 23.4 ms | **14.6 ms** | — | 28.2 ms | 15.1 ms | — |
+| **C++ (Clang ORC JIT)** | 403 ms | **15.0 ms** | 13.5 ms | 414 ms | 52.2 ms | 64.9/s |
+| **Bash (Git Bash)** | 2.99 ms | 20.7 ms | — | 23.2 ms | 31.9 ms | 48.3/s |
+
+- SQL and Bash do not enable `prewarm_inspect`; Bash starts a fresh shell for each command (20.0 ms on an already-initialized supervisor).
+- Additional wire medians: `prompt_cold` is 3.0–6.6 ms across modes except OCaml (49.9 ms); draft `check` (warm / cold) is 70 µs / 5.39 ms (Starlark), 2.84 ms / 7.51 ms (JavaScript), 78 µs / 51.8 ms (OCaml), and 25.7 ms cold (SQL).
+- 4-client cold `inspect` closed-loop throughput: Starlark 444/s, JavaScript 280/s, Bash 143/s, OCaml 27.0/s, C++ 9.03/s.
+
+### Host inspector pool (`prewarm_inspect`)
+
+Paired end-to-end host runner benchmarks (`parallel_reads = 4`, median active execution time across 5 trials; prewarm setup overlaps with model inference):
+
+| Mode | `single` (cold → pooled) | `parallel4` (cold → pooled) | `repeat4` 3×4 waves (cold → pooled) | `burst8` (cold → pooled) |
+|---|---:|---:|---:|---:|
+| **C++** | 452.5 ms → **20.5 ms** (22.0×) | 456.0 ms → **22.5 ms** (20.3×) | 1391.0 ms → **67.7 ms** (20.5×) | 928.1 ms → **477.4 ms** (1.9×) |
+| **OCaml** | 154.4 ms → **5.8 ms** (26.6×) | 168.7 ms → **7.0 ms** (24.0×) | 484.3 ms → **21.7 ms** (22.3×) | 312.9 ms → **163.0 ms** (1.9×) |
+| **JavaScript** | 21.3 ms → **3.9 ms** (5.4×) | 26.0 ms → **5.4 ms** (4.8×) | 83.5 ms → **16.5 ms** (5.1×) | 48.7 ms → **31.3 ms** (1.6×) |
+| **Starlark** | 15.2 ms → **1.7 ms** (8.7×) | 21.6 ms → **3.3 ms** (6.6×) | 63.0 ms → **10.3 ms** (6.1×) | 40.4 ms → **25.9 ms** (1.6×) |
+
+`burst8` exceeds the process-wide pool cap of four workers, so four inspections hit the pool and four spawn on demand.
+
+### Reproduce locally
+
+Run Criterion latency, batch throughput and host inspector-pool benchmarks against optimized builds ([Bazel setup](../bazel/README.md)):
 
 ```sh
 bazel build -c opt //:freehands
@@ -222,4 +254,4 @@ bazel run -c opt //tools/worker_bench:protocol -- --throughput
 bazel run -c opt //tools/worker_bench:inspectors -- --bench
 ```
 
-Replace `--bench` with `--test` for a quick correctness pass. The [protocol runner](../tools/worker_bench/benches/protocol.rs) reads each provider's `benchmarks.json` (see [Starlark's fixture](../code_modes/starlark/benchmarks.json)) and looks for `freehands_NAME` in `bazel-bin/src/bin` (override with `FREEHANDS_BENCH_DIRS`, separated by `;` on Windows or `:` on Unix). For task-level agent results, see [Benchmark results](benchmarks.md).
+Replace `--bench` with `--test` for a quick correctness pass. When running `//tools/worker_bench:protocol` directly against `freehands_ocaml`, set `FREEHANDS_SESSION` to a writable temporary directory. The [protocol runner](../tools/worker_bench/benches/protocol.rs) reads each provider's `benchmarks.json` (see [Starlark's fixture](../code_modes/starlark/benchmarks.json)) and looks for `freehands_NAME` in `bazel-bin/src/bin` (override with `FREEHANDS_BENCH_DIRS`, separated by `;` on Windows or `:` on Unix). For task-level agent results, see [Benchmark results](benchmarks.md).
