@@ -7,13 +7,14 @@ use starlark::{
     environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module},
     eval::Evaluator,
     starlark_module,
-    syntax::{AstModule, Dialect},
+    syntax::{AstModule, Dialect, ast::Stmt},
     values::{list::UnpackList, none::NoneType},
 };
 use std::{
     fs::File,
     io::{self, Write},
     process::Command,
+    rc::Rc,
 };
 
 use wire::worker::{self, jobs, resolve};
@@ -136,7 +137,7 @@ impl PrintHandler for Output {
 struct Checkpoint {
     title: String,
     module: FrozenModule,
-    names: Vec<String>,
+    names: Rc<[String]>,
 }
 impl Checkpoint {
     fn snapshot(&self) -> Result<Vec<Binding>> {
@@ -163,6 +164,16 @@ impl Checkpoint {
                 Ok((category.into(), name.chars().take(160).collect(), info))
             })
             .collect()
+    }
+}
+
+// Expressions can have external effects, but cannot bind module names.
+// Treat every other statement conservatively, including conditional assignments.
+fn expressions_only(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expression(_) => true,
+        Stmt::Statements(items) => items.iter().all(|item| expressions_only(&item.node)),
+        _ => false,
     }
 }
 
@@ -196,14 +207,14 @@ impl Notebook {
             Action::Eval | Action::Inspect => {
                 let ast = parse(code).map_err(|e| anyhow::anyhow!("{e}"))?;
                 Module::with_temp_heap(|module| -> Result<()> {
-                    if action == Action::Eval
-                        && let Some(last) = self.0.last()
-                    {
-                        for name in &last.names {
+                    let previous = self.0.last().filter(|_| action == Action::Eval);
+                    if let Some(last) = previous {
+                        for name in last.names.iter() {
                             let (v, _) = last.module.get_any_visibility(name)?;
                             module.set(name, module.frozen_heap().alloc(v).to_value());
                         }
                     }
+                    let reuse = previous.filter(|_| expressions_only(&ast.statement().node));
                     {
                         let mut eval = Evaluator::new(&module);
                         eval.set_print_handler(out);
@@ -213,8 +224,13 @@ impl Notebook {
                             writeln!(&out.0, "{}", result.to_repr())?;
                         }
                     }
-                    // Commit only after evaluation and freezing both succeeded.
-                    if action == Action::Eval {
+                    if action == Action::Inspect {
+                        return Ok(());
+                    }
+                    // Keep a separate stack entry, but share the immutable heap and names.
+                    let (module, names) = if let Some(last) = reuse {
+                        (last.module.clone(), Rc::clone(&last.names))
+                    } else {
                         let mut names: Vec<String> = module
                             .names_and_visibilities()
                             .map(|(s, _)| s.as_str().to_owned())
@@ -223,12 +239,13 @@ impl Notebook {
                         // The compiler reserves slots for assignments in untaken
                         // branches. Do not publish or import an unbound slot.
                         names.retain(|name| module.get_any_visibility(name).is_ok());
-                        self.0.push(Checkpoint {
-                            title: title.chars().take(256).collect(),
-                            module,
-                            names,
-                        });
-                    }
+                        (module, names.into())
+                    };
+                    self.0.push(Checkpoint {
+                        title: title.chars().take(256).collect(),
+                        module,
+                        names,
+                    });
                     Ok(())
                 })?;
             }
