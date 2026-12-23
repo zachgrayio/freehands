@@ -11,6 +11,21 @@ pub(super) enum Terminal {
     },
 }
 
+#[derive(Clone)]
+pub(super) enum ImageTarget {
+    Console(ratatui_image::picker::Picker),
+    #[cfg(feature = "gui")]
+    Native(freehands_gui::GridSize),
+}
+
+#[derive(Default)]
+pub(super) struct Graphics {
+    #[cfg(feature = "gui")]
+    pub images: Vec<freehands_gui::Placement>,
+    #[cfg(feature = "gui")]
+    pub size: Option<freehands_gui::GridSize>,
+}
+
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(super) enum Signal {
     Theme(super::shared::theme::Theme),
@@ -46,16 +61,36 @@ impl Terminal {
         std::future::pending().await
     }
 
+    pub(super) fn image_target(&self) -> Option<ImageTarget> {
+        match self {
+            Self::Console(_, picker) => picker.clone().map(ImageTarget::Console),
+            #[cfg(feature = "gui")]
+            Self::Native { panel, .. } => (std::env::var("FREEHANDS_IMAGES").as_deref()
+                != Ok("off"))
+            .then(|| ImageTarget::Native(panel.size())),
+        }
+    }
+
     pub(super) fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> std::io::Result<()> {
+        self.draw_with_images(|f, _| render(f))
+    }
+
+    pub(super) fn draw_with_images(
+        &mut self,
+        render: impl FnOnce(&mut ratatui::Frame, &mut Graphics),
+    ) -> std::io::Result<()> {
+        let mut graphics = Graphics::default();
         match self {
             Self::Console(term, _) => {
-                term.draw(render)?;
+                term.draw(|f| render(f, &mut graphics))?;
             }
             #[cfg(feature = "gui")]
             Self::Native {
                 panel, terminal, ..
             } => {
-                let (cols, rows) = panel.size();
+                let grid = panel.size();
+                graphics.size = Some(grid);
+                let (cols, rows) = grid.cells;
                 let size = ratatui::layout::Size::new(cols, rows);
                 if terminal
                     .as_ref()
@@ -68,8 +103,8 @@ impl Terminal {
                 if let Some(term) = terminal {
                     // Native presentation consumes the complete grid. Don't diff
                     // into TestBackend or clone every cell after rendering.
-                    render(&mut term.get_frame());
-                    panel.present(term.current_buffer_mut());
+                    render(&mut term.get_frame(), &mut graphics);
+                    panel.present(term.current_buffer_mut(), graphics);
                 }
             }
         }

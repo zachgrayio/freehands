@@ -30,11 +30,15 @@ Try asking, "Where does this application start?" Open **Code** (`/code`) to foll
 
 Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` block to see an [inline diagram drawn with text characters](images/mermaid-chat.png). Put the fence at the top level, outside lists and quotes. If the diagram is unsupported, too large or too wide for the window, chat shows its source. Copying the whole reply preserves the Markdown.
 
-In a **trusted folder**, terminal chat also previews top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs.
+In a **trusted folder**, both chat UIs also preview top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs.
 
-![An SVG line chart rendered inline in Windows Terminal](images/tui-svg.png)
+Desktop chat draws images at display resolution and renders SVGs again when you resize the window or zoom.
 
-The TUI checks for Kitty, Sixel or iTerm2 graphics at startup. Other terminals use colored half-blocks. Set `FREEHANDS_IMAGES=blocks` to force that fallback or `FREEHANDS_IMAGES=off` to disable previews and the startup check. Under tmux or GNU Screen, chat keeps the text representation.
+![Desktop chat showing an inline SVG chart of request latency](images/gui-svg.png)
+
+[Terminal chat](images/tui-svg.png) checks for Kitty, Sixel or iTerm2 graphics at startup. Other terminals use colored half-blocks. Set `FREEHANDS_IMAGES=blocks` to force that fallback. Under tmux or GNU Screen, chat keeps the text representation.
+
+Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal graphics check.
 
 | Goal | Command |
 |---|---|

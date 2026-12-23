@@ -177,10 +177,7 @@ impl Ui {
             pressed: None,
         };
         loop {
-            term.draw(|f| {
-                self.render(f, None);
-                dialog.draw(f, self.theme.palette())
-            })?;
+            self.draw_overlaid(term, None, |f, p| dialog.draw(f, p))?;
             let Some(event) = next_event(keys).await else {
                 return Ok(false);
             };

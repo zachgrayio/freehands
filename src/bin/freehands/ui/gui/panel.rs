@@ -3,17 +3,20 @@ use super::{Panel, Request, Update};
 use crate::ui::{chat, host, inspector::Command, shared::theme::Theme};
 use anyhow::{Result, ensure};
 use freehands::agent::Agent;
-use freehands_gui::Tab;
+use freehands_gui::{GridFrame, GridSize, Tab};
 use ratatui::buffer::Buffer;
 use std::sync::Arc;
 
 impl Panel {
-    pub fn size(&self) -> (u16, u16) {
+    pub fn size(&self) -> GridSize {
         *self.size.borrow()
     }
-    pub fn present(&self, buffer: &mut Buffer) {
+    pub fn present(&self, buffer: &mut Buffer, graphics: host::Graphics) {
         let area = buffer.area;
-        let frame = Arc::new(std::mem::take(buffer));
+        let frame = Arc::new(GridFrame {
+            buffer: std::mem::take(buffer),
+            images: graphics.images,
+        });
         // A background worker normally owns its previous grid exclusively.
         // Never overwrite a frame still in the renderer or from another size.
         *buffer = match self
@@ -21,9 +24,9 @@ impl Panel {
             .send_replace(Some(frame))
             .and_then(Arc::into_inner)
         {
-            Some(mut old) if old.area == area => {
-                old.reset();
-                old
+            Some(mut old) if old.buffer.area == area => {
+                old.buffer.reset();
+                old.buffer
             }
             _ => Buffer::empty(area),
         };
@@ -143,7 +146,11 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         auto: watch::channel(None).1,
         requests: mpsc::channel(1).1,
         cancel: CancellationToken::new(),
-        size: watch::channel((80, 32)).1,
+        size: watch::channel(GridSize {
+            cells: (80, 32),
+            scale: 1.,
+        })
+        .1,
         frame,
         updates: mpsc::channel(1).0,
         theme: changes,
@@ -160,7 +167,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
     for _ in 0..3 {
         term.draw(|f| assert_eq!(f.buffer_mut()[(0, 0)].symbol(), " "))?;
     }
-    assert_eq!(retained[(0, 0)].symbol(), "x");
+    assert_eq!(retained.buffer[(0, 0)].symbol(), "x");
     let mut ui = chat::Ui::default();
     let (control, _events) = freehands::agent::Control::new();
     let start = std::time::Instant::now();
@@ -173,7 +180,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         theme.send_replace(next);
         ui.draw(&mut term, Some((&control, start)))?;
         assert_eq!(
-            frames.borrow().as_ref().expect("desktop frame")[(0, 0)].bg,
+            frames.borrow().as_ref().expect("desktop frame").buffer[(0, 0)].bg,
             next.palette().base
         );
     }

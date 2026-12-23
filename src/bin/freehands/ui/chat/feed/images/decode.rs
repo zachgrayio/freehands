@@ -1,8 +1,10 @@
 //! Local-only image inputs. All file I/O, decoding and protocol encoding
-//! happens on a blocking worker, never in the terminal event loop.
+//! happens on a blocking worker, never in the UI event loop.
+use super::Prepared;
+use crate::ui::host::ImageTarget;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType};
 use ratatui::layout::Size;
-use ratatui_image::{Resize, picker::Picker, sliced::SlicedProtocol};
+use ratatui_image::{Resize, sliced::SlicedProtocol};
 use resvg::{tiny_skia, usvg};
 use std::{
     fs,
@@ -40,11 +42,42 @@ impl Source {
         Some(Self::File(root.clone(), url.into()))
     }
 
-    pub(super) fn encode(&self, picker: &Picker, cols: u16) -> Option<SlicedProtocol> {
-        let cell = picker.font_size();
-        let size = Size::new(cols.min(1440 / cell.width), 36.min(800 / cell.height));
-        let image = match self {
-            Self::Svg(source) => svg(source, picker, size)?,
+    pub(super) fn encode(&self, target: &ImageTarget, bounds: Size) -> Option<Prepared> {
+        match target {
+            ImageTarget::Console(picker) => {
+                let cell = picker.font_size();
+                let pixels = Size::new(bounds.width * cell.width, bounds.height * cell.height);
+                SlicedProtocol::new_with_resize(
+                    picker,
+                    self.decode(pixels)?,
+                    bounds,
+                    Resize::Fit(Some(FilterType::Triangle)),
+                )
+                .ok()
+                .map(Prepared::Console)
+            }
+            #[cfg(feature = "gui")]
+            ImageTarget::Native(grid) => {
+                let image = self.decode(bounds)?;
+                let (w, h) = (u32::from(bounds.width), u32::from(bounds.height));
+                let image = if image.width() > w || image.height() > h {
+                    image.resize(w, h, FilterType::Lanczos3)
+                } else {
+                    image
+                };
+                let size = Size::new(image.width() as u16, image.height() as u16);
+                let bitmap = freehands_gui::Bitmap::new(size, image.into_rgba8().into_raw())?;
+                Some(Prepared::Native(bitmap, grid.rows(size.height)))
+            }
+        }
+    }
+
+    fn decode(&self, size: Size) -> Option<DynamicImage> {
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        match self {
+            Self::Svg(source) => svg(source, size),
             Self::File(root, name) => {
                 let is_svg = name.to_ascii_lowercase().ends_with(".svg");
                 let bytes = read_file(
@@ -53,19 +86,12 @@ impl Source {
                     if is_svg { MAX_SVG as u64 } else { MAX_FILE },
                 )?;
                 if is_svg {
-                    svg(std::str::from_utf8(&bytes).ok()?, picker, size)?
+                    svg(std::str::from_utf8(&bytes).ok()?, size)
                 } else {
-                    raster(bytes)?
+                    raster(bytes)
                 }
             }
-        };
-        SlicedProtocol::new_with_resize(
-            picker,
-            image,
-            size,
-            Resize::Fit(Some(FilterType::Triangle)),
-        )
-        .ok()
+        }
     }
 }
 
@@ -109,7 +135,7 @@ fn raster(bytes: Vec<u8>) -> Option<DynamicImage> {
     reader.decode().ok()
 }
 
-fn svg(source: &str, picker: &Picker, size: Size) -> Option<DynamicImage> {
+fn svg(source: &str, size: Size) -> Option<DynamicImage> {
     static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
     let resolvers = usvg::Resolvers {
         font: &*FONTS,
@@ -125,9 +151,8 @@ fn svg(source: &str, picker: &Picker, size: Size) -> Option<DynamicImage> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_xmltree(&xml, &options, &resolvers).ok()?;
-    let cell = picker.font_size();
-    let scale = (f32::from(size.width * cell.width) / tree.size().width())
-        .min(f32::from(size.height * cell.height) / tree.size().height());
+    let scale = (f32::from(size.width) / tree.size().width())
+        .min(f32::from(size.height) / tree.size().height());
     if !scale.is_finite() {
         return None;
     }
@@ -137,8 +162,21 @@ fn svg(source: &str, picker: &Picker, size: Size) -> Option<DynamicImage> {
     pixels.fill(tiny_skia::Color::WHITE);
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
+        // Map the SVG viewport onto the rounded pixel rectangle exactly.
+        // A fractional last row would blend its background with the matte.
+        tiny_skia::Transform::from_scale(
+            w as f32 / tree.size().width(),
+            h as f32 / tree.size().height(),
+        ),
         &mut pixels.as_mut(),
     );
     Some(RgbaImage::from_raw(w, h, pixels.take())?.into())
+}
+
+#[test]
+fn svg_background_fills_the_last_physical_pixel() {
+    let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="340"><rect width="1080" height="340" fill="#17162b"/></svg>"##;
+    let image = svg(source, Size::new(1181, 945)).expect("SVG").into_rgba8();
+    assert_eq!(image.dimensions(), (1181, 372));
+    assert_eq!(image.get_pixel(20, 371).0, [23, 22, 43, 255]);
 }

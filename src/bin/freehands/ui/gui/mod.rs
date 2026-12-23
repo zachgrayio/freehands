@@ -15,7 +15,7 @@ use clap::ValueEnum;
 use crossterm::event::Event;
 use freehands::{auth::Settings, peer::PeerView, session::Meta};
 use freehands_gui::{Action, AgentState, Display, Tab, WindowInput};
-use ratatui::buffer::Buffer;
+use freehands_gui::{GridFrame, GridSize};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -62,7 +62,7 @@ enum Write {
     Offer(Preview),
 }
 
-type Frame = Option<Arc<Buffer>>;
+type Frame = Option<Arc<GridFrame>>;
 type PeerFeed = Option<watch::Receiver<PeerView>>;
 enum Update {
     Opening(Box<Meta>),
@@ -94,7 +94,7 @@ pub(super) struct Panel {
     auto: watch::Receiver<AutoUpdate>,
     requests: mpsc::Receiver<Request>,
     cancel: CancellationToken,
-    size: watch::Receiver<(u16, u16)>,
+    size: watch::Receiver<GridSize>,
     frame: watch::Sender<Frame>,
     updates: mpsc::Sender<(Id, Update)>,
     theme: watch::Receiver<Theme>,
@@ -225,7 +225,7 @@ impl Desktop {
                     }
                 }
                 Ok(()) = size.changed() => {
-                    let (w,h) = *size.borrow_and_update();
+                    let (w,h) = size.borrow_and_update().cells;
                     self.route(Event::Resize(w,h));
                     continue;
                 }

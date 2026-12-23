@@ -166,9 +166,7 @@ async fn select(
     let mut pressed = None;
     loop {
         let mut hitbox = Rect::default();
-        term.draw(|f| {
-            ui.render(f, None);
-            let p = ui.theme.palette();
+        ui.draw_overlaid(term, None, |f, p| {
             let area = panel(
                 f,
                 p,
@@ -274,9 +272,7 @@ async fn create(
     };
     loop {
         let mut visible = false;
-        term.draw(|f| {
-            ui.render(f, None);
-            let p = ui.theme.palette();
+        ui.draw_overlaid(term, None, |f, p| {
             let body = panel(
                 f,
                 p,

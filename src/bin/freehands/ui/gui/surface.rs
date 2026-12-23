@@ -13,7 +13,6 @@ use ratatui::{
     style::Stylize,
     widgets::{Paragraph, Widget, Wrap},
 };
-use std::sync::Arc;
 
 impl Desktop {
     // Input, agent progress and shutdown must not wait for a disk scan.
@@ -157,7 +156,7 @@ impl Desktop {
             let p = self.theme.borrow().palette();
             Paragraph::new("Input queue full. Some input was lost. Press Esc to resume and check your draft before sending.")
                 .bg(p.base).fg(p.warn).wrap(Wrap { trim: false }).render(buffer.area, &mut buffer);
-            self.display.present(Arc::new(buffer));
+            self.display.present_grid(buffer);
             return;
         }
         if self.preferences.active() {
@@ -165,14 +164,14 @@ impl Desktop {
             let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
             self.preferences
                 .draw(&mut buf, self.theme.borrow().palette());
-            self.display.present(Arc::new(buf));
+            self.display.present_grid(buf);
             return;
         }
         if self.inspector.tab != Tab::Chat {
             let buf = self
                 .inspector
                 .draw(self.display.size(), self.theme.borrow().palette());
-            self.display.present(Arc::new(buf));
+            self.display.present_grid(buf);
             return;
         }
         // Release the worker watch guard before publishing to the renderer.
@@ -208,7 +207,7 @@ impl Desktop {
             })
             .wrap(Wrap { trim: false })
             .render(buffer.area, &mut buffer);
-        self.display.present(Arc::new(buffer));
+        self.display.present_grid(buffer);
     }
     pub(super) fn route(&mut self, event: Event) -> bool {
         if self.paused {

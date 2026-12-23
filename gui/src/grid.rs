@@ -3,7 +3,9 @@ use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, Wrap,
 };
-use glyphon::{ColorMode, ContentType, CustomGlyph, RasterizedCustomGlyph};
+use glyphon::{ColorMode, CustomGlyph};
+mod images;
+pub use images::{Bitmap, GridFrame, GridSize, Placement};
 use ratatui::{
     buffer::Buffer as Grid,
     style::{Color as Ink, Modifier},
@@ -101,6 +103,7 @@ pub struct Painter {
     viewport: Viewport,
     atlas: TextAtlas,
     renderer: TextRenderer,
+    pictures: images::Pictures,
     empty: Buffer,
     symbols: [HashMap<String, Buffer>; 4],
 }
@@ -290,13 +293,15 @@ impl Painter {
             viewport,
             atlas,
             renderer,
+            pictures: Default::default(),
             empty: Buffer::new_empty(Metrics::new(f32::from(BASE_FONT), LINE)),
             symbols: Default::default(),
         }
     }
 
-    pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, grid: &Grid, face: Face, scale: f32) {
-        if self.device != *cx.device {
+    pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, frame: &GridFrame, face: Face, scale: f32) {
+        let grid = &frame.buffer;
+        if self.device != *cx.device || self.pictures.full(frame.images.len()) {
             *self = Self::new(cx);
         }
         let (width, height) = (cx.size.width, cx.size.height);
@@ -368,36 +373,53 @@ impl Painter {
             default_color: Color::rgb(92, 255, 138),
             custom_glyphs: &fills,
         };
-        let text = symbols(grid, scale).map(|(bounds, cell)| {
-            let style = usize::from(cell.modifier.contains(Modifier::BOLD))
-                + 2 * usize::from(cell.modifier.contains(Modifier::ITALIC));
-            TextArea {
-                buffer: &self.symbols[style][cell.symbol()],
-                left: bounds.left as f32,
-                top: bounds.top as f32,
-                scale,
-                bounds,
-                default_color: foreground(cell.fg),
-                custom_glyphs: &[],
+        let mut pictures: Vec<_> = frame
+            .images
+            .iter()
+            .map(|p| self.pictures.place(p, scale))
+            .collect();
+        // Draw before cell backgrounds: selection and dialog fills cover only
+        // the overlapping part of the picture, followed by the text itself.
+        loop {
+            let images = pictures.iter().map(|(glyph, bounds)| TextArea {
+                bounds: *bounds,
+                custom_glyphs: std::slice::from_ref(glyph),
+                ..area.clone()
+            });
+            let text = symbols(grid, scale).map(|(bounds, cell)| {
+                let style = usize::from(cell.modifier.contains(Modifier::BOLD))
+                    + 2 * usize::from(cell.modifier.contains(Modifier::ITALIC));
+                TextArea {
+                    buffer: &self.symbols[style][cell.symbol()],
+                    left: bounds.left as f32,
+                    top: bounds.top as f32,
+                    scale,
+                    bounds,
+                    default_color: foreground(cell.fg),
+                    custom_glyphs: &[],
+                }
+            });
+            if let Err(e) = self.renderer.prepare_with_custom(
+                cx.device,
+                cx.queue,
+                &mut self.fonts,
+                &mut self.atlas,
+                &self.viewport,
+                images.chain(std::iter::once(area.clone())).chain(text),
+                &mut self.cache,
+                |req| Some(self.pictures.rasterize(req.id, req.width, req.height)),
+            ) {
+                self.atlas.trim();
+                if !pictures.is_empty() {
+                    // An image that cannot fit this device's atlas must not
+                    // prevent the prompt and the rest of the grid from drawing.
+                    pictures.clear();
+                    continue;
+                }
+                eprintln!("Could not prepare grid: {e}");
+                return;
             }
-        });
-        if let Err(e) = self.renderer.prepare_with_custom(
-            cx.device,
-            cx.queue,
-            &mut self.fonts,
-            &mut self.atlas,
-            &self.viewport,
-            std::iter::once(area).chain(text),
-            &mut self.cache,
-            |req| {
-                Some(RasterizedCustomGlyph {
-                    data: vec![255; usize::from(req.width) * usize::from(req.height)],
-                    content_type: ContentType::Mask,
-                })
-            },
-        ) {
-            eprintln!("Could not prepare grid: {e}");
-            return;
+            break;
         }
         let mut encoder = cx.device.create_command_encoder(&Default::default());
         {

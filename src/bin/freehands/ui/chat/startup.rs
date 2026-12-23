@@ -219,16 +219,12 @@ impl Ui {
         let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
-        let picker = match term {
-            Terminal::Console(_, picker) => picker.clone(),
-            #[cfg(feature = "gui")]
-            Terminal::Native { .. } => None,
-        };
+        let target = term.image_target();
         let (mut feed, archive) = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut feed = Feed::default();
-                    feed.configure_images(picker, &cwd, trusted);
+                    feed.configure_images(target, &cwd, trusted);
                     feed.banner(model, &cwd.display().to_string(), trusted);
                     let archive = if resume {
                         super::history::replay(&mut feed, &dir, &stop)?

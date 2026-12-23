@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{chat::feed::Scroll, shared::theme::Theme};
 use ratatui::{backend::TestBackend, widgets::Block};
-use ratatui_image::picker::ProtocolType;
+use ratatui_image::picker::{Picker, ProtocolType};
 use std::time::Duration;
 
 const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="60" fill="#ff0000"/><rect y="60" width="120" height="60" fill="#0000ff"/></svg>"##;
@@ -10,7 +10,7 @@ fn feed(root: &Path, protocol: ProtocolType) -> Feed {
     let mut picker = Picker::halfblocks();
     picker.set_protocol_type(protocol);
     let mut feed = Feed::default();
-    feed.configure_images(Some(picker), root, true);
+    feed.configure_images(Some(ImageTarget::Console(picker)), root, true);
     feed
 }
 
@@ -29,7 +29,7 @@ fn draw(feed: &mut Feed, w: u16, h: u16) -> Buffer {
             .all(|c| !c.symbol().contains('\x1b')),
         "selection must see text only"
     );
-    feed.paint_images(&mut frame, p);
+    feed.paint_images(&mut frame, p, &mut Graphics::default());
     frame.buffer_mut().clone()
 }
 
@@ -144,7 +144,84 @@ async fn clipped_iterm_image_stays_inside_the_feed() {
     f.render_widget(Block::new().bg(p.base).fg(p.text), f.area());
     feed.draw(&mut f, Rect::new(0, 0, 24, 4), p);
     f.render_widget("composer", Rect::new(4, 4, 12, 1));
-    feed.paint_images(&mut f, p);
+    feed.paint_images(&mut f, p, &mut Graphics::default());
     assert!(f.buffer_mut()[(4, 0)].symbol().contains("1337;File"));
     assert_eq!(f.buffer_mut()[(4, 4)].symbol(), "c");
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn native_svg_rescales_without_cell_resize_and_scrolls_behind_dialog() {
+    use freehands_gui::GridSize;
+    let mut grid = GridSize {
+        cells: (24, 8),
+        scale: 1.25,
+    };
+    let mut feed = Feed::default();
+    feed.configure_images(Some(ImageTarget::Native(grid)), Path::new("."), true);
+    feed.markdown(&format!("```svg\n{SVG}\n```"));
+    let render = |feed: &mut Feed| {
+        let mut term = Terminal::new(TestBackend::new(24, 8)).expect("test terminal");
+        let mut frame = term.get_frame();
+        let p = Theme::Slate.palette();
+        frame.render_widget(Block::new().bg(p.base).fg(p.text), frame.area());
+        feed.draw(&mut frame, Rect::new(0, 0, 24, 4), p);
+        frame.render_widget("Dialog".bg(p.panel), Rect::new(7, 2, 6, 1));
+        frame.render_widget("composer", Rect::new(4, 4, 12, 1));
+        let mut graphics = Graphics::default();
+        feed.paint_images(&mut frame, p, &mut graphics);
+        assert_eq!(frame.buffer_mut()[(7, 2)].bg, p.panel);
+        assert_eq!(frame.buffer_mut()[(4, 4)].symbol(), "c");
+        assert!(
+            frame
+                .buffer_mut()
+                .content
+                .iter()
+                .all(|c| !c.symbol().contains('\x1b'))
+        );
+        graphics.images
+    };
+    assert!(render(&mut feed).is_empty());
+    load(&mut feed).await;
+    let bottom = render(&mut feed);
+    assert_eq!(bottom.len(), 1);
+    assert_eq!(bottom[0].area, Rect::new(4, 0, 20, 4));
+    assert_eq!(bottom[0].bitmap.size(), Size::new(225, 225));
+    assert_eq!(bottom[0].cut, 5);
+    feed.scroll(Scroll::Lines(-2));
+    let middle = render(&mut feed);
+    assert_eq!(middle[0].cut, 3);
+    assert_eq!(middle[0].area.bottom(), 4);
+    assert!(feed.images.job.is_none());
+    grid.scale = 1.5;
+    feed.image_size(grid);
+    assert!(render(&mut feed).is_empty());
+    load(&mut feed).await;
+    assert_eq!(render(&mut feed)[0].bitmap.size(), Size::new(270, 270));
+    assert_eq!(bottom[0].bitmap.size(), Size::new(225, 225));
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn native_png_retains_intrinsic_pixels_until_it_needs_to_shrink() {
+    let dir = tempfile::tempdir().expect("workspace");
+    image::RgbImage::from_pixel(144, 72, image::Rgb([20, 100, 255]))
+        .save(dir.path().join("chart.png"))
+        .expect("write PNG");
+    let mut feed = Feed::default();
+    let grid = freehands_gui::GridSize {
+        cells: (24, 8),
+        scale: 1.,
+    };
+    feed.configure_images(Some(ImageTarget::Native(grid)), dir.path(), true);
+    feed.markdown("![Example](chart.png)");
+    for (width, expected) in [(24, Size::new(144, 72)), (12, Size::new(72, 36))] {
+        draw(&mut feed, width, 8);
+        load(&mut feed).await;
+        let Some(Prepared::Native(bitmap, rows)) = feed.images.cache.values().next() else {
+            panic!("missing preview");
+        };
+        assert_eq!(bitmap.size(), expected);
+        assert_eq!(*rows, grid.rows(expected.height));
+    }
 }
