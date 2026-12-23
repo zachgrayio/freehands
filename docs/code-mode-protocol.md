@@ -2,9 +2,26 @@
 
 A provider consists of a worker executable and a `plugin.toml` manifest. Freehands builds the model's tool schema from the manifest and runs the worker as a separate process. Bundled and third-party providers use the same protocol.
 
-To use an installed language, see [Collaborative notebooks](collaborative-notebooks.md).
+To use an installed language, see [Code modes](code-modes.md).
 
-`auto` is reserved for [host selection](collaborative-notebooks.md#auto-mode), not a provider ID. Auto handles `help` in the host; it does not send a new action to workers. User-installed providers participate only when explicitly listed in `auto_providers`.
+`auto` is reserved for [host selection](code-modes.md#auto-mode), not a provider ID. Auto handles `help` in the host; it does not send a new action to workers. User-installed providers participate only when explicitly listed in `auto_providers`.
+
+## Architecture
+
+The host owns scheduling, timeouts, process cleanup and the **Code** view; each worker owns language semantics, bindings and model instructions.
+
+```mermaid
+flowchart LR
+    Agent[Model tool call] --> Host[Freehands host]
+    UI[Code view] <--> Host
+    Manifest[plugin.toml] -->|Capabilities and editor metadata| Host
+    Host <-->|Framed JSON over pipes| Worker[Selected worker]
+    Host <-->|Prompt, inspect or draft check| Temp[Disposable worker]
+    Worker -->|Program output| File[Cell output file]
+    File --> Host
+    Worker <-->|Optional job requests| Host
+    Host --> Jobs[Supervised background jobs]
+```
 
 ## Register a provider
 
@@ -103,7 +120,7 @@ Freehands requests the language prompt once per selected provider per process, b
 {"type":"prompt","protocol":1,"name":"python","instructions":"Evaluate Python in a persistent interpreter. Use print for output."}
 ```
 
-Return nonblank `instructions`. Workers with `managed_jobs` may also return a `jobs` string. The host appends that section only for unpeered sessions. Limit both strings together to 16 KiB. The host verifies the name and version and caches the result in memory for this launch. The prompt exchange must finish within ten seconds. `code_mode check` exercises the same request; listing modes and viewing saved cells do not run plugins.
+Return nonblank `instructions`. Workers with `managed_jobs` may also return a `jobs` string. The host appends that section only for unpeered sessions. Limit both strings together to 16 KiB. The host verifies the name and version and caches the result in memory for this launch. The prompt exchange must finish within ten seconds. `code_mode check` runs this prompt exchange along with the `initialize` handshake (and an empty-draft `check` when `diagnostics` is declared); listing modes and viewing saved cells do not run plugins.
 
 ### Handshake
 
@@ -118,7 +135,7 @@ The host uses the manifest to build a schema before any code runs. Each new work
 
 | Flag | Contract |
 |---|---|
-| `persistent` | Reuse one live worker per session. Otherwise start a new worker for each call unless `turn_scoped` opts into turn-scoped reuse. |
+| `persistent` | Reuse one live worker per session, enabling the collaborative notebook model (shared cell worksheet, persistent state across turns, and optional `bindings`/`stack`/`pop`). Otherwise start a new worker for each call unless `turn_scoped` opts into turn-scoped reuse. |
 | `diagnostics` | Parse drafts without evaluating them in a disposable worker. |
 | `inspect` | Allow independent read-only evaluations on fresh workers, subject to host parallelism. A read-only declaration is not OS enforcement. |
 | `bindings` | Return the current binding snapshot with each result. |
@@ -194,4 +211,17 @@ During an evaluation the worker can send a job request **instead of** a completi
 3. For a persistent provider, open `freehands --tool NAME` in a disposable project. Run two cells in **Code**: define a value, then print it. Check that the second cell sees the value and that evaluation output does not corrupt the control stream.
 4. Test invalid source and an interrupted cell. Distinguish an ordinary evaluation failure from a lost worker. Never rely on replay to recover state.
 
-For host-side regression coverage, see the [plugin integration tests](../tests/protocol/notebook/plugins.rs). To measure a worker independently of the model, [add a benchmark fixture](../code_modes/README.md#protocol-benchmarks).
+For host-side regression coverage, see the [plugin integration tests](../tests/protocol/notebook/plugins.rs). To measure a worker independently of the model, add a benchmark fixture as described below.
+
+## Protocol benchmarks
+
+Run Criterion latency, batch throughput and host inspector-pool benchmarks locally against optimized builds ([Bazel setup](../bazel/README.md)):
+
+```sh
+bazel build -c opt //:freehands
+bazel run -c opt //tools/worker_bench:protocol -- --bench
+bazel run -c opt //tools/worker_bench:protocol -- --throughput
+bazel run -c opt //tools/worker_bench:inspectors -- --bench
+```
+
+Replace `--bench` with `--test` for a quick correctness pass. The [protocol runner](../tools/worker_bench/benches/protocol.rs) reads each provider's `benchmarks.json` (see [Starlark's fixture](../code_modes/starlark/benchmarks.json)) and looks for `freehands_NAME` in `bazel-bin/src/bin` (override with `FREEHANDS_BENCH_DIRS`, separated by `;` on Windows or `:` on Unix). For task-level agent results, see [Benchmark results](benchmarks.md).

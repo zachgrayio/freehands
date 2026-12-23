@@ -20,7 +20,7 @@
 
 4. Choose **Freehands** in AI Chat and ask it to run `pwd`. Check that the result is the project directory you intended.
 
-The editor uses the configured [code mode](collaborative-notebooks.md#choose-a-mode), normally OCaml. For JavaScript, set `"args": ["--tool", "javascript", "acp"]`. To change the default model, pass `--model` and its ID before `acp`. A loaded session keeps its own model, reasoning effort and memory mode. Do not pass `--resume` or `--continue` to the editor.
+The editor uses the configured [code mode](code-modes.md#choose-a-mode), normally Auto. For JavaScript, set `"args": ["--tool", "javascript", "acp"]`. To change the default model, pass `--model` and its ID before `acp`. A loaded session keeps its own model, reasoning effort and memory mode. Do not pass `--resume` or `--continue` to the editor.
 
 ## Session lifecycle
 

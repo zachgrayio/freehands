@@ -4,7 +4,7 @@
 
 ## Install
 
-**Release archive:** Extract the entire archive to a private directory and add it to `PATH`. Keep the executable, workers and `code_modes/` directory together. No build tools are required to install the archive.
+**Release archive:** Download the archive for your platform from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract the entire archive to a private directory, and add it to `PATH`. Keep the executable, workers, `code_modes/` and `clang_resources/` directories together. No build tools or external language runtimes are required.
 
 **Source checkout:** Install the prerequisites below, then run `bazel run -c opt //tools/distribution:install`.
 
@@ -24,7 +24,9 @@ Run `freehands login` to sign in with ChatGPT, or set `OPENAI_API_KEY` outside t
 
 ## Start a session
 
-Run `freehands` in your project directory. Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](collaborative-notebooks.md#share-a-repl).
+Run `freehands` in your project directory for the terminal UI (one session per process in your existing terminal), or `freehands --gui` for the [native desktop app](../gui/README.md) (a GPU-rendered window hosting multiple concurrent sessions and workspaces without launching a terminal). Both frontends share the same agent loop, notebooks, context editor and peering.
+
+Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](code-modes.md#share-a-repl).
 
 | Goal | Command |
 |---|---|
@@ -71,7 +73,7 @@ In SELF mode (the default), you and the agent can edit the working transcript wi
 1. When the agent is idle, open **Context** (`/context`). Select a tool call or its output.
 2. Press **Delete**, then **y** to remove the pair or **Esc** to cancel.
 
-In the [latency example](collaborative-notebooks.md#share-a-repl), removing the route filter and its output leaves the summary in chat. Running `slow.length` in **Code** still returns `2`.
+In the [latency example](code-modes.md#share-a-repl), removing the route filter and its output leaves the summary in chat. Running `slow.length` in **Code** still returns `2`.
 
 ![The Context tab asks for confirmation before removing the route filter and its output together](images/context.png)
 
@@ -106,7 +108,7 @@ In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Sp
 
 - **Apply** (Ctrl+S) checks the draft, writes `config.json` and closes settings. **Cancel** (Ctrl+D) closes without writing.
 - Provider changes update the current Auto session when it becomes idle. Enabled notebooks keep their bindings and drafts. Disabling a provider closes its notebook. Other open sessions keep their own provider lists; use `/code auto` to reload yours.
-- **Theme** changes immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](collaborative-notebooks.md).
+- **Theme** changes immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
 
 For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDERS=sql,bash`. This selects Auto without changing your file. While the override is active, editing `auto_providers` changes only the saved default. See [peering](peering.md) before changing edit declarations.
 
