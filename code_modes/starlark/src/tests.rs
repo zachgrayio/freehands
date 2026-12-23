@@ -94,3 +94,41 @@ fn file_batches_validate_before_output_and_skip_across_buffers() -> Result<()> {
     assert_eq!(lines?, "π\nlast\n");
     Ok(())
 }
+
+#[test]
+fn expression_cells_share_bindings_but_pop_independently() -> Result<()> {
+    let path = prompt()?;
+    let env = Environment {
+        out: Output(File::create(&path)?),
+        vars: Vec::new(),
+    };
+    let globals = globals();
+    let mut book = Notebook::default();
+    let eval = |book: &mut Notebook, code: &str| {
+        book.execute(&globals, Action::Eval, code, code.into(), &env)
+    };
+    eval(&mut book, "_x = 21\ndef twice(): return 2 * _x")?;
+    eval(&mut book, "twice()\n[i + _x for i in range(2)]")?;
+    assert_eq!(book.0.len(), 2);
+    assert_eq!(
+        book.0[0].module.frozen_heap(),
+        book.0[1].module.frozen_heap()
+    );
+    assert!(Rc::ptr_eq(&book.0[0].names, &book.0[1].names));
+    assert!(eval(&mut book, "fail('reject')").is_err());
+    assert_eq!(book.0.len(), 2);
+    eval(&mut book, "if True:\n    _x = 42\n_x")?;
+    assert_ne!(
+        book.0[1].module.frozen_heap(),
+        book.0[2].module.frozen_heap()
+    );
+    for depth in [2, 1] {
+        book.execute(&globals, Action::Pop, "", String::new(), &env)?;
+        assert_eq!(book.0.len(), depth);
+        eval(&mut book, "_x == 21 and twice() == 42 or fail('bad pop')")?;
+        book.execute(&globals, Action::Pop, "", String::new(), &env)?;
+    }
+    drop(env);
+    fs::remove_file(path)?;
+    Ok(())
+}
