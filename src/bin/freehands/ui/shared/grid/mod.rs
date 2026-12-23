@@ -18,4 +18,5 @@ pub(in crate::ui) enum Action {
     Move(KeyCode),
     Sort(usize),
     Export,
+    ToggleRows,
 }

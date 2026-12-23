@@ -86,8 +86,19 @@ pub(super) fn fit(value: &str, width: usize, right: bool) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Source {
-    Preview,
+    Preview { expanded: bool },
     Cache,
+}
+
+impl Source {
+    // The inline preview is bounded by the wire protocol. Never expand the
+    // worksheet's file-backed cache or allocate for total_rows here.
+    pub(super) fn capacity(self, available: usize) -> usize {
+        match self {
+            Self::Preview { expanded: true } => available,
+            _ => available.min(ROWS),
+        }
+    }
 }
 
 pub(in crate::ui) fn render(
@@ -109,14 +120,14 @@ pub(super) fn render_page(
 ) -> Grid {
     use crossterm::event::KeyCode as Key;
     let mut controls = Vec::new();
-    let preview = source == Source::Preview;
+    let preview = matches!(source, Source::Preview { .. });
     let count = if preview {
         grid.rows.len()
     } else {
         available(grid)
     };
     let first = page.row.min(count.saturating_sub(1));
-    let rows = loaded.unwrap_or_else(|| &grid.rows[..ROWS.min(grid.rows.len())]);
+    let rows = loaded.unwrap_or_else(|| &grid.rows[..source.capacity(grid.rows.len())]);
     let last = first + rows.len();
     let start = page.column.min(grid.columns.len().saturating_sub(1));
     let mut lines = vec![Vec::<Cell>::new(); rows.len() + 2];
@@ -202,24 +213,31 @@ pub(super) fn render_page(
         format!("{}–{last}/{} rows", first + 1, grid.total_rows)
     };
     // Keep the navigation strip stationary on the short final page.
-    lines.resize(count.min(ROWS) + 2, Vec::new());
+    lines.resize(source.capacity(count) + 2, Vec::new());
     let mut actions = Line::default();
     let enabled = [start > 0, end < grid.columns.len(), first > 0, last < count];
     let y = lines.len() as u16 + 1;
     if enabled.contains(&true) {
+        // Even the narrowest inline table (12 cells) leaves room for More/Less.
+        let compact = preview && count > ROWS && width < 17;
+        let step = if compact { 1 } else { 3 };
         for (i, key) in [Key::Left, Key::Right, Key::Up, Key::Down]
             .into_iter()
             .enumerate()
         {
             if enabled[i] {
-                controls.push((Rect::new(i as u16 * 3, y, 3, 1), Action::Move(key)));
+                controls.push((Rect::new(i as u16 * step, y, step, 1), Action::Move(key)));
             }
         }
         for (symbol, enabled) in ["◀", "▶", "▲", "▼"].into_iter().zip(enabled) {
             actions.push_span(
-                format!(" {symbol} ")
-                    .fg(if enabled { p.accent } else { p.muted })
-                    .bg(p.panel),
+                (if compact {
+                    symbol.to_owned()
+                } else {
+                    format!(" {symbol} ")
+                })
+                .fg(if enabled { p.accent } else { p.muted })
+                .bg(p.panel),
             );
         }
     }
@@ -232,7 +250,34 @@ pub(super) fn render_page(
         ));
         actions.push_span(export.underlined().fg(p.accent).bg(p.panel));
     }
-    let pages = count.div_ceil(ROWS);
+    if let Source::Preview { expanded } = source
+        && count > ROWS
+    {
+        let label = if expanded {
+            "▴ Show less"
+        } else {
+            "▸ Show more"
+        };
+        let x = actions.width() + usize::from(!actions.spans.is_empty());
+        let label = if x + label.width() <= width {
+            label
+        } else if expanded {
+            "Less"
+        } else {
+            "More"
+        };
+        if x + label.width() <= width {
+            if x != 0 {
+                actions.push_span(" ");
+            }
+            controls.push((
+                Rect::new(x as u16, y, label.width() as u16, 1),
+                Action::ToggleRows,
+            ));
+            actions.push_span(label.fg(p.accent));
+        }
+    }
+    let pages = count.div_ceil(source.capacity(count).max(1));
     let page = if pages > 1 {
         format!(" · p{}/{pages}", first / ROWS + 1)
     } else {
@@ -250,7 +295,9 @@ pub(super) fn render_page(
     } else {
         format!("{} rows{page}", grid.total_rows)
     };
-    actions.push_span(format!(" {}–{end}/{} cols", start + 1, grid.total_columns).fg(p.muted));
+    if !preview || start > 0 || end < grid.total_columns {
+        actions.push_span(format!(" {}–{end}/{} cols", start + 1, grid.total_columns).fg(p.muted));
+    }
     let footer = vec![
         Line::raw(status).fg(if cut { p.warn } else { p.muted }),
         actions,

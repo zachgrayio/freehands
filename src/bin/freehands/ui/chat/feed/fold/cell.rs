@@ -131,7 +131,12 @@ pub(super) fn toggle(command: &mut Section, offset: usize, x: u16, width: u16) -
         && let Some(grid) = &mut cell.grid
         && grid.click(x - 5, i)
     {
-        return Some(offset);
+        // Reveal from the header when the table grows or shrinks.
+        return Some(if grid.height() == cell.result.rows {
+            offset
+        } else {
+            1 + cell.source.height()
+        });
     }
     if let Some(i) = row.checked_sub(cell.source.height())
         && cell.result.link(i)

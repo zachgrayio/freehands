@@ -179,12 +179,14 @@ fn notebook_composer_keeps_ask_and_each_provider_separate() {
         .collect();
     ui.notebook.composer.refresh(&views, true);
     let s = snapshot(&mut ui, 110, 36);
+    assert!(s.contains("↑ Send"));
     click(&mut ui, &s, "Ask ▾");
     let s = snapshot(&mut ui, 110, 36);
     assert!(s.contains("Ask the agent"));
     click(&mut ui, &s, "SQL");
     let s = snapshot(&mut ui, 110, 36);
     assert!(s.contains(&format!("{} ▾", views[0].mode().label())) && s.contains("Run cell"));
+    assert!(!s.contains("↑ Send"));
     ui.input(InputEvent::Paste("SELECT 42".into()));
     assert!(matches!(
         ui.input(InputEvent::Key(KeyEvent::new(

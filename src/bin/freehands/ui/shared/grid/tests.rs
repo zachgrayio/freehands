@@ -13,7 +13,7 @@ fn inline_grid_pages_and_sorts_only_the_bounded_preview() {
         total_columns: 1,
         ..Default::default()
     }));
-    let mut term = Terminal::new(ratatui::backend::TestBackend::new(60, 10)).expect("terminal");
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(60, 13)).expect("terminal");
     let mut draw = |g: &InlineGrid| {
         term.draw(|f| {
             g.draw(
@@ -40,7 +40,19 @@ fn inline_grid_pages_and_sorts_only_the_bounded_preview() {
     assert!(!grid.click(9, 9));
     // Repaint without changing the page, then cycle descending → unsorted.
     assert!(draw(&grid)[2].contains('6'));
+    assert!(draw(&grid)[9].contains("Show more"));
+    assert!(grid.click(15, 9));
+    let expanded = draw(&grid);
+    assert_eq!(grid.height(), 13);
+    assert!(expanded[2].contains('0') && expanded[10].contains('8'));
+    assert!(expanded[11].contains("1–9/1000 rows") && !expanded[11].contains("p1/"));
+    assert!(expanded[12].contains("Show less") && !expanded[12].contains('▼'));
     assert!(grid.click(0, 0));
+    let reversed = draw(&grid);
+    assert!(reversed[2].contains('8') && reversed[10].contains('0'));
+    assert!(grid.click(3, 12));
+    assert_eq!(grid.height(), 10);
+    assert!(draw(&grid)[2].contains('8'));
     assert!(draw(&grid)[2].contains('8'));
     assert!(grid.click(0, 0));
     assert!(draw(&grid)[2].contains('8'));
@@ -240,4 +252,41 @@ fn narrow_sorted_grid_does_not_underflow() {
         }
     }
     assert_eq!(fit("nonempty", 0, true), "");
+}
+
+#[test]
+fn inline_expansion_stays_clickable_on_narrow_and_clipped_grids() {
+    let table = TablePreview {
+        columns: vec![
+            "station".into(),
+            "region".into(),
+            "temp_c".into(),
+            "wind_kmh".into(),
+        ],
+        total_columns: 4,
+        total_rows: 12,
+        rows: vec![vec![None; 4]; 12],
+        ..Default::default()
+    };
+    let mut grid = InlineGrid::new(std::sync::Arc::new(table));
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(12, 2)).expect("terminal");
+    for (height, label) in [(10, "More"), (16, "Less")] {
+        assert_eq!(grid.height(), height);
+        term.draw(|f| {
+            grid.draw(
+                f,
+                f.area(),
+                height - 2,
+                crate::ui::shared::theme::Theme::Slate.palette(),
+            )
+        })
+        .expect("draw");
+        let row: String = term.backend().buffer().content[12..]
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        let (before, _) = row.split_once(label).expect("expansion control");
+        assert!(grid.click(before.chars().count() as u16, height - 1));
+    }
+    assert_eq!(grid.height(), 10);
 }

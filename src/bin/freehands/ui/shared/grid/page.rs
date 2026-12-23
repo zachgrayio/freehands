@@ -27,10 +27,17 @@ impl Page {
     }
     /// Visible rows after applying this page's sort and vertical offset.
     pub(in crate::ui) fn rows(self, grid: &TablePreview) -> Vec<Vec<Option<String>>> {
+        self.rows_with_limit(grid, ROWS)
+    }
+    pub(super) fn rows_with_limit(
+        self,
+        grid: &TablePreview,
+        limit: usize,
+    ) -> Vec<Vec<Option<String>>> {
         self.ordered(grid)
             .into_iter()
             .skip(self.row)
-            .take(ROWS)
+            .take(limit)
             .map(<[_]>::to_vec)
             .collect()
     }

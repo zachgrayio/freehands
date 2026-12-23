@@ -129,6 +129,7 @@ impl Inspector {
             }
             grid::Action::Sort(column) => page.sort(column),
             grid::Action::Export => (),
+            grid::Action::ToggleRows => return, // Only inline previews expand.
         }
         let export = matches!(action, grid::Action::Export);
         self.start_grid_job(move || {
