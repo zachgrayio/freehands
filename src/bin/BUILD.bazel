@@ -129,6 +129,7 @@ rust_binary(
 host_test(
     name = "cli_test",
     crate = ":freehands",
+    crate_features = crate_data()["crate_features"],
     deps = all_crate_deps(normal_dev = True),
 )
 

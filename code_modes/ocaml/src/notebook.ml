@@ -346,8 +346,7 @@ let with_cell_output path f =
       dup2 Unix.stdout Unix.stderr;
       Fun.protect ~finally:(fun () ->
         redirect Filename.null Unix.stdout;
-        dup2 Unix.stdout Unix.stderr;
-        if not Sys.win32 && children_alive () then drain_helpers ()) f))
+        dup2 Unix.stdout Unix.stderr) f))
 
 let serve () =
   let input = Unix.in_channel_of_descr (Unix.dup ~cloexec:true Unix.stdin) in
@@ -433,6 +432,10 @@ let serve () =
     let snapshot =
       if Yojson.Safe.Util.member "action" request = `String "inspect" then `List []
       else try environment initial with _ -> `List [] in
+    (* Darwin's supervisor must stop detached direct children before we
+       reap them on Drain. Exiting here would reparent them to launchd. *)
+    if not Sys.win32 && children_alive () && Config.system <> "macosx" then
+      drain_helpers ();
     send reply ["type", `String "completed"; "status", `Int (if ok then 0 else 1);
       "depth", `Int (List.length !stack); "bindings", snapshot]
   done with End_of_file -> ()

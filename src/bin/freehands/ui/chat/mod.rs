@@ -299,7 +299,7 @@ impl Ui {
                 }
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
-                ()=self.feed.git_loaded()=>continue,
+                ()=self.feed.content_loaded()=>continue,
                 Some(note) = table_report(&mut self.table_reports) => { self.feed.line(note); continue; }
                 ()=branch::BranchWatch::changed(&mut self.branch)=>{
                     self.show_workspace(&cwd);

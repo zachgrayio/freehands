@@ -81,16 +81,35 @@ impl Ui {
             self.theme = theme;
         }
         match terminal {
-            super::Terminal::Console(term) => {
+            super::Terminal::Console(term, _) => {
                 self.update_title(term.backend_mut(), busy.map(|(_, start)| start.elapsed()));
                 self.update_status(term.backend_mut(), busy.is_some());
             }
             #[cfg(feature = "gui")]
             super::Terminal::Native { .. } => {}
         }
-        terminal.draw(|f| self.render(f, busy))?;
+        self.draw_overlaid(terminal, busy, |_, _| {})?;
         self.draw_rate.0.push_back(Instant::now());
         Ok(())
+    }
+    pub(super) fn draw_overlaid(
+        &mut self,
+        terminal: &mut super::Terminal,
+        busy: Option<(&Control, Instant)>,
+        overlay: impl FnOnce(&mut Frame, Palette),
+    ) -> std::io::Result<()> {
+        terminal.draw_with_images(|f, graphics| {
+            #[cfg(feature = "gui")]
+            if let Some(size) = graphics.size {
+                self.feed.image_size(size);
+            }
+            self.render(f, busy);
+            let p = self.theme.palette();
+            overlay(f, p);
+            // Selection reads plain cells. Even modal dialogs must finish
+            // painting before we decide whether the preview is unobscured.
+            self.feed.paint_images(f, p, graphics);
+        })
     }
     pub(super) fn render(&mut self, f: &mut Frame, busy: Option<(&Control, Instant)>) {
         let p = self.theme.palette();

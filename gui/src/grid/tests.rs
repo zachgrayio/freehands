@@ -141,3 +141,63 @@ fn empty_grid_and_strikethrough_are_safe() {
     grid.set_string(0, 0, "done", ratatui::style::Style::default().crossed_out());
     assert_eq!(backgrounds(&grid, 1., Ink::Reset).len(), 1);
 }
+
+#[test]
+fn native_image_follows_absolute_edges_and_clips_both_ends() {
+    use ratatui::layout::{Rect, Size};
+    let grid = GridSize {
+        cells: (120, 40),
+        max_texture_dimension_2d: 2048,
+        scale: 1.25,
+    };
+    let area = Rect::new(6, 1, 105, 5);
+    assert_eq!(grid.image_bounds(area), Size::new(1181, 945));
+    assert_eq!(grid.rows(372), 15);
+    let wide = Rect::new(0, 0, 300, 10);
+    assert_eq!(grid.image_bounds(wide).width, 2048);
+    let large = GridSize {
+        max_texture_dimension_2d: 8192,
+        ..grid
+    };
+    assert_eq!(large.image_bounds(wide).width, 3072);
+    let image = Placement {
+        bitmap: Bitmap::new(Size::new(1181, 372), vec![0; 1181 * 372 * 4]).expect("RGBA"),
+        area,
+        cut: 6,
+    };
+    let mut pictures = images::Pictures::default();
+    let (glyph, clip) = pictures.place(&image, grid.scale);
+    assert!(glyph.snap_to_physical_pixel);
+    assert_eq!(
+        (glyph.left, glyph.top, glyph.width, glyph.height),
+        (68., -131., 1181., 372.)
+    );
+    assert_eq!(
+        (clip.left, clip.right, clip.top, clip.bottom),
+        (68, 1249, 26, 158)
+    );
+}
+
+#[test]
+fn atlas_reuses_scroll_pixels_but_never_aliases_sessions() {
+    use ratatui::layout::{Rect, Size};
+    let preview = |color| Placement {
+        bitmap: Bitmap::new(Size::new(1, 1), vec![color; 4]).expect("RGBA"),
+        area: Rect::new(0, 0, 1, 1),
+        cut: 0,
+    };
+    let mut pictures = images::Pictures::default();
+    let mut first = preview(24);
+    let id = pictures.place(&first, 1.).0.id;
+    assert_ne!(id, 0);
+    first.area.y = 3;
+    assert_eq!(id, pictures.place(&first, 1.).0.id);
+    let second = preview(128);
+    let next = pictures.place(&second, 1.).0.id;
+    assert_ne!(id, next);
+    assert_eq!(pictures.rasterize(id, 1, 1).data, [24; 4]);
+    assert_eq!(pictures.rasterize(next, 1, 1).data, [128; 4]);
+    drop(first);
+    assert_eq!(pictures.rasterize(id, 1, 1).data, [0; 4]);
+    assert_eq!(pictures.rasterize(0, 1, 1).data, [255]);
+}

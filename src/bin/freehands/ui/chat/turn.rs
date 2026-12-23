@@ -223,7 +223,7 @@ impl Ui {
                     }
                     ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
-                    ()=self.feed.git_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
+                    ()=self.feed.content_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=super::branch::BranchWatch::changed(&mut self.branch)=>{
                         self.show_workspace(&cwd);
                         next=tokio::time::Instant::now();
