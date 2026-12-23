@@ -2,6 +2,7 @@
 mod branch;
 mod browser;
 mod commands;
+mod composer;
 mod context;
 mod drawer;
 mod feed;
@@ -43,6 +44,13 @@ fn spinner(elapsed: Duration) -> &'static str {
     DOTS[(elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize % DOTS.len()]
 }
 
+// Setup and other cancellable waits show progress without accepting messages.
+#[derive(Clone, Copy)]
+pub(super) struct Activity<'a> {
+    pub start: Instant,
+    pub control: Option<&'a Control>,
+}
+
 #[derive(Default)]
 pub(super) struct Ui {
     theme: Theme,
@@ -57,6 +65,7 @@ pub(super) struct Ui {
     table_reports: Option<tokio::sync::mpsc::Receiver<String>>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
+    composer: composer::Controls,
     // Follow-ups must not wake the active transport's steering inbox.
     followups: std::collections::VecDeque<String>,
     host: String,
@@ -225,7 +234,6 @@ impl Ui {
         work: impl Future<Output = Result<T>>,
     ) -> Result<Option<T>> {
         tokio::pin!(work);
-        let (control, _) = Control::new();
         let start = Instant::now();
         let mut tick = tokio::time::interval(turn::QUIET);
         self.feed.bytes = 0;
@@ -235,7 +243,7 @@ impl Ui {
                 result = &mut work => return result.map(Some),
                 _ = tick.tick() => {
                     self.feed.phase = format!("{} {phase}", spinner(start.elapsed()));
-                    self.draw(term, Some((&control, start)))?;
+                    self.draw(term, Some(Activity { start, control: None }))?;
                 }
                 event = prompt_event(keys) => {
                     tick.reset_immediately();
@@ -244,7 +252,7 @@ impl Ui {
                         Input::Quit => {self.quitting = true; return Ok(None)},
                         Input::Cancel => return Ok(None),
                         Input::Scroll(m) => self.feed.scroll(m),
-                        Input::Submit(s) => self.prompt.set(&s),
+                        Input::Submit(s) | Input::Steer(s) => self.prompt.set(&s),
                         _ => (),
                     }
                 }

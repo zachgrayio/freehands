@@ -262,16 +262,20 @@ impl Transport {
         let mut before = None;
         let mut rejected = false;
         let mut first_event = true;
+        let steering = c.steering_window();
         loop {
             ensure!(Instant::now() < deadline, "No model progress");
             let phase = if first_event { "waiting" } else { "streaming" };
+            let can_steer = active.is_some() && !self.pending() && !rejected;
+            steering.set(can_steer);
             let frame = tokio::select! {
                 r = timeout_at(deadline, ws.next()) => {
                     r.context("No model progress")?
                         .with_context(|| closed(observed, phase, "eof", None))?
                         .map_err(|e| socket_error(observed, phase, e))?
                 }
-                text = c.next(), if active.is_some() && !self.pending() && !rejected => {
+                text = c.next(), if can_steer => {
+                    steering.set(false);
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");

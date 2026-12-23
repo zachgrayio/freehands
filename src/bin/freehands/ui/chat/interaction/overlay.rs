@@ -111,6 +111,7 @@ impl Ui {
             width,
             height,
         );
+        self.composer.obscure(rect);
         f.render_widget(Clear, rect);
         f.render_widget(
             Paragraph::new(lines)

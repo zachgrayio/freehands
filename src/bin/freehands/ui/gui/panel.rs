@@ -16,6 +16,7 @@ impl Panel {
         let frame = Arc::new(GridFrame {
             buffer: std::mem::take(buffer),
             images: graphics.images,
+            hints: graphics.hints,
         });
         // A background worker normally owns its previous grid exclusively.
         // Never overwrite a frame still in the renderer or from another size.
@@ -179,7 +180,13 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         Theme::Phosphor,
     ] {
         theme.send_replace(next);
-        ui.draw(&mut term, Some((&control, start)))?;
+        ui.draw(
+            &mut term,
+            Some(chat::Activity {
+                start,
+                control: Some(&control),
+            }),
+        )?;
         assert_eq!(
             frames.borrow().as_ref().expect("desktop frame").buffer[(0, 0)].bg,
             next.palette().base

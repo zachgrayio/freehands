@@ -193,6 +193,57 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn ctrl_g_prioritizes_a_rejected_steer_without_draining_enter_followups() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("start\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    send(
+        &mut ws,
+        json!({"type":"response.created","response":{"id":"r1"}}),
+    )
+    .await;
+    term.until("Steer").await;
+    term.type_keys("later\r");
+    term.until("queued").await;
+    term.type_keys("priority\x07");
+    assert_eq!(
+        recv(&mut ws).await,
+        json!({"type":"response.steer", "previous_response_id":"r1", "input":"priority"})
+    );
+    let steer = json!({"id":"s1", "previous_response_id":"r1"});
+    send(
+        &mut ws,
+        json!({"type":"response.steer.accepted","steer":steer}),
+    )
+    .await;
+    send(&mut ws, done("r1", tool())).await;
+    send(&mut ws, json!({"type":"response.steer.failed","steer":steer,"error":{"code":"successor_creation_failed"}})).await;
+    let next = recv(&mut ws).await;
+    let messages = self_history(&next)
+        .iter()
+        .filter(|v| v["role"] == "user")
+        .map(|v| &v["content"][0]["text"])
+        .collect::<Vec<_>>();
+    assert_eq!(messages, ["start", "priority"]);
+    send(&mut ws, done("r2", say("first done"))).await;
+    let followup = recv(&mut ws).await;
+    assert_eq!(
+        followup["input"]
+            .as_array()
+            .and_then(|v| v.last())
+            .expect("followup")["content"][0]["text"],
+        "later"
+    );
+    send(&mut ws, done("r3", say("all done"))).await;
+    term.until("all done").await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn switch_session_code_mode() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;

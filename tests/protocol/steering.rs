@@ -21,6 +21,50 @@ async fn steer(ws: &mut Socket) {
     .await;
 }
 #[tokio::test]
+async fn live_steering_window_closes_on_submission_and_cancellation() {
+    let (_dir, listener, mut agent) = setup(Mode::Local).await;
+    let (c, _) = Control::new();
+    assert!(!c.can_steer());
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.expect("accept").0)
+            .await
+            .expect("upgrade");
+        recv(&mut ws).await;
+        assert!(!c.can_steer());
+        send(
+            &mut ws,
+            json!({"type":"response.created","response":{"id":"r1"}}),
+        )
+        .await;
+        while !c.can_steer() {
+            tokio::task::yield_now().await;
+        }
+        c.enqueue("change".into());
+        assert_eq!(recv(&mut ws).await["type"], "response.steer");
+        assert!(!c.can_steer());
+        send(&mut ws, json!({"type":"response.steer.accepted","steer":{"id":"s","previous_response_id":"r1"}})).await;
+        send(&mut ws, done("r1", say("original"))).await;
+        send(
+            &mut ws,
+            json!({"type":"response.created","response":{"id":"r2"}}),
+        )
+        .await;
+        while !c.can_steer() {
+            tokio::task::yield_now().await;
+        }
+        c.cancel.cancel();
+    };
+    let (result, ()) = timeout(Duration::from_secs(6), async {
+        tokio::join!(agent.turn("first", &c), server)
+    })
+    .await
+    .expect("steering window");
+    assert!(result.is_err());
+    assert!(!c.can_steer());
+    assert_eq!(c.queued(), ["change"]);
+}
+
+#[tokio::test]
 async fn automatic_successor_commits_once_and_replays_in_order() {
     let (_dir, listener, mut a) = setup(Mode::Local).await;
     let server = tokio::spawn(async move {
