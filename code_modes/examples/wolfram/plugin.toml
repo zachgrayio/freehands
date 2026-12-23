@@ -1,0 +1,18 @@
+name = "wolfram"
+label = "Wolfram Language"
+protocol = 1
+command = "/bin/sh"
+# Replace the last argument with your absolute path to the kernel, not wolframscript.
+args = ["{plugin}/launch.sh", "{plugin}/worker.wl", "/Applications/Wolfram Engine.app/Contents/MacOS/WolframKernel"]
+startup_timeout_s = 30
+description = "Evaluate Wolfram Language in a persistent local kernel."
+auto_description = "Use Wolfram Language for exact algebra, counterexamples and constrained optimization. Definitions persist. Example: Reduce[ForAll[x, 0 <= x <= 1, a x <= 1], a, Reals]"
+
+[editor]
+extension = "wl"
+example = "Reduce[ForAll[x, 0 <= x <= 1, a x <= 1], a, Reals]"
+keywords = "Clear ClearAll D Export FindInstance FullSimplify Import Integrate Length Maximize Minimize N NMinimize Plot Print Reduce Resolve Simplify Solve Table True False ForAll Exists Reals Integers"
+
+[capabilities]
+persistent = true
+bindings = true

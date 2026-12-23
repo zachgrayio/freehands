@@ -25,6 +25,8 @@ flowchart LR
 
 ## Register a provider
 
+For a persistent symbolic notebook using a separately installed local kernel, see the optional [Wolfram Language example](../code_modes/examples/wolfram).
+
 **Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
 
 Copy the [Python example](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8 or later. From the parent of the copied `python/` directory:
