@@ -1,6 +1,6 @@
-# What the model kept in its notebook
+# What the model doin?
 
-**What can a model do differently when its tools remember the last call?** This running log collects cases where a model defined a helper or kept a result in one [code mode](code-modes.md) cell, then used it in a later cell to solve a concrete problem. The test: would the later cell still work in a fresh interpreter with the same files and prelude?
+A collection of observations from real tasks showing how models build reusable tools for themselves in [code mode](code-modes.md). Each entry follows a helper or result from the cell where the model created it to a later cell where it put it to work.
 
 ## Add an observation
 
