@@ -36,6 +36,9 @@ struct History {
     runner_context: Option<Box<Value>>,
     peer_context: Option<Value>,
     results: Option<Vec<usize>>,
+    // Claude bridges hoist developer messages into the system prompt. One added
+    // mid-conversation would then change the cached prefix on every request.
+    late_developer_as_user: bool,
 }
 
 impl Session {
@@ -56,6 +59,7 @@ impl Session {
                     .then(|| Box::new(super::message("developer", runner_context))),
                 peer_context: None,
                 results: None,
+                late_developer_as_user: false,
             }),
         }
     }
@@ -84,6 +88,13 @@ impl ModelInput {
             && let Items::History(h) = &mut self.input
         {
             h.peer_context = Some(super::message("developer", text));
+        }
+    }
+    /// Send developer messages that follow the first user message with the user
+    /// role. Wire-only: the transcript keeps the original role.
+    pub(crate) fn late_developer_as_user(&mut self) {
+        if let Items::History(h) = &mut self.input {
+            h.late_developer_as_user = true;
         }
     }
     pub(crate) fn standalone(prompt_cache_key: String, prompt: String) -> Self {
@@ -160,17 +171,22 @@ impl ModelInput {
 
 impl History {
     fn sendable(&self) -> impl Iterator<Item = LocalItem<'_>> {
+        // A continuation omits items the parent already has, so look there too.
+        let mut conversation = self.items[..self.start].iter().any(|v| v["role"] == "user");
         self.developer_prefix
             .iter()
             .chain(self.runner_context.as_deref())
             .chain(self.items[self.start..].iter())
             .chain(self.peer_context.iter())
-            .filter_map(|item| {
+            .filter_map(move |item| {
+                conversation |= item["role"] == "user";
+                let as_user =
+                    self.late_developer_as_user && conversation && item["role"] == "developer";
                 (item["type"] != "reasoning"
                     || item["encrypted_content"]
                         .as_str()
                         .is_some_and(|v| !v.is_empty()))
-                .then_some(LocalItem(item))
+                .then_some(LocalItem { item, as_user })
             })
     }
 }
@@ -186,17 +202,26 @@ impl Serialize for History {
     }
 }
 
-struct LocalItem<'a>(&'a Value);
+struct LocalItem<'a> {
+    item: &'a Value,
+    as_user: bool,
+}
 impl Serialize for LocalItem<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if matches!(
-            self.0["type"].as_str(),
+            self.item["type"].as_str(),
             Some("message" | "reasoning" | "function_call")
-        ) && let Some(fields) = self.0.as_object()
+        ) && let Some(fields) = self.item.as_object()
         {
-            serializer.collect_map(fields.iter().filter(|(key, _)| *key != "id"))
+            let user = Value::from("user");
+            serializer.collect_map(fields.iter().filter(|(key, _)| *key != "id").map(
+                |(key, value)| {
+                    let replace = self.as_user && key == "role";
+                    (key, if replace { &user } else { value })
+                },
+            ))
         } else {
-            self.0.serialize(serializer)
+            self.item.serialize(serializer)
         }
     }
 }
