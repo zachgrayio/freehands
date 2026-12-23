@@ -679,14 +679,16 @@ async fn interrupted_upgrade_retries_before_the_only_submission() -> Result<()> 
 
 #[tokio::test]
 async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Result<()> {
-    for (model, base, rewritten) in [
-        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true),
-        ("m", "http://127.0.0.1:8317/v1", false),
-        ("claude-opus-5-5", BASE, false),
+    for (model, base, rewritten, headless) in [
+        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true, false),
+        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true, true),
+        ("m", "http://127.0.0.1:8317/v1", false, false),
+        ("claude-opus-5-5", BASE, false, false),
     ] {
         for incremental in [false, true] {
             let (_dir, listener, mut agent) = setup(incremental).await?;
             agent.settings.base = base.into();
+            agent.settings.headless = headless;
             agent.session.meta.model = model.into();
             let role = if rewritten { "user" } else { "developer" };
             let server = async {
@@ -732,10 +734,11 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
             };
             let marked = marks(input);
             if rewritten {
-                let hour = json!({"type":"ephemeral","ttl":"1h"});
-                assert!(marked.iter().all(|(_, v)| *v == hour));
+                let ttl = if headless { "5m" } else { "1h" };
+                let expected = json!({"type":"ephemeral","ttl":ttl});
+                assert!(marked.iter().all(|(_, v)| *v == expected));
                 assert_eq!(marked.last().context("mark")?.0, input.len() - 1);
-                assert_eq!(marked.len(), if incremental { 1 } else { 2 });
+                assert_eq!(marked.len(), if incremental { 1 } else { 3 });
             } else {
                 assert!(marked.is_empty());
             }

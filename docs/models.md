@@ -34,13 +34,13 @@ To leave both options to the provider, set `verbosity` to `provider` and `reason
 
 ## Claude prompt caching
 
-For Claude models on a custom base URL, SELF requests mark two cache breakpoints: the end of the system prompt and the end of the stable history. `claude_cache_ttl` in `config.json`, `--claude-cache-ttl` or `FREEHANDS_CLAUDE_CACHE_TTL` sets their lifetime:
+For Claude models on a custom base URL, SELF requests mark up to three cache breakpoints: the end of the system prompt, the end of the previous request and the end of the stable history. `claude_cache_ttl` in `config.json`, `--claude-cache-ttl` or `FREEHANDS_CLAUDE_CACHE_TTL` sets their lifetime:
 
 - `1h`: survives pauses between messages. Default for interactive sessions.
 - `5m`: cheaper cache writes. Default for `exec`.
 - `provider`: send no markers. Use this if an endpoint rejects `cache_control` or should place its own.
 
-Anthropic charges 2x the input price to write a one-hour entry and 1.25x for five minutes, so `1h` pays off when a session has pauses of 5 to 60 minutes.
+Anthropic charges 2x the input price to write a one-hour entry and 1.25x for five minutes, so `1h` pays off when a session has pauses of 5 to 60 minutes. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
 
 ## Context limits and pricing
 

@@ -125,7 +125,7 @@ impl ModelInput {
             h.late_developer_as_user = true;
         }
     }
-    /// Mark the end of the system prompt and of the stable history for caching.
+    /// Mark the system prompt, the previous request and the stable history for caching.
     /// Bridges that place their own breakpoints leave marked requests alone.
     pub(crate) fn cache_for(&mut self, ttl: CacheTtl) {
         if let Items::History(h) = &mut self.input {
@@ -237,7 +237,13 @@ impl History {
                 .iter()
                 .take_while(|v| v.item["role"] == "developer" && !v.as_user)
                 .count();
-            for range in [0..system, system..stable] {
+            // The provider only searches a few blocks back from a marker. Mark the
+            // previous request's end too, or a large tool batch hides its entry.
+            let previous = items[system..stable]
+                .iter()
+                .rposition(|v| v.generated())
+                .map_or(system, |i| system + i);
+            for range in [0..system, system..previous, previous..stable] {
                 if let Some(last) = items[range].iter_mut().rfind(|v| v.cacheable()) {
                     last.cache_ttl = self.cache_ttl;
                 }
@@ -268,6 +274,13 @@ fn cacheable_part(part: &Value) -> bool {
     part["type"] == "input_text" && part["text"].as_str().is_some_and(|s| !s.trim().is_empty())
 }
 impl LocalItem<'_> {
+    fn generated(&self) -> bool {
+        self.item["role"] == "assistant"
+            || matches!(
+                self.item["type"].as_str(),
+                Some("reasoning" | "function_call")
+            )
+    }
     fn cacheable(&self) -> bool {
         self.item["type"] == "message"
             && self.item["content"]
@@ -366,6 +379,25 @@ mod tests {
             );
             assert!(marked(items.clone(), peer, CacheTtl::Provider).is_empty());
         }
+    }
+
+    #[test]
+    fn a_large_tool_batch_keeps_the_previous_request_marked() {
+        let mut items = vec![message("user", "go"), message("developer", "meter 1")];
+        for i in 0..30 {
+            items.push(serde_json::json!({
+                "type": "function_call", "name": "bash", "call_id": i.to_string(), "arguments": "{}"
+            }));
+        }
+        for i in 0..30 {
+            items.push(tool_output(&i.to_string(), "out"));
+        }
+        items.push(message("developer", "meter 2"));
+        let at: Vec<_> = marked(items, "peers", CacheTtl::OneHour)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(at, [0, 2, 63]);
     }
 
     #[test]
