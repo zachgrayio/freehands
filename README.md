@@ -130,6 +130,26 @@ Pass rates cover all 16 tasks; time, calls, input tokens and cost cover the 14 t
 - **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** all pairs passed 9/10 checks; peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and reasoning tokens by **27.0%** in C++.
 - **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all modes passed 9/10 checks; OCaml cut input tokens by **50.0%** and estimated cost by **20.5%** vs Codex.
 
+## Code Mode Overhead
+
+Interpreters and JIT have overhead, one of the tradeoffs of code mode, but when managed carefully, it's negligible against long API calls.
+
+Persistent code modes keep their runtime resident in memory avoidiing per-call process spawn and compiler startup, and speculative pooling prepares disposable instances where needed while waiting on the model.
+
+Wire-protocol medians (`-c opt` release workers, Windows x64, Intel Core i9-14900K):
+
+| Code mode | Runtime | Startup | Warm `eval` | Prewarmed `inspect` | Cold `inspect` |
+|---|---|---:|---:|---:|---:|
+| **Starlark** | Resident interpreter | 5.40 ms | **208 µs** | **409 µs** | 5.85 ms |
+| **JavaScript** | Resident V8 | 7.12 ms | **265 µs** | 1.82 ms | 9.02 ms |
+| **OCaml** | Resident bytecode toplevel | 140 ms | **929 µs** | 960 µs | 146 ms |
+| **SQL** | Resident DuckDB | 23.4 ms | **14.6 ms** | — | 28.2 ms |
+| **[C++](code_modes/cpp/README.md)** | In-process Clang + LLVM ORC JIT | 403 ms | **15.0 ms** | 13.5 ms | 414 ms |
+| **Bash** | Fresh Git Bash shell per call | 2.99 ms | 20.7 ms | — | 23.2 ms |
+
+
+See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for full latency, throughput, and inspector-pool results (plus reproduction commands), and [code_modes/cpp/README.md](code_modes/cpp/README.md) for the portable zero-SDK C++ JIT design.
+
 ## Providers and Integrations
 
 - Currently supports OpenAI via API key or ChatGPT OAuth, but other providers have been proven out via standard adapter tools
