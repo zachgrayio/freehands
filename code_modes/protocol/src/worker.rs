@@ -5,7 +5,10 @@ use memchr::{memchr_iter, memmem::Finder, memrchr};
 use std::io;
 
 mod batch;
-pub use batch::{capture_pipe, parallel, parallel_capture, read_lines, read_many, read_text};
+pub use batch::{
+    OUTPUT_LIMIT, TEXT_LIMIT, capture_pipe, parallel, parallel_capture, read_lines, read_many,
+    read_text, run,
+};
 
 // Resolve both foreground commands and host-owned jobs the same way. Bash
 // must check its own PATH after startup files, not the worker's PATH.

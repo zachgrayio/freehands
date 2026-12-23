@@ -15,7 +15,7 @@ fn prompt() -> Result<std::path::PathBuf> {
 fn foreground_helpers_use_the_cell_environment_and_output() -> Result<()> {
     let path = std::env::temp_dir().join(format!("fh_batch_{}.log", std::process::id()));
     let env = Environment {
-        out: Output(File::create_new(&path)?),
+        out: Output::new(File::create_new(&path)?),
         vars: vec![
             ("GIT_CONFIG_COUNT".into(), "1".into()),
             ("GIT_CONFIG_KEY_0".into(), "fh.batch".into()),
@@ -99,7 +99,7 @@ fn file_batches_validate_before_output_and_skip_across_buffers() -> Result<()> {
 fn expression_cells_share_bindings_but_pop_independently() -> Result<()> {
     let path = prompt()?;
     let env = Environment {
-        out: Output(File::create(&path)?),
+        out: Output::new(File::create(&path)?),
         vars: Vec::new(),
     };
     let globals = globals();
@@ -130,5 +130,34 @@ fn expression_cells_share_bindings_but_pop_independently() -> Result<()> {
     }
     drop(env);
     fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn print_and_expression_share_the_cell_output_limit() -> Result<()> {
+    let path = prompt()?;
+    let env = Environment {
+        out: Output::new(File::create(&path)?),
+        vars: vec![],
+    };
+    env.out.remaining.set(4);
+    let mut book = Notebook::default();
+    let result = book.execute(
+        &globals(),
+        Action::Eval,
+        "limit",
+        "print('ab')\n42".into(),
+        &env,
+    );
+    drop(env);
+    let size = fs::metadata(&path)?.len();
+    fs::remove_file(path)?;
+    assert!(
+        result
+            .expect_err("shared output limit")
+            .to_string()
+            .contains("4 MiB")
+    );
+    assert!(size <= 4 && book.0.is_empty());
     Ok(())
 }

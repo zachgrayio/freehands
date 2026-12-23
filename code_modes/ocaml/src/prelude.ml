@@ -42,38 +42,47 @@ module Json = Yojson.Safe
 module Sexp = Sexplib0.Sexp
 open Sexplib0.Sexp_conv
 open Ppx_compare_lib.Builtin
-let read path = In_channel.with_open_bin path In_channel.input_all
-let write path text = Out_channel.with_open_bin path (fun out -> output_string out text)
+let check_text_size size =
+  if size > 16 * 1024 * 1024 then failwith "Text exceeds 16 MiB"
+let read path = In_channel.with_open_bin path (fun input ->
+  let chunk = Bytes.create 65536 and buf = Buffer.create 4096 in
+  let rec loop () =
+    match In_channel.input input chunk 0 (Bytes.length chunk) with
+    | 0 -> Buffer.contents buf
+    | n -> check_text_size (Buffer.length buf + n); Buffer.add_subbytes buf chunk 0 n; loop ()
+  in loop ())
+let write path text =
+  check_text_size (String.length text);
+  Out_channel.with_open_bin path (fun out -> output_string out text)
 let read_lines ~start ~count path =
   if start < 1 || count < 0 then invalid_arg "read_lines: start >= 1 and count >= 0";
   In_channel.with_open_bin path (fun input ->
-    (* The same scanner as input_line. A negative size is a full buffer
-       without a newline; zero is EOF. Discard into a reusable scratch buffer. *)
+    (* A negative size is a full buffer without a newline. Never use input_line:
+       a single line can be larger than the entire text budget. *)
     let module Line = struct
       external scan : in_channel -> int = "caml_ml_input_scan_line"
     end in
-    let rec skip scratch lines =
-      if lines > 0 then (
+    let buf = Buffer.create 256 in
+    let rec loop scratch skip left =
+      if left > 0 then (
         let n = Line.scan input in
         if n <> 0 then (
           let size = abs n in
-          let scratch =
-            if size <= Bytes.length scratch then scratch
-            else Bytes.create (max size (2 * Bytes.length scratch)) in
-          (* scan has already buffered these bytes in the channel. *)
-          let got = Stdlib.input input scratch 0 size in
-          if got < size then really_input input scratch got (size - got);
-          skip scratch (if n > 0 then lines - 1 else lines)
+          let scratch = if size <= Bytes.length scratch then scratch else Bytes.create size in
+          really_input input scratch 0 size;
+          if skip > 0 then loop scratch (if n > 0 then skip - 1 else skip) left
+          else (
+            check_text_size (Buffer.length buf + size);
+            Buffer.add_subbytes buf scratch 0 size;
+            loop scratch 0 (if n > 0 then left - 1 else left)
+          )
         )
       )
-    in
-    if count > 0 then skip Bytes.empty (start - 1);
-    let buf = Buffer.create 256 in
-    let rec loop left =
-      if left > 0 then match input_line input with
-        | exception End_of_file -> ()
-        | s -> Buffer.add_string buf s; Buffer.add_char buf '\n'; loop (left - 1)
-    in loop count; Buffer.contents buf)
+    in loop Bytes.empty (start - 1) count;
+    let len = Buffer.length buf in
+    if len > 0 && Buffer.nth buf (len - 1) <> '\n' then (
+      check_text_size (len + 1); Buffer.add_char buf '\n');
+    Buffer.contents buf)
 let count_matches, replace_once =
   (* KMP: keep a prefix table, not a list of every match. The returned
      search starts at a byte offset and returns -1 if there is no match. *)
@@ -182,7 +191,15 @@ let ( |- ) a b = Sh.pipe a b
 let run program args =
   let program, args = resolve_command program args in
   Sh.eval (Sh.run_exit_code program args)
-let capture pipeline = Sh.eval (Sh.capture_unit [Sh.Std_io.Stdout] pipeline)
+(* Shexp's capture buffers until EOF, even for a single unterminated line. *)
+let capture_command ~combined pipeline =
+  capture_output (fun stdout ->
+    let stderr = if combined then stdout else Unix.stderr in
+    let context = Sh.Context.create ~stdout ~stderr () in
+    Fun.protect ~finally:(fun () -> Sh.Context.dispose context)
+      (fun () -> Sh.eval ~context pipeline))
+let capture pipeline =
+  let (), output = capture_command ~combined:false pipeline in output
 (* Keep each command's output together, even when a search has no matches. *)
 let parallel_batch batch =
   let job = function
@@ -191,11 +208,15 @@ let parallel_batch batch =
       let prog, args = resolve_command prog args in
       Sh.bind (Sh.find_executable prog) ~f:(function
         | None -> Sh.return (127, prog ^ ": command not found\n")
-        | Some _ -> Sh.capture Sh.Std_io.[Stdout; Stderr] (Sh.run_exit_code prog args))
+        | Some _ -> Sh.return (capture_command ~combined:true (Sh.run_exit_code prog args)))
   in
   Sh.eval (Sh.fork_all (List.map job batch))
 let parallel_capture commands =
-  Base.List.chunks_of commands ~length:8 |> List.concat_map parallel_batch
+  let total = ref 0 in
+  Base.List.chunks_of commands ~length:8 |> List.concat_map (fun batch ->
+    let results = parallel_batch batch in
+    List.iter (fun (_, text) -> total := !total + String.length text; check_text_size !total) results;
+    results)
 let parallel commands =
   (* Release each batch's captured output before launching the next. *)
   let index = ref 0 in
