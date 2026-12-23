@@ -111,42 +111,72 @@ impl Sampler {
 #[cfg(target_os = "macos")]
 #[allow(deprecated)] // Mach timebase is needed for proc_taskinfo on Apple silicon.
 fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64>, f64)> {
-    let mut pids = vec![0i32; 64];
-    loop {
-        let bytes = (pids.len() * size_of::<i32>()).try_into().ok()?;
-        // SAFETY: writable array of pid_t, capacity specified in bytes.
-        let n = unsafe { libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), bytes) };
-        if n <= 0 {
-            return None;
+    // Keep group members even if their parent exited (Darwin has no
+    // subreaper). Also follow live children across setpgid/setsid. This
+    // best-effort snapshot is never used for signalling or cleanup.
+    let mut buf = vec![0i32; 64];
+    let mut pending = Vec::new();
+    let mut enqueue = |parent: Option<i32>, pending: &mut Vec<(i32, Option<i32>)>| {
+        loop {
+            let Ok(bytes) = i32::try_from(size_of_val(buf.as_slice())) else {
+                return;
+            };
+            // SAFETY: writable pid_t buffer; libproc takes a byte capacity
+            // and returns a count of PIDs. Retry a possibly truncated list.
+            let count = unsafe {
+                let ptr = buf.as_mut_ptr().cast();
+                match parent {
+                    Some(pid) => libc::proc_listchildpids(pid, ptr, bytes),
+                    None => libc::proc_listpgrppids(leader, ptr, bytes),
+                }
+            };
+            if count <= 0 {
+                return;
+            }
+            if (count as usize) < buf.len() {
+                pending.extend(buf[..count as usize].iter().map(|&pid| (pid, parent)));
+                return;
+            }
+            buf.resize(buf.len() * 2, 0);
         }
-        if (n as usize) < pids.len() {
-            pids.truncate(n as usize);
-            break;
-        }
-        pids.resize(pids.len() * 2, 0);
-    }
+    };
+    enqueue(None, &mut pending);
     let mut times = std::collections::HashMap::new();
     let mut rss = 0;
-    for pid in pids {
-        let mut task = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
-        let size = size_of::<libc::proc_taskinfo>() as i32;
-        // SAFETY: only read a full PROC_PIDTASKINFO response for this group.
+    while let Some((pid, parent)) = pending.pop() {
+        if pid <= 0 || times.contains_key(&pid) {
+            continue;
+        }
+        let mut task = std::mem::MaybeUninit::<libc::proc_taskallinfo>::uninit();
+        let size = size_of::<libc::proc_taskallinfo>() as i32;
+        // SAFETY: only read a complete response. Verify the group or parent
+        // from the same record as CPU and RSS; a PID may have moved or exited.
         let info = unsafe {
-            if libc::getpgid(pid) != leader
-                || libc::proc_pidinfo(
-                    pid,
-                    libc::PROC_PIDTASKINFO,
-                    0,
-                    task.as_mut_ptr().cast(),
-                    size,
-                ) != size
+            if libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTASKALLINFO,
+                0,
+                task.as_mut_ptr().cast(),
+                size,
+            ) != size
             {
                 continue;
             }
             task.assume_init()
         };
-        rss += info.pti_resident_size;
-        times.insert(pid, info.pti_total_user + info.pti_total_system);
+        let member = match parent {
+            Some(parent) => info.pbsd.pbi_ppid == parent as u32,
+            None => info.pbsd.pbi_pgid == leader as u32,
+        };
+        if !member || info.pbsd.pbi_status == libc::SZOMB {
+            continue;
+        }
+        rss += info.ptinfo.pti_resident_size;
+        times.insert(
+            pid,
+            info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
+        );
+        enqueue(Some(pid), &mut pending);
     }
     let mut scale = libc::mach_timebase_info_data_t { numer: 0, denom: 0 };
     // SAFETY: valid writable timebase structure.
@@ -157,6 +187,43 @@ fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64
         .zip(sysconf(libc::_SC_PAGESIZE))
         .map(|(pages, size)| 100.0 * rss as f64 / (pages * size) as f64);
     Some((times, ram, scale.numer as f64 / scale.denom as f64 / 1e9))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn samples_child_in_another_session_without_following_its_parent() -> std::io::Result<()> {
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+    };
+
+    // Keep the child alive on an empty pipe until both samples are taken.
+    let mut cmd = Command::new("/bin/cat");
+    cmd.stdin(Stdio::piped());
+    // SAFETY: getpgrp has no preconditions. Only setsid is called after fork.
+    let group_id = unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        libc::getpgrp()
+    };
+    let mut child = cmd.spawn()?;
+    let pid = child.id() as i32;
+    let outer = group(group_id);
+    let inner = group(pid);
+    // wait closes stdin before reaping the child, even if a sample failed.
+    let status = child.wait()?;
+    assert!(status.success());
+    let (outer, _, _) = outer.expect("test process group");
+    let (inner, _, _) = inner.expect("child process group");
+    assert_ne!(group_id, pid);
+    assert!(outer.contains_key(&pid), "setsid child missing: {outer:?}");
+    assert!(inner.contains_key(&pid));
+    assert!(!inner.contains_key(&(std::process::id() as i32)));
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]
