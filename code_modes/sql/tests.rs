@@ -202,14 +202,15 @@ fn batch_stops_at_first_execution_error_and_recovers() -> Result<()> {
 }
 
 #[test]
-fn locked_workers_never_spill_and_drafts_use_one_thread() -> Result<()> {
+fn locked_workers_bound_both_thread_pools_and_never_spill() -> Result<()> {
     for (check_only, threads) in [(true, 1), (false, 4)] {
         let db = Database::open(check_only)?;
         assert_eq!(
             db.preview(
-                "SELECT current_setting('temp_directory') AS spill, current_setting('threads') AS n"
+                "SELECT current_setting('temp_directory') AS spill, current_setting('threads') AS n,
+                        current_setting('async_threads') AS io"
             )?,
-            format!("spill\tn\n\t{threads}\n")
+            format!("spill\tn\tio\n\t{threads}\t{threads}\n")
         );
         assert!(db.preview("SET temp_directory='.tmp'").is_err());
         assert!(db.preview("SET memory_limit='1GB'").is_err());
