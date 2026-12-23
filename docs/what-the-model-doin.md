@@ -1,81 +1,158 @@
 # What the model kept in its notebook
 
-The clearest sign of notebook reuse is a later cell that could not run in a fresh interpreter. Across five [code modes](code-modes.md), the model kept both **tools** it could call again and **results** it could ask new questions about.
+On a shared Reqwest task, an edit matched two places. Instead of generating the entire patch again, the model turned its own draft into an array and narrowed the ambiguous replacement.
 
-## Keep the evidence, print the difference
+These are excerpts from model-written [notebook cells](code-modes.md), formatted for readability. Turn numbers refer to captures within each trial. The interesting part is the gap between cells: the model could decide what to do with a value **after** seeing the result that produced it.
 
-On SymPy #14248, the model needed to know which test failures its patch introduced. In Starlark it built the answer over three cells. These excerpts omit unrelated statements and use the turn numbers from the saved outputs.
+## Recover a patch as data (OCaml, Reqwest)
 
-```python
-# t015: Show a short preview but return the full log to the notebook.
-def summary(job):
-    status, out = wait(job)
-    print(status, out[-(5500 if status else 400):])
-    return out
+At `t011`, `replace_once` reported matches at lines 2640 and 2793. The failed cell did not save its bindings. The model retrieved a previous draft from its own transcript as text. In `t013` it extracted the OCaml raw strings, numbered them and printed a short preview of each:
 
-unit_out = summary(unit)
-doc_out = summary(doc)
+```ocaml
+let pieces =
+  let re = Re.(compile (seq [str "{|"; group (non_greedy (rep any)); str "|}"])) in
+  Re.all re draft |> List.map (fun g -> Re.Group.get g 1) |> Array.of_list
+
+let () = Array.iteri (fun i s ->
+  Printf.printf "%d %s\n" i (Base.String.prefix s 75)) pieces
 ```
 
-```python
-# t016: Define a comparison key after seeing the failures.
-def failures(out):
-    return [l.strip('_ ') for l in out.splitlines()
-            if (l.startswith('_') and 'sympy' in l) or 'Error:' in l]
+There were ten fragments. The first eight were four before/after pairs. The last two were a test change and the body of a new module. In `t014` the model reused `cut` and `edits`, two helpers it had defined back in `t010`:
 
-print(failures(unit_out), failures(doc_out))
+```ocaml
+let prefix = cut c "impl ClientRef {" pieces.(6) in
+edits c [pieces.(0), pieces.(1);
+         pieces.(2), pieces.(3);
+         pieces.(4), pieces.(5);
+         prefix ^ pieces.(6), prefix ^ pieces.(7);
+         (* other edits omitted *)]
 ```
 
-```python
-# t018: Apply the same function to a clean baseline and both retained logs.
-base_status, baseline = wait(basejob)
-print(failures(baseline) == failures(unit_out) + failures(doc_out))
-# True
+`cut` returned the text from the start of `impl ClientRef` up to the ambiguous block. Adding that same prefix on both sides made the match specific without changing the prefix. The model also wrote `pieces.(9)` as the middleware module. In `t015`, all eight cookie tests passed and the no-default-features check succeeded.
+
+## Add a check retroactively (OCaml, warranty benchmark)
+
+The model started a ledger in `t012`. Its `submit` function checked the next expected ID and saved the request and response together. Here are the stateful parts:
+
+```ocaml
+let submitted : (Json.t * Json.t) list ref = ref []
+let submit d =
+  let id = str "claim_id" d in
+  assert (id = List.nth ids (List.length !submitted));
+  (* Send d and decode the reply as response. *)
+  submitted := !submitted @ [d, response]
 ```
 
-A JavaScript notebook on the same task kept three job results in `completed`. The logs totaled **75,616 bytes**. Cell `t020` printed **795 bytes**, including `new failures [] removed failures []`. Both sides had the same 19 failure headings. In `t021`, the model counted individual error messages in `completed` without rerunning the tests. Matching headings alone did not establish that the suite passed.
+After seeing its first reply, the model wrote a validator in `t013`. It applied it to **past** submissions, then wrapped `submit` so every **future** batch got the same check:
 
-## One test fixture, four reusable helpers
+```ocaml
+let check (d, r) =
+  let fields j = List.sort compare (Json.Util.to_assoc j) in
+  assert (fields d = fields (Json.Util.member "payload" r)
+          && String.length (str "signature" r) > 0)
 
-On Rayon #304, a compile-fail test had to fail for the right reason. Instead of interpreting a fresh compiler dump after every edit, the model built a small interface to the diagnostics in each notebook.
+let send ds = List.iter (fun d ->
+  submit d; check (List.hd (List.rev !submitted))) ds
 
-| Notebook | Definition | Later use |
-|---|---|---|
-| OCaml | `t008`: `rustc_test file` returned an argument list with the corrected metadata paths. | `t009` appended a short-output flag. `t019` requested JSON instead and checked nine source annotations against the primary line, error code and `Send` constraint. |
-| Starlark | `t010`: `check(file, short=True)` made diagnostic detail a parameter. | `t011` used the compact default. `t016` passed `False` for an isolated closure case. |
-| JavaScript | `t017`: `negResults(path)` returned tuples of line, code, message and relevant notes. | `t019` sliced the tuples, `t020` filtered by line, and `t023` checked them against the annotations. |
-| C++ | `t008`: `checkFail(path)` returned a compiler result. `t014` added `summaryFail(text)` to select errors, locations and bound notes. | `t015` tried a smaller fixture. `t016` composed both helpers on the updated full fixture. |
+let () = List.iter check !submitted
+```
 
-The useful distinction is what the helper **returns**. A printer fixes the presentation up front. A list of tuples can become a filter, a comparison or an assertion in the next cell.
+In `t016` the model pulled a generated reference out of the fifteenth response for a later request. In `t017` it rechecked all 20 pairs and verified the ID order without resubmitting anything. The signature check only tested presence, not authenticity.
 
-## Other patterns that survived a cell boundary
+## Ask a second question of the same three jobs (JavaScript, SymPy #14248)
 
-| Task and notebook | What persisted | What changed later |
-|---|---|---|
-| Cargo #16585, JavaScript | `t025` defined `showTestResult` and kept `testResult`. The helper printed status, the last 500 characters and, only on failure, part of the failure section. | `t026` extracted snapshot text from the retained failure. `t030` and `t038` reused the helper on successful jobs of 12,496 and 12,576 bytes. Each cell printed **510 bytes**. |
-| thiserror #399, Starlark | `t018` turned an inline filter into `summary(status, output)`, selecting warnings, errors, ignored tests and totals. | `t022` through `t024` applied the same filter to three different feature and test configurations. |
-| Tree-sitter #5276, C++ | `t007` defined `showjob` over live job handles. It printed `pending` or the exit code and last 700 bytes. | Eight later cells reused it. In `t016` the tail exposed an unknown `int64_t` type in a 10,325-byte build log. |
-| DABstep 2528, SQL | `t005` materialized payments (`pay`) and monthly totals (`mo`). `t006` added a candidate-rule view (`cand`). | `t008` joined them into `matches`. In `t010` the model reused the tables to compare row-level fees with a separate grouped calculation in integer millionths. The **35-byte** result included `verified = true`. |
-
-### Four notebooks converged on the same editing operation
-
-The prelude supplies `replace_once`. The model supplied the loop: read once, apply a list of replacements **in memory**, then write once. In a PeerBench rendering task, JavaScript defined this function in `t009` and was still calling it in `t040`:
+Three jobs produced 75,616 bytes of logs. In `t020` the model kept their results in `completed` and compared the working tree's unit tests and doctests against a clean baseline:
 
 ```js
-const patch = (path, pairs) => {
-  let s = read(path);
-  for (const [before, after] of pairs) s = replace_once(s, before, after);
-  write(path, s);
+const completed = [fullSuite, fullDocs, baselineJob].map(job => wait(job));
+const headings = out => out.split('\n').filter(line => /^_+ sympy/.test(line)).sort();
+const compareResults = ([a, b, c]) => {
+  let updated = headings(a.output + '\n' + b.output), old = headings(c.output);
+  print('new failures', updated.filter(x => !old.includes(x)),
+        'removed failures', old.filter(x => !updated.includes(x)));
 };
+compareResults(completed);
+// new failures [] removed failures []
 ```
 
-The same pattern appeared as `changes` in OCaml on Hyper (`t007` to `t024`), `edit` in Starlark on thiserror (`t011` to `t012`) and an `edit` lambda in C++ on Tauri (`t017` to `t037`). A failed match can stop the batch before the write. This is not a lock against concurrent edits.
+The entire cell printed 795 bytes. Both sides had the same 19 failure headings, which did not mean the tests passed. In `t021` the model changed the question from *which tests?* to *which errors, how often?* No jobs ran again for that comparison.
 
-## How we selected examples
+```js
+const countErrors = s => s.split('\n')
+  .filter(l => /^(\w+Error|\w+Warning):/.test(l))
+  .reduce((counts, l) => { counts[l] = (counts[l] || 0) + 1; return counts; }, {});
+print(countErrors(completed[0].output));
+print(countErrors(completed[2].output));
+```
 
-We screened **6,918 successful notebook evaluations** from **444 sessions** (394 Harbor, 50 PeerBench), including historical runs beyond the [published matrix](benchmarks.md). These are candidates, not counts of reuse. We required two successful evaluations in the same provider and session, including in Auto. We excluded disposable inspections, unlabelled calls, manual cells and scripted probes.
+## A snapshot that grew one edit at a time (OCaml, TOML #862)
 
-For each example we checked that a later cell used an earlier model-defined binding in the same live notebook. A repeated command, a script saved to disk or a function used only where it was defined did not qualify. `t020` refers to a capture such as `t020_c0.txt` within that trial. We checked cell outputs and, where relevant, the corresponding job logs. Byte counts are not measurements of token, cost or time savings.
+In `t020`, the model made every replacement remember the file's contents **before its first edit**. Subsequent replacements read the current file but never moved that baseline.
+
+```ocaml
+let originals = Hashtbl.create 12
+let replace f old next =
+  let text = read f in
+  if not (Hashtbl.mem originals f) then Hashtbl.add originals f text;
+  assert (Base.String.is_substring text ~substring:old);
+  write f (Base.String.substr_replace_first text ~pattern:old ~with_:next)
+```
+
+Six turns later, it added a review operation over the already populated table. The `r` helper invoked a program. The table, not the scratch file, held the history.
+
+```ocaml
+let diff () = Hashtbl.iter (fun f text ->
+  if read f <> text then (
+    write "/tmp/toml-before" text;
+    r "diff" ["-u"; "/tmp/toml-before"; f])) originals
+```
+
+`diff ()` in `t027` showed nine changed files. The model never had to predict the full file list or assume the checkout started clean.
+
+### A similar idea tripped over frozen bindings in Starlark
+
+On Cargo #16585, `diff` closed over a dictionary of originals. In `t031` the model extended that dictionary by rebinding it:
+
+```python
+# t020
+def diff(p):
+    write('/tmp/cargo_lint_before', orig[p])
+    print(run('diff', ['-u', '/tmp/cargo_lint_before', p])[1])
+
+# t031
+orig = dict(orig, **{lints: read(lints)})
+
+# t034
+diff(lints)  # Key not found
+```
+
+The old function still saw the earlier dictionary. The model defined `show_diff` against the newer binding in `t035`, and the diff appeared. A helper that takes the snapshot as an argument would avoid this dependency on when it was defined.
+
+## Other live bindings
+
+- **C++ / Tree-sitter #5276:** `t007` defined a generic lambda over job handles. Eight later cells used it to check different combinations of builds and tests. The handle stayed live when the answer was `pending`.
+
+  ```cpp
+  auto showjob = [](auto& j) {
+    if (fh::poll(j)) {
+      auto r = fh::wait(j);
+      std::cout << r.code << " "
+                << r.output.substr(r.output.size() > 700 ? r.output.size() - 700 : 0) << "\n";
+    } else std::cout << "pending\n";
+  };
+  // t008
+  showjob(sdk); showjob(binOpt); showjob(build);
+  // t016
+  showjob(tests);
+  ```
+
+- **SQL / DABstep 2528:** `t005` saved payments and monthly totals as `pay` and `mo`. `t006` added the rule view `cand`. `t008` joined them into `matches`. In `t010`, the model regrouped `pay` by transaction type and used integer millionths to check the row-level calculation from `matches`. The 35-byte result included `verified = true`.
+
+## Scope
+
+We screened 6,918 successful notebook evaluations from 444 sessions (394 Harbor, 50 PeerBench), including historical runs beyond the [published matrix](benchmarks.md). These are candidates, not counts of reuse. We required two successful evaluations in the same provider and session. Each example above has a later use of an earlier model-defined binding. We checked saved outputs, including intervening failures. Bytes are not measured token or time savings.
+
+A persistent Python REPL could do this too. The difference from a succession of standalone programs is that the model could add the second operation later without saving and reloading intermediate objects, replaying requests or restarting jobs.
 
 ## Inspect your own runs
 
