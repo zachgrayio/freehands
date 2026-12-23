@@ -23,6 +23,12 @@ freehands --tool babashka
 
 `command` is `/bin/sh` because Freehands does not search `PATH`. The shell moves the control pipes to fds 3 and 4 and replaces stdin and stdout with `/dev/null` before it execs `bb`. Processes started by Java never inherit descriptors above 2, so cell programs cannot corrupt the protocol stream.
 
+### Windows (experimental)
+
+Windows has no `/bin/sh`, so `plugin.windows.toml` starts `bb-launcher` instead. The launcher keeps the control pipes, starts `bb` with stdin closed and stdout discarded, and copies frames over a loopback socket guarded by a random token. Build it with `bazel build //code_modes:bb-launcher`, copy `bb-launcher.exe` beside the plugin files, rename `plugin.windows.toml` to `plugin.toml` and set its first argument to your `bb.exe`.
+
+The launcher is tested on Linux and macOS at the protocol level only, and has not been run on Windows. It cannot replace `/bin/sh` on macOS or Linux: there the host requires a notebook worker to have no child processes after each cell, and `bb` would be the launcher's child.
+
 ## Behaviour
 
 - Cells are read form by form in namespace `user` (`:bb`/`:clj` reader conditionals). The last non-nil value is printed with `prn`.
@@ -68,4 +74,4 @@ Verified replies per second, median of five closed-loop trials:
 
 Babashka starts in about 27 ms (a native SCI image) and evaluates each cell in about 1 ms, which includes checkpointing the `user` namespace. nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops.
 
-Not implemented: managed jobs and Windows support (the launcher needs `/bin/sh`). ClojureScript via `nbb` could reuse this protocol code with a Node framing layer but is not included. Workers are unsandboxed; only run trusted code.
+Not implemented: managed jobs. Windows support is experimental and has not been run on Windows (see above). ClojureScript via `nbb` could reuse this protocol code with a Node framing layer but is not included. Workers are unsandboxed; only run trusted code.

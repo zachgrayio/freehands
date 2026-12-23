@@ -1,0 +1,24 @@
+name = "babashka"
+label = "Babashka"
+protocol = 1
+description = "Evaluate Clojure in a persistent Babashka interpreter."
+# Windows has no /bin/sh or numbered descriptors. bb-launcher keeps the
+# control pipes and bridges them to Babashka over a loopback socket, so
+# evaluated programs and their children never inherit them. Put bb-launcher.exe
+# beside this file, rename the file to plugin.toml and set the first argument
+# to a trusted Babashka executable.
+command = "bb-launcher"
+args = ["C:/Program Files/babashka/bb.exe", "{plugin}/worker.clj"]
+
+[editor]
+extension = "clj"
+example = "(def x 21)"
+keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref slurp spit run read-lines read-many parallel parallel-capture count-matches replace-once"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true
+inspect = true
+stack = true
+pop = true

@@ -653,26 +653,41 @@ fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
     Ok(())
 }
 
+fn babashka() -> Option<std::path::PathBuf> {
+    let bb = std::env::var_os("BB")
+        .map(std::path::PathBuf::from)
+        .or_else(|| which::which("bb").ok());
+    if bb.is_none() {
+        eprintln!("Skipping: Babashka (bb) not installed");
+    }
+    bb
+}
+
 // Runs the Babashka example end to end when `bb` is installed (or set `BB`).
-#[cfg(unix)]
+// Unix launches it through /bin/sh and Windows through bb-launcher.
 #[tokio::test]
 async fn babashka_example_worker() -> Result<()> {
-    let Some(bb) = std::env::var_os("BB")
-        .map(std::path::PathBuf::from)
-        .or_else(|| which::which("bb").ok())
-    else {
-        eprintln!("Skipping: Babashka (bb) not installed");
+    let Some(bb) = babashka() else {
         return Ok(());
     };
     let home = tempfile::tempdir()?;
     let dir = home.path().join("babashka plugin");
     fs::create_dir_all(&dir)?;
-    let spec = include_str!("../../../code_modes/examples/babashka/plugin.toml");
-    ensure!(spec.contains("/usr/local/bin/bb"));
-    fs::write(
-        dir.join("plugin.toml"),
-        spec.replace("/usr/local/bin/bb", bb.to_str().context("bb path")?),
-    )?;
+    #[cfg(unix)]
+    let spec = {
+        let spec = include_str!("../../../code_modes/examples/babashka/plugin.toml");
+        ensure!(spec.contains("/usr/local/bin/bb"));
+        spec.replace("/usr/local/bin/bb", bb.to_str().context("bb path")?)
+    };
+    #[cfg(windows)]
+    let spec = {
+        let spec = include_str!("../../../code_modes/examples/babashka/plugin.windows.toml");
+        let path = "\"C:/Program Files/babashka/bb.exe\"";
+        ensure!(spec.contains(path));
+        fs::copy(crate::host::bb_launcher(), dir.join("bb-launcher.exe"))?;
+        spec.replace(path, &serde_json::to_string(&bb)?)
+    };
+    fs::write(dir.join("plugin.toml"), spec)?;
     fs::write(
         dir.join("worker.clj"),
         include_str!("../../../code_modes/examples/babashka/worker.clj"),
@@ -721,6 +736,81 @@ async fn babashka_example_worker() -> Result<()> {
             .await??
             .success()
     );
+    Ok(())
+}
+
+// The host on macOS and Linux requires a notebook worker to have no child
+// processes, so only Windows sessions use bb-launcher. Drive its bridge
+// directly here so every platform with `bb` covers it.
+#[test]
+fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
+    use std::io::{Read, Write};
+    let Some(bb) = babashka() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let worker = dir.path().join("worker.clj");
+    fs::write(
+        &worker,
+        include_str!("../../../code_modes/examples/babashka/worker.clj"),
+    )?;
+    let output = dir.path().join("cell output.txt");
+    let mut child = Command::new(crate::host::bb_launcher())
+        .arg(bb)
+        .arg(&worker)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut to = child.stdin.take().context("stdin")?;
+    let mut from = child.stdout.take().context("stdout")?;
+    let mut request = |body: Value| -> Result<Value> {
+        let body = serde_json::to_vec(&body)?;
+        to.write_all(&u32::try_from(body.len())?.to_be_bytes())?;
+        to.write_all(&body)?;
+        to.flush()?;
+        let mut size = [0; 4];
+        from.read_exact(&mut size)?;
+        let mut reply = vec![0; u32::from_be_bytes(size) as usize];
+        from.read_exact(&mut reply)?;
+        Ok(serde_json::from_slice(&reply)?)
+    };
+    let ready = request(json!({"type":"initialize","protocol":1}))?;
+    ensure!(ready["type"] == "ready", "{ready}");
+    // Babashka is a child of the launcher, not the launcher itself.
+    ensure!(ready["pid"] != child.id(), "{ready}");
+    let large = "λ".repeat(300_000);
+    for (code, status, expected) in [
+        ("(def x 21) (* 2 x)", 0, "42"),
+        // The cell cannot reach the protocol stream through stdout or stdin.
+        ("(.println System/out \"raw\") (prn (read-line))", 0, "nil"),
+        ("(process/shell \"echo\" \"from-shell\")", 0, "from-shell"),
+        ("(throw (ex-info \"boom\" {}))", 1, "boom"),
+        (
+            "(println (apply str (repeat 300000 \"λ\")))",
+            0,
+            large.as_str(),
+        ),
+    ] {
+        let reply = request(json!({
+            "type":"execute","action":"eval","code":code,
+            "output":output,"env":{},"description":""
+        }))?;
+        let text = fs::read_to_string(&output)?;
+        ensure!(
+            reply["type"] == "completed" && reply["status"] == status && text.contains(expected),
+            "{code}: {reply} {}",
+            text.chars().take(400).collect::<String>()
+        );
+    }
+    let checked = request(json!({"type":"check","code":"(defn f ["}))?;
+    ensure!(
+        checked["errors"].as_array().is_some_and(|v| v.len() == 1),
+        "{checked}"
+    );
+    // End-of-file from the host shuts Babashka and the launcher down.
+    drop(request);
+    drop(to);
+    ensure!(child.wait()?.success());
     Ok(())
 }
 
