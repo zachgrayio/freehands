@@ -751,3 +751,74 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn expired_claude_cache_shortens_old_outputs_and_recovers_from_rejection() -> Result<()> {
+    for (idle, enabled, reject) in [
+        (3700, true, false),
+        (3700, true, true),
+        (3700, false, false),
+        (60, true, false),
+    ] {
+        let (_dir, listener, mut agent) = setup(false).await?;
+        agent.settings.base = "http://127.0.0.1:8317/v1".into();
+        agent.settings.trim_expired_context = enabled;
+        agent.session.meta.model = "claude-opus-5-5".into();
+        let old = "old output\n".repeat(20_000);
+        agent.session.push(message("user", "earlier"));
+        agent
+            .session
+            .push(json!({"type":"function_call","name":"bash","call_id":"c","arguments":"{}"}));
+        agent
+            .session
+            .push(crate::session::tool_output("c", old.as_str()));
+        agent
+            .session
+            .push(message("user", "recent ".repeat(20_000)));
+        agent.session.save().await?;
+        agent.session.meta.last_reply = Some(crate::now() - idle);
+        let server = async {
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            let first = recv(&mut ws).await;
+            if !reject {
+                send(&mut ws, done("one")).await;
+                return Ok::<_, anyhow::Error>((first, None));
+            }
+            send(&mut ws, json!({"type":"error","status":400,"stream_id":"main","error":{"code":"invalid_request_error","message":"Invalid signature"}})).await;
+            // A rejected request reconnects.
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            let second = recv(&mut ws).await;
+            send(&mut ws, done("two")).await;
+            Ok((first, Some(second)))
+        };
+        let (control, _events) = Control::new();
+        let ((first, second), ()) = timeout(Duration::from_secs(10), async {
+            tokio::try_join!(server, agent.turn("next", &control))
+        })
+        .await??;
+        let output = |body: &Value| {
+            let items = body["input"].as_array().expect("input");
+            let item = items.iter().find(|v| v["type"] == "function_call_output");
+            item.expect("output")["output"]
+                .as_str()
+                .expect("text")
+                .to_owned()
+        };
+        let trimmed = enabled && idle > 3600;
+        assert_eq!(output(&first) == old, !trimmed);
+        if trimmed {
+            let path = output(&first);
+            let path = path
+                .split_once("full output: ")
+                .and_then(|(_, rest)| rest.split_once(" lines "))
+                .context("pointer")?
+                .0;
+            assert!(std::fs::read_to_string(path)?.contains(&old));
+        }
+        if let Some(second) = second {
+            assert_eq!(output(&second), old);
+        }
+        assert!(agent.session.idle().context("idle")? < 60);
+    }
+    Ok(())
+}

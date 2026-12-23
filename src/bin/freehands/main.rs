@@ -396,6 +396,7 @@ async fn start() -> Result<()> {
                 .or(cfg.advertise_editing)
                 .unwrap_or(true);
             s.claude_cache_ttl = o.claude_cache_ttl.or(cfg.claude_cache_ttl);
+            s.trim_expired_context = cfg.trim_expired_context.unwrap_or(true);
             let wait = wait
                 .map(|v| v.parse::<u64>())
                 .transpose()?

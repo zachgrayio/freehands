@@ -24,6 +24,14 @@ pub enum CacheTtl {
 impl CacheTtl {
     /// Accepted configuration values.
     pub const NAMES: [&str; 3] = ["5m", "1h", "provider"];
+    /// Unknown when the endpoint chooses.
+    pub(crate) fn seconds(self) -> Option<u64> {
+        match self {
+            Self::FiveMinutes => Some(300),
+            Self::OneHour => Some(3600),
+            Self::Provider => None,
+        }
+    }
 }
 impl std::str::FromStr for CacheTtl {
     type Err = String;

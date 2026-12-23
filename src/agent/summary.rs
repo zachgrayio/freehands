@@ -99,6 +99,48 @@ impl<R: shell::Runner> Agent<R> {
             .await?;
         compaction::notes(&response)
     }
+    /// Once the prompt cache has expired, the next request pays to write the
+    /// whole history again. Shorten old tool outputs first.
+    pub(super) async fn trim_expired(&mut self, c: &Control) -> Result<()> {
+        let ttl = self.claude_cache().and_then(|ttl| ttl.seconds());
+        let (Some(ttl), Some(idle)) = (ttl, self.session.idle()) else {
+            return Ok(());
+        };
+        if !self.settings.trim_expired_context || idle <= ttl {
+            return Ok(());
+        }
+        let keep = self
+            .session
+            .meta
+            .compaction_budgets(self.context_window())
+            .1;
+        match self.session.trim_outputs(keep).await {
+            Ok(None) => {}
+            Ok(Some(done)) => {
+                c.emit(Event::Line(format!(
+                    "Prompt cache expired. Shortened {} old tool outputs (~{} tokens). Full text: {}",
+                    done.outputs,
+                    done.tokens,
+                    done.archive.display()
+                )))
+                .await;
+                self.session
+                    .log_event(LogEvent::ContextTrim {
+                        archive: done.archive,
+                        outputs: done.outputs,
+                        estimated_tokens_removed: done.tokens,
+                        idle_s: idle,
+                    })
+                    .await?;
+            }
+            // Trimming only saves money. Never fail a turn over it.
+            Err(e) => {
+                c.emit(Event::Line(format!("Context not shortened: {e:#}")))
+                    .await;
+            }
+        }
+        Ok(())
+    }
     pub(super) async fn compact_local(&mut self, c: &Control, forced: bool) -> Result<bool> {
         let m = &self.session.meta;
         debug_assert!(

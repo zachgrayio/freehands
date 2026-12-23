@@ -46,6 +46,8 @@ pub struct Launch {
     /// Claude prompt cache lifetime on a custom base URL. Defaults to 1h, or 5m for exec.
     #[schemars(with = "Option<String>", extend("enum" = CacheTtl::NAMES))]
     pub claude_cache_ttl: Option<CacheTtl>,
+    /// Shorten old tool outputs once the Claude prompt cache has expired. Defaults to true.
+    pub trim_expired_context: Option<bool>,
     /// Maximum peer reservation wait in milliseconds. Defaults to 5000.
     #[schemars(range(max = MAX_WAIT))]
     pub peer_claim_wait_ms: Option<u64>,

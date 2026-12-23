@@ -3,7 +3,7 @@ mod body;
 use super::{Agent, Control, Event, transport::Segment};
 use crate::{
     compaction,
-    session::{LogEvent, Mode, message},
+    session::{CacheTtl, LogEvent, Mode, message},
     shell,
 };
 use anyhow::{Result, bail};
@@ -92,6 +92,19 @@ impl<R: shell::Runner> Agent<R> {
         }
         body
     }
+    /// Prompt cache lifetime, for Claude models behind a custom endpoint only.
+    pub(super) fn claude_cache(&self) -> Option<CacheTtl> {
+        if self.settings.base == crate::auth::BASE || !self.session.meta.model.contains("claude") {
+            return None;
+        }
+        // A person may pause between messages. A headless run does not.
+        let default = if self.settings.headless {
+            CacheTtl::FiveMinutes
+        } else {
+            CacheTtl::OneHour
+        };
+        Some(self.settings.claude_cache_ttl.unwrap_or(default))
+    }
     fn body(&self) -> Request {
         let s = &self.session;
         let runner = self.runner.instructions();
@@ -114,16 +127,9 @@ impl<R: shell::Runner> Agent<R> {
             self.settings.providers(),
             self.interface(),
         );
-        if self.settings.base != crate::auth::BASE && s.meta.model.contains("claude") {
+        if let Some(ttl) = self.claude_cache() {
             body.history.late_developer_as_user();
-            // A person may pause between messages. A headless run does not.
-            let default = if self.settings.headless {
-                crate::session::CacheTtl::FiveMinutes
-            } else {
-                crate::session::CacheTtl::OneHour
-            };
-            body.history
-                .cache_for(self.settings.claude_cache_ttl.unwrap_or(default));
+            body.history.cache_for(ttl);
         }
         body
     }
