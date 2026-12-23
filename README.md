@@ -36,7 +36,7 @@ Additionally, we introduce a simple, low-overhead collaboration protocol that al
 - [Windows users](#windows-support) interested in the original Microsoft Freehand concept
 - Harness and LLM researchers
   - Pluggable [code modes](docs/code-mode-protocol.md) allow rapid prototyping with novel runtimes for the agent to operate natively, without modifying the harness
-  - Directly observe and interact with the abstractions models build in live [notebooks](docs/code-modes.md#share-a-repl)
+  - Study [the tools models build for themselves](docs/what-the-model-doin.md) and interact with them in live [notebooks](docs/code-modes.md#share-a-repl)
   - Automatic coordination between models on overlapping tasks via [peering](docs/peering.md) opens another emergent behavior worth further study
   - Self-managed context (credit again to [Microsoft's Freehand](https://arxiv.org/abs/2612.02442)) is a promising direction for long-horizon agent workflows
 
@@ -154,6 +154,10 @@ See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for fu
 
 - Currently supports OpenAI via API key or ChatGPT OAuth, but other providers have been proven out via standard adapter tools
 - Native support for other providers is on the roadmap, and PRs are welcome
+
+## Unleashing frontier models
+
+[What the model doin?](docs/what-the-model-doin.md) Observations of novel tool creation in code mode across evaluation runs.
 
 ## License
 
