@@ -16,6 +16,7 @@ The GUI runs one chat worker per open session. It does not launch a terminal.
 | Slash commands, session switches, worktrees | `chat/commands/` |
 | Composer, keyboard and mouse, footer and frame | `chat/prompt/`, `chat/interaction/`, `chat/view/` |
 | Scrollback, tool output and file changes | `chat/feed/render/`, `chat/feed/fold/`, `chat/feed/fold/diff/` |
+| Inline SVG and local images | `chat/feed/images.rs`, `chat/feed/images/decode.rs`, [GPU placements](../../../../gui/src/grid/images.rs) |
 | Inspector data, input, rows and split panes | `inspector/{data,input,row,render}.rs` |
 | Context editing and source input | `inspector/transcript.rs`, `inspector/editor.rs` |
 | Live notebook, subprocess tree, peer timelines | `inspector/notebook/`, `inspector/processes/`, `inspector/activity.rs` |

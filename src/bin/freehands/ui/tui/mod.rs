@@ -35,29 +35,70 @@ impl io::Write for Console {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::Console::WriteConsoleW;
         let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
-        let wide: Vec<_> = text.encode_utf16().collect();
-        let mut written = 0;
-        // SAFETY: the buffer contains exactly wide.len() UTF-16 units.
-        if unsafe {
-            WriteConsoleW(
-                self.0.as_raw_handle(),
-                wide.as_ptr(),
-                wide.len() as u32,
-                &mut written,
-                std::ptr::null(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        if written as usize != wide.len() {
-            return Err(io::ErrorKind::WriteZero.into());
-        }
+        write_wide(text, |wide| {
+            let mut written = 0;
+            // SAFETY: the buffer contains exactly wide.len() UTF-16 units.
+            if unsafe {
+                WriteConsoleW(
+                    self.0.as_raw_handle(),
+                    wide.as_ptr(),
+                    wide.len() as u32,
+                    &mut written,
+                    std::ptr::null(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(written as usize)
+        })?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+// A graphics sequence can be much larger than the console transfer buffer.
+// Bound each call to 32 KiB of UTF-16 without splitting a scalar between chunks.
+#[cfg(windows)]
+fn write_wide(mut text: &str, mut send: impl FnMut(&[u16]) -> io::Result<usize>) -> io::Result<()> {
+    let mut wide = Vec::with_capacity(text.len().min(16_384));
+    while !text.is_empty() {
+        let (chunk, rest) = text.split_at(text.floor_char_boundary(16_384));
+        wide.clear();
+        wide.extend(chunk.encode_utf16());
+        let mut pending = wide.as_slice();
+        while !pending.is_empty() {
+            let n = send(pending)?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            pending = &pending[n..];
+        }
+        text = rest;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn large_graphics_writes_resume_after_short_transfers() {
+    let text = format!("{}\u{10eeee}{}", "x".repeat(16_383), "y".repeat(200_000));
+    let mut output = Vec::new();
+    write_wide(&text, |chunk| {
+        assert!(chunk.len() <= 16_384);
+        assert!(String::from_utf16(chunk).is_ok());
+        let n = chunk.len().min(4096);
+        output.extend_from_slice(&chunk[..n]);
+        Ok(n)
+    })
+    .expect("write console");
+    assert_eq!(String::from_utf16(&output).expect("UTF-16"), text);
+    assert_eq!(
+        write_wide("x", |_| Ok(0)).expect_err("stalled").kind(),
+        io::ErrorKind::WriteZero
+    );
 }
 
 // Keep reporting modes scoped to this frontend, including error returns and
@@ -83,6 +124,43 @@ impl Drop for TerminalGuard {
     }
 }
 
+// Probe once, before stdout capture or the crossterm event reader starts.
+// Never let the library change a multiplexer's passthrough settings.
+fn image_picker() -> Option<ratatui_image::picker::Picker> {
+    use ratatui_image::picker::{Picker, cap_parser::QueryStdioOptions};
+    use std::{env, io::IsTerminal};
+    let mode = env::var("FREEHANDS_IMAGES").unwrap_or_default();
+    if mode == "off"
+        || !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+        || env::var_os("TMUX").is_some()
+        || env::var_os("STY").is_some()
+        || env::var("TERM").is_ok_and(|t| {
+            t.starts_with("tmux")
+                || t.starts_with("screen")
+                || matches!(t.as_str(), "dumb" | "linux")
+        })
+        || env::var("TERM_PROGRAM").is_ok_and(|t| t == "tmux")
+    {
+        return None;
+    }
+    // Late query replies on a slow SSH link can arrive as prompt input.
+    let remote = env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some();
+    if mode == "blocks" || (remote && mode != "probe") {
+        return Some(Picker::halfblocks());
+    }
+    let picker = Picker::from_query_stdio_with_options(QueryStdioOptions {
+        timeout_ms: if remote { 2_000 } else { 200 },
+        ..Default::default()
+    })
+    .ok()
+    .filter(|p| {
+        let cell = p.font_size();
+        (1..=64).contains(&cell.width) && (1..=128).contains(&cell.height)
+    });
+    Some(picker.unwrap_or_else(Picker::halfblocks))
+}
+
 pub(super) async fn start(
     settings: Settings,
     cwd: PathBuf,
@@ -94,9 +172,15 @@ pub(super) async fn start(
     crossterm::terminal::enable_raw_mode()?;
     let guard = TerminalGuard;
     crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
-    let term = Terminal::Console(ratatui::Terminal::new(
-        ratatui::backend::CrosstermBackend::new(io::BufWriter::new(output)),
-    )?);
+    let term = Terminal::Console(
+        ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::BufWriter::new(
+            output,
+        )))?,
+        super::host::ConsoleImages {
+            picker: image_picker(),
+            ..Default::default()
+        },
+    );
     #[cfg(windows)]
     let mouse = crossterm::event::EnableMouseCapture;
     // On ANSI terminals, request wheel/button/drag events with SGR coordinates.

@@ -1,5 +1,6 @@
 //! Convert journal entries and incremental Markdown into display rows.
 mod fold;
+mod images;
 mod mermaid;
 mod render;
 mod search;
@@ -35,6 +36,7 @@ enum Kind {
     Continuation,
     Branch,
     Diagram(Box<mermaid::Diagram>),
+    Image(Box<images::Preview>),
     Rail,
     Done,
     Error,
@@ -60,6 +62,7 @@ struct Message {
 #[derive(Default)]
 pub struct Feed {
     folds: Vec<Fold>,
+    images: images::Images,
     active_tasks: Option<usize>,
     git_loads: tokio::task::JoinSet<(usize, usize, anyhow::Result<std::sync::Arc<String>>)>,
     running: Vec<(String, usize)>,

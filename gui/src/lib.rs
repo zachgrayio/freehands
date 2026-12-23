@@ -1,6 +1,7 @@
 //! Native host for the Freehands TUI. No PTY, subprocess, or second GPU device.
 #![recursion_limit = "512"]
 mod grid;
+pub use grid::{Bitmap, GridFrame, GridSize, Placement};
 use zgui::reactive::RenderEffect;
 mod input;
 mod model;
@@ -69,8 +70,8 @@ fn saturation_marks_the_draft_and_preserves_window_close() {
 
 /// Worker end of a pane. Only the most recent complete frame is retained.
 pub struct Display<T> {
-    size: watch::Receiver<(u16, u16)>,
-    frame: watch::Sender<Option<Arc<Buffer>>>,
+    size: watch::Receiver<GridSize>,
+    frame: watch::Sender<Option<Arc<GridFrame>>>,
     invalidate: SurfaceInvalidator,
     bindings: watch::Sender<Binding<T>>,
     chrome: watch::Sender<Chrome>,
@@ -123,12 +124,18 @@ impl<T> Display<T> {
         }
     }
     pub fn size(&self) -> (u16, u16) {
-        *self.size.borrow()
+        self.size.borrow().cells
     }
-    pub fn dimensions(&self) -> watch::Receiver<(u16, u16)> {
+    pub fn dimensions(&self) -> watch::Receiver<GridSize> {
         self.size.clone()
     }
-    pub fn present(&self, frame: Arc<Buffer>) {
+    pub fn present_grid(&self, buffer: Buffer) {
+        self.present(Arc::new(GridFrame {
+            buffer,
+            ..Default::default()
+        }));
+    }
+    pub fn present(&self, frame: Arc<GridFrame>) {
         self.frame.send_replace(Some(frame));
         self.invalidate.invalidate();
     }
@@ -149,8 +156,8 @@ impl<T> Display<T> {
 }
 
 struct Pane {
-    size: watch::Sender<(u16, u16)>,
-    frame: watch::Receiver<Option<Arc<Buffer>>>,
+    size: watch::Sender<GridSize>,
+    frame: watch::Receiver<Option<Arc<GridFrame>>>,
     input: Input,
     painter: Option<grid::Painter>,
     face: watch::Sender<grid::Face>,
@@ -162,10 +169,15 @@ impl SurfaceRenderer for Pane {
         let cols = ((cx.size.width as f32 / (grid::CELL * scale)) as u16).max(1);
         let rows = ((cx.size.height as f32 / (grid::LINE * scale)) as u16).max(1);
         self.size.send_if_modified(|size| {
-            if *size == (cols, rows) {
+            let next = GridSize {
+                cells: (cols, rows),
+                scale,
+                max_texture_dimension_2d: cx.device.limits().max_texture_dimension_2d,
+            };
+            if *size == next {
                 return false;
             }
-            *size = (cols, rows);
+            *size = next;
             true
         });
         let frame = self.frame.borrow_and_update().clone();
@@ -306,7 +318,11 @@ pub fn run<T: Clone + Send + Sync + 'static>(
     // Even a saturated queue must accept window close without blocking.
     let close = tx.try_reserve()?;
     let keys = Input(tx.clone());
-    let (size, size_rx) = watch::channel((100, 30));
+    let (size, size_rx) = watch::channel(GridSize {
+        cells: (100, 30),
+        scale: 1.,
+        max_texture_dimension_2d: 2048,
+    });
     let (frame, frame_rx) = watch::channel(None);
     let (bindings, binding_rx) = watch::channel(Binding {
         folder: String::new(),

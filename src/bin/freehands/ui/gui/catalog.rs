@@ -21,7 +21,6 @@ impl Catalog {
         let mut roots = vec![launch.clone()];
         let mut managed = HashSet::new();
         let mut leftovers = Vec::new();
-        let worktrees = home.join("worktrees");
         if let Some(projects) = freehands::config(home)?["projects"].as_object() {
             for path in projects.keys().map(PathBuf::from) {
                 if !path.is_absolute() || !path.is_dir() {
@@ -30,7 +29,14 @@ impl Catalog {
                 // Trust records and build files can outlive a linked checkout.
                 // Only infer a row in our worktree store for a real checkout;
                 // launch, saved sessions and live workers have their own rows.
-                if path.parent().and_then(Path::parent) == Some(worktrees.as_path()) {
+                // Trust records use resolved paths, but home can be an alias
+                // (e.g. /var versus /private/var on macOS). Compare the home
+                // directory, not a possibly redirected worktrees subdirectory.
+                if let Some(store) = path.ancestors().nth(2)
+                    && store.ends_with("worktrees")
+                    && let Some(base) = store.parent()
+                    && (base == home || same_file::is_same_file(base, home).unwrap_or(false))
+                {
                     let valid = freehands::workspace::worktree::Layout::discover(&path).is_ok_and(
                         |layout| layout.current == path && layout.is_managed(home).unwrap_or(false),
                     );
@@ -252,17 +258,22 @@ mod tests {
         repo.commit(Some("HEAD"), &sig, &sig, "fixture", &tree, &[])?;
         freehands::workspace::set_trust(home, &root, true)?;
         let wt = freehands::workspace::worktree::add(home, &root, Some("settingsui"), None).await?;
-        let scan = |launch| {
+        let scan = |home: &Path, launch| {
             Catalog::load(home, launch)
                 .map(|c| c.project(None, std::iter::empty(), &HashSet::new()).0)
         };
-        let rows = scan(root)?;
-        assert!(
-            rows.iter()
-                .any(|w| w.path == wt && w.sessions.is_empty() && w.managed)
-        );
-        assert_eq!(rows.iter().filter(|w| w.managed).count(), 1);
-        assert!(scan(wt)?.iter().all(|w| !w.managed));
+        // Worktree creation resolves the destination. Exercise an equivalent
+        // home spelling even when the system temp directory has no aliases.
+        let alias = root.join("..");
+        for base in [home, alias.as_path()] {
+            let rows = scan(base, root.clone())?;
+            assert!(
+                rows.iter()
+                    .any(|w| w.path == wt && w.sessions.is_empty() && w.managed)
+            );
+            assert_eq!(rows.iter().filter(|w| w.managed).count(), 1);
+            assert!(scan(base, wt.clone())?.iter().all(|w| !w.managed));
+        }
         Ok(())
     }
 
