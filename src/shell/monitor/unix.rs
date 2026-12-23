@@ -39,26 +39,29 @@ impl Sampler {
         tokio::task::spawn_blocking(move || {
             let mut ticks = 0u64;
             let mut pages = 0u64;
-            let mut found = false;
-            for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-                if !entry
-                    .file_name()
-                    .as_encoded_bytes()
-                    .iter()
-                    .all(u8::is_ascii_digit)
-                {
+            // Each worker/job has a dedicated subreaper. Walk its children,
+            // not the supervisor itself or processes belonging to other jobs.
+            // A descendant may create a new session or be adopted directly.
+            // This is a best-effort live sample, never a cleanup predicate.
+            let mut pending = Vec::new();
+            children(leader, &mut pending);
+            let mut seen = std::collections::HashSet::new();
+            while let Some((pid, parent)) = pending.pop() {
+                if seen.contains(&pid) {
                     continue;
                 }
-                // A process can disappear at any point. The comm field need not be UTF-8.
-                if let Ok(stat) = std::fs::read(entry.path().join("stat"))
-                    && let Some((time, rss)) = session_stat(&stat, leader)
+                // Processes can exit or move between reads. Check the parent
+                // again before following a possibly stale children entry.
+                if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
+                    && let Some((time, rss)) = child_stat(&stat, parent)
                 {
+                    seen.insert(pid);
                     ticks += time;
                     pages += rss;
-                    found = true;
+                    children(pid, &mut pending);
                 }
             }
-            if !found {
+            if seen.is_empty() {
                 return None;
             }
             Some(Reading {
@@ -71,17 +74,34 @@ impl Sampler {
     }
 }
 
+// Linux lists children per thread, not per process. In particular a JVM
+// or notebook may launch commands from a thread other than its main one.
 #[cfg(target_os = "linux")]
-fn session_stat(stat: &[u8], session: u32) -> Option<(u64, u64)> {
-    // Fields following the final ')' start at 3 (state). Match field 6
-    // (session), not the direct parent or a potentially different group.
+fn children(pid: u32, pending: &mut Vec<(u32, u32)>) {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return;
+    };
+    for task in tasks.flatten() {
+        if let Ok(ids) = std::fs::read_to_string(task.path().join("children")) {
+            for id in ids.split_ascii_whitespace() {
+                if let Ok(child) = id.parse() {
+                    pending.push((child, pid));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn child_stat(stat: &[u8], parent: u32) -> Option<(u64, u64)> {
+    // The comm field can include ')' and need not be UTF-8.
     let tail = &stat[stat.iter().rposition(|&b| b == b')')? + 1..];
     let mut fields = std::str::from_utf8(tail).ok()?.split_ascii_whitespace();
-    if fields.nth(3)?.parse::<u32>().ok()? != session {
+    if matches!(fields.next()?, "Z" | "X") || fields.next()?.parse::<u32>().ok()? != parent {
         return None;
     }
     // 14..17: user, kernel and reaped child times. 24: resident pages.
-    let ticks = fields.nth(7)?.parse::<u64>().ok()?
+    let ticks = fields.nth(9)?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?;
@@ -161,9 +181,17 @@ fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn matches_session_not_parent_and_counts_reaped_children() {
+fn matches_parent_across_sessions_and_counts_reaped_children() {
     let stat = b"44 (child ) \xff) S 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 77";
-    assert_eq!(session_stat(stat, 42), Some((14, 77)));
-    assert_eq!(session_stat(stat, 40), None);
-    assert_eq!(session_stat(stat, 41), None);
+    assert_eq!(child_stat(stat, 40), Some((14, 77)));
+    assert_eq!(child_stat(stat, 41), None);
+    assert_eq!(child_stat(stat, 42), None);
+    // A final tick between exit and reap must not replace the last live RSS.
+    assert_eq!(
+        child_stat(
+            b"44 (done) Z 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 0",
+            40
+        ),
+        None
+    );
 }
