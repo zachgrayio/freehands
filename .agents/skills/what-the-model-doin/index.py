@@ -1,11 +1,13 @@
-"""Index Freehands tool evidence locally. Never print commands or output bodies."""
+"""Index candidate notebook sessions. Never print commands or output bodies."""
 
 import argparse
 import json
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
+
+NOTEBOOKS = {'ocaml', 'javascript', 'starlark', 'cpp', 'sql'}
 
 
 def records(path):
@@ -49,20 +51,29 @@ def discover(root, prefix):
                 yield sid, log
 
 
-def legacy_language(path):
-    # Older events lack a provider. Only infer one for a single-tool session.
-    journal = path.with_name('journal.jsonl')
-    if journal.is_file() and not journal.is_symlink():
-        names = {r['tool'] for r in records(journal) if r.get('role') == 'tool' and r.get('tool')}
-        if names:
-            return names.pop() if len(names) == 1 else 'unknown'
+def legacy_evals(path):
+    # Old events lacked provider/action. Match submitted code, not the session
+    # default: Auto can change providers and inspect has no shared bindings.
     transcript = path.with_name('transcript.json')
-    if transcript.is_file() and not transcript.is_symlink():
-        names = {it['name'] for it in json.loads(transcript.read_bytes())['items']
-                 if it.get('type') == 'function_call'}
-        if len(names) == 1:
-            return names.pop()
-    return 'unknown'
+    if not transcript.is_file() or transcript.is_symlink():
+        return {}
+    routes = defaultdict(set)
+    for item in json.loads(transcript.read_bytes())['items']:
+        if item.get('type') != 'function_call':
+            continue
+        try:
+            args = json.loads(item['arguments'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if isinstance(args, dict) and isinstance(args.get('code'), str):
+            routes[args['code']].add((item.get('name'), args.get('action')))
+    result = {}
+    for code, pairs in routes.items():
+        if len(pairs) == 1:
+            lang, action = pairs.pop()
+            if action == 'eval' and lang in NOTEBOOKS:
+                result[code] = lang
+    return result
 
 
 def peer_calls(sid, path):
@@ -70,7 +81,9 @@ def peer_calls(sid, path):
     meta = json.loads(run.read_bytes()) if run.is_file() and not run.is_symlink() else {}
     if meta.get('paid') is False:
         return
-    lang = meta.get('tool') or meta.get('backend') or 'unknown'
+    lang = meta.get('tool') or meta.get('backend')
+    if lang not in NOTEBOOKS:
+        return
     pending = {}
     for r in records(path):
         params = r.get('params', {})
@@ -79,39 +92,53 @@ def peer_calls(sid, path):
         u = params['update']
         key = u.get('toolCallId')
         if u['sessionUpdate'] == 'tool_call':
-            pending[key] = u['rawInput'].get('code')
+            args = u.get('rawInput') or {}
+            if args.get('action') == 'eval':
+                pending[key] = args.get('code')
         elif key in pending and 'rawOutput' in u:
             code = pending.pop(key)
-            if code:
-                yield lang, code, u['rawOutput'].get('exitCode'), key, None
+            if code and u['rawOutput'].get('exitCode') == 0:
+                yield lang, code, key, None
 
 
-def calls(sid, path):
-    """Yield (language, command, exit, capture basename or ACP key, bytes)."""
+def evaluations(sid, path):
     if path.parent.name != sid:
         yield from peer_calls(sid, path)
         return
     fallback = None
     for r in records(path):
-        if r.get('kind') not in ('tool_call', 'notebook_job'):
+        if r.get('kind') != 'tool_call':
             continue
         d = r['data']
         name = Path(d['output_file']).name
         code = d.get('command', '')
-        if name.startswith('user-') or not code.strip():
+        if name.startswith('user-') or d.get('exit_code') != 0 or not code.strip():
             continue
-        if d.get('action') in ('help', 'stack', 'pop'):
+        lang, action = d.get('provider'), d.get('action')
+        if lang is not None and lang not in NOTEBOOKS:
             continue
+        if action is not None and action != 'eval':
+            continue
+        if lang is None or action is None:
+            if fallback is None:
+                fallback = legacy_evals(path)
+            inferred = fallback.get(code)
+            if not inferred or (lang and lang != inferred):
+                continue
+            lang = inferred
         # Container paths in the event are not host paths.
         out = path.parent / 'outputs' / name
         size = None
         if not out.parent.is_symlink() and not out.is_symlink() and out.is_file():
             size = out.stat().st_size
-        lang = 'job' if r['kind'] == 'notebook_job' else d.get('provider')
-        if not lang:
-            fallback = fallback or legacy_language(path)
-            lang = fallback
-        yield lang, code, d['exit_code'], name, size
+        yield lang, code, name, size
+
+
+def calls(sid, path):
+    """Candidate cells only. Reuse requires two successful evals in one provider."""
+    cells = list(evaluations(sid, path))
+    counts = Counter(cell[0] for cell in cells)
+    return [cell for cell in cells if counts[cell[0]] >= 2]
 
 
 def main():
@@ -127,7 +154,7 @@ def main():
     root = Path(os.getenv('RUNS', Path.home() / 'benchmark-runs'))
     logs = {}
     for sid, log in discover(root, prefix):
-        if not prefix and any(p.startswith('scripted-') for p in log.parts):
+        if any(p.startswith('scripted-') for p in log.parts):
             continue
         if log.is_file() and not log.is_symlink():
             # Resumed runs can retain multiple copies of the same session.
@@ -137,16 +164,14 @@ def main():
         parser.error(f'{len(logs)} matching sessions; supply a unique ID')
     found = False
     for sid, log in sorted(logs.items()):
-        counts = Counter()
-        captures = 0
-        for lang, _, _, _, size in calls(sid, log):
-            counts[lang] += 1
-            captures += size is not None
-        if counts:
+        cells = calls(sid, log)
+        if cells:
+            counts = Counter(cell[0] for cell in cells)
+            captures = sum(cell[3] is not None for cell in cells)
             found = True
             print(json.dumps(dict(id=sid, log=str(log), counts=counts, captures=captures)))
     if not found:
-        parser.error('no recorded tool calls; check RUNS or the session ID')
+        parser.error('no qualifying notebook cells; need two successful evals in one provider')
 
 
 if __name__ == '__main__':

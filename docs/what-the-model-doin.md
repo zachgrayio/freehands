@@ -1,80 +1,81 @@
-# What the model built for itself
+# What the model kept in its notebook
 
-On SymPy #14248, three test jobs produced **75,616 bytes**. The model's JavaScript cell printed **795 bytes** (`t020_c0.txt`). The useful part was one line: `new failures [] removed failures []`.
+The clearest sign of notebook reuse is a later cell that could not run in a fresh interpreter. Across five [code modes](code-modes.md), the model kept both **tools** it could call again and **results** it could ask new questions about.
 
-The tests were still failing. To find out whether its patch was responsible, the model ran unit tests and doctests against the working tree and a clean copy of `HEAD`. In a JavaScript cell it compared the failure headings, not the exit codes. Both sides had the same 19 headings. It kept the logs in memory and counted individual error messages in the next cell without rerunning anything. A separate Starlark run built a similar comparison using the failing test names and error lines.
+## Keep the evidence, print the difference
 
-That distinction matters: a matching set of headings is evidence about regressions, not a passing suite. The baseline shell used `|| true` so it could finish both runs.
+On SymPy #14248, the model needed to know which test failures its patch introduced. In Starlark it built the answer over three cells. These excerpts omit unrelated statements and use the turn numbers from the saved outputs.
 
-The reusable idea is to **keep the evidence, print the difference**. Here is the comparison in simplified form:
+```python
+# t015: Show a short preview but return the full log to the notebook.
+def summary(job):
+    status, out = wait(job)
+    print(status, out[-(5500 if status else 400):])
+    return out
 
-```js
-const headings = log => log.split('\n').filter(line => /^_+ sympy/.test(line));
-const before = headings(baseline.output);
-const after = headings(unit.output + '\n' + docs.output);
-print('new failures', after.filter(h => !before.includes(h)));
-print('removed failures', before.filter(h => !after.includes(h)));
+unit_out = summary(unit)
+doc_out = summary(doc)
 ```
 
-## When less context costs more uncached input
+```python
+# t016: Define a comparison key after seeing the failures.
+def failures(out):
+    return [l.strip('_ ') for l in out.splitlines()
+            if (l.startswith('_') and 'sympy' in l) or 'Error:' in l]
 
-On SGLang, a Bash session turned a one-off edit into `trim.py`. It preserved the last three transcript items and replaced older tool outputs longer than 2,000 characters with the call description. The model ran it 11 times. After **all 11**, the next request had fewer input tokens but zero cached tokens.
+print(failures(unit_out), failures(doc_out))
+```
 
-| First script invocation (`t049_c0.txt`) | Input tokens | Cached | Uncached |
-|---|---:|---:|---:|
-| Request that wrote and ran the script | 76,701 | 73,847 | 2,854 |
-| Next request | 22,307 | 0 | 22,307 |
+```python
+# t018: Apply the same function to a clean baseline and both retained logs.
+base_status, baseline = wait(basejob)
+print(failures(baseline) == failures(unit_out) + failures(doc_out))
+# True
+```
 
-Other sessions were more selective. An OCaml run replaced old listings with reminders that the files were still available. On Tauri, JavaScript kept the output containing a specific function and shortened other large results. None of the 11 follow-up requests reported server compaction. These are adjacent requests, not a controlled cost comparison. Filtering a result **before** it enters the transcript avoids rewriting that part of the cached history later.
+A JavaScript notebook on the same task kept three job results in `completed`. The logs totaled **75,616 bytes**. Cell `t020` printed **795 bytes**, including `new failures [] removed failures []`. Both sides had the same 19 failure headings. In `t021`, the model counted individual error messages in `completed` without rerunning the tests. Matching headings alone did not establish that the suite passed.
 
-## One problem, five compiler harnesses
+## One test fixture, four reusable helpers
 
-Rayon #304 needed a test that **fails for the right reason**. In seven of nine Freehands attempts, the model encountered a misleading failure: `rustc` found a metadata stub instead of checking the code. In all seven, the next tool call reached the intended type errors. The model kept the corrected invocation and built on it.
+On Rayon #304, a compile-fail test had to fail for the right reason. Instead of interpreting a fresh compiler dump after every edit, the model built a small interface to the diagnostics in each notebook.
 
-| Code mode | What the model added | What it used it for |
+| Notebook | Definition | Later use |
 |---|---|---|
-| Bash | A temporary `check-rayon.sh` taking a source file | Switched from `.rlib` to `.rmeta`, isolated a closure case, then compiled a positive public API example with the same script. |
-| OCaml | `rustc_test` built argument lists; `check_early_errors` parsed JSON diagnostics | Compared primary line numbers and error codes with source annotations and asserted that every diagnostic mentioned `Send`. |
-| Starlark | `check` for short diagnostics, then `validate_nosend` for exact comparisons | Checked the compiler exit code and compared expected and actual line-to-code dictionaries. |
-| JavaScript | `negResults` reduced diagnostics to line, code, message and relevant notes | Inspected only the changed lines, then checked the complete list against the annotations. |
-| C++ | `checkFail` took a fixture path; `summaryFail` selected diagnostic lines | Reused the compiler setup for an isolated closure fixture and the full test after editing it. |
+| OCaml | `t008`: `rustc_test file` returned an argument list with the corrected metadata paths. | `t009` appended a short-output flag. `t019` requested JSON instead and checked nine source annotations against the primary line, error code and `Send` constraint. |
+| Starlark | `t010`: `check(file, short=True)` made diagnostic detail a parameter. | `t011` used the compact default. `t016` passed `False` for an isolated closure case. |
+| JavaScript | `t017`: `negResults(path)` returned tuples of line, code, message and relevant notes. | `t019` sliced the tuples, `t020` filtered by line, and `t023` checked them against the annotations. |
+| C++ | `t008`: `checkFail(path)` returned a compiler result. `t014` added `summaryFail(text)` to select errors, locations and bound notes. | `t015` tried a smaller fixture. `t016` composed both helpers on the updated full fixture. |
 
-This pattern also appeared in the controls. Python Freehand wrote a temporary `rayon-rustc` script; Codex saved and reloaded a named `rustc` command. The difference was where the model kept its tool: a file, a stored command or a live notebook binding. In one Auto run, the final JavaScript check compared all nine diagnostics and returned an 82-byte confirmation (`t021_c0.txt`).
+The useful distinction is what the helper **returns**. A printer fixes the presentation up front. A list of tuples can become a filter, a comparison or an assertion in the next cell.
 
-## Small tools that changed the next call
+## Other patterns that survived a cell boundary
 
-| Task | Observed behavior |
-|---|---|
-| Cargo #16585, JavaScript | `showTestResult` printed status and a 500-character tail, plus a failure section on error. A failed job produced a 5,013-byte cell. Two successful jobs of 12,496 and 12,576 bytes each produced **510 bytes**. Between runs it parsed the retained failure log to draft test expectations. Those still need independent review. |
-| thiserror #399, Starlark | The model first filtered a log inline, then made `summary(status, output)` for warnings, errors, ignored tests and totals. It added a longer tail on failure. A 7,046-byte job became a 1,883-byte cell. The same function handled three later test configurations. |
-| Tree-sitter #5276, C++ | `showjob` combined `poll` and `wait`: print `pending`, or status and the last 700 bytes. The model checked builds while reading source. A failed 10,325-byte job still surfaced the unknown `int64_t` type. |
-| SGLang streaming parser, OCaml | An OCaml helper generated a Python sweep over every two-chunk split of a message. It printed the count and first counterexample per failing format. Two formats failed at 16 boundaries each. The model reused the sweep after edits and changed the surrounding text. |
-| DABstep 2528, SQL | The model saved payments, monthly aggregates and candidate rules. It calculated the fee change row by row, then regrouped by transaction type and checked the saved answer in integer millionths. After correcting an ambiguous column, the final **35-byte** result included `verified = true`. |
-| PeerBench refactor, OCaml | A `split` helper refused existing child files and rechecked the parent against a snapshot before and after writing the children. It split the protocol tests, state tests and session module. This catches some concurrent changes; it is not an atomic multi-file edit. |
+| Task and notebook | What persisted | What changed later |
+|---|---|---|
+| Cargo #16585, JavaScript | `t025` defined `showTestResult` and kept `testResult`. The helper printed status, the last 500 characters and, only on failure, part of the failure section. | `t026` extracted snapshot text from the retained failure. `t030` and `t038` reused the helper on successful jobs of 12,496 and 12,576 bytes. Each cell printed **510 bytes**. |
+| thiserror #399, Starlark | `t018` turned an inline filter into `summary(status, output)`, selecting warnings, errors, ignored tests and totals. | `t022` through `t024` applied the same filter to three different feature and test configurations. |
+| Tree-sitter #5276, C++ | `t007` defined `showjob` over live job handles. It printed `pending` or the exit code and last 700 bytes. | Eight later cells reused it. In `t016` the tail exposed an unknown `int64_t` type in a 10,325-byte build log. |
+| DABstep 2528, SQL | `t005` materialized payments (`pay`) and monthly totals (`mo`). `t006` added a candidate-rule view (`cand`). | `t008` joined them into `matches`. In `t010` the model reused the tables to compare row-level fees with a separate grouped calculation in integer millionths. The **35-byte** result included `verified = true`. |
 
-### Four languages, one editing pattern
+### Four notebooks converged on the same editing operation
 
-In Hyper (OCaml), thiserror (Starlark), Tauri (C++) and a shared rendering refactor (JavaScript), the model wrapped `replace_once` in the same operation: read a file once, apply a list of exact replacements in memory, then write once. If a later match failed, the helper had not yet written the earlier replacements. That protects one file from a partial batch, not from a concurrent writer.
+The prelude supplies `replace_once`. The model supplied the loop: read once, apply a list of replacements **in memory**, then write once. In a PeerBench rendering task, JavaScript defined this function in `t009` and was still calling it in `t040`:
 
-### Auto: switch tools, keep the experiment
+```js
+const patch = (path, pairs) => {
+  let s = read(path);
+  for (const [before, after] of pairs) s = replace_once(s, before, after);
+  write(path, s);
+};
+```
 
-In 32 archived Auto coding sessions, 23 used Bash and JavaScript. All 23 started in Bash; 19 returned to Bash after selecting JavaScript. On Tree-sitter, JavaScript reused one WebAssembly scanner check against the original and rebuilt binaries. The first hit an assertion, the second passed, and the same harness then tested heap boundaries. On DABstep 1819, SQL calculated the total but rejected a CSV export option. Starlark wrote and read back the already computed value. The model transferred a scalar, not a live database connection.
+The same pattern appeared as `changes` in OCaml on Hyper (`t007` to `t024`), `edit` in Starlark on thiserror (`t011` to `t012`) and an `edit` lambda in C++ on Tauri (`t017` to `t037`). A failed match can stop the batch before the write. This is not a lock against concurrent edits.
 
-## What the logs establish
+## How we selected examples
 
-We reviewed local logs from 63 run directories, including retries, older prompts and unfinished tasks beyond the [published matrix](benchmarks.md). We counted each Freehands session ID once, excluded scripted probes and summary-only runs, and kept Python Freehand and Codex separate. Older logs without provider labels contribute to overall call counts, not per-language totals.
+We screened **6,918 successful notebook evaluations** from **444 sessions** (394 Harbor, 50 PeerBench), including historical runs beyond the [published matrix](benchmarks.md). These are candidates, not counts of reuse. We required two successful evaluations in the same provider and session, including in Auto. We excluded disposable inspections, unlabelled calls, manual cells and scripted probes.
 
-| Evidence | Sessions | Calls with results |
-|---|---:|---:|
-| Harbor: tool events matched to saved output files | 587 | 9,424 |
-| PeerBench: ACP calls matched to result updates | 317 | 6,188 |
-| **Total** | **904** | **15,612** |
-
-Harbor also recorded 373 background jobs with separate logs. For example, in the Auto Cargo run, jobs 3, 5 and 7 map to `t025_c0.txt`, `t030_c0.txt` and `t038_c0.txt`. A file number is a turn, not a call count: a single turn can contain multiple calls.
-
-Of the 116 job logs at least 4 KiB long, **50** had a short tail match across **33 sessions**. Each match required the final 500 bytes to be unique among that session's job logs and present in exactly one cell output, under 40,000 bytes and at most half the job size. The matching cells used JavaScript (22 jobs), Starlark (21) or C++ (7). This misses summaries that discard the tail, and a match alone does not prove intent.
-
-Output sizes are **bytes, not token or time savings**. Only the context example uses the API's recorded token counts. A short preview can also come from the harness: one SymPy search wrote 1,412,448 bytes, but its journal showed only 40,282 bytes and a truncation notice. For the examples above, we checked the submitted code, subsequent calls and their outputs. The [code modes](code-modes.md) already supply primitives such as `wait`; the examples here are the model's combinations of them.
+For each example we checked that a later cell used an earlier model-defined binding in the same live notebook. A repeated command, a script saved to disk or a function used only where it was defined did not qualify. `t020` refers to a capture such as `t020_c0.txt` within that trial. We checked cell outputs and, where relevant, the corresponding job logs. Byte counts are not measurements of token, cost or time savings.
 
 ## Inspect your own runs
 

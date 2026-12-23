@@ -155,9 +155,9 @@ See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for fu
 - Currently supports OpenAI via API key or ChatGPT OAuth, but other providers have been proven out via standard adapter tools
 - Native support for other providers is on the roadmap, and PRs are welcome
 
-## What the model built for itself
+## Notebook reuse
 
-[Emerging behavior in tool logs](docs/what-the-model-doin.md): how the model builds and reuses its own test harnesses, log filters and verification tools.
+[Emerging behavior in tool logs](docs/what-the-model-doin.md): how the model defines helpers and reuses results across notebook cells.
 
 ## License
 
