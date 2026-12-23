@@ -1,6 +1,9 @@
 //! Only the console path takes over stdout. Both frontends draw the same frames.
 pub(super) enum Terminal {
-    Console(super::tui::ConsoleTerminal),
+    Console(
+        super::tui::ConsoleTerminal,
+        Option<ratatui_image::picker::Picker>,
+    ),
     #[cfg(feature = "gui")]
     Native {
         panel: super::gui::Panel,
@@ -45,7 +48,7 @@ impl Terminal {
 
     pub(super) fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> std::io::Result<()> {
         match self {
-            Self::Console(term) => {
+            Self::Console(term, _) => {
                 term.draw(render)?;
             }
             #[cfg(feature = "gui")]

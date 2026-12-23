@@ -97,6 +97,14 @@ impl Row {
             }
             Kind::User => " ▸ ",
             Kind::Continuation => "   ",
+            Kind::Image(ref image) => {
+                return (
+                    Line::from(" │  ".fg(p.edge)),
+                    Paragraph::new(image.fallback())
+                        .fg(p.code)
+                        .wrap(Wrap { trim: false }),
+                );
+            }
             Kind::Diagram(ref diagram) => {
                 let prefix = if diagram.first { " │─ " } else { " │  " };
                 let body = diagram.text(width.saturating_sub(4));
@@ -158,7 +166,10 @@ impl Row {
         if matches!(self.kind, Kind::User | Kind::Continuation) {
             f.buffer_mut().set_style(area, Style::new().bg(p.panel));
         }
-        if matches!(self.kind, Kind::Branch | Kind::Rail | Kind::Diagram(_)) {
+        if matches!(
+            self.kind,
+            Kind::Branch | Kind::Rail | Kind::Diagram(_) | Kind::Image(_)
+        ) {
             for dy in 0..height {
                 f.render_widget(" │".fg(p.edge), Rect::new(area.x, y + dy, indent, 1));
             }
@@ -307,6 +318,19 @@ impl Feed {
                 // Only load Git patches that enter the viewport, not the entire journal.
                 self.folds[id].request_git(id, index, &mut self.git_loads);
                 self.folds[id].draw(f, rect, cut, p);
+                continue;
+            }
+            if let Kind::Image(image) = &row.kind {
+                let indent = rect.width.min(4);
+                let body = Rect::new(rect.x + indent, y, rect.width - indent, height);
+                self.images.request(index, image, body, cut);
+                if image.height == 0 {
+                    row.paint(f, rect, cut, p);
+                } else {
+                    for line in rect.rows() {
+                        f.render_widget(" │".fg(p.edge), line);
+                    }
+                }
                 continue;
             }
             let indent = if cache {

@@ -174,8 +174,10 @@ impl Ui {
             self.show_workspace(dest);
             self.feed.relocate(dest);
             self.trusted = false;
+            self.feed.image_workspace(dest, false);
             a.context.clear();
             self.trusted = workspace::trust(&home, dest)?.unwrap_or(false);
+            self.feed.image_workspace(dest, self.trusted);
             let context =
                 workspace::Context::discover_for(&home, dest, self.trusted, a.settings.tool)?;
             self.prompt.commands = context.commands;

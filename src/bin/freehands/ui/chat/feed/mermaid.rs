@@ -56,18 +56,21 @@ fn supported(source: &str) -> bool {
         )
 }
 
-fn is_mermaid(info: &str) -> bool {
+fn language(info: &str, name: &str) -> bool {
     info.split_whitespace()
         .next()
-        .is_some_and(|s| s.eq_ignore_ascii_case("mermaid"))
+        .is_some_and(|s| s.eq_ignore_ascii_case(name))
 }
 
 impl Feed {
     pub(super) fn markdown_rows(&mut self, raw: &str, start: usize) {
         let options = tui_markdown::Options::new(FlatMarkdown);
-        if !raw
-            .lines()
-            .any(|line| is_mermaid(line.trim_start().trim_start_matches(['`', '~'])))
+        let images = self.images.enabled();
+        if !(images && raw.contains("!["))
+            && !raw.lines().any(|line| {
+                let info = line.trim_start().trim_start_matches(['`', '~']);
+                language(info, "mermaid") || (images && language(info, "svg"))
+            })
         {
             self.markdown_lines(tui_markdown::from_str_with_options(raw, &options), start);
             return;
@@ -86,12 +89,13 @@ impl Feed {
             | Options::ENABLE_GFM
             | Options::ENABLE_TABLES;
         let mut pending = Vec::new();
+        let mut previews = Vec::new();
         let mut depth = 0;
         let mut events = Parser::new_ext(raw, flags).into_offset_iter();
         while let Some((event, range)) = events.next() {
             if depth == 0
                 && let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event
-                && is_mermaid(info)
+                && (language(info, "mermaid") || (images && language(info, "svg")))
             {
                 // CommonMark also emits End(CodeBlock) at EOF. Only replace a
                 // real, closed fence, never an interrupted response.
@@ -105,7 +109,14 @@ impl Feed {
                         break;
                     }
                 }
-                if end < range.end && supported(&source) {
+                if end < range.end
+                    && language(info, "svg")
+                    && let Some(preview) = self.images.svg(&source)
+                {
+                    self.markdown_lines(options.render_events(pending.drain(..)), start);
+                    self.push(Kind::Rail, "");
+                    self.push(Kind::Image(Box::new(preview)), "");
+                } else if end < range.end && language(info, "mermaid") && supported(&source) {
                     self.markdown_lines(options.render_events(pending.drain(..)), start);
                     let first = self.lines.len() == start;
                     self.push(Kind::Rail, "");
@@ -126,12 +137,26 @@ impl Feed {
                 }
                 continue;
             }
+            if depth == 1
+                && let Event::Start(Tag::Image { dest_url, .. }) = &event
+                && let Some(image) = self.images.file(dest_url)
+            {
+                previews.push(image);
+            }
             match event {
                 Event::Start(_) => depth += 1,
                 Event::End(_) => depth -= 1,
                 _ => (),
             }
             pending.push(event);
+            // Keep the ordinary Markdown caption in the searchable text. Add
+            // previews after its complete paragraph, not in the inline stream.
+            if depth == 0 && !previews.is_empty() {
+                self.markdown_lines(options.render_events(pending.drain(..)), start);
+                for preview in previews.drain(..) {
+                    self.push(Kind::Image(Box::new(preview)), "");
+                }
+            }
         }
         self.markdown_lines(options.render_events(pending), start);
     }

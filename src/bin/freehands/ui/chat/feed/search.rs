@@ -95,6 +95,11 @@ fn append_rows(text: &mut String, rows: &[Row]) {
             // Search labels even before the diagram enters the viewport.
             text.push_str(&diagram.source);
         }
+        if let super::Kind::Image(image) = &row.kind
+            && let Some(svg) = image.svg()
+        {
+            text.push_str(svg);
+        }
         for span in &row.line.spans {
             text.push_str(&span.content);
         }

@@ -301,7 +301,7 @@ async fn git_update_loads_on_first_visible_frame_and_expands_read_only() -> anyh
     history::replay(&mut ui.feed, &session.dir, &Default::default())?;
     let loading = snapshot(&mut ui, 100, 30);
     assert!(loading.contains("External Git update"));
-    tokio::time::timeout(std::time::Duration::from_secs(10), ui.feed.git_loaded()).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), ui.feed.content_loaded()).await?;
     let list = snapshot(&mut ui, 100, 30);
     assert!(
         list.contains("M pulled.md") && list.contains("+1 −1"),

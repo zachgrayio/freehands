@@ -81,7 +81,7 @@ impl Ui {
             self.theme = theme;
         }
         match terminal {
-            super::Terminal::Console(term) => {
+            super::Terminal::Console(term, _) => {
                 self.update_title(term.backend_mut(), busy.map(|(_, start)| start.elapsed()));
                 self.update_status(term.backend_mut(), busy.is_some());
             }
@@ -167,6 +167,8 @@ impl Ui {
         self.footer(f, footer.inner(inset), project.inner(inset), p);
         self.overlay(f, p);
         self.draw_context(f, p);
+        // Emit terminal graphics only after selection has read plain cells.
+        self.feed.paint_images(f, p);
     }
 
     fn activity(&self, f: &mut Frame, area: Rect, start: Instant, p: Palette) {

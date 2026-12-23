@@ -83,6 +83,38 @@ impl Drop for TerminalGuard {
     }
 }
 
+// Probe once, before stdout capture or the crossterm event reader starts.
+// Never let the library change a multiplexer's passthrough settings.
+fn image_picker() -> Option<ratatui_image::picker::Picker> {
+    use ratatui_image::picker::{Picker, cap_parser::QueryStdioOptions};
+    use std::{env, io::IsTerminal};
+    let mode = env::var("FREEHANDS_IMAGES").unwrap_or_default();
+    if mode == "off"
+        || !io::stdin().is_terminal()
+        || !io::stdout().is_terminal()
+        || env::var_os("TMUX").is_some()
+        || env::var_os("STY").is_some()
+        || env::var("TERM")
+            .is_ok_and(|t| t.starts_with("tmux") || t.starts_with("screen") || t == "dumb")
+        || env::var("TERM_PROGRAM").is_ok_and(|t| t == "tmux")
+    {
+        return None;
+    }
+    if mode == "blocks" {
+        return Some(Picker::halfblocks());
+    }
+    let picker = Picker::from_query_stdio_with_options(QueryStdioOptions {
+        timeout_ms: 200,
+        ..Default::default()
+    })
+    .ok()
+    .filter(|p| {
+        let cell = p.font_size();
+        (1..=64).contains(&cell.width) && (1..=128).contains(&cell.height)
+    });
+    Some(picker.unwrap_or_else(Picker::halfblocks))
+}
+
 pub(super) async fn start(
     settings: Settings,
     cwd: PathBuf,
@@ -94,9 +126,12 @@ pub(super) async fn start(
     crossterm::terminal::enable_raw_mode()?;
     let guard = TerminalGuard;
     crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
-    let term = Terminal::Console(ratatui::Terminal::new(
-        ratatui::backend::CrosstermBackend::new(io::BufWriter::new(output)),
-    )?);
+    let term = Terminal::Console(
+        ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::BufWriter::new(
+            output,
+        )))?,
+        image_picker(),
+    );
     #[cfg(windows)]
     let mouse = crossterm::event::EnableMouseCapture;
     // On ANSI terminals, request wheel/button/drag events with SGR coordinates.
