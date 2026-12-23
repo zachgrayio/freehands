@@ -4,9 +4,9 @@ Freehands does not support Anthropic natively yet. With an API key or a custom `
 
 This guide uses an **Anthropic API key**, billed to your Anthropic API account. It does not cover Claude subscription (OAuth) logins.
 
-Tested on macOS with CLIProxyAPI 8.1.33, mostly with Claude Opus 5.5, plus lighter use of Claude Opus 5.6 and Claude Sonnet 5.6.
+Tested on macOS with Claude Opus 5.6 on CLIProxyAPI 8.1.36, and with Claude Opus 5.5 and Claude Sonnet 5.6 on earlier releases.
 
-> **Cost warning:** Long sessions currently get little benefit from prompt caching. Freehands adds a status message after each tool turn, and CLIProxyAPI moves it into the system prompt ahead of the conversation, so most of the conversation is written to the cache again instead of read. In one day of testing, only 7% of Claude Opus 5.5 input came from the cache. Keep sessions short and watch **write amortization** in the [Claude Console](https://platform.claude.com/), not the cache read ratio, which ignores writes.
+> **Costs:** You pay per token, and long sessions depend on prompt caching to stay affordable. In a short Opus 5.6 task with seven model calls, 77% of input came from the cache. Running several [peers](peering.md) in one checkout likely causes more cache misses. For long sessions, watch **write amortization** in the [Claude Console](https://platform.claude.com/), not the cache read ratio, which ignores writes.
 
 ## 1. Install
 
@@ -15,6 +15,8 @@ Tested on macOS with CLIProxyAPI 8.1.33, mostly with Claude Opus 5.5, plus light
 ```sh
 brew install cliproxyapi
 ```
+
+Use CLIProxyAPI **8.1.36 or newer**. Earlier releases can reject Claude 5.6 requests partway through a session. If Homebrew still has an older version, download a [release build](https://github.com/router-for-me/CLIProxyAPI/releases).
 
 ## 2. Configure the proxy
 
@@ -34,22 +36,9 @@ api-keys:
         - api-key: "<anthropic-api-key>"
           cloak:
             mode: "never"
-requests:
-  payload:
-    default:
-      - models:
-          - name: "claude-opus-5-6*"
-            protocol: "claude"
-            match: [{ "thinking.type": "adaptive" }]
-          - name: "claude-sonnet-5-6*"
-            protocol: "claude"
-            match: [{ "thinking.type": "adaptive" }]
-        params:
-          "thinking.block_binding.prefix_mismatch_behavior": "drop_block"
 ```
 
-- `cloak.mode: never` stops the proxy from presenting Freehands as Claude Code.
-- The `requests` rule prevents a 400 error when the system prompt changes during a session, which the status messages described above cause. Claude loses the affected reasoning blocks. Remove the rule once your CLIProxyAPI release includes [#9248](https://github.com/router-for-me/CLIProxyAPI/pull/9248).
+`cloak.mode: never` stops the proxy from presenting Freehands as Claude Code.
 
 Older configs spell `api-keys.claude` as `claude-api-key`. Set `host` explicitly: the default listens on all interfaces. Keep this file out of version control.
 
@@ -58,6 +47,8 @@ Start the proxy:
 ```sh
 brew services start cliproxyapi
 ```
+
+For a release build, run `./cli-proxy-api -config <path-to-config>` instead.
 
 ## 3. Connect Freehands
 
@@ -95,7 +86,7 @@ To see cost estimates, add `pricing_per_token`. See [model settings](models.md#c
 
 ## Troubleshooting
 
-- **``Invalid `signature` in `thinking` block``:** Add the `requests` rule from [step 2](#2-configure-the-proxy).
+- **``Invalid `signature` in `thinking` block`` or "bound to a different conversation":** Upgrade CLIProxyAPI to 8.1.36 or newer.
 - **`WebSocket closed` on the first message:** Check that `/models` lists the exact model ID. `freehands doctor` can pass even when the selected model is missing. If a recent model is missing, upgrade CLIProxyAPI and do not start it with `-local-model`, which limits it to the catalog built into the binary.
 - **Steering:** Queue follow-ups with **Enter**. CLIProxyAPI supports mid-turn steering (**Ctrl+Enter**) only for Codex upstreams.
 - **Response reuse:** No flag is needed on loopback. For a remote proxy, reuse is off unless you pass `--self-continuation=true`. See [request reuse](getting-started.md#steering-and-request-reuse).
