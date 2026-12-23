@@ -208,3 +208,28 @@ showjob(tests);
 **Problem.** Could the model cross-check a row-level fee calculation without reconstructing the input tables and eligibility rules?
 
 `t005` saved payments and monthly totals as `pay` and `mo`. `t006` added the rule view `cand`. `t008` joined them into `matches`. In `t010`, the model regrouped `pay` by transaction type and used integer millionths to check the row-level calculation from `matches`. The 35-byte result included `verified = true`.
+
+---
+
+## Rust Optimization - Benchmarking tool
+
+v3xna:
+
+>been experimenting with freehands for the last couple of days. one interesting thing i found in the logs is how the agent built its own little benchmarking factory to decide which implementation to keep.
+
+>i'm working on a correctness bug in otel arrow, and the obvious fix introduced a 1.89x slowdown. so the agent started storing rust implementations as >strings in its persistent ocaml notebook, deriving new variants through source transformations, compiling them and running paired benchmarks.
+
+>by the fifth experiment, trying out another idea became a few lines of ocaml: take the previous rust implementation, change one line, and benchmark the resulting version against the original.
+```ocaml
+  let scalar = fast |> rep
+    "array.values().to_vec()"
+    "Vec::from(array.values().clone())"
+
+  let () = compile_bench "scalar"
+    (benchsrc oldfn (candidate scalar));;
+```
+>the initial benchmark setup cell was 3,348 characters; the final experimental cell was 254. the winning implementation ended up 2.22x faster than the original.
+
+>i imagine codex could have put together a bunch of python scripts too, but my intuition is that this is where freehands' approach shows its value both in terms of token efficiency and how frictionless it makes experimentation. would love to see some benchmarks specifically around longer-running experimental workloads
+
+---
