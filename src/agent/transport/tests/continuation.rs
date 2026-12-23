@@ -682,7 +682,6 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
     let bridge = "http://127.0.0.1:8317/v1";
     for (model, base, rewritten, ttl) in [
         ("claude-opus-5-5", bridge, true, None),
-        ("claude-opus-5-5", bridge, true, Some("provider")),
         ("claude-opus-5-5", bridge, true, Some("5m")),
         ("claude-opus-5-5", bridge, true, Some("1h")),
         ("m", bridge, false, Some("1h")),
@@ -740,7 +739,7 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
                     .collect()
             };
             let marked = marks(input);
-            if let Some(ttl) = ttl.filter(|ttl| rewritten && *ttl != "provider") {
+            if let Some(ttl) = ttl.filter(|_| rewritten) {
                 let expected = json!({"type":"ephemeral","ttl":ttl});
                 assert!(marked.iter().all(|(_, v)| *v == expected));
                 assert_eq!(marked.last().context("mark")?.0, input.len() - 1);

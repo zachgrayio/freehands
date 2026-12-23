@@ -78,11 +78,8 @@ enum VerbosityPreference {
 }
 
 /// How long the provider should keep a cached prompt. Longer entries cost more to write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
 pub(crate) enum CacheTtl {
-    /// Send nothing and leave caching to the endpoint.
-    #[serde(rename = "provider")]
-    Provider,
     #[serde(rename = "5m")]
     FiveMinutes,
     #[serde(rename = "1h")]
@@ -136,9 +133,7 @@ impl Meta {
 
     // No global setting: lifetimes and write prices differ between providers.
     pub(crate) fn prompt_cache_ttl(&self) -> Option<CacheTtl> {
-        self.limits()
-            .and_then(|m| m.prompt_cache_ttl)
-            .filter(|v| *v != CacheTtl::Provider)
+        self.limits()?.prompt_cache_ttl
     }
 
     fn limits(&self) -> Option<&Override> {

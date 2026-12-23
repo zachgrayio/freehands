@@ -3,7 +3,7 @@
 use super::{CacheTtl, Mode, Session};
 use anyhow::{Result, ensure};
 use async_openai::types::responses::IncludeEnum;
-use serde::{Serialize, Serializer};
+use serde::{Serialize, Serializer, ser::Error as _};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -198,26 +198,32 @@ impl History {
                 .then_some(LocalItem {
                     item,
                     as_user,
-                    cache_ttl: None,
+                    cache: None,
                 })
             })
     }
-    fn local_items(&self) -> Vec<LocalItem<'_>> {
-        let mut items: Vec<_> = self.sendable().collect();
-        if self.cache_ttl.is_some() {
-            // Peer context is rebuilt for every request, so never cache past it.
-            let stable = items.len() - usize::from(self.peer_context.is_some());
-            let system = items[..stable]
+    /// Mark the last cacheable item of the system prompt and of the stable history.
+    fn marked(&self, ttl: CacheTtl) -> Vec<LocalItem<'_>> {
+        let items: Vec<_> = self.sendable().collect();
+        // Peer context is rebuilt for every request, so never cache past it.
+        let stable = items.len() - usize::from(self.peer_context.is_some());
+        let start = items[..stable]
+            .iter()
+            .take_while(|v| v.item["role"] == "developer" && !v.as_user)
+            .count();
+        let (system, history) = items[..stable].split_at(start);
+        let marks = [
+            system.iter().rposition(LocalItem::cacheable),
+            history
                 .iter()
-                .take_while(|v| v.item["role"] == "developer" && !v.as_user)
-                .count();
-            for range in [0..system, system..stable] {
-                if let Some(last) = items[range].iter_mut().rfind(|v| v.cacheable()) {
-                    last.cache_ttl = self.cache_ttl;
-                }
-            }
-        }
-        items
+                .rposition(LocalItem::cacheable)
+                .map(|i| start + i),
+        ];
+        let mark = |(i, item)| LocalItem {
+            cache: marks.contains(&Some(i)).then_some(CacheControl { ttl }),
+            ..item
+        };
+        items.into_iter().enumerate().map(mark).collect()
     }
 }
 impl Serialize for History {
@@ -228,14 +234,24 @@ impl Serialize for History {
         if !self.local {
             return serializer.collect_seq(self.items.iter().chain(self.peer_context.iter()));
         }
-        serializer.collect_seq(self.local_items())
+        match self.cache_ttl {
+            Some(ttl) => serializer.collect_seq(self.marked(ttl)),
+            None => serializer.collect_seq(self.sendable()),
+        }
     }
+}
+
+/// An Anthropic cache breakpoint. Everything up to it can be cached.
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "ephemeral")]
+struct CacheControl {
+    ttl: CacheTtl,
 }
 
 struct LocalItem<'a> {
     item: &'a Value,
     as_user: bool,
-    cache_ttl: Option<CacheTtl>,
+    cache: Option<CacheControl>,
 }
 // Anthropic rejects a marker on blank text.
 fn cacheable_part(part: &Value) -> bool {
@@ -248,6 +264,18 @@ impl LocalItem<'_> {
                 .as_array()
                 .is_some_and(|parts| parts.iter().any(cacheable_part))
     }
+    /// The content with the breakpoint on its last cacheable part.
+    fn marked_content(&self) -> serde_json::Result<Option<Value>> {
+        let Some(cache) = &self.cache else {
+            return Ok(None);
+        };
+        let mut content = self.item["content"].clone();
+        let mut parts = content.as_array_mut().into_iter().flatten();
+        if let Some(part) = parts.rfind(|v| cacheable_part(v)) {
+            part["cache_control"] = serde_json::to_value(cache)?;
+        }
+        Ok(Some(content))
+    }
 }
 impl Serialize for LocalItem<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -257,16 +285,7 @@ impl Serialize for LocalItem<'_> {
         ) && let Some(fields) = self.item.as_object()
         {
             let user = Value::from("user");
-            let content = self.cache_ttl.map(|ttl| {
-                let mut content = self.item["content"].clone();
-                if let Some(part) = content
-                    .as_array_mut()
-                    .and_then(|parts| parts.iter_mut().rfind(|v| cacheable_part(v)))
-                {
-                    part["cache_control"] = serde_json::json!({"type": "ephemeral", "ttl": ttl});
-                }
-                content
-            });
+            let content = self.marked_content().map_err(S::Error::custom)?;
             serializer.collect_map(fields.iter().filter(|(key, _)| *key != "id").map(
                 |(key, value)| {
                     let value = match key.as_str() {

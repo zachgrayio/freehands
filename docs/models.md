@@ -44,11 +44,10 @@ By default, the provider or proxy decides how long a prompt stays cached. For Cl
 }
 ```
 
-- `provider`: send nothing. This is the default.
 - `5m`: Anthropic charges 1.25x the input price to write the cache.
 - `1h`: 2x to write. Worth it for long conversations with pauses of 5 to 60 minutes. Short or uninterrupted sessions cost more.
 
-This currently affects only SELF requests to Claude models on a custom base URL. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
+Leave it unset to send nothing. This currently affects only SELF requests to Claude models on a custom base URL. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
 
 ## Context limits and pricing
 
