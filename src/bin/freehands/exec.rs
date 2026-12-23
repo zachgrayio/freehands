@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use freehands::{
     agent::{Agent, Control, Event},
     auth::Settings,
-    session::{Mode, Session},
+    session::{Mode, Session, undo::Snapshots},
     workspace::Project,
 };
 use std::{
@@ -84,7 +84,7 @@ pub(super) async fn run(
         prompt = serde_json::from_str(&line)?;
         ensure!(!prompt.trim().is_empty(), "Expected a nonempty task");
     }
-    let result = execute(&mut agent, prompt, args.json).await;
+    let result = execute(&mut agent, prompt, args.json, args.peer).await;
     if args.sync {
         // Even a failed turn (e.g. budget stop) must not change the roster
         // while another participant is still working.
@@ -100,12 +100,24 @@ pub(super) async fn run(
     result
 }
 
-async fn execute(agent: &mut Agent, prompt: String, json: bool) -> Result<()> {
+async fn execute(agent: &mut Agent, prompt: String, json: bool, peer: bool) -> Result<()> {
     let (answer, calls) = {
-        let (control, mut events) = Control::new();
+        let (mut control, mut events) = Control::new();
         let cancel = control.cancel.clone();
         let turn = async {
+            let checkpoint = if peer {
+                control
+                    .checkpoint(Snapshots::new(&agent.session), &prompt)
+                    .await
+            } else {
+                None
+            };
             let result = agent.turn(prompt, &control).await;
+            if let Some(turn) = checkpoint
+                && let Err(error) = turn.finish().await
+            {
+                eprintln!("Warning: cannot finalize workspace snapshot: {error}");
+            }
             drop(control);
             result
         };
@@ -117,6 +129,9 @@ async fn execute(agent: &mut Agent, prompt: String, json: bool) -> Result<()> {
                     Event::Waiting => answer.clear(),
                     Event::Text(text) | Event::UnstreamedText(text) => answer.push_str(&text),
                     Event::ToolResult { .. } => calls += 1,
+                    Event::SnapshotWarning { reason, impact } => {
+                        eprintln!("Warning: snapshots unavailable: {reason}. {impact}");
+                    }
                     _ => (),
                 }
             }

@@ -95,7 +95,7 @@ pub(super) async fn open(
         let updates = Updates::new(
             out,
             SessionId::new(session.meta.id.as_str()),
-            crate::session::undo::Snapshots::new(&session).ok(),
+            crate::session::undo::Snapshots::new(&session).map_err(|error| error.to_string()),
         );
         Ok::<_, Error>((session, context, bindings, updates))
     })
@@ -130,19 +130,15 @@ pub(super) async fn turn(
     if c.cancel.is_cancelled() {
         return Ok(json!(PromptResponse::new(StopReason::Cancelled)));
     }
-    let (tx, rx) = tokio::sync::watch::channel(None);
     let mut control = c.clone();
-    let mut turn = None;
     // Editors need verified edits even when IPC peering is disabled.
-    if let Some(repo) = agent.runner().updates.snapshots.clone()
-        && let Ok(checkpoint) = repo.checkpoint_for(&input.text, true).await
-    {
-        let t = std::sync::Arc::new(checkpoint);
-        control.workspace = Some(rx);
-        tx.send_replace(Some(t.clone()));
-        turn = Some(t);
-    }
-    drop(tx);
+    let repo = agent
+        .runner()
+        .updates
+        .snapshots
+        .clone()
+        .map_err(anyhow::Error::msg);
+    let turn = control.checkpoint(repo, &input.text).await;
     let result = agent
         .turn_with_images(input.text, input.images, &control)
         .await;

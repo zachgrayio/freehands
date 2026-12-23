@@ -38,12 +38,13 @@ impl Notification {
 pub(super) struct Updates {
     out: Output,
     sid: SessionId,
-    pub(super) snapshots: Option<Snapshots>,
+    pub(super) snapshots: Result<Snapshots, String>,
 }
 
 struct TurnUpdates {
     updates: Updates,
     window: u64,
+    notices: bool,
 }
 
 impl crate::agent::Observer for TurnUpdates {
@@ -57,7 +58,7 @@ impl crate::agent::Observer for TurnUpdates {
     ) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
             let report = Report::new(
-                self.updates.snapshots.clone(),
+                self.updates.snapshots.clone().ok(),
                 text.to_owned(),
                 exit,
                 edits.cloned(),
@@ -84,6 +85,19 @@ impl crate::agent::Observer for TurnUpdates {
         cancel: &'a CancellationToken,
     ) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async move {
+            if let Event::SnapshotWarning { reason, impact } = event {
+                use agent_client_protocol_schema::v1::{Notice, NoticeSeverity};
+                eprintln!("Warning: snapshots unavailable: {reason}. {impact}");
+                // Keep local paths out of the protocol and respect notice negotiation.
+                if self.notices {
+                    let notice = Notice::new(NoticeSeverity::Warning, "Snapshots unavailable")
+                        .description(impact);
+                    self.updates.out.preview(Output::encode(
+                        self.updates.message(SessionUpdate::Notice(notice)),
+                    ));
+                }
+                return;
+            }
             if self.updates.event(event, self.window).await.is_err() {
                 cancel.cancel();
             }
@@ -181,7 +195,7 @@ impl Report {
 }
 
 impl Updates {
-    pub fn new(out: Output, sid: SessionId, snapshots: Option<Snapshots>) -> Self {
+    pub fn new(out: Output, sid: SessionId, snapshots: Result<Snapshots, String>) -> Self {
         Self {
             out,
             sid,
@@ -217,10 +231,15 @@ impl Updates {
             _ = cancel.cancelled() => anyhow::bail!("Interrupted"),
         }
     }
-    pub(super) fn observer(&self, window: u64) -> impl crate::agent::Observer + use<> {
+    pub(super) fn observer(
+        &self,
+        window: u64,
+        notices: bool,
+    ) -> impl crate::agent::Observer + use<> {
         TurnUpdates {
             updates: self.clone(),
             window,
+            notices,
         }
     }
     async fn event(&self, event: Event, window: u64) -> Result<(), Error> {
@@ -329,7 +348,7 @@ impl Updates {
                 edits,
                 ..
             } => {
-                let report = Report::new(self.snapshots.clone(), output, exit, edits).await;
+                let report = Report::new(self.snapshots.clone().ok(), output, exit, edits).await;
                 size += report.size;
                 SessionUpdate::ToolCall(
                     ToolCall::new(uuid::Uuid::new_v4().to_string(), text)

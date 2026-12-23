@@ -542,6 +542,47 @@ async fn job_session(
 }
 
 #[tokio::test]
+async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
+    let (dir, home, mut a, mut first) =
+        start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
+    let (dir, _home, mut b, mut second) =
+        start_exec_in("starlark", home, dir, false, &["--peer"]).await?;
+    let write = |path: &str, value: &str, editing: &[&str]| {
+        let code = format!("write('{path}', '{value}')");
+        let args = json!({"action":"eval", "code":code, "editing":editing});
+        json!({"type":"function_call", "name":"starlark", "call_id":path, "arguments":args.to_string()})
+    };
+    // B writes while A's original request is in flight, including one undeclared edit.
+    let edits = json!([
+        write("shared", "original", &["shared"]),
+        write("incidental", "observed", &[]),
+    ]);
+    send(&mut second, done("b", edits)).await;
+    recv(&mut second).await;
+    let edits = json!([
+        write("other", "independent", &["other"]),
+        write("shared", "stale", &["shared"]),
+        write("incidental", "stale", &["incidental"]),
+    ]);
+    send(&mut first, done("a", edits)).await;
+    let next = recv(&mut first).await;
+    let read = |name| std::fs::read_to_string(dir.path().join(name));
+    assert_eq!(read("other")?, "independent");
+    assert_eq!(read("shared")?, "original");
+    assert_eq!(read("incidental")?, "observed");
+    assert!(next["input"].to_string().contains("[conflict]"));
+    for (ws, child) in [(&mut first, &mut a), (&mut second, &mut b)] {
+        send(ws, done("finish", say("done"))).await;
+        ensure!(
+            timeout(Duration::from_secs(10), child.wait())
+                .await??
+                .success()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Result<()> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -560,8 +601,10 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
             format!("http://{}/v1", server.local_addr()?),
         )
         .current_dir(dir.path())
+        .env("FREEHANDS_NO_SNAPSHOTS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
@@ -596,7 +639,13 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
             .is_err()
     );
     drop(child.stdin.take());
-    assert!(timeout(wait, child.wait()).await??.success());
+    let output = timeout(wait, child.wait_with_output()).await??;
+    assert!(output.status.success());
+    let warning = String::from_utf8(output.stderr)?;
+    assert!(
+        warning.contains("FREEHANDS_NO_SNAPSHOTS") && warning.contains("whole workspace"),
+        "{warning}"
+    );
     Ok(())
 }
 
@@ -729,7 +778,7 @@ async fn start_exec_in(
         ensure!(
             prompt.contains("Starlark notebook")
                 && prompt.contains("freehands rg")
-                && prompt.contains("wait(job)")
+                && (prompt.contains("wait(job)") != exec_options.contains(&"--peer"))
                 && prompt.contains("replace_once")
                 && prompt.contains("line:byte")
                 && !prompt.contains("OCaml"),

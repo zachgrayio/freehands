@@ -1,4 +1,5 @@
 //! Input queue, cancellation and progress delivery shared with frontends.
+use crate::session::undo::{Snapshots, Turn};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -25,6 +26,13 @@ pub enum Event {
     },
     /// Informational status line for display to the user.
     Line(String),
+    /// Snapshot verification is unavailable for this turn or command.
+    SnapshotWarning {
+        /// Local diagnostic; may include private filesystem paths.
+        reason: String,
+        /// User-facing explanation suitable for an editor notice.
+        impact: &'static str,
+    },
     /// Retry notification emitted before repeating a model request.
     Retry(String),
     /// Model request submitted; waiting for headers or first event.
@@ -106,8 +114,8 @@ pub struct Control {
     inbox: Arc<Inbox>,
     /// Token cancelled when the caller interrupts or shuts down the turn.
     pub cancel: CancellationToken,
-    /// Opt in to display-only workspace changes while running local commands.
-    pub workspace: Option<tokio::sync::watch::Receiver<Option<Arc<crate::session::undo::Turn>>>>,
+    /// Gate local tools on a checkpoint for change tracking and peer invalidation.
+    pub workspace: Option<tokio::sync::watch::Receiver<Option<Arc<Turn>>>>,
     delivery: Delivery,
 }
 impl Control {
@@ -125,6 +133,45 @@ impl Control {
             rx,
         )
     }
+    /// Install the tool gate immediately. Await the returned future before or
+    /// alongside the model request, then finish the checkpoint even on failure.
+    pub fn checkpoint(
+        &mut self,
+        repo: anyhow::Result<Snapshots>,
+        label: &str,
+    ) -> impl Future<Output = Option<Arc<Turn>>> + use<> {
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        self.workspace = Some(rx);
+        let control = self.clone();
+        let label: String = label.chars().take(200).collect();
+        async move {
+            let checkpoint = match repo {
+                Ok(repo) => repo.checkpoint_for(&label, true).await,
+                Err(error) => Err(error),
+            };
+            match checkpoint {
+                Ok(turn) => {
+                    let turn = Arc::new(turn);
+                    tx.send_replace(Some(turn.clone()));
+                    Some(turn)
+                }
+                Err(error) => {
+                    // Dropping tx releases waiting tools only after the warning.
+                    control.snapshot_warning(error).await;
+                    None
+                }
+            }
+        }
+    }
+
+    pub(super) async fn snapshot_warning(&self, error: anyhow::Error) {
+        self.emit(Event::SnapshotWarning {
+            reason: error.to_string(),
+            impact: "Peering cannot verify file changes. Reserved edits invalidate the whole workspace. \
+                     Writes during unreserved reads can go undetected.",
+        }).await;
+    }
+
     pub(crate) fn observed(cancel: CancellationToken, observer: impl Observer + 'static) -> Self {
         Self {
             workspace: None,
