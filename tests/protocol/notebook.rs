@@ -264,6 +264,16 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         ),
         ("pop", "", "Removed"),
         ("eval", "M.n;;", "int = 7"),
+        ("eval", "let r = ref 1 and a = 10;;", "int = 10"),
+        ("eval", "let a = 20;;", "int = 20"),
+        ("eval", "incr r;;", "unit"),
+        ("eval", "let a = 30 and r = ref 0;;", "int = 30"),
+        ("pop", "", "Removed"),
+        ("eval", "a, !r;;", "20, 2"),
+        ("pop", "", "Removed"),
+        ("pop", "", "Removed"),
+        ("pop", "", "Removed"),
+        ("eval", "a, !r;;", "10, 2"),
     ] {
         let path = dir.path().join("output");
         let request = json!({"type":"execute","action":action,"code":code,"description":"test","env":[],"output":path});
