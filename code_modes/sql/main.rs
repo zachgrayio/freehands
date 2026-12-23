@@ -50,10 +50,12 @@ struct Database {
 }
 impl Database {
     fn open(check_only: bool) -> Result<Self> {
-        // Configure the pool before opening, including for disposable draft parsers.
+        // DuckDB sizes its async pool independently of the compute thread limit.
+        let threads = if check_only { 1 } else { 4 };
         // Never spill into DuckDB's default workspace-relative .tmp, even on kill.
         let config = duckdb::Config::default()
-            .threads(if check_only { 1 } else { 4 })?
+            .threads(threads)?
+            .with("async_threads", threads.to_string())?
             .max_memory("512MB")?
             .with("temp_directory", "")?;
         let connection = Connection::open_in_memory_with_flags(config)?;
