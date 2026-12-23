@@ -18,7 +18,7 @@ from evals.harbor import export, matrix, runner
 from evals.harbor.agent import RustAgent
 from evals.meter import CLAUDE, MODEL, PROXY_URL, Meter, check_proxy, proxy_url, token_cost
 
-FABLE, OPUS = 'claude-fable-5-2', 'claude-opus-5-6'
+FABLE, OPUS, SONNET = 'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6'
 KEY = 'host-proxy-key'
 
 
@@ -44,7 +44,7 @@ class ClaudeTests(IsolatedAsyncioTestCase):
 
     def test_prices(self):
         million = 1_000_000
-        for model, prices in {FABLE: (10, 0.2, 40), OPUS: (5, 0.2, 20)}.items():
+        for model, prices in {FABLE: (10, 0.2, 40), OPUS: (5, 0.2, 20), SONNET: (2.5, 0.1, 10)}.items():
             for tokens, expected in zip([(million, 0, 0, 0), (million, million, 0, 0), (0, 0, 0, million)], prices):
                 self.assertAlmostEqual(token_cost(model, *tokens), expected)
             # Reported writes are already charged, and there is no long-context rate.
@@ -266,4 +266,4 @@ class ClaudeTests(IsolatedAsyncioTestCase):
         with (args.run / 'results.csv').open() as f:
             (row,) = csv.DictReader(f)
         self.assertEqual((row['model'], row['arm'], row['reasoning_tokens']), (OPUS, 'auto', ''))
-        self.assertEqual(set(CLAUDE), {OPUS, FABLE})
+        self.assertEqual(set(CLAUDE), {OPUS, FABLE, SONNET})

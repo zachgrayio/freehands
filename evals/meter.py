@@ -26,6 +26,7 @@ URL = 'https://api.openai.com/v1/responses'
 CLAUDE = {
     'claude-fable-5-2': (10, 0.2, 40),
     'claude-opus-5-6': (5, 0.2, 20),
+    'claude-sonnet-5-6': (2.5, 0.1, 10),
 }
 # Freehands does not know this limit, and without it never compacts automatically.
 CLAUDE_CONTEXT = 1_000_000

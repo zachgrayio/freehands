@@ -105,7 +105,7 @@ python -m evals.tests.check_self_edit --tool ocaml "$TASKS/t7"  # real task, no 
 
 ## Claude models
 
-Add `--model claude-fable-5-2` or `--model claude-opus-5-6` to the Harbor matrix, the 26-task runner or DABstep. Both run at the same high effort as the default `gpt-6.3-astra`. These runs cover Freehands only: Codex, Python Freehand, `--chatgpt-helper` and PeerBench are not supported.
+Add `--model claude-fable-5-2`, `--model claude-opus-5-6` or `--model claude-sonnet-5-6` to the Harbor matrix, the 26-task runner or DABstep. All run at the same high effort as the default `gpt-6.3-astra`. These runs cover Freehands only: Codex, Python Freehand, `--chatgpt-helper` and PeerBench are not supported.
 
 Requests go through [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) **8.1.36 or newer** on the Docker host. Configure an Anthropic **API key**, a separate client key and `cloak.mode: never`, and bind the proxy to loopback so task containers cannot reach it:
 
@@ -140,8 +140,9 @@ The matrix requires `--tool` for Claude models. Give each model and mode its own
 |---|---:|---:|---:|
 | `claude-fable-5-2` | 10.00 | 0.20 | 40.00 |
 | `claude-opus-5-6` | 5.00 | 0.20 | 20.00 |
+| `claude-sonnet-5-6` | 2.50 | 0.10 | 10.00 |
 
-- **Costs are upper estimates.** The proxy reports cache writes as ordinary input, so all uncached input is charged at the 5-minute write rate, which `freehands exec` uses by default. The base input rates are $8 and $4. There is no long-context surcharge.
+- **Costs are upper estimates.** The proxy reports cache writes as ordinary input, so all uncached input is charged at the 5-minute write rate, which `freehands exec` uses by default. The base input rates are $8, $4 and $2. There is no long-context surcharge.
 - **Reasoning tokens are recorded as unknown.** The proxy only guesses them; output tokens already include them.
 - **The model is recorded** in `usage.jsonl`, the matrix `results.csv` and exports.
 - **Live runs first check the proxy's model list.** This is free, but it cannot confirm the proxy version, cloaking or which Anthropic credential is in use.
