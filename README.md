@@ -28,6 +28,8 @@ Additionally, we introduce a simple, low-overhead collaboration protocol that al
 - **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
+The architecture behind all of this is described in the [Visual Guide to Freehands](docs/visual-guide.md).
+
 ## Who should care?
 
 - Anyone interested in maximizing agent token efficiency and cutting latency (see [Benchmarks](#benchmarks))
