@@ -12,7 +12,7 @@ fn tree_fixture() -> Result<()> {
     }
     let mode = fs::read_to_string("fixture-mode")?;
     #[cfg(unix)]
-    if mode == "timeout" {
+    if mode == "timeout" || Path::new("ignore-term").exists() {
         // SAFETY: only this disposable fixture ignores the grace signal.
         unsafe {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
@@ -46,7 +46,7 @@ fn tree_fixture() -> Result<()> {
             });
         }
     }
-    if mode == "exit" {
+    if matches!(mode.as_str(), "exit" | "escape") {
         cmd.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
     }
@@ -458,8 +458,56 @@ async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()>
 
 #[tokio::test]
 async fn foreground_helper_cleanup_preserves_bindings_and_managed_build() -> Result<()> {
+    foreground_cleanup("exit").await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn detached_foreground_helper_preserves_bindings_and_managed_build() -> Result<()> {
+    foreground_cleanup("escape").await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn starlark_drains_detached_helper_ignoring_term() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("starlark").await?;
+    fs::write(dir.path().join("fixture-mode"), "escape")?;
+    fs::write(dir.path().join("ignore-term"), b"")?;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let code = format!(
+        r#"saved = 42
+run({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
+    );
+    for (id, code, expected) in [
+        ("launch", code.as_str(), "[new notebook 0]"),
+        ("check", "print(saved)", "42"),
+    ] {
+        let text = call_mode(
+            &mut ws,
+            "starlark",
+            id,
+            json!({"action":"eval","code":code}),
+        )
+        .await?;
+        ensure!(
+            text.contains(expected) && !text.contains("notebook reset"),
+            "{text}"
+        );
+        let lock = fs::File::open(dir.path().join("leaf-lock"))?;
+        ensure!(lock.try_lock().is_ok(), "detached helper survived cell");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(6), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+async fn foreground_cleanup(mode: &str) -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("ocaml").await?;
-    fs::write(dir.path().join("fixture-mode"), "exit")?;
+    fs::write(dir.path().join("fixture-mode"), mode)?;
     let start = r#"let build = spawn "git" ["-c"; "alias.probe=!while test ! -f go; do sleep 0.05; done; exit 7"; "probe"];;"#;
     let text = eval(&mut ws, "start", start).await?;
     ensure!(text.contains("val build : int"), "{text}");
