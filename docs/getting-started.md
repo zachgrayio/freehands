@@ -30,13 +30,13 @@ Try asking, "Where does this application start?" Open **Code** (`/code`) to foll
 
 Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` block to see an [inline diagram drawn with text characters](images/mermaid-chat.png). Put the fence at the top level, outside lists and quotes. If the diagram is unsupported, too large or too wide for the window, chat shows its source. Copying the whole reply preserves the Markdown.
 
-In a **trusted folder**, both chat UIs also preview top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs.
+In a **trusted folder**, both chat UIs also preview top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs. If an SVG exceeds the preview limits or uses turbulence or convolution filters, chat keeps the source or the Markdown caption instead.
 
 Both UIs shrink PNG, JPEG and WebP images to fit, but never enlarge them beyond their original pixel dimensions. Desktop chat renders SVGs at display resolution and renders them again when you resize the window or zoom.
 
 ![Desktop chat showing an inline SVG chart of request latency](images/gui-svg.png)
 
-[Terminal chat](images/tui-svg.png) checks for Kitty, Sixel or iTerm2 graphics at startup. Other terminals use colored half-blocks. Set `FREEHANDS_IMAGES=blocks` to force that fallback. Under tmux or GNU Screen, chat keeps the text representation.
+[Terminal chat](images/tui-svg.png) checks for Kitty, Sixel or iTerm2 graphics at startup. Other terminals use colored half-blocks. Set `FREEHANDS_IMAGES=blocks` to force that fallback. Over SSH, chat uses half-blocks without probing so delayed replies cannot reach the prompt. Set `FREEHANDS_IMAGES=probe` to opt into detection over SSH. On the Linux virtual console and under tmux or GNU Screen, chat keeps the text representation.
 
 Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal graphics check.
 

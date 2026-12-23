@@ -71,7 +71,7 @@ async fn local_png_is_lazy_searchable_and_emits_sixel() {
         .save(dir.path().join("chart.png"))
         .expect("write PNG");
     let mut feed = feed(dir.path(), ProtocolType::Sixel);
-    feed.markdown("![**Trend**](chart.png)");
+    feed.markdown("![**Trend**](./chart.png)");
     feed.markdown(&"Other\n\n".repeat(16));
     draw(&mut feed, 42, 10);
     assert!(feed.images.job.is_none());
@@ -155,6 +155,7 @@ async fn native_svg_rescales_without_cell_resize_and_scrolls_behind_dialog() {
     use freehands_gui::GridSize;
     let mut grid = GridSize {
         cells: (24, 8),
+        max_texture_dimension_2d: 2048,
         scale: 1.25,
     };
     let mut feed = Feed::default();
@@ -211,6 +212,7 @@ async fn native_png_retains_intrinsic_pixels_until_it_needs_to_shrink() {
     let mut feed = Feed::default();
     let grid = freehands_gui::GridSize {
         cells: (24, 8),
+        max_texture_dimension_2d: 2048,
         scale: 1.,
     };
     feed.configure_images(Some(ImageTarget::Native(grid)), dir.path(), true);
@@ -257,4 +259,100 @@ fn terminal_raster_does_not_expand_to_fill_spare_cells() {
         };
         assert_eq!(image.size(), Size::new(2, 1), "{protocol:?}");
     }
+}
+
+#[tokio::test]
+async fn missing_file_keeps_caption_without_a_blank_row() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let mut feed = feed(dir.path(), ProtocolType::Halfblocks);
+    let mut plain = Feed::default();
+    for target in [&mut feed, &mut plain] {
+        target.markdown("![Trend](missing.png)");
+        target.line("after");
+    }
+    draw(&mut feed, 32, 8);
+    load(&mut feed).await;
+    assert_eq!(draw(&mut feed, 32, 8), draw(&mut plain, 32, 8));
+    assert!(feed.images.job.is_none());
+}
+
+#[tokio::test]
+async fn kitty_survives_modal_and_releases_data_on_scroll() {
+    let mut feed = feed(Path::new("."), ProtocolType::Kitty);
+    feed.markdown(&format!("```svg\n{SVG}\n```"));
+    draw(&mut feed, 24, 8);
+    load(&mut feed).await;
+    let mut terminal = Terminal::new(TestBackend::new(24, 8)).expect("test terminal");
+    let mut console = crate::ui::host::ConsoleImages::default();
+    let mut output = Vec::new();
+    let mut paint = |feed: &mut Feed, modal: bool| {
+        let mut graphics = Graphics::default();
+        let p = Theme::Slate.palette();
+        let frame = terminal
+            .draw(|f| {
+                f.render_widget(Block::new().bg(p.base), f.area());
+                if !modal {
+                    feed.draw(f, f.area(), p);
+                }
+                feed.paint_images(f, p, &mut graphics);
+            })
+            .expect("frame");
+        if let Some(ids) = graphics.kitty {
+            console.retain(ids, &mut output).expect("Kitty cleanup");
+        }
+        frame
+            .buffer
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>()
+    };
+    let upload = paint(&mut feed, false);
+    let id: u32 = upload
+        .split_once("\x1b_Gq=2,i=")
+        .expect("upload")
+        .1
+        .split_once(',')
+        .expect("Kitty ID field")
+        .0
+        .parse()
+        .expect("image ID");
+    assert!(!paint(&mut feed, true).contains('\u{10eeee}'));
+    let restored = paint(&mut feed, false);
+    assert!(restored.contains('\u{10eeee}') && !restored.contains("\x1b_G"));
+    assert!(feed.images.job.is_none());
+    feed.markdown(&"Other\n\n".repeat(16));
+    paint(&mut feed, false);
+    assert_eq!(output, format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").as_bytes());
+}
+
+#[tokio::test]
+async fn sixel_skips_unchanged_frames_but_repaints_after_occlusion_and_scroll() {
+    let mut feed = feed(Path::new("."), ProtocolType::Sixel);
+    feed.markdown(&format!("```svg\n{SVG}\n```"));
+    draw(&mut feed, 24, 5);
+    load(&mut feed).await;
+    let mut terminal = Terminal::new(TestBackend::new(24, 5)).expect("test terminal");
+    let p = Theme::Slate.palette();
+    let mut paint = |feed: &mut Feed, covered: bool| {
+        let frame = terminal
+            .draw(|f| {
+                f.render_widget(Block::new().bg(p.base), f.area());
+                feed.draw(f, f.area(), p);
+                if covered {
+                    f.render_widget("dialog", Rect::new(5, 1, 6, 1));
+                }
+                feed.paint_images(f, p, &mut Graphics::default());
+            })
+            .expect("frame");
+        frame.buffer[(4, 0)].clone()
+    };
+    assert!(paint(&mut feed, false).symbol().contains("\x1bP"));
+    let repeated = paint(&mut feed, false);
+    assert_eq!(repeated.diff_option, ratatui::buffer::CellDiffOption::Skip);
+    assert_eq!(repeated.symbol(), " ");
+    assert_eq!(paint(&mut feed, true).symbol(), " ");
+    assert!(paint(&mut feed, false).symbol().contains("\x1bP"));
+    feed.scroll(Scroll::Lines(-1));
+    assert!(paint(&mut feed, false).symbol().contains("\x1bP"));
 }

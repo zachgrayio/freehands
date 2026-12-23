@@ -1,16 +1,15 @@
 //! Local-only image inputs. All file I/O, decoding and protocol encoding
 //! happens on a blocking worker, never in the UI event loop.
-use super::Prepared;
+use super::{ConsoleImage, Prepared, svg};
 use crate::ui::host::ImageTarget;
-use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use ratatui::layout::Size;
-use ratatui_image::{Resize, picker::Picker, sliced::SlicedProtocol};
-use resvg::{tiny_skia, usvg};
+use ratatui_image::{Resize, picker::Picker};
 use std::{
     fs,
     io::{Cursor, Read},
     path::{Component, Path},
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
 const MAX_FILE: u64 = 8 << 20;
@@ -46,9 +45,7 @@ impl Source {
         match target {
             ImageTarget::Console(picker) => {
                 let image = self.terminal_image(picker, bounds)?;
-                SlicedProtocol::new(picker, image, None)
-                    .ok()
-                    .map(Prepared::Console)
+                ConsoleImage::new(picker, image).map(Prepared::Console)
             }
             #[cfg(feature = "gui")]
             ImageTarget::Native(grid) => {
@@ -75,7 +72,7 @@ impl Source {
             return None;
         }
         match self {
-            Self::Svg(source) => svg(source, size),
+            Self::Svg(source) => svg::render(source, size),
             Self::File(root, name) => {
                 let is_svg = name.to_ascii_lowercase().ends_with(".svg");
                 let bytes = read_file(
@@ -84,7 +81,7 @@ impl Source {
                     if is_svg { MAX_SVG as u64 } else { MAX_FILE },
                 )?;
                 if is_svg {
-                    svg(std::str::from_utf8(&bytes).ok()?, size)
+                    svg::render(std::str::from_utf8(&bytes).ok()?, size)
                 } else {
                     let image = raster(bytes)?;
                     let (w, h) = (u32::from(size.width), u32::from(size.height));
@@ -103,7 +100,11 @@ fn read_file(root: &Path, name: &Path, limit: u64) -> Option<Vec<u8>> {
     let root = root.canonicalize().ok()?;
     let mut file = root.clone();
     for part in name.components() {
-        file.push(part);
+        match part {
+            Component::CurDir => continue,
+            Component::Normal(name) => file.push(name),
+            _ => return None,
+        }
         if file.symlink_metadata().ok()?.is_symlink() {
             return None;
         }
@@ -112,12 +113,21 @@ fn read_file(root: &Path, name: &Path, limit: u64) -> Option<Vec<u8>> {
     if !file.starts_with(root) || !file.is_file() {
         return None;
     }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // Don't wait for a writer if a FIFO replaces the file before open.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(file).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
     let mut bytes = Vec::new();
-    fs::File::open(file)
-        .ok()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() <= limit as usize).then_some(bytes)
 }
 
@@ -137,50 +147,4 @@ fn raster(bytes: Vec<u8>) -> Option<DynamicImage> {
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
     reader.decode().ok()
-}
-
-fn svg(source: &str, size: Size) -> Option<DynamicImage> {
-    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
-    let resolvers = usvg::Resolvers {
-        font: &*FONTS,
-        // An SVG must not pull in other files, nested documents or URLs.
-        image_href: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _, _| None),
-            resolve_string: Box::new(|_, _, _| None),
-        },
-    };
-    let xml = usvg::roxmltree::Document::parse(source).ok()?;
-    let options = usvg::Options {
-        max_depth: 64,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_xmltree(&xml, &options, &resolvers).ok()?;
-    let scale = (f32::from(size.width) / tree.size().width())
-        .min(f32::from(size.height) / tree.size().height());
-    if !scale.is_finite() {
-        return None;
-    }
-    let w = (tree.size().width() * scale).round().max(1.) as u32;
-    let h = (tree.size().height() * scale).round().max(1.) as u32;
-    let mut pixels = tiny_skia::Pixmap::new(w, h)?;
-    pixels.fill(tiny_skia::Color::WHITE);
-    resvg::render(
-        &tree,
-        // Map the SVG viewport onto the rounded pixel rectangle exactly.
-        // A fractional last row would blend its background with the matte.
-        tiny_skia::Transform::from_scale(
-            w as f32 / tree.size().width(),
-            h as f32 / tree.size().height(),
-        ),
-        &mut pixels.as_mut(),
-    );
-    Some(RgbaImage::from_raw(w, h, pixels.take())?.into())
-}
-
-#[test]
-fn svg_background_fills_the_last_physical_pixel() {
-    let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="340"><rect width="1080" height="340" fill="#17162b"/></svg>"##;
-    let image = svg(source, Size::new(1181, 945)).expect("SVG").into_rgba8();
-    assert_eq!(image.dimensions(), (1181, 372));
-    assert_eq!(image.get_pixel(20, 371).0, [23, 22, 43, 255]);
 }

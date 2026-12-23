@@ -1,9 +1,6 @@
 //! Only the console path takes over stdout. Both frontends draw the same frames.
 pub(super) enum Terminal {
-    Console(
-        super::tui::ConsoleTerminal,
-        Option<ratatui_image::picker::Picker>,
-    ),
+    Console(super::tui::ConsoleTerminal, ConsoleImages),
     #[cfg(feature = "gui")]
     Native {
         panel: super::gui::Panel,
@@ -19,7 +16,34 @@ pub(super) enum ImageTarget {
 }
 
 #[derive(Default)]
+pub(super) struct ConsoleImages {
+    pub picker: Option<ratatui_image::picker::Picker>,
+    pub kitty: Vec<u32>,
+}
+
+impl ConsoleImages {
+    // The terminal outlives the feed (including across session changes).
+    // Uppercase I deletes the image data as well as its placements.
+    pub fn retain(&mut self, ids: Vec<u32>, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        let mut changed = false;
+        for id in &self.kitty {
+            if !ids.contains(id) {
+                write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+                changed = true;
+            }
+        }
+        self.kitty = ids;
+        if changed {
+            out.flush()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Graphics {
+    // None means the feed was not drawn, e.g. behind full-screen settings.
+    pub kitty: Option<Vec<u32>>,
     #[cfg(feature = "gui")]
     pub images: Vec<freehands_gui::Placement>,
     #[cfg(feature = "gui")]
@@ -63,7 +87,7 @@ impl Terminal {
 
     pub(super) fn image_target(&self) -> Option<ImageTarget> {
         match self {
-            Self::Console(_, picker) => picker.clone().map(ImageTarget::Console),
+            Self::Console(_, images) => images.picker.clone().map(ImageTarget::Console),
             #[cfg(feature = "gui")]
             Self::Native { panel, .. } => (std::env::var("FREEHANDS_IMAGES").as_deref()
                 != Ok("off"))
@@ -81,8 +105,11 @@ impl Terminal {
     ) -> std::io::Result<()> {
         let mut graphics = Graphics::default();
         match self {
-            Self::Console(term, _) => {
+            Self::Console(term, images) => {
                 term.draw(|f| render(f, &mut graphics))?;
+                if let Some(ids) = graphics.kitty {
+                    images.retain(ids, term.backend_mut())?;
+                }
             }
             #[cfg(feature = "gui")]
             Self::Native {

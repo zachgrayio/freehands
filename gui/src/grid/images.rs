@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 pub struct GridSize {
     pub cells: (u16, u16),
     pub scale: f32,
+    pub max_texture_dimension_2d: u32,
 }
 
 impl GridSize {
@@ -15,9 +16,12 @@ impl GridSize {
     /// rounded width of one cell accumulates error across the whole pane.
     pub fn image_bounds(self, area: Rect) -> Size {
         let width = x(area.right().into(), self.scale) - x(area.left().into(), self.scale);
+        let limit = self.max_texture_dimension_2d.min(3072) as u16;
         Size::new(
-            (width as u16).min(3072),
-            ((36. * LINE * self.scale).floor() as u16).min(2048),
+            (width as u16).min(limit),
+            ((36. * LINE * self.scale).floor() as u16)
+                .min(2048)
+                .min(limit),
         )
     }
 

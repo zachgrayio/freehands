@@ -147,11 +147,19 @@ fn native_image_follows_absolute_edges_and_clips_both_ends() {
     use ratatui::layout::{Rect, Size};
     let grid = GridSize {
         cells: (120, 40),
+        max_texture_dimension_2d: 2048,
         scale: 1.25,
     };
     let area = Rect::new(6, 1, 105, 5);
     assert_eq!(grid.image_bounds(area), Size::new(1181, 945));
     assert_eq!(grid.rows(372), 15);
+    let wide = Rect::new(0, 0, 300, 10);
+    assert_eq!(grid.image_bounds(wide).width, 2048);
+    let large = GridSize {
+        max_texture_dimension_2d: 8192,
+        ..grid
+    };
+    assert_eq!(large.image_bounds(wide).width, 3072);
     let image = Placement {
         bitmap: Bitmap::new(Size::new(1181, 372), vec![0; 1181 * 372 * 4]).expect("RGBA"),
         area,

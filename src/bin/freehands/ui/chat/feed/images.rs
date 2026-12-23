@@ -1,18 +1,20 @@
 //! Inline previews. The feed retains source and measured height, but
 //! only visible rows keep encoded graphics. Run at most one decoder per feed.
+mod console;
 mod decode;
+mod svg;
 use super::{Feed, Kind, Row};
 use crate::ui::{
     chat::theme::Palette,
     host::{Graphics, ImageTarget},
 };
+use console::ConsoleImage;
 use decode::Source;
 use ratatui::prelude::*;
-use ratatui_image::sliced::{SlicedImage, SlicedProtocol};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 // A scale change can affect row count even if both pixel limits are capped.
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Layout {
     bounds: Size,
     scale: f32,
@@ -20,7 +22,7 @@ struct Layout {
 
 pub(super) struct Preview {
     source: Source,
-    layout: Layout,
+    layout: Option<Layout>,
     pub height: u16,
 }
 
@@ -28,7 +30,7 @@ impl Preview {
     fn new(source: Source) -> Self {
         Self {
             source,
-            layout: Layout::default(),
+            layout: None,
             height: 0,
         }
     }
@@ -38,9 +40,20 @@ impl Preview {
             Source::File(..) => None,
         }
     }
+    // An untried file needs one visible row to schedule its lazy decode.
+    // Once it fails the Markdown caption is the entire fallback.
+    pub fn rows(&self) -> Option<u16> {
+        if self.height != 0 {
+            Some(self.height)
+        } else if self.svg().is_none() {
+            Some(u16::from(self.layout.is_none()))
+        } else {
+            None
+        }
+    }
     pub fn fallback(&self) -> &str {
         match self.svg() {
-            Some(_) if self.layout.bounds.width == 0 => "Rendering SVG…",
+            Some(_) if self.layout.is_none() => "Rendering SVG…",
             Some(text) => text,
             None => "",
         }
@@ -48,7 +61,7 @@ impl Preview {
 }
 
 enum Prepared {
-    Console(SlicedProtocol),
+    Console(ConsoleImage),
     #[cfg(feature = "gui")]
     Native(freehands_gui::Bitmap, u16),
 }
@@ -75,7 +88,7 @@ pub(super) struct Images {
     root: Option<Arc<Path>>,
     job: Option<Job>,
     cache: HashMap<usize, Prepared>,
-    visible: Vec<(usize, Rect, usize)>,
+    visible: Option<Vec<(usize, Rect, usize)>>,
 }
 
 impl Images {
@@ -88,6 +101,10 @@ impl Images {
     pub fn svg(&self, text: &str) -> Option<Preview> {
         (self.enabled() && text.len() <= decode::MAX_SVG)
             .then(|| Preview::new(Source::Svg(text.into())))
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.visible = Some(Vec::new());
     }
 
     pub fn request(&mut self, index: usize, preview: &Preview, area: Rect, cut: usize) {
@@ -111,12 +128,14 @@ impl Images {
                 scale: grid.scale,
             },
         };
-        if preview.layout == layout {
+        if preview.layout == Some(layout) {
             if preview.height == 0 {
                 return;
             }
             if self.cache.contains_key(&index) {
-                self.visible.push((index, area, cut));
+                self.visible
+                    .get_or_insert_default()
+                    .push((index, area, cut));
                 return;
             }
         }
@@ -137,8 +156,12 @@ impl Images {
         };
         let result = (&mut job.result).await.ok().flatten();
         let index = job.index;
-        if let Kind::Image(preview) = &mut lines[index].kind {
-            preview.layout = job.layout;
+        if let Some(Row {
+            kind: Kind::Image(preview),
+            ..
+        }) = lines.get_mut(index)
+        {
+            preview.layout = Some(job.layout);
             preview.height = result.as_ref().map_or(0, Prepared::height);
             if let Some(image) = result {
                 self.cache.insert(index, image);
@@ -174,18 +197,29 @@ impl Feed {
         &mut self,
         f: &mut Frame,
         p: Palette,
-        _graphics: &mut Graphics,
+        graphics: &mut Graphics,
     ) {
         let images = &mut self.images;
+        // No feed draw means a full-screen modal, not an empty viewport.
+        let Some(visible) = images.visible.take() else {
+            return;
+        };
         images
             .cache
-            .retain(|index, _| images.visible.iter().any(|(row, _, _)| row == index));
-        for (index, area, cut) in images.visible.drain(..) {
-            match &images.cache[&index] {
-                Prepared::Console(image) => paint_console(f, p, image, area, cut),
+            .retain(|index, _| visible.iter().any(|(row, _, _)| row == index));
+        let mut kitty = Vec::new();
+        for (index, area, cut) in visible {
+            let Some(prepared) = images.cache.get_mut(&index) else {
+                continue;
+            };
+            match prepared {
+                Prepared::Console(image) => {
+                    kitty.extend(image.kitty);
+                    image.paint(f, p, area, cut);
+                }
                 #[cfg(feature = "gui")]
                 Prepared::Native(bitmap, _) => {
-                    _graphics.images.push(freehands_gui::Placement {
+                    graphics.images.push(freehands_gui::Placement {
                         bitmap: bitmap.clone(),
                         area,
                         cut: cut as u16,
@@ -193,31 +227,7 @@ impl Feed {
                 }
             }
         }
-    }
-}
-
-fn paint_console(f: &mut Frame, p: Palette, image: &SlicedProtocol, mut area: Rect, cut: usize) {
-    // The GUI draws below the grid's fills and text. Terminal graphics
-    // would cover a dialog or selection, so omit obscured previews.
-    if image.size().width > area.width {
-        return;
-    }
-    area.width = image.size().width;
-    let buf = f.buffer_mut();
-    if area
-        .positions()
-        .any(|pos| buf[pos].bg != p.base || buf[pos].symbol() != " ")
-    {
-        return;
-    }
-    if let SlicedProtocol::Sliced(rows) = image {
-        // ratatui-image 12 overdraws iTerm2 slices clipped at both ends.
-        // Bound the output by the visible rows, not the source height.
-        for (rect, slice) in area.rows().zip(rows.iter().skip(cut)) {
-            f.render_widget(ratatui_image::Image::new(slice), rect);
-        }
-    } else {
-        f.render_widget(SlicedImage::new(image, (0, -(cut as i16)).into()), area);
+        graphics.kitty = Some(kitty);
     }
 }
 

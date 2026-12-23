@@ -111,9 +111,9 @@ impl Viewport {
             let h = if let Kind::Fold(id) = row.kind {
                 folds[id].layout(area.width)
             } else if let Kind::Image(image) = &row.kind
-                && image.height != 0
+                && let Some(rows) = image.rows()
             {
-                usize::from(image.height)
+                usize::from(rows)
             } else {
                 let (prefix, body) = row.view(p, area.width);
                 body.line_count(area.width.saturating_sub(prefix.width() as u16))

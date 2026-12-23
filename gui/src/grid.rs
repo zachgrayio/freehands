@@ -272,21 +272,26 @@ fn shape(fonts: &mut FontSystem, face: Face, symbol: &str, style: usize) -> Buff
     text
 }
 
+fn gpu_resources(cx: &SurfaceRenderCx<'_>) -> (Viewport, TextAtlas, TextRenderer) {
+    let device = cx.device;
+    let cache = Cache::new(device);
+    let viewport = Viewport::new(device, &cache);
+    let mut atlas = TextAtlas::with_color_mode(
+        device,
+        cx.queue,
+        &cache,
+        cx.texture.format(),
+        ColorMode::Web,
+    );
+    let renderer = TextRenderer::new(&mut atlas, device, Default::default(), None);
+    (viewport, atlas, renderer)
+}
+
 impl Painter {
     pub fn new(cx: &SurfaceRenderCx<'_>) -> Self {
-        let device = cx.device;
-        let cache = Cache::new(device);
-        let viewport = Viewport::new(device, &cache);
-        let mut atlas = TextAtlas::with_color_mode(
-            device,
-            cx.queue,
-            &cache,
-            cx.texture.format(),
-            ColorMode::Web,
-        );
-        let renderer = TextRenderer::new(&mut atlas, device, Default::default(), None);
+        let (viewport, atlas, renderer) = gpu_resources(cx);
         Self {
-            device: device.clone(),
+            device: cx.device.clone(),
             fonts: fonts(),
             face: Face::JetBrains,
             cache: SwashCache::new(),
@@ -302,7 +307,11 @@ impl Painter {
     pub fn draw(&mut self, cx: &SurfaceRenderCx<'_>, frame: &GridFrame, face: Face, scale: f32) {
         let grid = &frame.buffer;
         if self.device != *cx.device || self.pictures.full(frame.images.len()) {
-            *self = Self::new(cx);
+            // A fresh ID namespace needs a new atlas, not new fonts or
+            // reshaping. All CPU-side glyph caches are device independent.
+            (self.viewport, self.atlas, self.renderer) = gpu_resources(cx);
+            self.device = cx.device.clone();
+            self.pictures = Default::default();
         }
         let (width, height) = (cx.size.width, cx.size.height);
         self.viewport.update(cx.queue, Resolution { width, height });

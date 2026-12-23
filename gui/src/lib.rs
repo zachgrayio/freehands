@@ -172,6 +172,7 @@ impl SurfaceRenderer for Pane {
             let next = GridSize {
                 cells: (cols, rows),
                 scale,
+                max_texture_dimension_2d: cx.device.limits().max_texture_dimension_2d,
             };
             if *size == next {
                 return false;
@@ -320,6 +321,7 @@ pub fn run<T: Clone + Send + Sync + 'static>(
     let (size, size_rx) = watch::channel(GridSize {
         cells: (100, 30),
         scale: 1.,
+        max_texture_dimension_2d: 2048,
     });
     let (frame, frame_rx) = watch::channel(None);
     let (bindings, binding_rx) = watch::channel(Binding {

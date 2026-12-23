@@ -256,6 +256,7 @@ impl Feed {
         self.scroll(Scroll::Latest);
     }
     pub fn draw(&mut self, f: &mut Frame, area: Rect, p: Palette) {
+        self.images.begin_frame();
         let view = &mut self.viewport;
         let selection = self
             .selected

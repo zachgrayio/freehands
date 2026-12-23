@@ -148,6 +148,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         cancel: CancellationToken::new(),
         size: watch::channel(GridSize {
             cells: (80, 32),
+            max_texture_dimension_2d: 2048,
             scale: 1.,
         })
         .1,
