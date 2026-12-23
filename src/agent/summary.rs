@@ -102,11 +102,12 @@ impl<R: shell::Runner> Agent<R> {
     /// Once the prompt cache has expired, the next request pays to write the
     /// whole history again. Shorten old tool outputs first.
     pub(super) async fn trim_expired(&mut self, c: &Control) -> Result<()> {
-        let ttl = self.claude_cache().map(|ttl| ttl.seconds());
-        let (Some(ttl), Some(idle)) = (ttl, self.session.idle()) else {
+        let known = self.claude_cache().is_some();
+        let expired = self.session.meta.cache_expires;
+        let Some(expired_s) = expired.and_then(|at| crate::now().checked_sub(at)) else {
             return Ok(());
         };
-        if !self.settings.trim_expired_context || idle <= ttl {
+        if !self.settings.trim_expired_context || !known {
             return Ok(());
         }
         let keep = self
@@ -114,32 +115,36 @@ impl<R: shell::Runner> Agent<R> {
             .meta
             .compaction_budgets(self.context_window())
             .1;
-        match self.session.trim_outputs(keep).await {
-            Ok(None) => {}
-            Ok(Some(done)) => {
-                c.emit(Event::Line(format!(
-                    "Prompt cache expired. Shortened {} old tool outputs (~{} tokens). Full text: {}",
-                    done.outputs,
-                    done.tokens,
-                    done.archive.display()
-                )))
-                .await;
-                self.session
-                    .log_event(LogEvent::ContextTrim {
-                        archive: done.archive,
-                        outputs: done.outputs,
-                        estimated_tokens_removed: done.tokens,
-                        idle_s: idle,
-                    })
-                    .await?;
-            }
+        let trim = match self.session.plan_trim(keep).await {
+            Ok(Some(trim)) => trim,
+            Ok(None) => return Ok(()),
             // Trimming only saves money. Never fail a turn over it.
             Err(e) => {
                 c.emit(Event::Line(format!("Context not shortened: {e:#}")))
                     .await;
+                return Ok(());
             }
-        }
-        Ok(())
+        };
+        // An edit saved while the archive was written wins.
+        self.edits(c).await?;
+        let Some(done) = self.session.commit_trim(trim) else {
+            return Ok(());
+        };
+        c.emit(Event::Line(format!(
+            "Prompt cache expired. Shortened {} old tool outputs (~{} tokens). Full text: {}",
+            done.outputs,
+            done.tokens,
+            done.archive.display()
+        )))
+        .await;
+        self.session
+            .log_event(LogEvent::ContextTrim {
+                archive: done.archive,
+                outputs: done.outputs,
+                estimated_tokens_removed: done.tokens,
+                expired_s,
+            })
+            .await
     }
     pub(super) async fn compact_local(&mut self, c: &Control, forced: bool) -> Result<bool> {
         let m = &self.session.meta;

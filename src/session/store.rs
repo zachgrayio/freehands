@@ -116,7 +116,7 @@ impl Session {
                 output: 0,
                 context: 0,
                 compaction_usage: None,
-                last_reply: None,
+                cache_expires: None,
                 cost: 0.,
                 cost_unknown: false,
                 compaction: Policy::load(&cfg)?,

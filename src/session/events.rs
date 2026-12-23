@@ -91,8 +91,8 @@ pub enum LogEvent {
         outputs: usize,
         /// Estimated tokens removed.
         estimated_tokens_removed: u64,
-        /// Seconds since the previous model response.
-        idle_s: u64,
+        /// Seconds since the prompt cache expired.
+        expired_s: u64,
     },
     /// Local compaction started summarizing older history.
     CompactionStart {

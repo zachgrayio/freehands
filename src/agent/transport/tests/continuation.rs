@@ -759,13 +759,14 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
 
 #[tokio::test]
 async fn expired_claude_cache_shortens_old_outputs_and_recovers_from_rejection() -> Result<()> {
-    for (idle, enabled, reject, ttl) in [
-        (3700, true, false, Some("1h")),
-        (3700, true, true, Some("1h")),
-        (3700, false, false, Some("1h")),
-        (60, true, false, Some("1h")),
-        // The provider chose a lifetime that Freehands cannot know.
-        (3700, true, false, None),
+    // The deadline comes from the lifetime that was sent, not the current one.
+    for (expires, enabled, reject, ttl) in [
+        (-100, true, false, Some("1h")),
+        (-100, true, true, Some("1h")),
+        (-100, false, false, Some("1h")),
+        // The provider now chooses a lifetime that Freehands cannot know.
+        (-100, true, false, None),
+        (3000, true, false, Some("5m")),
     ] {
         let (dir, listener, mut agent) = setup(false).await?;
         agent.settings.base = "http://127.0.0.1:8317/v1".into();
@@ -789,7 +790,7 @@ async fn expired_claude_cache_shortens_old_outputs_and_recovers_from_rejection()
             .session
             .push(message("user", "recent ".repeat(20_000)));
         agent.session.save().await?;
-        agent.session.meta.last_reply = Some(crate::now() - idle);
+        agent.session.meta.cache_expires = crate::now().checked_add_signed(expires);
         let server = async {
             let mut ws = accept_async(listener.accept().await?.0).await?;
             let first = recv(&mut ws).await;
@@ -817,7 +818,7 @@ async fn expired_claude_cache_shortens_old_outputs_and_recovers_from_rejection()
                 .expect("text")
                 .to_owned()
         };
-        let trimmed = enabled && idle > 3600 && ttl.is_some();
+        let trimmed = enabled && expires < 0 && ttl.is_some();
         assert_eq!(output(&first) == old, !trimmed);
         if trimmed {
             let path = output(&first);
@@ -831,7 +832,11 @@ async fn expired_claude_cache_shortens_old_outputs_and_recovers_from_rejection()
         if let Some(second) = second {
             assert_eq!(output(&second), old);
         }
-        assert!(agent.session.idle().context("idle")? < 60);
+        let left = agent.session.meta.cache_expires.map(|at| at - crate::now());
+        match ttl.map(|ttl| if ttl == "1h" { 3600 } else { 300 }) {
+            Some(n) => assert!(left.is_some_and(|left| left <= n && left + 60 > n)),
+            None => assert!(left.is_none()),
+        }
     }
     Ok(())
 }
