@@ -28,6 +28,18 @@ Additionally, we introduce a simple, low-overhead collaboration protocol that al
 - **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
+## Who should care?
+
+- Anyone interested in maximizing agent token efficiency and cutting latency (see [Benchmarks](#benchmarks))
+- Engineers running multiple concurrent agents in one checkout who want to skip juggling Git worktrees via [peering](docs/peering.md)
+- Power users who want to collaborate directly with the model on heavy incremental tasks such as large datasets using persistent [code modes](docs/code-modes.md#share-a-repl) and [SQL (DuckDB)](code_modes/sql/README.md)
+- [Windows users](#windows-support) interested in the original Microsoft Freehand concept
+- Harness and LLM researchers
+  - Pluggable [code modes](docs/code-mode-protocol.md) allow rapid prototyping with novel runtimes for the agent to operate natively, without modifying the harness
+  - Directly observe and interact with the abstractions models build in live [notebooks](docs/code-modes.md#share-a-repl)
+  - Automatic coordination between models on overlapping tasks via [peering](docs/peering.md) opens another emergent behavior worth further study
+  - Self-managed context (credit again to [Microsoft's Freehand](https://arxiv.org/abs/2612.02442)) is a promising direction for long-horizon agent workflows
+
 ## Getting started
 
 ### 1. Download a release
