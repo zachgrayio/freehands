@@ -900,7 +900,7 @@ impl Notebook {
                 path,
                 &args.command,
                 &*worker.child,
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
                 Some(worker.leader),
                 fresh,
             );

@@ -33,7 +33,7 @@ fn tree_fixture() -> Result<()> {
     cmd.args(["--ignored", "--exact", "notebook::jobs::tree_fixture"])
         .env("FREEHANDS_FIXTURE_LEAF", "1");
     #[cfg(target_os = "linux")]
-    if mode == "escape" {
+    if matches!(mode.as_str(), "escape" | "sample") {
         use std::os::unix::process::CommandExt;
         // SAFETY: setsid is async-signal-safe. Simulate a daemon leaving
         // the process group so only the per-job subreaper can collect it.
@@ -194,7 +194,7 @@ async fn tree(mode: &str) -> Result<()> {
             } else if mode == "cancel" {
                 let text = eval(&mut ws, "kill", "cancel build;;").await?;
                 ensure!(text.contains("unit = ()"), "{text}");
-            } else if mode != "finish" {
+            } else if !matches!(mode, "finish" | "sample") {
                 let text = eval(&mut ws, "collect", "await build;;").await?;
                 let expected = if mode == "timeout" {
                     "int = 124"
@@ -225,7 +225,7 @@ async fn tree(mode: &str) -> Result<()> {
         ensure!(jobs.len() == 1, "{mode}: {jobs:?}");
         let job = &jobs[0];
         ensure!(job["cpu_seconds"].is_number(), "{job}");
-        if mode == "finish" {
+        if matches!(mode, "finish" | "sample") {
             ensure!(job["cpu"].as_f64().is_some_and(|x| x > 0.));
             ensure!(job["ram"].as_f64().is_some_and(|x| x > 0.));
             let peak = if cfg!(windows) {
@@ -252,6 +252,11 @@ async fn javascript_timeout_drains_job_tree_before_reuse() -> Result<()> {
 #[tokio::test]
 async fn starlark_timeout_drains_job_tree_before_reuse() -> Result<()> {
     tree("starlark").await
+}
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn job_samples_busy_grandchild_in_another_session() -> Result<()> {
+    tree("sample").await
 }
 #[tokio::test]
 async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
