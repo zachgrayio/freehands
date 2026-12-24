@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 
-from evals.distribution import CODE_MODES, MATRIX_TOOLS
+from evals.distribution import CODE_MODES, MATRIX_TOOLS, matrix_modes, providers
 from evals.harbor import matrix
 from evals.peerbench.matrix import commands, groups, summary
 
@@ -23,7 +23,7 @@ class MatrixTests(IsolatedAsyncioTestCase):
             with path.open() as f:
                 return list(csv.DictReader(f))
 
-        published = (*MATRIX_TOOLS, 'codex')
+        published = (*CODE_MODES, 'auto', 'codex')
         tasks = json.loads(matrix.MANIFEST.read_text())
         self.assertCountEqual(
             [(t['task'].split('/')[1], mode) for t in tasks for mode in published],
@@ -52,6 +52,12 @@ class MatrixTests(IsolatedAsyncioTestCase):
             self.assertEqual(pair['reasoning'], chi['reasoning_tokens'])
             for key in ('seconds', 'calls', 'input', 'output', 'usd'):
                 self.assertEqual(pair[key], chi[key])
+
+    def test_blood_is_opt_in_only(self):
+        self.assertIn('blood', MATRIX_TOOLS)
+        self.assertEqual(matrix_modes(Path('cli'), 'blood'), ('blood',))
+        self.assertNotIn('blood', matrix_modes(Path('cli')))
+        self.assertNotIn('blood', providers('auto'))
 
     def test_single_tool_skips_other_modes_and_codex(self):
         args = SimpleNamespace(only=['v22'], fetch=False, python_only=False, include_python=False,
