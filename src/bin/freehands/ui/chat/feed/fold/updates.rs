@@ -66,8 +66,13 @@ impl Feed {
         if command.text.is_empty() {
             command.text.push_str("Details");
         }
-        command.notebook = Some(Box::new(super::cell::Cell::new(tool)));
-        if self.active_tasks.is_none() {
+        let user = description == "User REPL";
+        command.full = user;
+        command.notebook = Some(Box::new(super::cell::Cell::new(tool, user)));
+        if user {
+            // Direct commands stand alone so closing model task groups cannot hide them.
+            self.finish_tasks();
+        } else if self.active_tasks.is_none() {
             self.active_tasks = Some(self.folds.len());
             self.fold(
                 "Tasks",
@@ -89,7 +94,7 @@ impl Feed {
                 command,
                 output: None,
             },
-            false,
+            user,
         );
     }
     // Toggle in place so messages, peer changes and Undo targets keep their row IDs.
@@ -222,6 +227,7 @@ impl Feed {
         let text = clean(output);
         *result = Some(super::Output {
             lines: text.lines().count(),
+            open: command.notebook.as_ref().is_some_and(|cell| cell.user),
             failed,
             text,
             ..Default::default()

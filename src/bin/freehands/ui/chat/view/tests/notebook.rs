@@ -487,5 +487,44 @@ fn user_cell_label_matches_in_feed_and_outline() {
     click(&mut ui, &s, "Cells");
     let s = snapshot(&mut ui, 120, 38);
     assert_eq!(s.matches("SQL  You").count(), 2, "{s}");
+    assert!(s.contains("SELECT 42"), "{s}");
     assert!(!s.contains("User REPL"));
+}
+
+#[test]
+fn only_user_commands_show_source_and_output_by_default() {
+    let mut ui = Ui::default();
+    let bash = "bash".parse().expect("provider");
+    ui.feed.replay_tool(
+        "User REPL · exit 0 · 0.1s",
+        "ls -al",
+        bash,
+        "user-output",
+        Default::default(),
+    );
+    ui.feed.replay_tool(
+        "Inspect files · exit 0 · 0.1s",
+        "model-command",
+        bash,
+        "model-output",
+        Default::default(),
+    );
+    ui.feed.finish_tasks();
+    let chat = snapshot(&mut ui, 96, 36);
+    assert!(
+        chat.contains("ls -al") && chat.contains("user-output"),
+        "{chat}"
+    );
+    assert!(!chat.contains("model-command") && !chat.contains("model-output"));
+    ui.toggle_notebook();
+    let shown = snapshot(&mut ui, 96, 36);
+    assert!(
+        shown.contains("Bash  You") && shown.contains("ls -al") && shown.contains("user-output"),
+        "{shown}"
+    );
+    assert!(shown.contains("Inspect files"));
+    assert!(!shown.contains("model-command") && !shown.contains("model-output"));
+    click(&mut ui, &shown, "Bash  You");
+    let collapsed = snapshot(&mut ui, 96, 36);
+    assert!(!collapsed.contains("ls -al") && !collapsed.contains("user-output"));
 }
