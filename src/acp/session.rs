@@ -116,6 +116,9 @@ pub(super) async fn open(
         .join_workspace()
         .await
         .map_err(|_| Error::new(-32603, "Cannot join workspace"))?;
+    if let Some(warning) = agent.peering_warning() {
+        eprintln!("{warning}");
+    }
     Ok(agent)
 }
 pub(super) async fn turn(

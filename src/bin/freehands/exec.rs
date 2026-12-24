@@ -74,6 +74,9 @@ pub(super) async fn run(
     let mut agent = Agent::new(settings, session, context.block);
     if args.peer {
         agent.join_workspace().await?;
+        if let Some(warning) = agent.peering_warning() {
+            eprintln!("{warning}");
+        }
     }
     if args.sync {
         // Only signal readiness once this session is visible to its peers.

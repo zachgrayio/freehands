@@ -1,6 +1,7 @@
 //! Same-workspace coordination for local TUI and ACP sessions.
 pub(crate) mod lifecycle;
 mod roster;
+pub(crate) use roster::RosterUnavailable;
 
 mod bus;
 mod cli;

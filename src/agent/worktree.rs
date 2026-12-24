@@ -54,7 +54,7 @@ impl Agent {
         {
             report.push_str(&format!("; old peer departure failed: {e}"));
         }
-        self.join_workspace().await.with_context(|| {
+        self.join_required().await.with_context(|| {
             format!("{report}; destination peering failed. Reopen this session before editing")
         })
     }
