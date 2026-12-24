@@ -115,6 +115,7 @@ pub(in crate::ui) async fn drive(
         }
         return Err(e);
     }
+    ui.offer_optional_modes(&agent.settings.home, agent.settings.tool);
     ui.run(agent, &mut keys, &mut term, options.initial_prompt)
         .await
         .map(Some)
@@ -182,6 +183,24 @@ pub(super) async fn project(
 }
 
 impl Ui {
+    // A boot hint, not a modal or a request to install user-supplied drop-ins.
+    pub(super) fn offer_optional_modes(&mut self, home: &Path, mode: freehands::shell::ToolMode) {
+        if !mode.is_auto() {
+            return;
+        }
+        let names = self
+            .prompt
+            .pending_modes
+            .iter()
+            .filter(|p| p.directory != p.mode.directory(home) && !p.mode.registered())
+            .map(|p| p.mode.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !names.is_empty() {
+            self.feed.line(format!("Optional code modes: {names} · Install via mise in /settings → auto_providers or use /code NAME"));
+        }
+    }
+
     pub(super) fn show_workspace(&mut self, cwd: &Path) {
         self.folder =
             super::feed::clean(&cwd.file_name().unwrap_or(cwd.as_os_str()).to_string_lossy());
@@ -221,7 +240,8 @@ impl Ui {
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
         let target = term.image_target();
-        let (mut feed, archive) = self
+        let home = a.settings.home.clone();
+        let (mut feed, archive, catalog) = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut feed = Feed::default();
@@ -232,7 +252,9 @@ impl Ui {
                     } else {
                         Default::default()
                     };
-                    Ok((feed, archive))
+                    let catalog = freehands::shell::ToolMode::catalog(&home, |_| {})
+                        .unwrap_or_else(|_| (freehands::shell::ToolMode::installed(&home), vec![]));
+                    Ok((feed, archive, catalog))
                 })
                 .await?
             })
@@ -280,7 +302,7 @@ impl Ui {
         self.connection = Default::default();
         self.prompt.models.clear();
         self.sync_code_mode(a);
-        self.prompt.code_modes = freehands::shell::ToolMode::installed(&a.settings.home);
+        (self.prompt.code_modes, self.prompt.pending_modes) = catalog;
         self.status(a).await
     }
 }

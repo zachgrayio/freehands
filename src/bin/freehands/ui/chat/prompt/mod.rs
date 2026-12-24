@@ -107,6 +107,7 @@ pub struct Prompt {
     pub(super) model_picker_open: bool,
     pub models: Vec<String>,
     pub code_modes: Vec<freehands::shell::ToolMode>,
+    pub pending_modes: Vec<freehands::shell::PendingProvider>,
     pub notebooks: Vec<freehands::shell::ToolMode>,
     pub menu: Vec<String>,
     pub index: usize,
@@ -194,6 +195,9 @@ impl Prompt {
                         "code" => {
                             self.code_modes.iter().for_each(|mode| add(mode.name()));
                             add("auto");
+                            for provider in &self.pending_modes {
+                                add(provider.mode.name());
+                            }
                             for m in &self.notebooks {
                                 add(&format!("view {}", m.name()));
                             }
@@ -226,6 +230,12 @@ impl Prompt {
             self.menu = items;
         }
     }
+    // Settings or another desktop session may have installed it since open.
+    pub fn pending_provider(&self, name: &str) -> Option<&freehands::shell::PendingProvider> {
+        self.pending_modes
+            .iter()
+            .find(|p| p.mode.name() == name && !p.mode.registered())
+    }
     pub fn describe(&self, item: &str) -> &'static str {
         let Some(name) = item.strip_prefix('/') else {
             return "";
@@ -236,7 +246,10 @@ impl Prompt {
         if name.starts_with("code view ") {
             return "View notebook · keep all auto tools and bindings";
         }
-        if name.starts_with("code ") {
+        if let Some(id) = name.strip_prefix("code ") {
+            if self.pending_provider(id).is_some() {
+                return "Install via mise and switch · resets live bindings";
+            }
             return "Switch session · resets live bindings";
         }
         if let Some(theme) = name.strip_prefix("theme ")

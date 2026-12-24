@@ -96,11 +96,13 @@ Each code mode is a worker process that exchanges framed JSON with Freehands ove
 
 **The six bundled modes work without mise.** Freehands also ships the worker files for two optional modes: [Babashka](code_modes/examples/babashka/README.md) (Clojure) and [nbb](code_modes/examples/nbb/README.md) (ClojureScript). Neither runtime is downloaded or added to Auto by default.
 
-**Enable Babashka or nbb:**
+**Switch this session:** Type `/code ` (with a space) or click the code mode in the composer. Choose `/code babashka` or `/code nbb`. Entries marked **Install via mise** open the same confirmation as Settings. With [mise](https://mise.jdx.dev/) on `PATH`, choose **Yes** to install, verify and switch. **No**, **Esc** or a failed install leaves your current mode and bindings intact. Switching resets live bindings and does not change your Auto list.
+
+**Enable one or both in Auto:** At startup, Auto lists the optional modes still missing. This message does not start an installation.
 
 1. Put a current version of [mise](https://mise.jdx.dev/) on `PATH` where Freehands can find it.
-2. Open `/settings` in the terminal or **Settings** on the desktop. Check the provider under `auto_providers` or choose it as your `tool`, then choose **Apply**.
-3. Review the source directory and choose **Yes** when asked to install via mise. Freehands downloads the locked runtime and checks the worker. For nbb this includes Node.js and the npm dependencies. No `mise use`, `npm install`, or `code_mode add` is needed.
+2. Open `/settings` in the terminal or **Settings** on the desktop. Under `auto_providers`, check one or both providers, then choose **Apply**.
+3. Review each source directory and choose **Yes** for each provider you want to install via mise. Freehands downloads the locked runtime and checks the worker. For nbb this includes Node.js and the npm dependencies. No `mise use`, `npm install`, or `code_mode add` is needed.
 
 **No** is the default. During installation, **Cancel** or **Esc** stops the current install and returns to the draft without applying it. Already completed installations remain available. Re-enabling an installed provider does not reinstall it.
 

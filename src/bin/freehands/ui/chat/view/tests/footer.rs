@@ -287,3 +287,61 @@ fn code_mode_control_opens_choices_without_replacing_drafts() {
     ui.warnings.set_providers(&[]);
     assert!(!snapshot(&mut ui, 80, 24).contains("F5 warnings"));
 }
+
+#[test]
+fn auto_boot_and_code_menu_offer_only_missing_optional_workers() -> anyhow::Result<()> {
+    use freehands::shell::ToolMode;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let mut ui = Ui::default();
+    (ui.prompt.code_modes, ui.prompt.pending_modes) = ToolMode::catalog(home, |_| {})?;
+    ui.offer_optional_modes(home, "bash".parse().expect("mode"));
+    assert!(!snapshot(&mut ui, 100, 24).contains("Optional code modes"));
+    ui.offer_optional_modes(home, ToolMode::auto());
+    let screen = snapshot(&mut ui, 100, 24);
+    assert!(screen.contains("Optional code modes: babashka, nbb"));
+    assert!(screen.contains("/settings"));
+    ui.prompt.set("/code ");
+    ui.prompt.suggest();
+    let screen = snapshot(&mut ui, 80, 24);
+    for id in ["babashka", "nbb"] {
+        let command = format!("/code {id}");
+        assert!(
+            screen
+                .lines()
+                .any(|row| row.contains(&command) && row.contains("Install via mise"))
+        );
+        assert!(!ui.prompt.menu.contains(&format!("/code view {id}")));
+        ui.prompt.set(&command);
+        ui.prompt.suggest();
+        let submit = ui.input(InputEvent::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+        assert!(matches!(submit, crate::ui::chat::Input::Submit(s) if s == command));
+    }
+    assert!(!home.join("code_modes").exists());
+    assert!(!home.join("config.json").exists());
+
+    // A user drop-in is still selectable but isn't advertised as shipped.
+    let source = home.join("code_modes/babashka");
+    std::fs::create_dir_all(&source)?;
+    std::fs::write(
+        source.join("plugin.toml"),
+        "name='babashka'\nprotocol=1\ncommand='{tool:bb}'\n",
+    )?;
+    std::fs::write(source.join("mise.toml"), "[tools]\n")?;
+    let mut ui = Ui::default();
+    (ui.prompt.code_modes, ui.prompt.pending_modes) = ToolMode::catalog(home, |_| {})?;
+    ui.offer_optional_modes(home, ToolMode::auto());
+    let screen = snapshot(&mut ui, 100, 24);
+    assert!(screen.contains("Optional code modes: nbb") && !screen.contains("babashka"));
+    assert_eq!(
+        ui.prompt
+            .pending_provider("babashka")
+            .expect("drop-in")
+            .directory,
+        source
+    );
+    Ok(())
+}

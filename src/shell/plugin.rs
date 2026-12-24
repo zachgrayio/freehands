@@ -528,8 +528,8 @@ impl ToolMode {
         modes.sort_by_key(|m| m.0);
         modes.dedup();
 
-        // Optional definitions are never bundled workers. Only list and Settings
-        // scan them; startup, Auto and cell execution cannot launch them.
+        // Optional definitions are menu entries, never bundled workers.
+        // Discovery does not run mise or add them to Auto.
         let mut optional = Vec::new();
         discover_with(&bin.join("optional_code_modes"), &mut optional, warn);
         for provider in optional {
@@ -655,7 +655,8 @@ impl ToolMode {
             .await?;
         Ok(())
     }
-    pub(crate) fn registered(self) -> bool {
+    /// Whether the running process already has a worker for this ID.
+    pub fn registered(self) -> bool {
         self.plugin().is_some()
     }
     fn plugin(self) -> Option<&'static Plugin> {

@@ -30,6 +30,36 @@ impl Ui {
             .ok_or(s)
     }
 
+    async fn install_provider(
+        &mut self,
+        home: &std::path::Path,
+        provider: freehands::shell::PendingProvider,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<bool> {
+        let mut dialog = crate::ui::install::Dialog::new(home, provider);
+        loop {
+            term.draw(|f| dialog.draw(f.buffer_mut(), self.theme.palette()))?;
+            tokio::select! {
+                result = dialog.changed() => {
+                    if let Some(mode) = result {
+                        self.feed.line(format!("Installed {}", mode.name()));
+                        return Ok(true);
+                    }
+                }
+                event = super::next_event(keys) => {
+                    let Some(event) = event else {
+                        self.quitting = true;
+                        return Ok(false);
+                    };
+                    if dialog.dismissed(event?) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) async fn command(
         &mut self,
         a: &mut Agent,
@@ -88,6 +118,11 @@ impl Ui {
                 if mode == a.settings.tool {
                     self.feed.line(format!("Already using {}", mode.label()));
                     return Ok(false);
+                }
+                if let Some(provider) = self.prompt.pending_provider(mode.name()).cloned()
+                    && !self.install_provider(home, provider, keys, term).await?
+                {
+                    return Ok(self.quitting);
                 }
                 let options = crate::preferences::CodeOptions {
                     tool: Some(mode),

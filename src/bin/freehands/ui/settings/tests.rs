@@ -330,15 +330,15 @@ async fn mise_approval_is_explicit_and_failed_installs_keep_the_draft() -> Resul
     click(&mut menu, "[ ] custom · install with mise");
     click(&mut menu, "Apply");
     press(&mut menu, Key::Char('y')); // No approval before the question is visible.
-    assert!(menu.job.is_none());
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
     assert!(render(&mut menu, 24, 5).contains("Resize"));
     press(&mut menu, Key::Char('y'));
-    assert!(menu.job.is_none());
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
     let screen = render(&mut menu, 108, 34);
     assert!(screen.contains("Install custom via mise?") && screen.contains("Yes · Y"));
     ctrl(&mut menu, 's'); // no approval via the normal Apply shortcut
     press(&mut menu, Key::Enter); // default No
-    assert!(menu.job.is_none());
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
     ctrl(&mut menu, 's');
     click(&mut menu, "No · N");
     press(&mut menu, Key::Tab);
@@ -349,13 +349,14 @@ async fn mise_approval_is_explicit_and_failed_installs_keep_the_draft() -> Resul
     let running = render(&mut menu, 108, 34);
     assert!(running.contains("Installing custom") && !running.contains("Apply"));
     click(&mut menu, "Cancel · Esc");
-    assert!(menu.job.is_none());
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
     assert!(render(&mut menu, 108, 34).contains("Installation canceled"));
     ctrl(&mut menu, 's');
     render(&mut menu, 108, 34);
     press(&mut menu, Key::Right);
     press(&mut menu, Key::Enter);
-    while menu.job.is_some() {
+    assert!(menu.install.as_ref().is_some_and(Dialog::running));
+    while menu.install.as_ref().is_some_and(Dialog::running) {
         assert!(menu.changed().await.is_none());
     }
     assert!(render(&mut menu, 108, 34).contains("Missing mise.lock"));
