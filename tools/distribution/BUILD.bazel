@@ -32,12 +32,14 @@ rust_library(
         "//src/bin:clang_headers",
         "//src/bin:freehands",
         "//src/bin:llvm_license",
+        "//src/bin:optional_code_modes",
     ] + _WORKERS + _MANIFESTS + _NOTICES,
     rustc_env = {
         "FH_PROFILE": "$(COMPILATION_MODE)",
         "FH_HOST": "$(rootpath //src/bin:freehands)",
         "FH_CLANG_HEADERS": "$(rootpath //src/bin:clang_headers)",
         "FH_LLVM_LICENSE": "$(rootpath //src/bin:llvm_license)",
+        "FH_OPTIONAL": "$(rootpath //src/bin:optional_code_modes)",
         "FH_PROVIDERS": ",".join([
             "%s=$(rootpath //code_modes/%s:freehands_%s)|$(rootpath //code_modes/%s:plugin.toml)" % (m, m, m, m)
             for m in MODES

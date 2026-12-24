@@ -1,10 +1,36 @@
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 
-exports_files(["bundle.rs", "examples/python/plugin.toml", "examples/python/worker.py", "examples/babashka/plugin.toml", "examples/babashka/plugin.windows.toml", "examples/babashka/worker.clj", "examples/nbb/notebook.cljs", "examples/nbb/plugin.toml", "examples/nbb/prompt.md", "examples/nbb/worker.mjs"])
+exports_files([
+    "bundle.rs",
+    "examples/python/plugin.toml",
+    "examples/python/worker.py",
+    "examples/babashka/worker.clj",
+])
 
 # Std-only launcher for the Babashka example on Windows. It has no crate dependencies.
 rust_binary(
     name = "bb-launcher",
     srcs = ["examples/babashka/launcher.rs"],
     visibility = ["//tests:__pkg__"],
+)
+
+# Ship only the install definitions and worker sources, never local runtimes,
+# node_modules or development files. The host discovers these outside MODES.
+filegroup(
+    name = "optional_sources",
+    srcs = [
+        "examples/babashka/mise.lock",
+        "examples/babashka/mise.toml",
+        "examples/babashka/worker.clj",
+        "examples/nbb/mise.lock",
+        "examples/nbb/mise.toml",
+        "examples/nbb/notebook.cljs",
+        "examples/nbb/plugin.toml",
+        "examples/nbb/prompt.md",
+        "examples/nbb/worker.mjs",
+    ] + glob(["examples/nbb/.mise/locks/**"], allow_empty = False) + select({
+        "@platforms//os:windows": [":bb-launcher", "examples/babashka/plugin.windows.toml"],
+        "//conditions:default": ["examples/babashka/plugin.toml"],
+    }),
+    visibility = ["//src/bin:__pkg__"],
 )

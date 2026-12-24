@@ -1,6 +1,6 @@
-# nbb (ClojureScript) example worker
+# nbb (ClojureScript)
 
-A third-party [protocol example](../../../docs/code-mode-protocol.md) that runs ClojureScript in a persistent [nbb](https://github.com/babashka/nbb) interpreter on Node.js 18+. Unlike the [Babashka example](../babashka/README.md), it needs no shell launcher, so it also runs on Windows.
+An optional [protocol v1 provider](../../../docs/code-mode-protocol.md) that runs ClojureScript in a persistent [nbb](https://github.com/babashka/nbb) interpreter on Node.js. It runs on Linux, macOS and Windows.
 
 ```mermaid
 flowchart LR
@@ -13,16 +13,18 @@ flowchart LR
 
 ## Install
 
+With [mise](https://mise.jdx.dev/) on `PATH`, open **Settings**, select `nbb` under `auto_providers`, choose **Apply** and approve installation. Freehands ships the worker and lockfiles. Mise installs Node.js and the `npm:nbb` dependency graph. You don't need a system Node.js installation or a separate `npm install`.
+
+Alternatively, install and start an nbb-only session from the CLI:
+
 ```sh
-cp -R code_modes/examples/nbb ~/.freehands/plugins/nbb   # any trusted directory
-cd ~/.freehands/plugins/nbb && npm install                # installs the pinned nbb
-# Set `command` in plugin.toml to your node, e.g. $(which node)
-freehands code_mode add nbb ~/.freehands/plugins/nbb
-freehands code_mode check nbb
+freehands code_mode install nbb
 freehands --tool nbb
 ```
 
-Run `node --test worker.test.mjs` in the example directory after `npm install` to check framing and child output.
+The saved manifest passes the absolute `nbb` executable path to `worker.mjs`. Node resolves the nbb library relative to that path, not the project directory. Keep `.mise/locks/` together with `mise.lock` when distributing the provider.
+
+For standalone worker development only, run `npm install` and `node --test worker.test.mjs` here to check framing and child output using local dependencies.
 
 ## Pipe handling
 

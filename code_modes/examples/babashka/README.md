@@ -1,6 +1,6 @@
-# Babashka (Clojure) example worker
+# Babashka (Clojure)
 
-A third-party [protocol example](../../../docs/code-mode-protocol.md) that runs Clojure in a persistent [Babashka](https://babashka.org) interpreter. It needs no Freehands package and no JVM, only `bb` 1.x on macOS or Linux.
+An optional [protocol v1 provider](../../../docs/code-mode-protocol.md) that runs Clojure in a persistent [Babashka](https://babashka.org) interpreter. No JVM is required.
 
 ```mermaid
 flowchart LR
@@ -13,19 +13,22 @@ flowchart LR
 
 ## Install
 
+Freehands ships the worker, platform launcher configuration and lockfile. With [mise](https://mise.jdx.dev/) on `PATH`, open **Settings**, select `babashka` in `auto_providers`, choose **Apply** and approve installation. Freehands installs the locked `bb` runtime and checks the worker. You don't need to copy files or run `mise use`.
+
+Alternatively, install and start a Babashka-only session from the CLI:
+
 ```sh
-cp -R code_modes/examples/babashka ~/.freehands/plugins/babashka   # any trusted directory
-# Set the path after `exec` in plugin.toml to your bb, e.g. $(which bb)
-freehands code_mode add babashka ~/.freehands/plugins/babashka
-freehands code_mode check babashka
+freehands code_mode install babashka
 freehands --tool babashka
 ```
 
-`command` is `/bin/sh` because Freehands does not search `PATH`. The shell moves the control pipes to fds 3 and 4 and replaces stdin and stdout with `/dev/null` before it execs `bb`. Processes started by Java never inherit descriptors above 2, so cell programs cannot corrupt the protocol stream.
+## Launchers
+
+On Linux and macOS, `/bin/sh` receives the resolved interpreter and worker paths as separate arguments. It moves the control pipes to fds 3 and 4 and replaces stdin and stdout with `/dev/null` before it execs `bb`. Programs started by cells do not inherit the protocol pipes.
 
 ### Windows (experimental)
 
-Windows has no `/bin/sh`, so `plugin.windows.toml` starts `bb-launcher` instead. The launcher keeps the control pipes, starts `bb` with stdin closed and stdout discarded, and copies frames over a loopback socket guarded by a random token. Build it with `bazel build //code_modes:bb-launcher`, copy `bb-launcher.exe` beside the plugin files, rename `plugin.windows.toml` to `plugin.toml` and set its first argument to your `bb.exe`.
+Bazel packages `plugin.windows.toml` as `plugin.toml` alongside `bb-launcher.exe`. The launcher owns the control pipes, closes `bb`'s stdin after setup, discards its stdout and copies frames over a loopback socket guarded by a random token.
 
 Set `BB` to the full path of `bb.exe` and run `bazel test //tests:protocol_windows --test_arg=babashka` to exercise the launcher and a real notebook session. Without `bb`, the suite still tests the bridge with an echo worker.
 

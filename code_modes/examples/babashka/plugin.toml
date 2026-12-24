@@ -2,11 +2,10 @@ name = "babashka"
 label = "Babashka"
 protocol = 1
 description = "Evaluate Clojure in a persistent Babashka interpreter."
-# /bin/sh moves the control pipes to fds 3 and 4 so evaluated programs and
-# their children never inherit them. Set the path after `exec` to a trusted
-# Babashka executable.
+# Pass both paths as positional parameters, never as shell source. Babashka
+# uses fds 3/4 for the protocol, leaving stdin and stdout on /dev/null.
 command = "/bin/sh"
-args = ["-c", "exec /usr/local/bin/bb \"$0\" 3<&0 4>&1 </dev/null >/dev/null", "{plugin}/worker.clj"]
+args = ["-c", 'exec "$0" "$1" 3<&0 4>&1 </dev/null >/dev/null', "{tool:bb}", "{plugin}/worker.clj"]
 
 [editor]
 extension = "clj"

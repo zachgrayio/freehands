@@ -48,7 +48,15 @@ fn fake_mise(bin: &Path) -> Result<()> {
     #[cfg(windows)]
     fs::write(
         bin.join("mise.cmd"),
-        "@echo off\r\n>>calls echo %~1 %~2\r\nif exist override.py \"%TEST_TOOL%\" -I override.py %~1\r\nif exist override.py exit /b %errorlevel%\r\nif \"%~1\"==\"which\" echo %TEST_TOOL%\r\n",
+        r#"@echo off
+if not defined TEST_CALLS set "TEST_CALLS=calls"
+>>"%TEST_CALLS%" echo %~1 %~2
+if exist override.py "%TEST_TOOL%" -I override.py %~1
+if exist override.py exit /b %errorlevel%
+if "%~2"=="nbb" set "TEST_TOOL=%TEST_NBB%"
+if "%~1"=="which" echo %TEST_TOOL%
+"#
+        .replace('\n', "\r\n"),
     )?;
     #[cfg(unix)]
     {
@@ -56,7 +64,12 @@ fn fake_mise(bin: &Path) -> Result<()> {
         let mise = bin.join("mise");
         fs::write(
             &mise,
-            "#!/bin/sh\necho \"$*\" >> calls\nif test -f override.py; then exec \"$TEST_TOOL\" -I override.py \"$1\"; fi\nif test \"$1\" = which; then echo \"$TEST_TOOL\"; fi\n",
+            r#"#!/bin/sh
+echo "$*" >> "${TEST_CALLS:-calls}"
+if test -f override.py; then exec "$TEST_TOOL" -I override.py "$1"; fi
+if test "$2" = nbb; then TEST_TOOL="$TEST_NBB"; fi
+if test "$1" = which; then echo "$TEST_TOOL"; fi
+"#,
         )?;
         fs::set_permissions(mise, fs::Permissions::from_mode(0o755))?;
     }
@@ -1024,6 +1037,47 @@ fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
     Ok(())
 }
 
+// Exercise the actual platform-specific directory staged alongside the host.
+// Only mise's tool lookup is simulated; the workers and registration are real.
+fn install_shipped(home: &Path, id: &str, runtime: &Path, nbb: Option<&Path>) -> Result<()> {
+    let bin = home.join("test bin");
+    fs::create_dir(&bin)?;
+    fake_mise(&bin)?;
+    let mut install = Command::new(crate::host::executable());
+    if let Some(nbb) = nbb {
+        install.env("TEST_NBB", std::path::absolute(nbb)?);
+    }
+    let output = install
+        .env("FREEHANDS_HOME", home)
+        .env("PATH", &bin)
+        .env("TEST_TOOL", std::path::absolute(runtime)?)
+        .env("TEST_CALLS", home.join("calls"))
+        .args(["code_mode", "install", id, "--yes"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(bin)?;
+    cli(home, &["check", id])?;
+    Ok(())
+}
+
+#[test]
+fn mise_babashka_and_nbb_are_pending_without_setup() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let list = cli(home.path(), &["list"])?;
+    for id in ["babashka", "nbb"] {
+        let expected = format!("{id} (pending: code_mode install {id})");
+        ensure!(list.lines().any(|line| line == expected), "{list}");
+        let error = cli(home.path(), &["install", id]).expect_err("approval required");
+        ensure!(error.to_string().contains("--yes"), "{error}");
+        ensure!(!home.path().join(format!("code_modes/{id}.toml")).exists());
+    }
+    Ok(())
+}
+
 fn bb_launcher() -> String {
     crate::host::resolve(env!("FREEHANDS_BB_LAUNCHER"))
 }
@@ -1052,32 +1106,7 @@ async fn babashka_example_worker() -> Result<()> {
         return Ok(());
     };
     let home = tempfile::tempdir()?;
-    let dir = home.path().join("babashka plugin");
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    let spec = {
-        let spec = include_str!("../../../code_modes/examples/babashka/plugin.toml");
-        ensure!(spec.contains("/usr/local/bin/bb"));
-        spec.replace("/usr/local/bin/bb", bb.to_str().context("bb path")?)
-    };
-    #[cfg(windows)]
-    let spec = {
-        let spec = include_str!("../../../code_modes/examples/babashka/plugin.windows.toml");
-        let path = "\"C:/Program Files/babashka/bb.exe\"";
-        ensure!(spec.contains(path));
-        fs::copy(bb_launcher(), dir.join("bb-launcher.exe"))?;
-        spec.replace(path, &serde_json::to_string(&bb)?)
-    };
-    fs::write(dir.join("plugin.toml"), spec)?;
-    fs::write(
-        dir.join("worker.clj"),
-        include_str!("../../../code_modes/examples/babashka/worker.clj"),
-    )?;
-    cli(
-        home.path(),
-        &["add", "babashka", dir.to_str().context("plugin path")?],
-    )?;
-    cli(home.path(), &["check", "babashka"])?;
+    install_shipped(home.path(), "babashka", &bb, None)?;
     let (_dir, _home, mut child, mut ws) = start_session("babashka", home).await?;
     for (i, (action, code, expected)) in [
         (
@@ -1244,39 +1273,7 @@ async fn nbb_example_worker() -> Result<()> {
         return Ok(());
     };
     let home = tempfile::tempdir()?;
-    let dir = home.path().join("nbb plugin");
-    fs::create_dir_all(&dir)?;
-    let spec = include_str!("../../../code_modes/examples/nbb/plugin.toml");
-    ensure!(spec.contains("\"/usr/local/bin/node\""));
-    fs::write(
-        dir.join("plugin.toml"),
-        spec.replace("\"/usr/local/bin/node\"", &serde_json::to_string(&node)?),
-    )?;
-    for (name, text) in [
-        (
-            "worker.mjs",
-            include_str!("../../../code_modes/examples/nbb/worker.mjs"),
-        ),
-        (
-            "notebook.cljs",
-            include_str!("../../../code_modes/examples/nbb/notebook.cljs"),
-        ),
-        (
-            "prompt.md",
-            include_str!("../../../code_modes/examples/nbb/prompt.md"),
-        ),
-    ] {
-        fs::write(dir.join(name), text)?;
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(std::path::absolute(&modules)?, dir.join("node_modules"))?;
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(std::path::absolute(&modules)?, dir.join("node_modules"))?;
-    cli(
-        home.path(),
-        &["add", "nbb", dir.to_str().context("plugin path")?],
-    )?;
-    cli(home.path(), &["check", "nbb"])?;
+    install_shipped(home.path(), "nbb", &node, Some(&modules.join(".bin/nbb")))?;
     let (_dir, _home, mut child, mut ws) = start_session("nbb", home).await?;
     for (i, (action, code, expected)) in [
         (
@@ -1291,7 +1288,7 @@ async fn nbb_example_worker() -> Result<()> {
         ("eval", "(js/Promise.resolve (+ x 1))", "22"),
         (
             "eval",
-            "(:out (run \"node\" \"-e\" \"console.log(6*7)\"))",
+            "(:out (run js/process.execPath \"-e\" \"console.log(6*7)\"))",
             "42",
         ),
         ("eval", "(def y 1) y", "1"),

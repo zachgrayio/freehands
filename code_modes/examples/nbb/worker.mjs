@@ -5,11 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import module from 'node:module';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { loadString } from 'nbb';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
+// Resolve from mise's nbb binary, not from the user's project. Direct source
+// tests omit this argument and use the example's local node_modules instead.
+const require = createRequire(process.argv[2] ?? import.meta.url);
+const { loadString } = await import(pathToFileURL(require.resolve('nbb')).href);
 const NAME = 'nbb';
 const CAPABILITIES = { persistent: true, bindings: true, diagnostics: true, inspect: true, stack: true, pop: true };
 

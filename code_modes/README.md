@@ -8,4 +8,5 @@ See [Install a code mode provider](../README.md#install-a-code-mode-provider) fo
 
 - **Bundled persistent modes (`persistent = true`):** [ocaml/](ocaml/README.md), [starlark/](starlark/README.md), [javascript/](javascript/README.md), [cpp/](cpp/README.md), [sql/](sql/README.md)
 - **Bundled stateless mode:** [bash/](bash/README.md)
-- **Protocol crate & examples:** [protocol/](protocol/src/lib.rs) (Rust wire types), [examples/python/](examples/python/README.md) (Python provider template), [examples/babashka/](examples/babashka/README.md) (Clojure example with inspection, stack and pop), and [examples/nbb/](examples/nbb/README.md) (ClojureScript example with inspection, stack and pop)
+- **Optional via mise:** [Babashka](examples/babashka/README.md) (Clojure) and [nbb](examples/nbb/README.md) (ClojureScript). Both support inspection, stack and pop.
+- **Protocol crate & example:** [protocol/](protocol/src/lib.rs) (Rust wire types), [examples/python/](examples/python/README.md) (third-party provider template)

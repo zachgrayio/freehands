@@ -39,7 +39,7 @@ In a separate project, start `freehands --tool python`. Open **Code** and run `x
 
 `add DIRECTORY` reads the provider name from `plugin.toml`. Without runtime placeholders it only registers metadata. The older `add NAME DIRECTORY` form also checks that `NAME` matches the manifest.
 
-For Clojure, the [Babashka](../code_modes/examples/babashka/README.md) and [nbb (ClojureScript)](../code_modes/examples/nbb/README.md) examples install the same way. They also implement `inspect`, `stack` and `pop`.
+Freehands already ships [Babashka](../code_modes/examples/babashka/README.md) and [nbb](../code_modes/examples/nbb/README.md) as optional providers. Select them in Settings instead of copying files or running `add`. Both implement `inspect`, `stack` and `pop`.
 
 `add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
 
@@ -67,10 +67,10 @@ In **Settings**, select the pending provider under `tool` or `auto_providers` an
 
 The CLI defaults to **No**. For unattended installation, use `--yes` after reviewing the files. The legacy `add --mise NAME DIRECTORY` form still explicitly approves installation. Listing providers, opening Settings and starting a session never grant approval or install anything.
 
-For example, a Windows Babashka provider can ship this layout:
+The Windows build ships the following files beside `freehands.exe`. On Linux and macOS, `plugin.toml` uses `/bin/sh` instead of the Windows launcher:
 
 ```text
-~/.freehands/code_modes/babashka/
+optional_code_modes/babashka/
     plugin.toml
     mise.toml
     mise.lock
@@ -82,9 +82,11 @@ With that layout, run `freehands code_mode install babashka`. The provider suppl
 
 ```toml
 name = "babashka"
-command = "./bb-launcher.exe"
+command = "bb-launcher"
 args = ["{tool:bb}", "{plugin}/worker.clj"]
 ```
+
+The shipped nbb provider locks `node` and `npm:nbb` together. Its `command` is `{tool:node}` and its arguments are `["{plugin}/worker.mjs", "{tool:nbb}"]`. The worker uses the resolved `nbb` path to find the installed library. Use a recent mise that supports lockfile version 5 and native npm dependency locks (tested with 2026.12.16).
 
 ### Author a provider
 

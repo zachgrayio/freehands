@@ -8,13 +8,7 @@ load("//bazel:host_test.bzl", "host_test")
     compile_data = [
         "//src:request_templates",
         "//code_modes/bash:prompt.txt",
-        "//code_modes:examples/babashka/plugin.toml",
-        "//code_modes:examples/babashka/plugin.windows.toml",
         "//code_modes:examples/babashka/worker.clj",
-        "//code_modes:examples/nbb/notebook.cljs",
-        "//code_modes:examples/nbb/plugin.toml",
-        "//code_modes:examples/nbb/prompt.md",
-        "//code_modes:examples/nbb/worker.mjs",
         "//code_modes:examples/python/plugin.toml",
         "//code_modes:examples/python/worker.py",
     ] if suite == "protocol" else [],

@@ -61,6 +61,8 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
+**Optional modes:** Freehands ships [Babashka](../code_modes/examples/babashka/README.md) (Clojure) and [nbb](../code_modes/examples/nbb/README.md) (ClojureScript) as pending providers. With [mise](https://mise.jdx.dev/) on `PATH`, select them in Settings and approve installation. After installation, use `/code babashka` or `/code nbb`. Neither is in the default Auto set.
+
 Run `freehands code_mode list` to see installed and pending modes. Register a trusted directory with `freehands code_mode add DIRECTORY`. Freehands reads its name from `plugin.toml`.
 
 Freehands discovers [providers with locked mise tools](code-mode-protocol.md#install-locked-runtime-tools-with-mise) in `$FREEHANDS_HOME/code_modes/NAME/` and in `optional_code_modes/NAME/` beside the executable. For a pending provider, run `freehands code_mode install NAME` or select it in `/settings` and choose **Apply**. Review the source before choosing **Yes**: installation downloads tools and runs the worker as your user. **Cancel** or **Esc** stops installation without applying your draft.

@@ -2,10 +2,8 @@ name = "nbb"
 label = "nbb"
 protocol = 1
 description = "Evaluate ClojureScript in a persistent nbb (Node.js) interpreter."
-# Set this to the absolute path of a trusted Node.js 18+ executable. Run
-# `npm install` in this directory first so worker.mjs can import nbb.
-command = "/usr/local/bin/node"
-args = ["{plugin}/worker.mjs"]
+command = "{tool:node}"
+args = ["{plugin}/worker.mjs", "{tool:nbb}"]
 startup_timeout_s = 20
 
 [editor]
