@@ -38,12 +38,13 @@ impl Cell {
 }
 
 impl Fold {
-    pub(super) fn label(&self) -> &str {
-        let title = self
-            .title
+    pub(super) fn label<'a>(&'a self, cell: &'a Cell) -> &'a str {
+        if let Some(label) = &cell.user_label {
+            return label;
+        }
+        self.title
             .rsplit_once(" · exit ")
-            .map_or(self.title.as_str(), |(title, _)| title);
-        if title == "User REPL" { "You" } else { title }
+            .map_or(self.title.as_str(), |(title, _)| title)
     }
 }
 
@@ -72,7 +73,8 @@ impl Feed {
         let Content::Tool { command, .. } = &fold.content else {
             return None;
         };
-        Some((command.notebook.as_ref()?.mode, fold.label()))
+        let cell = command.notebook.as_ref()?;
+        Some((cell.mode, fold.label(cell)))
     }
     pub(in crate::ui::chat) fn jump_cell(&mut self, index: usize) {
         let Some(&row) = self.cell_rows.get(index) else {

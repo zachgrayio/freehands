@@ -18,7 +18,6 @@ impl Feed {
         code: &str,
         usage: Option<watch::Receiver<Usage>>,
     ) {
-        self.finish_tasks();
         self.scroll(Scroll::Latest);
         self.start_tool(String::new(), "User REPL", code, view.mode(), usage);
     }
@@ -28,7 +27,7 @@ impl Feed {
         view: &NotebookView,
         result: anyhow::Result<UserResult>,
     ) -> anyhow::Result<i32> {
-        let exit = match result {
+        match result {
             Ok(r) => {
                 self.complete_tool(
                     "",
@@ -49,9 +48,7 @@ impl Feed {
                 );
                 Err(e)
             }
-        };
-        self.finish_tasks();
-        exit
+        }
     }
 }
 

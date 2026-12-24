@@ -59,6 +59,11 @@ impl Feed {
         // description before the fold title becomes an exit summary.
         self.last_tool_description = titled.then(|| clean(description));
         let mut command = Section::new(command);
+        let user_code = (description == "User REPL").then_some(command.text.as_str());
+        let cell = super::cell::Cell::new(tool, user_code);
+        if cell.user_label.is_some() {
+            self.finish_tasks();
+        }
         // A final newline is not another command line. Older journals only have output.
         if command.text.ends_with('\n') {
             command.text.pop();
@@ -66,11 +71,10 @@ impl Feed {
         if command.text.is_empty() {
             command.text.push_str("Details");
         }
-        command.notebook = Some(Box::new(super::cell::Cell::new(tool)));
         if self.active_tasks.is_none() {
             self.active_tasks = Some(self.folds.len());
             self.fold(
-                "Tasks",
+                cell.user_label.as_deref().unwrap_or("Tasks"),
                 Content::Tasks {
                     rows: Vec::new(),
                     count: 0,
@@ -78,6 +82,7 @@ impl Feed {
                 true,
             );
         }
+        command.notebook = Some(Box::new(cell));
         self.cell_rows.push(self.lines.len());
         self.running.push((id, self.lines.len()));
         self.fold(
@@ -227,6 +232,13 @@ impl Feed {
             ..Default::default()
         });
         self.viewport.invalidate(row);
+        if command
+            .notebook
+            .as_ref()
+            .is_some_and(|cell| cell.user_label.is_some())
+        {
+            self.finish_tasks();
+        }
     }
     pub fn diff(&mut self, summary: &str, patch: Arc<String>, open: bool) {
         self.push(Kind::Rail, "");

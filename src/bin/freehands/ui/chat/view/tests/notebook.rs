@@ -486,6 +486,26 @@ fn user_cell_label_matches_in_feed_and_outline() {
     let s = snapshot(&mut ui, 120, 38);
     click(&mut ui, &s, "Cells");
     let s = snapshot(&mut ui, 120, 38);
-    assert_eq!(s.matches("SQL  You").count(), 2, "{s}");
+    assert_eq!(s.matches("SQL  You · SELECT 42").count(), 2, "{s}");
     assert!(!s.contains("User REPL"));
+}
+
+#[test]
+fn user_command_preview_survives_completion_and_replay() {
+    let mut ui = Ui::default();
+    let bash = "bash".parse().expect("provider");
+    ui.feed.replay_tool(
+        "User REPL · exit 0 · 0.1s",
+        "ls -al\npwd",
+        bash,
+        "files",
+        Default::default(),
+    );
+    let chat = snapshot(&mut ui, 96, 36);
+    assert!(chat.contains("You · ls -al…"), "{chat}");
+    ui.toggle_notebook();
+    let notebook = snapshot(&mut ui, 96, 36);
+    assert!(notebook.contains("You · ls -al…"), "{notebook}");
+    assert!(!notebook.contains("pwd"));
+    assert_eq!(ui.feed.tab_activity(), "User REPL");
 }
