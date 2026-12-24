@@ -78,7 +78,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [Blood](../code_modes/blood/README.md) | `/code blood` | Opt-in. Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
-Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
+**Optional and custom modes:** Freehands also ships [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript) as pending providers, and supports drop-in or registered third-party workers. Run `freehands code_mode list` to see installed and pending modes, or see [Optional code modes, provider registry & mise](optional-code-modes-mise.md) to enable them via `/code`, `/settings`, or the CLI.
 
 ## Auto mode
 

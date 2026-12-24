@@ -248,7 +248,13 @@ impl Ui {
             if available > 4 {
                 rows.push(Line::default())
             }
-            let count = (available as usize - rows.len() - 1).min(8);
+            // Leave room for Auto, the bundled modes and both optional providers.
+            let limit = if items.first().is_some_and(|s| s.starts_with("/code ")) {
+                10
+            } else {
+                8
+            };
+            let count = (available as usize - rows.len() - 1).min(limit);
             let top = (idx + 1).saturating_sub(count);
             for (i, item) in items.iter().enumerate().skip(top).take(count) {
                 let selected = i == idx;

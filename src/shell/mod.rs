@@ -17,7 +17,7 @@ pub use notebook::{
 
 mod plugin;
 pub(crate) use plugin::AutoProviders;
-pub use plugin::ToolMode;
+pub use plugin::{PendingProvider, ToolMode, VerifiedInstall};
 pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
     format!(
         "Use {} to invoke {exe:?} mcp tools SERVER or {exe:?} mcp call SERVER TOOL JSON.",
@@ -188,6 +188,23 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     let mut cmd = isolated_command(program);
     cmd.wrap(KillOnDrop);
     cmd
+}
+
+// Keep draining even after the limit: the child may need to write more before
+// it can exit. The caller can also use a partial tail if cleanup times out.
+async fn drain_stderr(
+    mut stderr: tokio::process::ChildStderr,
+    tail: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let mut chunk = [0; 4096];
+    loop {
+        let n = stderr.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        tail.drain(..(tail.len() + n).saturating_sub(8192));
+        tail.extend_from_slice(&chunk[..n]);
+    }
 }
 
 // A Unix job supervisor must survive the runner long enough to kill and

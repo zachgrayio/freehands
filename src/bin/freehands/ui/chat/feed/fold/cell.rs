@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 pub(super) struct Cell {
     pub(super) mode: ToolMode,
+    pub(super) user: bool,
     pub(super) syntax: OnceLock<syntax::Cell>,
     pub(super) number: Option<usize>,
     pub(super) grid: Option<InlineGrid>,
@@ -19,14 +20,15 @@ pub(super) struct Cell {
 }
 
 impl Cell {
-    pub(super) fn new(mode: ToolMode) -> Self {
+    pub(super) fn new(mode: ToolMode, user: bool) -> Self {
         Self {
             mode,
+            user,
             syntax: OnceLock::new(),
             number: None,
             grid: None,
             tree: None,
-            collapsed: true,
+            collapsed: !user,
             source_all: false,
             result_all: false,
             source: Preview::default(),

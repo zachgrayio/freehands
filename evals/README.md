@@ -22,7 +22,7 @@ mkdir -p "$RUNS"
 bazel build -c opt //evals
 ```
 
-Both suites default to the optimized Bazel bundle: headless host, all six workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
+Both suites default to the optimized Bazel bundle: headless host, bundled workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
 
 Use `--binary PATH` or `FREEHANDS_BINARY` to override the host (keep workers, manifests and `clang_resources` beside it). An explicit `--tool cpp` never falls back to another mode.
 

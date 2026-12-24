@@ -4,7 +4,7 @@
 
 ## Install
 
-**Release archive:** Download the archive for your platform from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract the entire archive to a private directory, and add it to `PATH`. Keep the executable, workers, `code_modes/` and `clang_resources/` directories together. No build tools or external language runtimes are required.
+**Release archive:** Download the archive for your platform from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract the entire archive to a private directory, and add it to `PATH`. Keep the executable, workers, `code_modes/`, `optional_code_modes/` and `clang_resources/` directories together. No build tools or external language runtimes are required.
 
 **Source checkout:** Install the prerequisites below, then run `bazel run -c opt //tools/distribution:install`.
 

@@ -4,7 +4,7 @@ Use Bazelisk from the repository root. `.bazelversion` pins Bazel. On Windows,
 `.bazelrc` enables the Microsoft SDK and runtime downloads and sets their EULA
 acceptance flags. Review those terms before building.
 
-See the [build commands](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). `bazel build //:freehands` stages the host, all six workers and runtime resources in `bazel-bin/src/bin/`.
+See the [build commands](../README.md#getting-started) and [native prerequisites](../docs/getting-started.md#build-from-source). `bazel build //:freehands` stages the host, bundled workers, optional provider definitions and runtime resources in `bazel-bin/src/bin/`.
 
 Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run //:freehands` opens the directory where you invoked Bazel, including subdirectories of this checkout. The workspace `.bazelrc` sets `--run_in_cwd`. Build, test and run default to `fastbuild`; keep the same compilation mode to reuse the build graph. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 

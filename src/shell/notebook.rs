@@ -589,23 +589,14 @@ async fn probe<T>(mode: ToolMode, run: impl AsyncFnOnce(&mut Worker) -> Result<T
         &CancellationToken::new(),
     )
     .await?;
-    let mut stderr = worker
+    let stderr = worker
         .child
         .stderr()
         .take()
         .context("Missing probe stderr")?;
     let mut tail = Vec::new();
     let (result, cleanup) = {
-        let drain = async {
-            let mut chunk = [0; 4096];
-            while let Ok(n) = stderr.read(&mut chunk).await {
-                if n == 0 {
-                    break;
-                }
-                tail.extend_from_slice(&chunk[..n]);
-                tail.drain(..tail.len().saturating_sub(8192));
-            }
-        };
+        let drain = super::drain_stderr(stderr, &mut tail);
         let operation = async {
             let result = run(&mut worker).await;
             (result, worker.shutdown().await)

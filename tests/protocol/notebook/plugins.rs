@@ -15,14 +15,17 @@ fn cli(home: &Path, args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8(out.stdout)?)
 }
-fn install(home: &Path, script: &str) -> Result<()> {
-    let dir = home.join("example plugin");
-    fs::create_dir_all(&dir)?;
-    let python = std::env::var_os("PYTHON3")
+fn python_executable() -> Result<std::path::PathBuf> {
+    std::env::var_os("PYTHON3")
         .map(std::path::PathBuf::from)
         .or_else(|| which::which("python3").ok())
         .or_else(|| which::which("python").ok())
-        .context("Python 3 required")?;
+        .context("Python 3 required")
+}
+fn install(home: &Path, script: &str) -> Result<()> {
+    let dir = home.join("example plugin");
+    fs::create_dir_all(&dir)?;
+    let python = python_executable()?;
     #[cfg(windows)]
     let python = if home.join("venv/Scripts/python.exe").exists() {
         home.join("venv/Scripts/python.exe")
@@ -39,6 +42,435 @@ fn install(home: &Path, script: &str) -> Result<()> {
     )?;
     Ok(())
 }
+// No network or installed mise needed. Record calls relative to the provider
+// and return a real interpreter so the staged protocol check is not mocked.
+fn fake_mise(bin: &Path) -> Result<()> {
+    #[cfg(windows)]
+    fs::write(
+        bin.join("mise.cmd"),
+        r#"@echo off
+if not defined TEST_CALLS set "TEST_CALLS=calls"
+>>"%TEST_CALLS%" echo %~1 %~2
+if exist override.py "%TEST_TOOL%" -I override.py %~1
+if exist override.py exit /b %errorlevel%
+if "%~2"=="nbb" set "TEST_TOOL=%TEST_NBB%"
+if "%~1"=="which" echo %TEST_TOOL%
+"#
+        .replace('\n', "\r\n"),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mise = bin.join("mise");
+        fs::write(
+            &mise,
+            r#"#!/bin/sh
+echo "$*" >> "${TEST_CALLS:-calls}"
+if test -f override.py; then exec "$TEST_TOOL" -I override.py "$1"; fi
+if test "$2" = nbb; then TEST_TOOL="$TEST_NBB"; fi
+if test "$1" = which; then echo "$TEST_TOOL"; fi
+"#,
+        )?;
+        fs::set_permissions(mise, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+async fn mise_terminal(
+    workspace: &Path,
+    home: &Path,
+    args: &[&str],
+) -> Result<super::super::pty::Terminal> {
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    fake_mise(&bin)?;
+    let python = std::path::absolute(python_executable()?)?;
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    let (_, mut term) = super::super::pty::launch_terminal_env(
+        workspace,
+        home,
+        args,
+        &[("PATH", &path), ("TEST_TOOL", python.as_os_str())],
+    )
+    .await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Untrusted folder").await;
+    Ok(term)
+}
+
+#[tokio::test]
+async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let workspace = tempfile::tempdir()?;
+    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    install(home, worker)?;
+    let config = home.join("config.json");
+    let initial = r#"{"auto_providers":["python"]}"#;
+    fs::write(&config, initial)?;
+    let mut term = mise_terminal(workspace.path(), home, &[]).await?;
+
+    // Drop in a new worker *after* the initial custom registry was loaded.
+    let dir = home.join("code_modes/extra");
+    fs::create_dir(&dir)?;
+    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}")
+        .replace("name = \"python\"", "name = \"extra\"");
+    fs::write(dir.join("plugin.toml"), spec)?;
+    fs::write(
+        dir.join("worker.py"),
+        worker.replace("name=\"python\"", "name=\"extra\""),
+    )?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    term.type_keys("/settings\r");
+    term.until("JSON · preview").await;
+    term.type_keys("\t\x01\x1b[200~{\"auto_providers\":[\"python\",\"extra\"]}\x1b[201~");
+    term.until("Modified").await;
+    term.type_keys("\x13");
+    term.until("Install extra via mise?").await;
+    ensure!(!dir.join("calls").exists());
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["python"])
+    );
+    // Stall the installer on a real socket. Cancel must stop the process,
+    // leave the draft available, and never publish a late registration.
+    let control = TcpListener::bind("127.0.0.1:0").await?;
+    let wait = dir.join("override.py");
+    fs::write(
+        &wait,
+        format!(
+            "import socket\nsocket.create_connection(('127.0.0.1', {}), 30).recv(1)\n",
+            control.local_addr()?.port()
+        ),
+    )?;
+    term.type_keys("y");
+    term.until("Installing extra").await;
+    let (stream, _) = timeout(Duration::from_secs(10), control.accept()).await??;
+    term.type_keys("\x1b");
+    term.until("Installation canceled").await;
+    reaped(stream).await?;
+    ensure!(!home.join("code_modes/extra.toml").exists());
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["python"])
+    );
+    fs::remove_file(wait)?;
+    fs::remove_file(dir.join("calls"))?;
+    term.type_keys("\x13");
+    term.until("Install extra via mise?").await;
+    term.type_keys("y");
+    term.until("Auto providers · python, extra").await;
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["python", "extra"])
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("calls"))?
+            .lines()
+            .collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    Ok(())
+}
+
+#[test]
+fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let dir = home.join("trusted plugin");
+    let bin = home.join("bin");
+    fs::create_dir(&dir)?;
+    fs::create_dir(&bin)?;
+    let manifest = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}")
+        .replace("worker.py\"]", "worker.py\", \"{tool:python}\"]");
+    fs::write(dir.join("plugin.toml"), &manifest)?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    let reg = home.join("code_modes/python.toml");
+    let calls = dir.join("calls");
+    let python = std::path::absolute(python_executable()?)?;
+    let invoke = |args: &[&str], tool: &Path, directory: Option<&Path>| {
+        Command::new(crate::host::executable())
+            .env("FREEHANDS_HOME", home)
+            .env("PATH", &bin)
+            .env("TEST_TOOL", tool)
+            .env("MISE_ENV", "dev")
+            .env("MISE_PROFILE", "dev")
+            .env("MISE_CONFIG_FILE", home.join("other.toml"))
+            .env("MISE_TRUSTED_CONFIG_PATHS", home)
+            .arg("code_mode")
+            .args(args)
+            .args(directory)
+            .output()
+    };
+    let run = |args: &[&str], tool: &Path| invoke(args, tool, Some(&dir));
+    let args = ["add", "--mise", "python"];
+    let add = || run(&args, &python);
+    let rejected = |out: std::process::Output, reason: &str| -> Result<()> {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        ensure!(
+            !out.status.success() && stderr.contains(reason),
+            "expected {reason}: {stderr}"
+        );
+        ensure!(!reg.exists(), "published after {reason}");
+        Ok(())
+    };
+    rejected(run(&["add", "python"], &python)?, "--yes")?;
+    rejected(run(&["add"], &python)?, "--yes")?;
+    rejected(
+        run(&["add", "--yes", "other"], &python)?,
+        "Wrong plugin name",
+    )?;
+    rejected(add()?, "mise.lock")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    rejected(add()?, "Install mise")?;
+
+    fake_mise(&bin)?;
+    fs::write(
+        dir.join("plugin.toml"),
+        manifest.replace("{tool:python}", "{tool:--help}"),
+    )?;
+    rejected(add()?, "Invalid tool name")?;
+    ensure!(!calls.exists());
+    fs::write(dir.join("plugin.toml"), manifest)?;
+    // Exceed the pipe capacity. Only a terminal-safe tail should reach the CLI.
+    let script = dir.join("override.py");
+    fs::write(
+        &script,
+        r#"import os, sys
+assert not {'MISE_ENV', 'MISE_PROFILE', 'MISE_CONFIG_FILE', 'MISE_TRUSTED_CONFIG_PATHS'}.intersection(os.environ)
+assert os.environ['MISE_LOCKED'] == '1'
+sys.stderr.buffer.write(b'first line\n' + b'x' * 262144 + b'\x1b[31mlast line\x1b[0m\x07\r\n')
+sys.exit(1)
+"#,
+    )?;
+    let failure = add()?;
+    let message = String::from_utf8_lossy(&failure.stderr);
+    ensure!(message.len() < 9 * 1024, "unbounded installer stderr");
+    ensure!(
+        message.contains("last line") && !message.contains("first line"),
+        "{message}"
+    );
+    ensure!(
+        !message.contains(['\x1b', '\x07', '\r']),
+        "raw terminal controls"
+    );
+    rejected(failure, "mise install --locked failed")?;
+    fs::write(
+        &script,
+        "import sys\nif sys.argv[1] == 'which': print('x' * 262144)\n",
+    )?;
+    rejected(add()?, "mise which output too large")?;
+    fs::remove_file(script)?;
+    rejected(run(&args, Path::new("plugin.toml"))?, "absolute path")?;
+    // A valid prompt is insufficient: the handshake must match the manifest.
+    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    fs::write(
+        dir.join("worker.py"),
+        worker.replace("\"bindings\": True", "\"bindings\": False"),
+    )?;
+    rejected(add()?, "registration mismatch")?;
+    fs::remove_file(&calls)?;
+    fs::write(dir.join("worker.py"), worker)?;
+    let out = run(&["add", "--yes"], &python)?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let saved: toml::Table = toml::from_str(&fs::read_to_string(&reg)?)?;
+    assert_eq!(saved["command"].as_str(), python.to_str());
+    assert_eq!(saved["args"][3].as_str(), python.to_str());
+    ensure!(!add()?.status.success(), "replaced existing plugin");
+    assert_eq!(
+        fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    cli(home, &["remove", "python"])?;
+    let manual = home.join("code_modes/python");
+    fs::rename(&dir, &manual)?;
+    let calls = manual.join("calls");
+    fs::remove_file(&calls)?;
+    let launch = |args: &[&str]| invoke(args, &python, None);
+    let list = launch(&["list"])?;
+    ensure!(list.status.success() && list.stderr.is_empty(), "{list:?}");
+    ensure!(String::from_utf8(list.stdout)?.contains("python (pending"));
+    rejected(launch(&["check", "python"])?, "code_mode install python")?;
+    rejected(launch(&["install", "python"])?, "--yes")?;
+    ensure!(!calls.exists());
+    let installed = launch(&["install", "--yes", "python"])?;
+    ensure!(installed.status.success(), "{installed:?}");
+    let list = launch(&["list"])?;
+    ensure!(list.status.success() && list.stderr.is_empty(), "{list:?}");
+    assert_eq!(String::from_utf8(list.stdout)?.matches("python").count(), 1);
+    cli(home, &["check", "python"])?;
+    assert_eq!(
+        fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    // A ready drop-in wins over an older managed registration of the same name.
+    let source = manual.join("plugin.toml");
+    let pending = fs::read_to_string(&source)?;
+    fs::copy(&reg, &source)?;
+    let list = launch(&["list"])?;
+    ensure!(list.status.success());
+    assert_eq!(String::from_utf8(list.stdout)?.matches("python").count(), 1);
+    let warning = String::from_utf8(list.stderr)?;
+    ensure!(
+        warning.contains("using") && warning.contains("plugin.toml"),
+        "{warning}"
+    );
+    fs::write(source, pending)?;
+    cli(home, &["remove", "python"])?;
+    ensure!(cli(home, &["list"])?.contains("python (pending"));
+    fs::rename(&manual, &dir)?;
+    let out = add()?;
+    ensure!(out.status.success(), "{out:?}");
+    fs::remove_dir_all(bin)?;
+    fs::remove_file(dir.join("mise.toml"))?;
+    fs::remove_file(dir.join("mise.lock"))?;
+    cli(home, &["check", "python"])?;
+    cli(home, &["remove", "python"])?;
+    ensure!(dir.join("worker.py").is_file() && !reg.exists());
+    Ok(())
+}
+
+fn private_host(dir: &Path) -> Result<std::path::PathBuf> {
+    let host = dir.join(format!("freehands{}", std::env::consts::EXE_SUFFIX));
+    // Hard-link the binary, not the runfiles symlink: current_exe determines
+    // where the host looks for bundled manifests.
+    let source = fs::canonicalize(crate::host::executable())?;
+    if fs::hard_link(&source, &host).is_err() {
+        fs::copy(source, &host)?;
+    }
+    Ok(host)
+}
+
+fn pending_python(dir: &Path) -> Result<()> {
+    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}");
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("plugin.toml"), spec)?;
+    fs::write(
+        dir.join("worker.py"),
+        include_str!("../../../code_modes/examples/python/worker.py"),
+    )?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mise_code_switch_checks_the_current_source_and_requires_approval() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let workspace = tempfile::tempdir()?;
+    let mut term = mise_terminal(workspace.path(), home, &["--tool", "bash"]).await?;
+    let config = freehands::config(home)?;
+
+    // A drop-in may arrive after autocomplete took its startup snapshot.
+    let dir = home.join("code_modes/python");
+    pending_python(&dir)?;
+    let registration = home.join("code_modes/python.toml");
+    term.type_keys("/code python\r");
+    term.until("Install python via mise?").await;
+    term.type_keys("\r"); // default No
+    term.until("Bash ▾").await;
+    ensure!(!dir.join("calls").exists() && !registration.exists());
+
+    fs::remove_file(dir.join("mise.lock"))?;
+    term.type_keys("/code python\r");
+    term.until("Install python via mise?").await;
+    term.type_keys("y");
+    term.until("Missing mise.lock").await;
+    term.type_keys("\r");
+    term.until("Bash ▾").await;
+    ensure!(!registration.exists());
+
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    term.type_keys("/code python\r");
+    term.until("Install python via mise?").await;
+    term.type_keys("y");
+    term.until("python ▾").await;
+    ensure!(registration.is_file());
+    term.type_keys("/code bash\r");
+    term.until("Bash ▾").await;
+    term.type_keys("/code python\r");
+    term.until("python ▾").await;
+    assert_eq!(freehands::config(home)?, config);
+    assert_eq!(
+        fs::read_to_string(dir.join("calls"))?
+            .lines()
+            .collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    Ok(())
+}
+
+#[test]
+fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let host = private_host(root)?;
+    let home = root.join("home");
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    fake_mise(&bin)?;
+    let python = std::path::absolute(python_executable()?)?;
+    let shipped = root.join("optional_code_modes/python");
+    let manual = home.join("code_modes/python");
+    pending_python(&shipped)?;
+    let run = |home: &Path, args: &[&str]| -> Result<String> {
+        let out = Command::new(&host)
+            .env_remove("FREEHANDS_TEST_HOST")
+            .env("FREEHANDS_HOME", home)
+            .env("PATH", &bin)
+            .env("TEST_TOOL", &python)
+            .arg("code_mode")
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let pending = "python (pending: code_mode install python)";
+    assert_eq!(run(&home, &["list"])?.trim(), pending);
+    let err = run(&home, &["check", "python"]).expect_err("not installed yet");
+    ensure!(
+        err.to_string().contains("code_mode install python"),
+        "{err}"
+    );
+    ensure!(!shipped.join("calls").exists());
+    run(&home, &["install", "--yes", "python"])?;
+    assert_eq!(run(&home, &["list"])?.trim(), "python");
+    run(&home, &["check", "python"])?;
+    assert!(home.join("code_modes/python.toml").is_file());
+    assert!(!home.join("config.json").exists());
+    assert_eq!(run(&root.join("other"), &["list"])?.trim(), pending);
+    run(&home, &["remove", "python"])?;
+    assert_eq!(run(&home, &["list"])?.trim(), pending);
+    pending_python(&manual)?;
+    assert_eq!(run(&home, &["list"])?.trim(), pending);
+    run(&home, &["install", "--yes", "python"])?;
+    for dir in [&manual, &shipped] {
+        assert_eq!(
+            fs::read_to_string(dir.join("calls"))?
+                .lines()
+                .collect::<Vec<_>>(),
+            ["install --locked", "which python"]
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
     // Stage a private bundle so this works both with and without a system SDK.
@@ -62,15 +494,7 @@ async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
             serde_json::to_string(&provider("bash"))?
         ),
     )?;
-    let host = dir
-        .path()
-        .join(format!("freehands{}", std::env::consts::EXE_SUFFIX));
-    // Hard-link the binary, not the runfiles symlink: current_exe determines
-    // where the host looks for bundled manifests.
-    let source = fs::canonicalize(crate::host::executable())?;
-    if fs::hard_link(&source, &host).is_err() {
-        fs::copy(source, &host)?;
-    }
+    let host = private_host(dir.path())?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut child = tokio::process::Command::new(&host)
         .env_remove("FREEHANDS_TEST_HOST")
@@ -564,7 +988,8 @@ async fn cancel_auto_prompt_at_startup_and_on_session_switch() -> Result<()> {
     let (_, mut term) = launch().await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
-    term.until("Ask anything").await;
+    // The composer placeholder can be visible before startup has finished.
+    term.until("Untrusted folder").await;
     fs::write(&config, auto)?;
     term.type_keys("/reset\r");
     timeout(Duration::from_secs(6), cancel(&mut term)).await??;
@@ -632,6 +1057,21 @@ async fn inspector_counts_successes_without_optional_depth() -> Result<()> {
 }
 
 #[test]
+fn directory_add_reads_the_manifest_without_running_the_worker() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("different name");
+    fs::create_dir(&dir)?;
+    let executable = serde_json::to_string(&std::path::absolute(python_executable()?)?)?;
+    fs::write(
+        dir.join("plugin.toml"),
+        format!("name='custom'\nprotocol=1\ncommand={executable}\nargs=['-c','exit(1)']\n"),
+    )?;
+    cli(home.path(), &["add", dir.to_str().context("plugin path")?])?;
+    ensure!(home.path().join("code_modes/custom.toml").is_file());
+    Ok(())
+}
+
+#[test]
 fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = home.path().join("code_modes/broken");
@@ -652,5 +1092,448 @@ fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
         let err = cli(home.path(), &["add", id, "."]).expect_err("mixed-case ID accepted");
         ensure!(err.to_string().contains("lowercase"), "{err}");
     }
+    Ok(())
+}
+
+// Exercise the actual platform-specific directory staged alongside the host.
+// Only mise's tool lookup is simulated; the workers and registration are real.
+fn install_shipped(home: &Path, id: &str, runtime: &Path, nbb: Option<&Path>) -> Result<()> {
+    let bin = home.join("test bin");
+    fs::create_dir(&bin)?;
+    fake_mise(&bin)?;
+    let mut install = Command::new(crate::host::executable());
+    if let Some(nbb) = nbb {
+        install.env("TEST_NBB", std::path::absolute(nbb)?);
+    }
+    let output = install
+        .env("FREEHANDS_HOME", home)
+        .env("PATH", &bin)
+        .env("TEST_TOOL", std::path::absolute(runtime)?)
+        .env("TEST_CALLS", home.join("calls"))
+        .args(["code_mode", "install", id, "--yes"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(bin)?;
+    cli(home, &["check", id])?;
+    Ok(())
+}
+
+#[test]
+fn mise_babashka_and_nbb_are_pending_without_setup() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let list = cli(home.path(), &["list"])?;
+    for id in ["babashka", "nbb"] {
+        let expected = format!("{id} (pending: code_mode install {id})");
+        ensure!(list.lines().any(|line| line == expected), "{list}");
+        let error = cli(home.path(), &["install", id]).expect_err("approval required");
+        ensure!(error.to_string().contains("--yes"), "{error}");
+        ensure!(!home.path().join(format!("code_modes/{id}.toml")).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn mise_shipped_manifests_and_locks_stay_in_sync() -> Result<()> {
+    let bb_unix: toml::Table = toml::from_str(include_str!(
+        "../../../code_modes/optional/babashka/plugin.toml"
+    ))?;
+    let bb_win: toml::Table = toml::from_str(include_str!(
+        "../../../code_modes/optional/babashka/plugin.windows.toml"
+    ))?;
+    // Keep platform launcher manifests identical everywhere except command/args.
+    for key in [
+        "name",
+        "label",
+        "protocol",
+        "description",
+        "auto_description",
+        "editor",
+        "capabilities",
+    ] {
+        assert_eq!(bb_unix.get(key), bb_win.get(key), "babashka.{key} drifted");
+    }
+    assert_eq!(bb_win["command"].as_str(), Some("bb-launcher"));
+    assert_eq!(
+        bb_win["args"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str()),
+        Some("{tool:bb}")
+    );
+    let nbb: toml::Table =
+        toml::from_str(include_str!("../../../code_modes/optional/nbb/plugin.toml"))?;
+    assert_eq!(nbb["command"].as_str(), Some("{tool:node}"));
+    assert_eq!(
+        nbb["args"]
+            .as_array()
+            .and_then(|a| a.get(1))
+            .and_then(|v| v.as_str()),
+        Some("{tool:nbb}")
+    );
+    for (id, config_src, lock_src, tool_key) in [
+        (
+            "babashka",
+            include_str!("../../../code_modes/optional/babashka/mise.toml"),
+            include_str!("../../../code_modes/optional/babashka/mise.lock"),
+            "babashka",
+        ),
+        (
+            "nbb",
+            include_str!("../../../code_modes/optional/nbb/mise.toml"),
+            include_str!("../../../code_modes/optional/nbb/mise.lock"),
+            "node",
+        ),
+    ] {
+        let config: toml::Table = toml::from_str(config_src)?;
+        let lock: toml::Table = toml::from_str(lock_src)?;
+        let pins = config["tools"].as_table().context("mise.toml tools")?;
+        let locked = lock["tools"].as_table().context("mise.lock tools")?;
+        assert_eq!(pins.len(), locked.len(), "{id} tool count drifted");
+        for (name, pin) in pins {
+            let version = locked[name][0]["version"]
+                .as_str()
+                .context("locked version")?;
+            assert_eq!(pin.as_str(), Some(version), "{id}: {name} pin drifted");
+        }
+        assert_eq!(lock["lockfile_version"].as_integer(), Some(5), "{id} lock");
+        let entry = lock["tools"][tool_key]
+            .as_array()
+            .and_then(|a| a.first())
+            .context("locked tool entry")?;
+        for platform in [
+            "platforms.linux-x64",
+            "platforms.macos-arm64",
+            "platforms.windows-x64",
+        ] {
+            let plat = entry
+                .get(platform)
+                .with_context(|| format!("{id} missing {platform}"))?;
+            let checksum = plat["checksum"].as_str().unwrap_or_default();
+            ensure!(
+                checksum.starts_with("sha256:"),
+                "{id} {platform}: {checksum}"
+            );
+            ensure!(
+                plat["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("https://"))
+            );
+        }
+    }
+    let nbb_lock: toml::Table =
+        toml::from_str(include_str!("../../../code_modes/optional/nbb/mise.lock"))?;
+    let nbb_entry = nbb_lock["tools"]["npm:nbb"]
+        .as_array()
+        .and_then(|a| a.first())
+        .context("locked npm:nbb entry")?;
+    let nbb_version = nbb_entry["version"].as_str().context("nbb version")?;
+    let aube_path = nbb_entry["aube"]["path"].as_str().context("aube path")?;
+    let staged_nbb = Path::new(crate::host::executable())
+        .parent()
+        .context("host dir")?
+        .join("optional_code_modes/nbb");
+    let aube = fs::read_to_string(staged_nbb.join(aube_path).join("aube-lock.yaml"))?;
+    ensure!(
+        aube.contains(&format!("nbb@{nbb_version}:")) && aube.contains("integrity: sha512-"),
+        "aube lock mismatch for nbb@{nbb_version}"
+    );
+    Ok(())
+}
+
+fn bb_launcher() -> String {
+    crate::host::resolve(env!("FREEHANDS_BB_LAUNCHER"))
+}
+
+// echo is a cmd built-in on Windows, not an executable on PATH.
+#[cfg(windows)]
+const BB_SHELL: &str = r#"(process/shell (System/getenv "ComSpec") "/d" "/c" "echo" "from-shell")"#;
+#[cfg(unix)]
+const BB_SHELL: &str = r#"(process/shell "/bin/echo" "from-shell")"#;
+
+fn locked_runtime(rlocation: &str) -> Result<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(crate::host::resolve_rlocation(rlocation));
+    ensure!(
+        path.is_file(),
+        "Missing locked test runtime: {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn babashka() -> Result<std::path::PathBuf> {
+    match std::env::var_os("BB") {
+        Some(path) => Ok(std::path::PathBuf::from(path)),
+        None => locked_runtime(env!("FREEHANDS_TEST_BB")),
+    }
+}
+
+// Both examples use the host supervisor. Their sessions have an empty PATH
+// so run, parallel and managed jobs must all use the bundled ripgrep.
+async fn check_clojure_jobs(ws: &mut Socket, mode: &str) -> Result<()> {
+    let bind = |name: &str, expr: &str| {
+        if mode == "nbb" {
+            format!("(def {name} (await {expr}))")
+        } else {
+            format!("(def {name} {expr})")
+        }
+    };
+    let spawn = bind("build", r#"(spawn "rg" ["--version"] 30)"#);
+    let start = format!("{spawn} (prn (number? build))");
+    let poll = format!("{} (prn (boolean? ready))", bind("ready", "(poll build)"));
+    let cancel = format!("{} (prn (nil? stopped))", bind("stopped", "(cancel build)"));
+    for (i, (action, code, expected)) in [
+        ("eval", r#"(:out (run "rg" "--version"))"#, "ripgrep"),
+        ("eval", r#"(parallel [["rg" "--version"]])"#, "ripgrep"),
+        ("inspect", spawn.as_str(), "spawn needs an unpeered eval"),
+        ("eval", start.as_str(), "true"),
+        ("eval", poll.as_str(), "true"),
+        ("eval", "(wait-job build)", "ripgrep"),
+        ("eval", "(poll build)", "Unknown or collected job"),
+        ("eval", start.as_str(), "true"),
+        ("eval", cancel.as_str(), "true"),
+        ("eval", "(wait-job build)", "Unknown or collected job"),
+        ("eval", "(poll \"invalid\")", "Expected a positive job ID"),
+        ("eval", "(twice x)", "42"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            ws,
+            mode,
+            &format!("job{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{mode} {action} {code}: {text}");
+    }
+    Ok(())
+}
+
+// Runs the Babashka provider end to end using the locked `bb` from mise.lock
+// (or an explicit `BB` override). Unix uses /bin/sh and Windows uses bb-launcher.
+#[tokio::test]
+async fn babashka_example_worker() -> Result<()> {
+    let bb = babashka()?;
+    let home = tempfile::tempdir()?;
+    install_shipped(home.path(), "babashka", &bb, None)?;
+    let (_dir, _home, mut child, mut ws) = start_exec("babashka", home, true, &[]).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "(def x 21) (defn twice [n] (* 2 n))",
+            "new notebook",
+        ),
+        ("eval", "(twice x)", "42"),
+        ("eval", "(def x 99) (throw (ex-info \"boom\" {}))", "boom"),
+        ("eval", "(println (twice x))", "42"),
+        ("inspect", "(prn (resolve 'x))", "nil"),
+        ("eval", BB_SHELL, "from-shell"),
+        ("eval", "(def y 1) y", "1"),
+        ("stack", "", "5 cells"),
+        ("pop", "", "Restored 4 cells"),
+        ("eval", "(prn (resolve 'y))", "nil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "babashka",
+            &format!("bb{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{action} {code}: {text}");
+    }
+    check_clojure_jobs(&mut ws, "babashka").await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+// Exercise both halves of the bridge in CI even when bb isn't installed.
+#[tokio::test]
+async fn babashka_launcher_stops_when_host_stdout_closes() -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir()?;
+    let worker = dir.path().join("echo.py");
+    fs::write(
+        &worker,
+        r#"import socket
+port, token = input().split()
+with socket.create_connection(('127.0.0.1', int(port)), timeout=15) as sock:
+    sock.sendall(token.encode())
+    while data := sock.recv(1024):
+        sock.sendall(data)
+"#,
+    )?;
+    let mut child = tokio::process::Command::new(bb_launcher())
+        .arg(python_executable()?)
+        .arg(worker)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut to = child.stdin.take().context("stdin")?;
+    let mut from = child.stdout.take().context("stdout")?;
+    to.write_all(b"a").await?;
+    ensure!(timeout(Duration::from_secs(10), from.read_u8()).await?? == b'a');
+    drop(from);
+    to.write_all(b"b").await?;
+    // Keep stdin open. The failed stdout write must stop the worker anyway.
+    let status = timeout(Duration::from_secs(5), child.wait()).await??;
+    ensure!(!status.success());
+    Ok(())
+}
+
+// The host on macOS and Linux requires a notebook worker to have no child
+// processes, so only Windows sessions use bb-launcher. Drive its bridge
+// directly here so every platform with `bb` covers it.
+#[test]
+fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
+    use std::io::{Read, Write};
+    let bb = babashka()?;
+    let dir = tempfile::tempdir()?;
+    let worker = dir.path().join("worker.clj");
+    fs::write(
+        &worker,
+        include_str!("../../../code_modes/optional/babashka/worker.clj"),
+    )?;
+    let output = dir.path().join("cell output.txt");
+    let mut child = Command::new(bb_launcher())
+        .arg(bb)
+        .arg(&worker)
+        .env("PATH", dir.path())
+        .env_remove("FREEHANDS_EXE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut to = child.stdin.take().context("stdin")?;
+    let mut from = child.stdout.take().context("stdout")?;
+    let mut request = |body: Value| -> Result<Value> {
+        let body = serde_json::to_vec(&body)?;
+        to.write_all(&u32::try_from(body.len())?.to_be_bytes())?;
+        to.write_all(&body)?;
+        to.flush()?;
+        let mut size = [0; 4];
+        from.read_exact(&mut size)?;
+        let mut reply = vec![0; u32::from_be_bytes(size) as usize];
+        from.read_exact(&mut reply)?;
+        Ok(serde_json::from_slice(&reply)?)
+    };
+    let ready = request(json!({"type":"initialize","protocol":1}))?;
+    ensure!(ready["type"] == "ready", "{ready}");
+    // Babashka is a child of the launcher, not the launcher itself.
+    ensure!(ready["pid"] != child.id(), "{ready}");
+    let large = "λ".repeat(300_000);
+    for (code, status, expected) in [
+        ("(def x 21) (* 2 x)", 0, "42"),
+        // The cell cannot reach the protocol stream through stdout or stdin.
+        ("(.println System/out \"raw\") (prn (read-line))", 0, "nil"),
+        (BB_SHELL, 0, "from-shell"),
+        (r#"(run "rg" "--version")"#, 1, "Missing FREEHANDS_EXE"),
+        ("(throw (ex-info \"boom\" {}))", 1, "boom"),
+        (
+            "(println (apply str (repeat 300000 \"λ\")))",
+            0,
+            large.as_str(),
+        ),
+    ] {
+        let reply = request(json!({
+            "type":"execute","action":"eval","code":code,
+            "output":output,"env":[],"description":""
+        }))?;
+        let text = fs::read_to_string(&output)?;
+        ensure!(
+            reply["type"] == "completed" && reply["status"] == status && text.contains(expected),
+            "{code}: {reply} {}",
+            text.chars().take(400).collect::<String>()
+        );
+    }
+    let checked = request(json!({"type":"check","code":"(defn f ["}))?;
+    ensure!(
+        checked["errors"].as_array().is_some_and(|v| v.len() == 1),
+        "{checked}"
+    );
+    // End-of-file from the host shuts Babashka and the launcher down.
+    drop(request);
+    drop(to);
+    ensure!(child.wait()?.success());
+    Ok(())
+}
+
+// Runs the nbb provider end to end using the locked Node.js and nbb from
+// mise.lock (or explicit `NODE` / `NBB_NODE_MODULES` overrides).
+#[tokio::test]
+async fn nbb_example_worker() -> Result<()> {
+    let node = match std::env::var_os("NODE") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => locked_runtime(env!("FREEHANDS_TEST_NODE"))?,
+    };
+    let nbb_bin = match std::env::var_os("NBB_NODE_MODULES") {
+        Some(dir) => {
+            let modules = std::path::PathBuf::from(dir);
+            ensure!(
+                modules.join("nbb").is_dir(),
+                "Missing nbb in {}",
+                modules.display()
+            );
+            modules.join(".bin/nbb")
+        }
+        None => locked_runtime(env!("FREEHANDS_TEST_NBB_BIN"))?,
+    };
+    let home = tempfile::tempdir()?;
+    install_shipped(home.path(), "nbb", &node, Some(&nbb_bin))?;
+    let (_dir, _home, mut child, mut ws) = start_exec("nbb", home, true, &[]).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "(def x 21) (defn twice [n] (* 2 n))",
+            "new notebook",
+        ),
+        ("eval", "(twice x)", "42"),
+        ("eval", "(def x 99) (throw (ex-info \"boom\" {}))", "boom"),
+        ("eval", "(println (twice x))", "42"),
+        ("inspect", "(prn (resolve 'x))", "nil"),
+        ("eval", "(js/Promise.resolve (+ x 1))", "22"),
+        (
+            "eval",
+            "(:out (run js/process.execPath \"-e\" \"console.log(6*7)\"))",
+            "42",
+        ),
+        ("eval", "(def y 1) y", "1"),
+        ("stack", "", "6 cells"),
+        ("pop", "", "Restored 5 cells"),
+        ("eval", "(prn (resolve 'y))", "nil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "nbb",
+            &format!("nbb{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{action} {code}: {text}");
+    }
+    check_clojure_jobs(&mut ws, "nbb").await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
     Ok(())
 }

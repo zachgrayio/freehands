@@ -225,7 +225,10 @@ async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<
         screen.contains("[x] bash") && screen.contains("[ ] custom"),
         "{screen}"
     );
-    assert!(screen.contains("[ ] blood"), "{screen}");
+    assert!(
+        screen.contains("[ ] blood") && !screen.contains("blood · install"),
+        "{screen}"
+    );
     click(&mut menu, "[ ] custom");
     press(&mut menu, Key::Esc);
     click(&mut menu, "auto_providers");
@@ -233,10 +236,12 @@ async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<
     assert_eq!(menu.page.as_ref().expect("menu").data, json!({}));
     click(&mut menu, "auto_providers");
     click(&mut menu, "[x] bash");
+    click(&mut menu, "[ ] blood");
     click(&mut menu, "Apply");
     assert!(menu.changed().await.is_some());
     let expected: Vec<_> = ToolMode::auto_defaults()
         .filter(|m| m.name() != "bash")
+        .chain(["blood".parse().expect("Blood provider")])
         .collect();
     assert_eq!(
         freehands::config(dir.path())?["auto_providers"],
@@ -309,5 +314,63 @@ async fn keyboard_does_not_allow_an_empty_auto_list() -> Result<()> {
     let value = &menu.page.as_ref().expect("menu").data["auto_providers"];
     assert_eq!(value[0], "bash");
     assert_eq!(value.as_array().expect("list").len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mise_approval_is_explicit_and_failed_installs_keep_the_draft() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let source = home.join("code_modes/custom");
+    std::fs::create_dir_all(&source)?;
+    std::fs::write(
+        source.join("plugin.toml"),
+        "name='custom'\nprotocol=1\ncommand='{tool:bb}'\n",
+    )?;
+    std::fs::write(source.join("mise.toml"), "[tools]\n")?;
+    assert!(
+        !ToolMode::installed(home)
+            .iter()
+            .any(|m| m.name() == "custom")
+    );
+    let mut menu = open(home).await;
+    click(&mut menu, "auto_providers");
+    click(&mut menu, "[ ] custom · install with mise");
+    click(&mut menu, "Apply");
+    press(&mut menu, Key::Char('y')); // No approval before the question is visible.
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
+    assert!(render(&mut menu, 24, 5).contains("Resize"));
+    press(&mut menu, Key::Char('y'));
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
+    let screen = render(&mut menu, 108, 34);
+    assert!(screen.contains("Install custom via mise?") && screen.contains("Yes · Y"));
+    ctrl(&mut menu, 's'); // no approval via the normal Apply shortcut
+    press(&mut menu, Key::Enter); // default No
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
+    ctrl(&mut menu, 's');
+    click(&mut menu, "No · N");
+    press(&mut menu, Key::Tab);
+    ctrl(&mut menu, 'a');
+    menu.input(Event::Paste(r#"{"tool":"custom"}"#.into()));
+    ctrl(&mut menu, 's');
+    click(&mut menu, "Yes · Y");
+    let running = render(&mut menu, 108, 34);
+    assert!(running.contains("Installing custom") && !running.contains("Apply"));
+    click(&mut menu, "Cancel · Esc");
+    assert!(!menu.install.as_ref().is_some_and(Dialog::running));
+    assert!(render(&mut menu, 108, 34).contains("Installation canceled"));
+    ctrl(&mut menu, 's');
+    render(&mut menu, 108, 34);
+    press(&mut menu, Key::Right);
+    press(&mut menu, Key::Enter);
+    assert!(menu.install.as_ref().is_some_and(Dialog::running));
+    while menu.install.as_ref().is_some_and(Dialog::running) {
+        assert!(menu.changed().await.is_none());
+    }
+    assert!(render(&mut menu, 108, 34).contains("Missing mise.lock"));
+    click(&mut menu, "Back · Esc");
+    assert_eq!(menu.page.as_ref().expect("draft").data["tool"], "custom");
+    assert!(!home.join("config.json").exists());
+    assert!(!home.join("code_modes/custom.toml").exists());
     Ok(())
 }

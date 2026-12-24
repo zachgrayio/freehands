@@ -1,0 +1,9 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "test_reset",
+    srcs = ["test_reset.py"],
+    args = ["$(rlocationpath //src/bin:freehands)", "$(rlocationpath reset.py)"],
+    data = ["reset.py", "//src/bin:freehands"],
+    deps = ["@rules_python//python/runfiles"],
+)

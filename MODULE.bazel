@@ -72,6 +72,9 @@ python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11")
 use_repo(python, "python_3_11")
 
+optional_runtimes = use_extension("//bazel:optional_runtimes.bzl", "optional_runtimes", dev_dependency = True)
+use_repo(optional_runtimes, "optional_bb", "optional_nbb")
+
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(
     module_name = "llvm",
@@ -261,12 +264,26 @@ crate.annotation(
 [crate.annotation(crate = name, patches = ["//bazel:" + patch + ".patch"], patch_args = ["-p1"]) for name, patch in [
     ("cc", "cc"),
     ("duckdb", "duckdb_batch"),
-    ("libgit2-sys", "libgit2"),
-    ("aws-lc-sys", "aws"),
-    ("objc-sys", "objc_sys"),
     ("vello_shaders", "vello"),
     ("khronos_api", "khronos"),
 ]]
+
+# Keep the locked native sources and Windows fixes, including vendored
+# libgit2 with unstable-sha256. objc_sys already patches the manifest path.
+[crate.annotation(
+    crate = name,
+    gen_build_script = "on",
+    patches = ["//bazel:" + patch + ".patch"],
+    patch_args = ["-p1"],
+) for name, patch in [
+    ("aws-lc-sys", "aws"),
+    ("libgit2-sys", "libgit2"),
+    ("objc-sys", "objc_sys"),
+]]
+crate.annotation(crate = "tikv-jemalloc-sys", gen_build_script = "on")
+
+# heapless 0.7 lacks the rustc probe targeted by the rules_rs patch.
+crate.annotation(crate = "heapless", gen_build_script = "on")
 
 # The published crate has no git checkout or monorepo contract files.
 crate.annotation(
@@ -316,7 +333,7 @@ ocaml_sdk.prebuilt(
 use_repo(ocaml_sdk, "ocaml_sdk")
 
 # Keep host pkg-config directories out of the hermetic link action.
-crate.annotation(crate = "libz-sys", crate_features = ["static"])
+crate.annotation(crate = "libz-sys", gen_build_script = "on", crate_features = ["static"])
 crate.annotation(crate = "pcre2-sys", build_script_env = {"PCRE2_SYS_STATIC": "1"})
 crate.annotation(crate = "yeslogic-fontconfig-sys", crate_features = ["dlopen"], build_script_env = {"RUST_FONTCONFIG_DLOPEN": "1"})
 crate.annotation(crate = "fontique", crate_features = ["fontconfig-dlopen"])

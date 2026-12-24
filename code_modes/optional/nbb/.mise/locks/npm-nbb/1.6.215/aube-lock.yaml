@@ -1,0 +1,30 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      nbb:
+        specifier: 1.6.215
+        version: 1.6.215
+
+packages:
+
+  import-meta-resolve@4.2.0:
+    resolution: {integrity: sha512-Iqv2fzaTQN28s/FwZAoFq0ZSs/7hMAHJVX+w8PZl3cY19Pxk6jFFalxQoIfW2826i/fDLXv8IiEZRIT0lDuWcg==}
+
+  nbb@1.6.215:
+    resolution: {integrity: sha512-SF1tfTvyigi65Q/MjvqmK9RcyxHHgG3bhdE5i+Dmsv8fVBOycTAS8sqAu6q98rOzQwXh2845y+QeRJB6dX4xCw==}
+    hasBin: true
+
+snapshots:
+
+  import-meta-resolve@4.2.0: {}
+
+  nbb@1.6.215:
+    dependencies:
+      import-meta-resolve: 4.2.0

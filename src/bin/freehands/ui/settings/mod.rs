@@ -7,13 +7,14 @@ mod view;
 
 use super::{
     clean,
+    install::Dialog,
     shared::{syntax::Cell, theme::Theme},
 };
 use anyhow::{Result, ensure};
 use crossterm::event::{
     Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton, MouseEventKind as Mouse,
 };
-use freehands::shell::ToolMode;
+use freehands::shell::{PendingProvider, ToolMode};
 use ratatui::layout::{Position, Rect};
 use ratatui_textarea::{CursorMove, TextArea};
 use schema::{Field, Kind};
@@ -26,6 +27,7 @@ pub(super) struct Menu {
     page: Option<Box<Editor>>,
     job: Option<JoinHandle<Result<Completion>>>,
     committing: bool,
+    install: Option<Dialog>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -53,7 +55,7 @@ pub(super) struct Applied {
 }
 
 enum Completion {
-    Loaded(Value, Vec<ToolMode>),
+    Loaded(Value, Vec<ToolMode>, Vec<PendingProvider>),
     Prepared(freehands::agent::PreparedCodeMode),
     Applied(Applied),
 }
@@ -71,6 +73,16 @@ fn save(home: &Path, original: &Value, draft: &Value) -> Result<Theme> {
     Ok(theme)
 }
 
+impl Drop for Menu {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job
+            && !self.committing
+        {
+            job.abort();
+        }
+    }
+}
+
 impl Menu {
     pub fn active(&self) -> bool {
         self.page.is_some()
@@ -82,9 +94,12 @@ impl Menu {
         let home = home.to_owned();
         self.page = Some(Box::new(Editor::new(home.clone(), scope)));
         self.job = Some(tokio::task::spawn_blocking(move || {
+            let (mut plugins, pending) = ToolMode::catalog(&home, |_| {})?;
+            plugins.extend(pending.iter().map(|p| p.mode));
             Ok(Completion::Loaded(
                 freehands::config(&home)?,
-                ToolMode::installed(&home),
+                plugins,
+                pending,
             ))
         }));
     }
@@ -104,6 +119,13 @@ impl Menu {
         }));
     }
     pub async fn changed(&mut self) -> Option<Applied> {
+        if let Some(dialog) = &mut self.install {
+            let mode = dialog.changed().await?;
+            self.install = None;
+            self.page.as_mut()?.pending.retain(|p| p.mode != mode);
+            self.start_apply();
+            return None;
+        }
         let Some(job) = &mut self.job else {
             return std::future::pending().await;
         };
@@ -112,8 +134,9 @@ impl Menu {
         self.committing = false;
         let page = self.page.as_mut()?;
         match result {
-            Ok(Completion::Loaded(value, plugins)) => {
+            Ok(Completion::Loaded(value, plugins, pending)) => {
                 page.plugins = plugins;
+                page.pending = pending;
                 page.original = Some(value.clone());
                 page.data = value;
                 page.sync_text();
@@ -123,15 +146,53 @@ impl Menu {
                 self.page = None;
                 return Some(applied);
             }
-            Err(e) => page.message = clean(&format!("{e:#}")),
+            Err(e) => {
+                page.message = clean(&format!("{e:#}"));
+                page.focus = Focus::Form;
+            }
         }
         None
+    }
+    // Ask separately for every pending worker, including selections made in
+    // the JSON editor. Never prepare live Auto or save an unresolved draft.
+    fn start_apply(&mut self) {
+        let Some(page) = &mut self.page else { return };
+        let providers = page.configured_providers();
+        if let Some(provider) = page
+            .pending
+            .iter()
+            .find(|p| page.data["tool"] == p.mode.name() || providers.contains(&p.mode))
+        {
+            self.install = Some(Dialog::new(&page.home, provider.clone()));
+            page.hits.clear();
+            return;
+        }
+        if page.scope == Scope::Live && page.providers_changed() {
+            let providers = (!page.data["auto_providers"].is_null()).then_some(providers);
+            let home = page.home.clone();
+            self.job = Some(tokio::spawn(async move {
+                freehands::agent::PreparedCodeMode::auto(&home, providers)
+                    .await
+                    .map(Completion::Prepared)
+            }));
+        } else {
+            self.commit(None);
+        }
     }
     pub fn input(&mut self, event: Event) {
         if self.committing || matches!(event, Event::Key(k) if k.kind == KeyEventKind::Release) {
             return;
         }
         let Some(page) = &mut self.page else { return };
+        if let Some(dialog) = &mut self.install {
+            if dialog.dismissed(event) {
+                if dialog.running() {
+                    page.message = "Installation canceled. Settings not applied.".into();
+                }
+                self.install = None;
+            }
+            return;
+        }
         if let Some(job) = &self.job {
             let cancel = match event {
                 Event::Key(k) => {
@@ -154,20 +215,7 @@ impl Menu {
         }
         match page.input(event) {
             Ok(Action::Close) => self.page = None,
-            Ok(Action::Apply) => {
-                if page.scope == Scope::Live && page.providers_changed() {
-                    let providers = (!page.data["auto_providers"].is_null())
-                        .then(|| page.configured_providers());
-                    let home = page.home.clone();
-                    self.job = Some(tokio::spawn(async move {
-                        freehands::agent::PreparedCodeMode::auto(&home, providers)
-                            .await
-                            .map(Completion::Prepared)
-                    }));
-                } else {
-                    self.commit(None);
-                }
-            }
+            Ok(Action::Apply) => self.start_apply(),
             Err(e) => page.message = clean(&format!("{e:#}")),
             _ => (),
         }
@@ -207,6 +255,7 @@ struct Editor {
     data: Value,
     fields: Vec<Field>,
     plugins: Vec<ToolMode>,
+    pending: Vec<PendingProvider>,
     providers: Vec<ToolMode>,
     selected: usize,
     top: usize,
@@ -237,6 +286,7 @@ impl Editor {
             data: json!({}),
             fields: Vec::new(),
             plugins: Vec::new(),
+            pending: Vec::new(),
             providers: Vec::new(),
             selected: 0,
             top: 0,

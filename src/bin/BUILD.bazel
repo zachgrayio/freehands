@@ -15,6 +15,18 @@ providers(
     visibility = ["//evals:__pkg__", "//code_modes/cpp:__pkg__"],
 )
 
+copy_to_directory(
+    name = "optional_code_modes",
+    srcs = ["//code_modes:optional_sources"],
+    root_paths = ["code_modes/optional", "code_modes"],
+    replace_prefixes = {
+        "babashka/plugin.windows.toml": "babashka/plugin.toml",
+        "bb-launcher.exe": "babashka/bb-launcher.exe",
+    },
+    out = "optional_code_modes",
+    visibility = ["//tools/distribution:__pkg__"],
+)
+
 copy_file(
     name = "llvm_license",
     src = "@llvm-project//llvm:LICENSE.TXT",
@@ -113,7 +125,7 @@ rust_binary(
     compile_data = _INCLUDES,
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
-    data = [":providers", ":clang_headers", ":llvm_license"],
+    data = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"],
     deps = ["//src:core"] + all_crate_deps(normal = True) + select({
         "@platforms//os:windows": ["//icons:windows_icon"],
         "//conditions:default": [],
