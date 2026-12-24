@@ -1,1 +1,10 @@
-exports_files(["bundle.rs", "examples/python/plugin.toml", "examples/python/worker.py", "examples/babashka/plugin.toml", "examples/babashka/worker.clj", "examples/nbb/notebook.cljs", "examples/nbb/plugin.toml", "examples/nbb/prompt.md", "examples/nbb/worker.mjs"])
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+exports_files(["bundle.rs", "examples/python/plugin.toml", "examples/python/worker.py", "examples/babashka/plugin.toml", "examples/babashka/plugin.windows.toml", "examples/babashka/worker.clj", "examples/nbb/notebook.cljs", "examples/nbb/plugin.toml", "examples/nbb/prompt.md", "examples/nbb/worker.mjs"])
+
+# Std-only launcher for the Babashka example on Windows. It has no crate dependencies.
+rust_binary(
+    name = "bb-launcher",
+    srcs = ["examples/babashka/launcher.rs"],
+    visibility = ["//tests:__pkg__"],
+)

@@ -1,8 +1,10 @@
 ;; Small trusted, unsandboxed protocol v1 worker for Babashka (Clojure).
-;; plugin.toml launches it through /bin/sh, which moves the control pipes to
-;; fds 3 and 4 and points stdin and stdout at /dev/null. Java never lets
-;; child processes inherit descriptors above 2, so programs started by a cell
-;; cannot reach the protocol stream.
+;; On macOS and Linux, plugin.toml launches it through /bin/sh, which moves
+;; the control pipes to fds 3 and 4 and points stdin and stdout at /dev/null.
+;; Java never lets child processes inherit descriptors above 2, so programs
+;; started by a cell cannot reach the protocol stream.
+;; On Windows, plugin.windows.toml launches it through bb-launcher, which keeps
+;; the pipes and bridges them over a loopback socket.
 (ns freehands.worker
   (:require [babashka.process :as p]
             [cheshire.core :as json]
@@ -10,8 +12,24 @@
             [edamame.core :as edamame])
   (:import [java.io DataInputStream DataOutputStream FileInputStream FileOutputStream]))
 
-(def source (DataInputStream. (FileInputStream. "/dev/fd/3")))
-(def sink (DataOutputStream. (FileOutputStream. "/dev/fd/4")))
+;; bb-launcher writes "<port> <token>" to stdin, then closes it. The shell
+;; launch gives an empty stdin instead.
+(def control
+  (when-let [[port token] (some-> (read-line) (str/split #" "))]
+    (let [socket (java.net.Socket. "127.0.0.1" (parse-long port))]
+      (.setTcpNoDelay socket true)
+      (.write (.getOutputStream socket) (.getBytes token "UTF-8"))
+      socket)))
+(def source
+  (DataInputStream.
+   (if control
+     (java.io.BufferedInputStream. (.getInputStream control))
+     (FileInputStream. "/dev/fd/3"))))
+(def sink
+  (DataOutputStream.
+   (if control
+     (java.io.BufferedOutputStream. (.getOutputStream control))
+     (FileOutputStream. "/dev/fd/4"))))
 
 (defn send! [message]
   (let [data (.getBytes (json/generate-string message) "UTF-8")]
@@ -281,3 +299,6 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
                 :bindings (bindings-snapshot)})
         (recur))
       (send! {:type "error" :message "unsupported request"}))))
+
+;; On Windows, leaving this socket open at process exit resets the connection.
+(when control (.close control))
