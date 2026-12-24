@@ -27,106 +27,52 @@ flowchart LR
 
 **Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
 
-Copy the [Python example](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8 or later. From the parent of the copied `python/` directory:
+See [Optional code modes, provider registry & mise](optional-code-modes-mise.md) for registry locations, discovery precedence, installing shipped optional providers ([Babashka](../code_modes/optional/babashka/README.md) and [nbb](../code_modes/optional/nbb/README.md)), and registering custom providers via drop-in folders or `freehands code_mode add`.
+
+To try the minimal [Python starter template](../code_modes/examples/python), copy it to a trusted directory, set `command` in `plugin.toml` to your Python 3.8+ executable, and run:
 
 ```sh
 freehands code_mode add ./python
 freehands code_mode list           # Reads manifests only
 freehands code_mode check python   # Starts the worker, but does not evaluate a cell
+freehands --tool python
 ```
 
-In a separate project, start `freehands --tool python`. Open **Code** and run `x = 21`, then `print(x * 2)` in the next cell. A persistent worker prints `42`.
+## Author a provider with mise
 
-`add DIRECTORY` reads the provider name from `plugin.toml`. Without runtime placeholders it only registers metadata. The older `add NAME DIRECTORY` form also checks that `NAME` matches the manifest.
+If a third-party provider needs an external runtime, ship `mise.toml` and `mise.lock` next to `plugin.toml` and reference each executable with `{tool:NAME}` (using the **binary name**, e.g. `{tool:bb}` for `babashka`). Users install [mise](https://mise.jdx.dev/) on `PATH`; Freehands never ships mise or runs it without explicit approval.
 
-Freehands already ships [Babashka](../code_modes/examples/babashka/README.md) and [nbb](../code_modes/examples/nbb/README.md) as optional providers. Select them in Settings instead of copying files or running `add`. Both implement `inspect`, `stack`, `pop` and [managed jobs](#managed-jobs).
-
-`add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
-
-For manual installation, place `plugin.toml` and the worker in `$FREEHANDS_HOME/code_modes/NAME/`. Remove that directory yourself to uninstall it. Freehands does not search project directories.
-
-## Install locked runtime tools with mise
-
-If a trusted provider needs an external runtime, it can ship `mise.toml` and `mise.lock` next to `plugin.toml`. Install [mise](https://mise.jdx.dev/) on `PATH` yourself. Freehands does not ship mise or install it automatically.
-
-**Review the worker, launchers and mise configuration before approving installation.** Installation permits downloads and runs programs as your user. A lockfile pins dependencies; it is not a sandbox.
-
-### Use an existing provider
-
-Freehands detects mise when a provider has `mise.toml` and uses `{tool:NAME}` in its command or arguments. `freehands code_mode list` shows installed and pending providers. The source determines how to install one:
-
-| Source | Installation |
-|---|---|
-| `optional_code_modes/NAME/` beside the Freehands executable | Already discoverable. Use `/code NAME`, Settings or `freehands code_mode install NAME`. |
-| `$FREEHANDS_HOME/code_modes/NAME/` | Use `/code NAME`, Settings or `freehands code_mode install NAME`. This directory takes precedence over a shipped definition with the same ID. |
-| Another trusted directory | Run `freehands code_mode add ./path/to/provider`. Freehands reads the ID from `plugin.toml` and asks before installing tools. |
-
-In both discovery directories, `NAME` must match the manifest. A shipped optional definition is not an installed worker: it never joins the default Auto list. Installation saves a per-user registration, not a change to the distribution. Removing that registration makes the definition pending again.
-
-In chat, `/code NAME` opens the same installation dialog as Settings if the provider is pending. After successful verification and registration, Freehands switches the current session to that provider without changing `config.json`. To enable it in Auto instead, use Settings.
-
-In **Settings**, select the pending provider under `tool` or `auto_providers` and choose **Apply**. Review the directory shown in the **Install … via mise?** dialog. Choose **Yes** (`Y`) to download locked tools and verify the worker, or **No** (default) to return to the draft. Use **Cancel** or **Esc** during installation to stop it. A canceled or failed installation does not register that provider or apply the draft. You can retry with **Apply**. Each provider needs separate approval. Completed installs and mise's tool cache survive cancellation. Re-enabling an installed provider does not invoke mise.
-
-**Testing the prompts from a trusted Freehands checkout:** Run the repository skill `/reset-mise-installs` to reset both shipped providers or append `babashka` or `nbb` to reset one. Append `preview` to inspect the changes first. This removes the selected registrations and their settings selections, not shared mise tools. Start a new process with `--tool auto` to see the startup hint and try the installer again. See the [skill instructions](../.agents/skills/reset-mise-installs/SKILL.md) for cold-cache testing.
-
-The CLI defaults to **No**. For unattended installation, use `--yes` after reviewing the files. The legacy `add --mise NAME DIRECTORY` form still explicitly approves installation. Listing providers, opening Settings and starting a session never grant approval or install anything.
-
-The Windows build ships the following files beside `freehands.exe`. On Linux and macOS, `plugin.toml` uses `/bin/sh` instead of the Windows launcher:
-
-```text
-optional_code_modes/babashka/
-    plugin.toml
-    mise.toml
-    mise.lock
-    worker.clj
-    bb-launcher.exe
-```
-
-With that layout, run `freehands code_mode install babashka`. The provider supplies the launcher; mise supplies `bb`. The relevant fields in the Windows `plugin.toml` are:
+For example, to package a copy of the [Python starter](../code_modes/examples/python) with mise:
 
 ```toml
-name = "babashka"
-command = "bb-launcher"
-args = ["{tool:bb}", "{plugin}/worker.clj"]
-```
-
-The shipped nbb provider locks `node` and `npm:nbb` together. Its `command` is `{tool:node}` and its arguments are `["{plugin}/worker.mjs", "{tool:nbb}"]`. The worker uses the resolved `nbb` path to find the installed library. Use a recent mise that supports lockfile version 5 and native npm dependency locks (tested with 2026.12.16).
-
-### Author a provider
-
-For example, to use mise with the [Python example](../code_modes/examples/python), work in a trusted copy outside the workspace. Change the `command` in `plugin.toml` and leave its other fields in place:
-
-```toml
+# plugin.toml
 command = "{tool:python}"
 args = ["-I", "-u", "{plugin}/worker.py"]
 ```
 
-Add `mise.toml` in the same directory:
-
 ```toml
+# mise.toml
 [tools]
 python = "3.13"
 ```
 
-As the provider author, run `mise lock` there and distribute the resulting `mise.lock` alongside both manifests. Use `mise lock --platform linux-x64,macos-arm64,windows-x64` for all three Freehands release platforms. Include any `.mise/locks/` files generated by mise. Users of an existing provider do not need to generate or update locks.
-
-From the directory containing the provider folder:
+Generate the lockfile in the provider directory and distribute `mise.lock` (plus any `.mise/locks/` files) alongside both manifests:
 
 ```sh
-freehands code_mode add ./python
-freehands --tool python
+mise lock --platform linux-x64,macos-arm64,windows-x64
 ```
 
-After approval, Freehands runs `mise install --locked` in the provider directory, then `mise which NAME` once per distinct executable name. Use the **binary name** in `{tool:NAME}`, not necessarily the mise package name. For example, `babashka` provides `{tool:bb}`. A placeholder must be the entire `command` or a separate `args` element. For a launcher, pass the resolved path as an argument rather than embedding it in shell source:
+**Rules and constraints:**
+- `{tool:NAME}` must be the entire `command` or a separate `args` element—never interpolated into shell source. Pass resolved paths to a launcher as positional arguments:
+  ```toml
+  command = "/bin/sh"
+  args = ["-c", 'exec "$0" "$1" 3<&0 4>&1 </dev/null >/dev/null', "{tool:bb}", "{plugin}/worker.clj"]
+  ```
+- On Windows, the shipped Babashka provider packages `bb-launcher.exe` beside `plugin.toml` (`command = "bb-launcher"`, `args = ["{tool:bb}", "{plugin}/worker.clj"]`). The shipped nbb provider locks `node` and `npm:nbb` together (`command = "{tool:node}"`, `args = ["{plugin}/worker.mjs", "{tool:nbb}"]`).
+- Freehands runs `mise install --locked` (with `MISE_LOCKED_REQUIRE_CHECKSUM=1`, `MISE_NO_HOOKS=1`, `MISE_NO_ENV=1`, and isolated config ceiling), resolves each `{tool:NAME}` with `mise which`, and checks the worker in a temporary staging home before writing `$FREEHANDS_HOME/code_modes/NAME.toml`.
+- This installs locked tools only—it does not activate a mise shell, export `[env]`, or run project package managers. Normal startup, Auto, and cell execution never invoke `mise`.
 
-```toml
-command = "/bin/sh"
-args = ["{plugin}/launch.sh", "{tool:bb}", "{plugin}/worker.clj"]
-```
-
-Freehands checks the worker as in `code_mode check` before publishing the registration. Failure leaves no new registration, but mise may have cached tools. The saved manifest contains absolute paths. Startup, Auto, and cell execution do not invoke mise or load `mise.toml`. This installs tools, not project dependencies like `node_modules`, and does not activate a mise shell or export `[env]` to the worker.
-
-Keep the provider files and installed tools in place. If you move them or change the pinned tools, remove the registration and install again. `code_mode remove` does not uninstall shared tools or delete source files. A provider left under `code_modes/NAME/` becomes pending again. As with other user providers, opt into Auto explicitly.
+**Testing the install prompts from a Freehands checkout:** Run the repository skill `/reset-mise-installs` (`babashka`, `nbb`, or `both`; append `preview` for a dry run). See the [skill instructions](../.agents/skills/reset-mise-installs/SKILL.md) for cold-cache testing.
 
 ## Manifest
 

@@ -61,11 +61,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
-**Optional modes:** Freehands ships [Babashka](../code_modes/examples/babashka/README.md) (Clojure) and [nbb](../code_modes/examples/nbb/README.md) (ClojureScript) as pending providers. With [mise](https://mise.jdx.dev/) on `PATH`, choose `/code babashka` or `/code nbb` to install and switch this session. The code mode menu marks pending providers **Install via mise**. Choose **Yes** to proceed. Declining, canceling or failing installation keeps the current mode and bindings. Auto shows a startup hint for missing optional modes but does not enable them. To use both in Auto, check both under `/settings` → `auto_providers`, choose **Apply**, then approve each installation.
-
-Run `freehands code_mode list` to see installed and pending modes. Register a trusted directory with `freehands code_mode add DIRECTORY`. Freehands reads its name from `plugin.toml`.
-
-Freehands discovers [providers with locked mise tools](code-mode-protocol.md#install-locked-runtime-tools-with-mise) in `$FREEHANDS_HOME/code_modes/NAME/` and in `optional_code_modes/NAME/` beside the executable. For a pending provider, run `freehands code_mode install NAME` or select it in `/settings` and choose **Apply**. Review the source before choosing **Yes**: installation downloads tools and runs the worker as your user. **Cancel** or **Esc** stops installation without applying your draft.
+**Optional and custom modes:** Freehands also ships [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript) as pending providers, and supports drop-in or registered third-party workers. Run `freehands code_mode list` to see installed and pending modes, or see [Optional code modes, provider registry & mise](optional-code-modes-mise.md) to enable them via `/code`, `/settings`, or the CLI.
 
 ## Auto mode
 

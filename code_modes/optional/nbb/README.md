@@ -61,6 +61,6 @@ The [host supervisor](../../../docs/code-mode-protocol.md#managed-jobs) allows u
 
 ## Performance
 
-nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops. See the [Babashka example](../babashka/README.md#protocol-benchmarks) for the full comparison.
+nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops. See the [Babashka provider](../babashka/README.md#protocol-benchmarks) for the full comparison.
 
 Code that writes directly to fd 1 (for example `fs.writeSync(1, ...)`) bypasses the redirection and corrupts the stream. Workers are unsandboxed; only run trusted code.

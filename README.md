@@ -62,7 +62,7 @@ freehands                    # Launch the TUI in the current project directory
 freehands --gui              # Launch the native desktop GUI instead
 ```
 
-Run `freehands code_mode list` to see installed and pending [code mode providers](#install-a-code-mode-provider), or `freehands doctor` to verify auth.
+Run `freehands code_mode list` to see installed and pending [code mode providers](docs/optional-code-modes-mise.md), or `freehands doctor` to verify auth.
 
 - **TUI (`freehands`):** Runs directly inside your terminal emulator, one session per process—ideal for terminal workflows, multiplexers and SSH.
 - **Desktop GUI (`freehands --gui`):** Opens a native GPU-rendered window (no terminal spawned) with a workspace chooser and sidebar that hosts multiple concurrent sessions inside one process ([desktop guide](gui/README.md)). Both frontends share the same agent loop, notebooks, context editor and peering.
@@ -90,62 +90,9 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ### Pluggable Code Mode Protocol
 
-Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands. To write one, start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
 
-#### Install a code mode provider
-
-**The six bundled modes work without mise.** Freehands also ships the worker files for two optional modes: [Babashka](code_modes/examples/babashka/README.md) (Clojure) and [nbb](code_modes/examples/nbb/README.md) (ClojureScript). Neither runtime is downloaded or added to Auto by default.
-
-**Switch this session:** Type `/code ` (with a space) or click the code mode in the composer. Choose `/code babashka` or `/code nbb`. Entries marked **Install via mise** open the same confirmation as Settings. With [mise](https://mise.jdx.dev/) on `PATH`, choose **Yes** to install, verify and switch. **No**, **Esc** or a failed install leaves your current mode and bindings intact. Switching resets live bindings and does not change your Auto list.
-
-**Enable one or both in Auto:** At startup, Auto lists the optional modes still missing. This message does not start an installation.
-
-1. Put a current version of [mise](https://mise.jdx.dev/) on `PATH` where Freehands can find it.
-2. Open `/settings` in the terminal or **Settings** on the desktop. Under `auto_providers`, check one or both providers, then choose **Apply**.
-3. Review each source directory and choose **Yes** for each provider you want to install via mise. Freehands downloads the locked runtime and checks the worker. For nbb this includes Node.js and the npm dependencies. No `mise use`, `npm install`, or `code_mode add` is needed.
-
-**No** is the default. During installation, **Cancel** or **Esc** stops the current install and returns to the draft without applying it. Already completed installations remain available. Re-enabling an installed provider does not reinstall it.
-
-**CLI alternative:**
-
-```sh
-freehands code_mode list                # Read manifests only; show pending providers
-freehands code_mode install babashka    # Or: freehands code_mode install nbb
-freehands --tool babashka               # Or: freehands --tool nbb
-```
-
-**Not listed?** Use a build that includes `optional_code_modes/` beside the executable. For a third-party provider, review the worker, launchers and dependencies first. Place the files under `$FREEHANDS_HOME/code_modes/NAME/` (default `~/.freehands/code_modes/NAME/`). The folder name must match `name` in `plugin.toml`. A provider that uses no tool placeholders and points to an available executable is ready to select. Keep providers outside workspaces the agent edits. Freehands does not search project folders for them.
-
-**Prefer to keep the provider elsewhere?** Use `add` for an existing checkout or an externally managed directory. The directory can have any name. Freehands reads the provider ID from `plugin.toml` and asks before installing runtime tools.
-
-```sh
-freehands code_mode add ~/repos/my-provider
-```
-
-**What gets written?** `add` and `install` save a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml`. Neither command copies the worker, edits `config.json`, or enables the provider in Auto. Keep the original files in place. A drop-in provider that needs no installation uses its `plugin.toml` directly.
-
-**When is mise needed?** Only for providers with `mise.toml` and a `{tool:NAME}` placeholder in the command or arguments. Install mise on `PATH` and make sure the provider includes `mise.lock` alongside `mise.toml`. After approval, Freehands runs `mise install --locked`, resolves executable paths with `mise which`, and checks the worker before saving the registration. A failed check leaves no new registration. Normal execution uses the resolved paths directly, without invoking mise. See [locked runtime tools](docs/code-mode-protocol.md#install-locked-runtime-tools-with-mise) for manifest and lockfile examples.
-
-For unattended installation, pass `--yes` to `add` or `install` **only after reviewing the provider**. The older `add NAME DIRECTORY` syntax still works; `add --mise NAME DIRECTORY` explicitly approves installation.
-
-#### Select, update or remove a provider
-
-```sh
-freehands code_mode check babashka       # Start the worker and verify its handshake
-freehands --tool babashka                # Use only this provider for one session
-freehands --auto-providers bash,babashka # Use exactly these two providers in Auto
-```
-
-[Auto](docs/code-modes.md#auto-mode) uses only bundled providers by default. To persist your selection, choose `auto_providers` in Settings and click **Apply**, or merge these fields into `$FREEHANDS_HOME/config.json`:
-
-```json
-{"tool": "auto", "auto_providers": ["bash", "babashka"]}
-```
-
-The list replaces the default set. **Apply** updates a live Auto session between turns unless `--auto-providers` or `FREEHANDS_AUTO_PROVIDERS` pins the list. After editing the file directly, run `/code auto` to reload it.
-
-- **Remove:** First deselect the provider in Settings. `freehands code_mode remove babashka` deletes only the managed `babashka.toml`, not the worker or shared mise tools. An optional provider or a drop-in provider left in place becomes pending again. Move a drop-in folder out of `code_modes/` to stop discovery.
-- **Update:** If you move a registered provider or change its manifest or locked tools, remove the registration, repeat `add` or `install`, and restart Freehands.
+Freehands also ships optional [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
 
 ### Peering
 

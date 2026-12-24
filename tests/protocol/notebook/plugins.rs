@@ -1296,7 +1296,7 @@ fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
     let worker = dir.path().join("worker.clj");
     fs::write(
         &worker,
-        include_str!("../../../code_modes/examples/babashka/worker.clj"),
+        include_str!("../../../code_modes/optional/babashka/worker.clj"),
     )?;
     let output = dir.path().join("cell output.txt");
     let mut child = Command::new(bb_launcher())
@@ -1368,13 +1368,13 @@ fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
 async fn nbb_example_worker() -> Result<()> {
     let modules = std::env::var_os("NBB_NODE_MODULES")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "code_modes/examples/nbb/node_modules".into());
+        .unwrap_or_else(|| "code_modes/optional/nbb/node_modules".into());
     let Some(node) = std::env::var_os("NODE")
         .map(std::path::PathBuf::from)
         .or_else(|| which::which("node").ok())
         .filter(|_| modules.join("nbb").is_dir())
     else {
-        eprintln!("Skipping: needs node and `npm install` in code_modes/examples/nbb");
+        eprintln!("Skipping: needs node and `npm install` in code_modes/optional/nbb");
         return Ok(());
     };
     let home = tempfile::tempdir()?;

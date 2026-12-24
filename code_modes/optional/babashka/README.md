@@ -60,7 +60,7 @@ The [host supervisor](../../../docs/code-mode-protocol.md#managed-jobs) allows u
 
 ## Protocol benchmarks
 
-The examples ship `benchmarks.json` fixtures for the [protocol benchmark](../../../docs/code-mode-protocol.md#protocol-benchmarks). It only scans `code_modes/*/`, so point it at a scratch root that holds copies of the fixtures and executable wrappers named `freehands_babashka` and `freehands_nbb` (for Babashka, the wrapper runs the same `exec bb worker.clj 3<&0 4>&1 </dev/null >/dev/null` as `plugin.toml`):
+These optional providers ship `benchmarks.json` fixtures for the [protocol benchmark](../../../docs/code-mode-protocol.md#protocol-benchmarks). It only scans `code_modes/*/`, so point it at a scratch root that holds copies of the fixtures and executable wrappers named `freehands_babashka` and `freehands_nbb` (for Babashka, the wrapper runs the same `exec bb worker.clj 3<&0 4>&1 </dev/null >/dev/null` as `plugin.toml`):
 
 ```sh
 cd tools/worker_bench
@@ -95,4 +95,4 @@ Verified replies per second, median of five closed-loop trials:
 
 Babashka starts in about 27 ms (a native SCI image) and evaluates each cell in about 1 ms, which includes checkpointing the `user` namespace. nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops.
 
-Windows support is experimental (see above). For ClojureScript, see the [nbb example](../nbb/README.md). Workers are unsandboxed; only run trusted code.
+Windows support is experimental (see above). For ClojureScript, see the [nbb provider](../nbb/README.md). Workers are unsandboxed; only run trusted code.

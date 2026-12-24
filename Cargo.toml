@@ -17,7 +17,7 @@ default-members = [
     "code_modes/sql",
     "code_modes/starlark",
 ]
-exclude = ["tools/ci", "code_modes/examples"]
+exclude = ["tools/ci", "code_modes/examples", "code_modes/optional"]
 
 [workspace.package]
 version = "0.1.0"

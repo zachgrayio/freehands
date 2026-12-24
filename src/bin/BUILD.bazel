@@ -18,7 +18,7 @@ providers(
 copy_to_directory(
     name = "optional_code_modes",
     srcs = ["//code_modes:optional_sources"],
-    root_paths = ["code_modes/examples", "code_modes"],
+    root_paths = ["code_modes/optional", "code_modes"],
     replace_prefixes = {
         "babashka/plugin.windows.toml": "babashka/plugin.toml",
         "bb-launcher.exe": "babashka/bb-launcher.exe",
