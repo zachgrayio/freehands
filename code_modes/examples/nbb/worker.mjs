@@ -33,26 +33,31 @@ function send(message) {
   writeAll(1, Buffer.concat([header, body]));
 }
 
-let pending = Buffer.alloc(0);
-let waiting = null;
-let ended = false;
-process.stdin.on('data', (chunk) => { pending = Buffer.concat([pending, chunk]); wake(); });
-process.stdin.on('end', () => { ended = true; wake(); });
-function wake() { if (waiting) { const w = waiting; waiting = null; w(); } }
-async function receive() {
-  for (;;) {
-    if (pending.length >= 4) {
-      const size = pending.readUInt32BE(0);
-      if (size > 16 * 1024 * 1024) throw new Error('oversized frame');
-      if (pending.length >= 4 + size) {
-        const body = pending.subarray(4, 4 + size);
-        pending = pending.subarray(4 + size);
-        return JSON.parse(body.toString('utf8'));
+// Fill one header or payload at a time. A chunk can span multiple frames.
+async function* requests() {
+  const header = Buffer.alloc(4);
+  let target = header;
+  let used = 0;
+  for await (const chunk of process.stdin) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const n = chunk.copy(target, used, offset);
+      offset += n;
+      used += n;
+      if (used !== target.length) continue;
+      used = 0;
+      if (target === header) {
+        const size = header.readUInt32BE();
+        if (!size || size > 16 * 1024 * 1024) throw new Error('invalid frame size');
+        target = Buffer.allocUnsafe(size);
+      } else {
+        const request = JSON.parse(target.toString('utf8'));
+        target = header;
+        yield request;
       }
     }
-    if (ended) return null;
-    await new Promise((resolve) => { waiting = resolve; });
   }
+  if (used || target !== header) throw new Error('truncated frame');
 }
 
 // --- Cell output. stdout/stderr writes go to the current output file, or are
@@ -72,23 +77,33 @@ capture(process.stderr);
 // Children must not inherit the control pipes. Map inherited stdin to
 // /dev/null and inherited stdout/stderr to the cell output file.
 const cp = require('node:child_process');
-function childStdio(stdio) {
+function childStdio(stdio, fork) {
   const out = outFd ?? 'ignore';
-  const fix = (s, i) => (s === 'inherit' || s === i || s === process.stdin || s === process.stdout || s === process.stderr)
-    ? (i === 0 ? 'ignore' : out) : s;
-  if (stdio === undefined) return undefined;
-  if (typeof stdio === 'string') return [0, 1, 2].map((i) => fix(stdio, i));
-  return stdio.map(fix);
+  if (typeof stdio === 'string') {
+    // Node adds the IPC channel for fork's string shorthand, not for arrays.
+    if (stdio !== 'inherit') return stdio;
+    stdio = fork ? [0, 1, 2, 'ipc'] : [0, 1, 2];
+  }
+  return stdio.map((s, i) => {
+    // Check the parent descriptor, even when mapped to another child slot.
+    const fd = s === 'inherit' ? i : (s?.fd ?? s);
+    if (fd === 0) return 'ignore';
+    if (fd === 1 || fd === 2) return out;
+    return s;
+  });
 }
 for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
   const original = cp[name];
   cp[name] = function (...args) {
-    const at = args.findIndex((a, i) => i > 0 && a && typeof a === 'object' && !Array.isArray(a));
-    if (at >= 0 && args[at].stdio !== undefined) args[at] = { ...args[at], stdio: childStdio(args[at].stdio) };
-    else if (name === 'execSync' || name === 'execFileSync' || name === 'spawnSync') {
-      // These default to inheriting stderr.
-      const opts = { stdio: ['ignore', 'pipe', outFd ?? 'ignore'] };
-      if (at >= 0) args[at] = { ...opts, ...args[at] }; else args.push(...(name === 'execSync' ? [opts] : (Array.isArray(args[1]) ? [opts] : [[], opts])));
+    const hasArgv = name !== 'exec' && name !== 'execSync';
+    const at = hasArgv && (Array.isArray(args[1]) || args[1] == null) ? 2 : 1;
+    const opts = args[at];
+    if (opts?.stdio != null) {
+      args[at] = { ...opts, stdio: childStdio(opts.stdio, name === 'fork') };
+    } else if (name === 'fork' && !opts?.silent) {
+      args[at] = { ...opts, stdio: childStdio('inherit', true) };
+    } else if (name.endsWith('Sync')) {
+      args[at] = { ...opts, stdio: ['ignore', 'pipe', outFd ?? 'ignore'] };
     }
     return original.apply(this, args);
   };
@@ -146,9 +161,7 @@ async function execute({ action, code, description, output, env }) {
   }
 }
 
-for (;;) {
-  const request = await receive();
-  if (!request) break;
+for await (const request of requests()) {
   if (request.type === 'prompt') {
     send({ type: 'prompt', protocol: 1, name: NAME, instructions: fs.readFileSync(path.join(here, 'prompt.md'), 'utf8') });
     break;

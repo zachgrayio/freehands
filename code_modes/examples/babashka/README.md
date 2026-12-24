@@ -33,14 +33,14 @@ freehands --tool babashka
 
 ## Protocol benchmarks
 
-The examples ship `benchmarks.json` fixtures for the [protocol benchmark](../../README.md#protocol-benchmarks). It only scans `code_modes/*/`, so point it at a scratch root that holds copies of the fixtures and executable wrappers named `freehands_babashka` and `freehands_nbb` (for Babashka, the wrapper runs the same `exec bb worker.clj 3<&0 4>&1 </dev/null >/dev/null` as `plugin.toml`):
+The examples ship `benchmarks.json` fixtures for the [protocol benchmark](../../../docs/code-mode-protocol.md#protocol-benchmarks). It only scans `code_modes/*/`, so point it at a scratch root that holds copies of the fixtures and executable wrappers named `freehands_babashka` and `freehands_nbb` (for Babashka, the wrapper runs the same `exec bb worker.clj 3<&0 4>&1 </dev/null >/dev/null` as `plugin.toml`):
 
 ```sh
 cd tools/worker_bench
 BUILD_WORKSPACE_DIRECTORY=/tmp/fhbench FREEHANDS_BENCH_DIRS=/tmp/fhbench/bin cargo bench --bench protocol
 ```
 
-Apple M1 Max, macOS, bb 1.12.218, Node 24.22 with nbb 1.6.215. Bundled modes are the `cargo install` release builds. Criterion point estimates in milliseconds (10 samples). Measured with the same harness and workloads as the [published tables](../../README.md#protocol-benchmarks), on different hardware.
+Apple M1 Max, macOS, bb 1.12.218, Node 24.22 with nbb 1.6.215. Bundled modes are the `cargo install` release builds. Criterion point estimates in milliseconds (10 samples). Measured with the same harness and workloads as the [published tables](../../../docs/code-mode-protocol.md#protocol-benchmarks), on different hardware.
 
 | Operation | Bash | JavaScript | OCaml | Starlark | Babashka | nbb |
 |---|---:|---:|---:|---:|---:|---:|
@@ -68,4 +68,4 @@ Verified replies per second, median of five closed-loop trials:
 
 Babashka starts in about 27 ms (a native SCI image) and evaluates each cell in about 1 ms, which includes checkpointing the `user` namespace. nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops.
 
-Not implemented: managed jobs and Windows support (the launcher needs `/bin/sh`). ClojureScript via `nbb` could reuse this protocol code with a Node framing layer but is not included. Workers are unsandboxed; only run trusted code.
+Not implemented: managed jobs and Windows support (the launcher needs `/bin/sh`). For ClojureScript, see the [nbb example](../nbb/README.md). Workers are unsandboxed; only run trusted code.

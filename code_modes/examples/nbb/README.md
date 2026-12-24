@@ -22,6 +22,8 @@ freehands code_mode check nbb
 freehands --tool nbb
 ```
 
+Run `node --test worker.test.mjs` in the example directory after `npm install` to check framing and child output.
+
 ## Pipe handling
 
 [worker.mjs](worker.mjs) owns the protocol. Node.js has no portable way to move fds, so the shim keeps the control pipes and routes everything else around them:
