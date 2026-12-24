@@ -1,0 +1,85 @@
+load("@crates//freehands_code_mode:data.bzl", "all_crate_deps")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+load("//code_modes:providers.bzl", "BLOOD_HOST")
+
+_WINDOWS = select({
+    "//bazel:windows_x86_64": [] if BLOOD_HOST else ["@platforms//:incompatible"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+py_binary(
+    name = "bootstrap",
+    srcs = ["bootstrap.py"],
+    tags = ["manual"],
+)
+
+genrule(
+    name = "archive",
+    srcs = [
+        "worker.blood",
+        "driver.c",
+        "@blood_source//file",
+        "@blood_bootstrap_windows//file",
+    ],
+    outs = ["blood_vm.lib"],
+    cmd_bat = "$(execpath :bootstrap) $(execpath @blood_source//file) $(execpath @blood_bootstrap_windows//file) $(execpath @cpp_mingw//:bin/clang.exe) $(execpath worker.blood) $(execpath driver.c) $@",
+    target_compatible_with = _WINDOWS,
+    tools = [
+        ":bootstrap",
+        "@cpp_mingw//:bin/clang.exe",
+        "@cpp_mingw//:blood_link_tools",
+    ],
+)
+
+cc_import(
+    name = "vm",
+    static_library = ":archive",
+    target_compatible_with = _WINDOWS,
+)
+
+py_binary(
+    name = "pack",
+    srcs = ["pack.py"],
+    tags = ["manual"],
+)
+
+genrule(
+    name = "library",
+    srcs = ["@blood_source//file"],
+    outs = ["std.pack"],
+    cmd_bat = "$(execpath :pack) $< $@",
+    tools = [":pack"],
+    target_compatible_with = _WINDOWS,
+)
+
+rust_static_library(
+    name = "host",
+    srcs = ["host.rs"],
+    crate_root = "host.rs",
+    compile_data = ["prompt.txt", "jobs.txt", ":library"],
+    edition = "2024",
+    deps = ["//code_modes/protocol"] + all_crate_deps(normal = True),
+    target_compatible_with = _WINDOWS,
+)
+
+cc_binary(
+    name = "freehands_blood",
+    srcs = ["stdio.c"],
+    deps = [":vm", ":host"],
+    linkopts = [
+        "/STACK:16777216",
+        "/DEFAULTLIB:synchronization.lib",
+        "/DEFAULTLIB:bcrypt.lib",
+        "/DEFAULTLIB:ws2_32.lib",
+        "/DEFAULTLIB:ntdll.lib",
+        "/DEFAULTLIB:userenv.lib",
+        "/alternatename:printf=blood_report",
+    ],
+    target_compatible_with = _WINDOWS,
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["plugin.toml", "NOTICES.md"])

@@ -126,6 +126,10 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ("ocaml", r"let x = '\π';;", false),
         ("ocaml", "1;; 2;;", false),
         ("ocaml", "let x = 3", false),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        ("blood", r#"write("not-run", "test")"#, true),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        ("blood", r#"let x = "π" + )"#, false),
         ("starlark", r#"write("not-run", "test")"#, true),
         ("starlark", "for i in range(4):\n    print(i)", true),
         ("starlark", "x = 'π' + )", false),
@@ -1492,6 +1496,99 @@ print(status, out.strip())"#;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+// The first import ingests the embedded library. Exercise it via the Code
+// view rather than imposing the mock model server's per-message deadline.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn blood_embedded_library_and_typed_bindings() -> Result<()> {
+    let (_root, _listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = "blood".parse().expect("Blood provider");
+    let view = agent.notebook_view();
+    for code in [
+        ":import std.text.split",
+        r#"let words = std.text.split("red blue", " ")"#,
+        "words[1]",
+    ] {
+        assert_eq!(
+            agent.user_cell(code, Default::default()).await?,
+            0,
+            "{code}"
+        );
+    }
+    let state = view.shared_snapshot();
+    assert!(state.cells[2].output.contains("blue"));
+    assert!(
+        state
+            .bindings
+            .iter()
+            .any(|(_, name, ty)| name == "words" && ty == "std.Vec<str>")
+    );
+    Ok(())
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("blood").await?;
+    let path = dir.path().join("example.txt");
+    std::fs::write(&path, "before")?;
+    let edit = r#"write("example.txt", replace_once(read("example.txt"), "before", "π"))"#;
+    call_mode(
+        &mut ws,
+        "blood",
+        "edit",
+        json!({"action":"eval", "code":edit, "editing":["example.txt"]}),
+    )
+    .await?;
+    assert_eq!(std::fs::read_to_string(&path)?, "π");
+    std::fs::write(&path, "after")?;
+    for (i, (action, code, expected)) in [
+        ("eval", "let numbers = [10u64, 20u64, 30u64]", "20"),
+        ("eval", "fn double(x: u64) -> u64 { x * 2 }", "double"),
+        ("eval", "let answer = double(numbers[1]) + 2", "42"),
+        ("inspect", "answer", "unbound_name"),
+        ("eval", "answer / (answer - 42)", "division_by_zero"),
+        (
+            "eval",
+            r#"replace_once("aaa", "aa", "z")"#,
+            "multiple matches",
+        ),
+        ("eval", "answer + 1", "43"),
+        ("eval", r#"read("example.txt")"#, "after"),
+        ("eval", r#"run("git --version")"#, "git version"),
+        (
+            "eval",
+            r#"parallel_capture("[[\"git\",\"--version\"]]")"#,
+            "git version",
+        ),
+        ("eval", r#"let job = spawn_for("git --version", "30")"#, "1"),
+        ("eval", "wait(job)", "git version"),
+        ("eval", r#"let other = spawn("git --version")"#, "2"),
+        ("eval", "poll(other).len >= 4", "true"),
+        ("eval", "cancel(other).len", "0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = call_mode(
+            &mut ws,
+            "blood",
+            &format!("cell{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(output.contains(expected), "{code}: {output}");
+    }
+    assert_eq!(std::fs::read_to_string(path)?, "after");
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(10), child.wait())
             .await??
             .success()
     );

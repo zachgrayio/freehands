@@ -75,6 +75,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
+| [Blood](../code_modes/blood/README.md) | `/code blood` | Opt-in on Windows x64. Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
@@ -89,14 +90,14 @@ The Auto label shows how many providers are ready out of those requested. For ex
 
 ![The optional /code worksheet with all six language tabs and a live OCaml binding](images/code-auto.png)
 
-`freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
+`freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six default providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 
 - `/code` opens **Code**. Click a language tab, scroll over the tab strip, press **Alt+1** through **Alt+9**, or cycle with **Ctrl+PageUp** / **Ctrl+PageDown**. `/code view NAME` opens an enabled provider directly, even during a turn (read-only). Switching tabs does not start an interpreter, change the agent's tools, or clear another draft. With one provider the strip is hidden.
 - **○** means unused, **●** shows the live cell count, **◇** marks inspection or command results without a live interpreter, and **↺** marks saved results from a previous session. A spinner means running and **!** marks a failed evaluation or reset. Each tab has its own worksheet, bindings (when supported) and **F6** history. Switching languages in History keeps History open. You can follow the agent during a turn and run cells with **Ctrl+Enter** between turns. **Tab** still completes code.
 - **Inspect · isolated** shows recent read-only calls alongside live cells. These workers exit after each call. Their variables never appear in the live environment or completions. The worksheet keeps the last 12 inspection previews per provider. Use **F6** for older results.
 - **Bash** runs each command in a fresh shell. The tab shows the latest command result, not persistent bindings. Use **F6** for older commands.
 - `/code sql` **switches to SQL only**. Changing modes, including entering or leaving auto, closes all previous interpreters and their jobs. Saved history remains. Resuming a session starts with empty notebooks.
-- Auto uses bundled providers by default. Open `/settings` → `auto_providers` to select providers, or set `auto_providers` in `$FREEHANDS_HOME/config.json`:
+- Auto excludes Blood and user-installed providers by default. Open `/settings` → `auto_providers` to select providers, or set `auto_providers` in `$FREEHANDS_HOME/config.json`:
 
 ```json
 {"tool": "auto", "auto_providers": ["bash", "ocaml", "sql"], "parallel_reads": 4}

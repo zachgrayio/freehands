@@ -1,0 +1,151 @@
+namespace blood.repl;
+
+priv extern service Bridge {
+    fn library() -> u64 = "fh_library";
+    fn check_only() -> u64 = "fh_check_only";
+    fn checked(start: u64, end: u64, message: [u8]) = "fh_checked";
+    fn next() -> u64 = "fh_next";
+    fn copy(mut dest: [u8]) = "fh_copy";
+    fn call(name: [u8], arg: [u8]) -> u64 = "fh_call";
+    fn failed() -> u64 = "fh_failed";
+    fn binding(name: [u8], ty: [u8]) = "fh_binding";
+    fn finish(status: u64, text: [u8]) = "fh_finish";
+}
+
+priv fn take(n: u64) -> str {
+    if n == 0 { return "" }
+    let bytes = std.bytes.Bytes.zeroed(n)
+    provide { Bridge } { Bridge.copy(mut bytes.slice_mut(0, n)) }
+    bytes.into_str_lossy()
+}
+
+priv struct Host {}
+impl blood.eval.TextHost for Host {
+    fn call(mut host: Self, name: str, input: str) -> str fails { blood.eval.Gap } {
+        let output = take(provide { Bridge } { Bridge.call(name, input) })
+        if provide { Bridge } { Bridge.failed() } != 0 { fail blood.eval.Gap { what: output } }
+        output
+    }
+}
+
+/// The compiler's real query store lives on a private in-memory disk. Only
+/// the pinned std sources have Std trust, never the workspace or cell input.
+priv fn library() -> blood.repl.Project needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, blood.drive.ImportFault } {
+    let parts = std.text.split(take(provide { Bridge } { Bridge.library() }), "\x00")
+    let ops: Vec<blood.ingest.DeltaOp> = []
+    for i in 0..(parts.len() / 2) {
+        let unit = blood.ingest.SourceUnit { path: parts[i * 2].clone(), text: parts[i * 2 + 1].clone(), batch: "std" }
+        ops.push(.Upsert { unit })
+    }
+    let meta = blood.PkgMeta {
+        id: blood.PackageId.of_root("std"), name: "std", root: "std", entry: "",
+        trust: .Std, allow_ffi: true, is_root: true,
+    }
+    let names = Map.new<blood.PackageId, str>()
+    names.insert(meta.id, "std")
+    let cuts = blood.store_v2.Cuts {}
+    blood.store_v2.initialize("/store", blood.query.IMAGE_WRITER, blood.query.IMAGE_BRANCH, mut cuts)?
+    let owner = blood.store_v2.recover_tip("/store")?
+    let registry: Vec<blood.drive.V2Decl> = []
+    let sites = blood.drive.ImportSites {}
+    let delta = blood.ingest.IngestDelta { ops, pkgs: [meta.clone()] }
+    let edits = blood.drive.import_query_edits(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names, mut registry, mut sites)?
+    let _ = blood.query.ingest_k2(mut owner, move edits)?
+    // One immutable library and no cross-process cache. All stages share this
+    // store's fence and the host target used by the bytecode interpreter.
+    let fence = blood.store_v2.Store.new(blood.query.IMAGE_WRITER, blood.query.IMAGE_BRANCH).fence()
+    let d = blood_core.DomainDigest { space: blood_core.CacheSpace { toolchain: fence.exact, format: blood_core.CACHE_FORMAT }, policy: fence.scope }
+    let req = blood.query.QueryRequest {
+        cache_dir: "/cache", mode: .Incremental, workers: 1,
+        domains: blood.query.StageDomains { expand: d, contract: d, check: d, access: d, emit: d, bake: d, instance: d, link: d, tests: d }
+        ban: blood.query.BanFence { space: d.space, state: .Clean, epoch: 1 }, scope: .Workspace([])
+    }
+    req.parameters.insert(blood.query.pkg_meta_key("std"), blood_core.packed(meta))
+    let target = blood.query.CloseTarget { triple: blood.drive_core.host_target_triple() }
+    let closed = blood.drive.qv2_close_target_runtime(mut owner, registry, sites, target)
+    req.parameters.insert(blood.query.close_target_key(), blood_core.packed(closed))
+    blood.repl.Project.open(blood.query.PinnedCheckout.open(move owner)?, move req)?
+}
+
+/// Parse without linking or running anything. Undo the synthetic function's
+/// prefix when projecting the first parser diagnostic back into the draft.
+priv fn check(code: str) {
+    let prefix = ""
+    let start = 0u64
+    let end = code.len
+    let message = try {
+        let tokens = blood.parse_lex(code)?
+        if tokens.len() > 0 && !code.trim().starts_with(":import ") {
+            if tokens[0].text is "fn" | "struct" | "enum" | "pub" | "priv" {
+                let _ = blood.parse(code)?
+            } else {
+                prefix = "fn draft() { "
+                let _ = blood.parse("$prefix$code\n}")?
+            }
+        }
+        ""
+    } catch {
+        blood.Rejected { diags } => {
+            if diags.len() > 0 && diags[0].site is .Text { lo, hi } && lo.to_u64() >= prefix.len {
+                start = lo.to_u64() - prefix.len
+                end = hi.to_u64() - prefix.len
+                if start > code.len { start = code.len }
+                if end > code.len { end = code.len }
+            }
+            blood.drive_core.render_why_human(blood.drive.Why.Rejected { diags })
+        }
+    }
+    provide { Bridge } { Bridge.checked(start, end, message) }
+}
+
+priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error } {
+    let s = blood.repl.Session.new()?
+    let host = Host {}
+    for name in ["read", "fh_field", "fh_write", "fh_replace", "run", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
+        s.bind_host(name)?
+    }
+    // TextHost has one string argument. Encode each leading field as a checked
+    // NUL-terminated string. The final data field can contain arbitrary UTF-8.
+    let _ = s.eval("fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }")?
+    let _ = s.eval("fn replace_once(text: str, old: str, new: str) -> str { fh_replace(std.text.concat(fh_field(old), std.text.concat(fh_field(new), text))) }")?
+    let _ = s.eval("fn spawn_for(command: str, seconds: str) -> str { fh_spawn_for(std.text.concat(fh_field(seconds), command)) }")?
+    let project = blood.repl.Project {}
+    defer project.close()
+    let loaded = false
+    loop {
+        let size = provide { Bridge } { Bridge.next() }
+        if size == 0 { return }
+        let code = take(size - 1)
+        if provide { Bridge } { Bridge.check_only() } != 0 { check(code); continue }
+        let status = 0u64
+        let result = try {
+            let line = code.trim()
+            if line.starts_with(":import ") {
+                let name = line[8..line.len].trim()
+                if !loaded {
+                    project = try { library()? } catch { _ => fail blood.repl.Error { message: "Could not initialize the embedded standard library" } }
+                    loaded = true
+                }
+                s.import_name(mut project, name)?
+                name.clone()
+            } else { s.eval_with(code, mut host)? }
+        } catch {
+            blood.repl.Error { message, .. } => { status = 1; message }
+        }
+        for (name, ty) in s.variables() { provide { Bridge } { Bridge.binding(name, ty) } }
+        provide { Bridge } { Bridge.finish(status, result) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            try { serve()?; 0 } catch {
+                blood.repl.Error { message, .. } => {
+                    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(message) }
+                    1
+                }
+            }
+        }
+    }
+}

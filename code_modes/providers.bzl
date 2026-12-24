@@ -1,8 +1,48 @@
 """The bundled providers shared by the CLI, verifier and installer."""
 
 load("@bazel_lib//lib:copy_file.bzl", "COPY_FILE_TOOLCHAINS", "copy_file_action")
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 
+# Default bundle: also used by the host for missing Auto provider warnings.
 MODES = ["bash", "cpp", "javascript", "ocaml", "sql", "starlark"]
+
+# The Blood stage-0 compiler and its COFF archiver run on Windows x64 only.
+BLOOD_HOST = "@platforms//os:windows" in HOST_CONSTRAINTS and "@platforms//cpu:x86_64" in HOST_CONSTRAINTS
+
+def with_blood(enabled, disabled):
+    """Select the native Windows x64 bundle, not a cross-compiled target."""
+    if not BLOOD_HOST:
+        return disabled
+    return select({
+        "//bazel:windows_x86_64": enabled,
+        "//conditions:default": disabled,
+    })
+
+def _workers(modes):
+    return ["//code_modes/%s:freehands_%s" % (m, m) for m in modes]
+
+def _manifests(modes):
+    return ["//code_modes/%s:plugin.toml" % m for m in modes]
+
+_WINDOWS_MODES = MODES + ["blood"]
+WORKERS = with_blood(_workers(_WINDOWS_MODES), _workers(MODES))
+MANIFESTS = with_blood(_manifests(_WINDOWS_MODES), _manifests(MODES))
+
+def _environment(common, modes, notices):
+    return common | {
+        "FH_PROVIDERS": ",".join([
+            "%s=$(rootpath //code_modes/%s:freehands_%s)|$(rootpath //code_modes/%s:plugin.toml)" % (m, m, m, m)
+            for m in modes
+        ]),
+        "FH_NOTICES": ",".join(["$(rootpath %s)" % notice for notice in notices]),
+    }
+
+def distribution_env(common, notices, blood_notices):
+    """Pass the same providers to the release packager as to the CLI."""
+    return with_blood(
+        _environment(common, _WINDOWS_MODES, notices + blood_notices),
+        _environment(common, MODES, notices),
+    )
 
 def _providers(ctx):
     # One data target; derive .exe from each worker's actual output, not the host.

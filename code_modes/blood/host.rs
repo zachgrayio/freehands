@@ -1,0 +1,279 @@
+//! The native Blood entry point owns the session. Rust owns the protocol,
+//! output file and jobs. Neither side frees allocations made by the other.
+use anyhow::{Context, Result, bail, ensure};
+use freehands_code_mode::{self as wire, Binding, Capabilities, Host, VERSION, Worker, worker};
+use std::{
+    cell::RefCell,
+    fs::File,
+    io::{self, Write},
+    slice, str,
+};
+
+const CAPS: Capabilities = Capabilities {
+    persistent: true,
+    inspect: true,
+    bindings: true,
+    managed_jobs: true,
+    stack: false,
+    pop: false,
+    diagnostics: true,
+};
+
+#[derive(Default)]
+struct Notebook {
+    initialized: bool,
+    check_only: bool,
+    output: Option<File>,
+    env: Vec<(String, String)>,
+    bindings: Vec<Binding>,
+    text: String,
+    failed: bool,
+}
+
+fn send(frame: Worker) -> Result<()> {
+    wire::send(io::stdout().lock(), &frame)
+}
+
+fn command(s: &str) -> Result<Vec<String>> {
+    let args: Vec<String> = if s.trim_start().starts_with('[') {
+        serde_json::from_str(s)?
+    } else {
+        s.split_whitespace().map(String::from).collect()
+    };
+    ensure!(!args.is_empty(), "Expected a command");
+    Ok(args)
+}
+
+impl Notebook {
+    fn next(&mut self) -> Result<usize> {
+        let mut buf = Vec::new();
+        loop {
+            if !wire::receive(io::stdin().lock(), &mut buf)? {
+                return Ok(0);
+            }
+            match serde_json::from_slice(&buf)? {
+                Host::Prompt { protocol: VERSION } if !self.initialized => {
+                    send(Worker::Prompt {
+                        protocol: VERSION,
+                        name: "blood".into(),
+                        instructions: include_str!("prompt.txt").into(),
+                        jobs: include_str!("jobs.txt").into(),
+                    })?;
+                    return Ok(0);
+                }
+                Host::Initialize {
+                    protocol: VERSION,
+                    check_only,
+                } if !self.initialized => {
+                    self.initialized = true;
+                    self.check_only = check_only;
+                    send(Worker::Ready {
+                        protocol: VERSION,
+                        name: "blood".into(),
+                        pid: None,
+                        capabilities: CAPS,
+                    })?;
+                }
+                Host::Check { code } if self.check_only => {
+                    self.text = code.into_owned();
+                    return Ok(self.text.len() + 1);
+                }
+                Host::Execute {
+                    action,
+                    code,
+                    output,
+                    env,
+                    ..
+                } if self.initialized && !self.check_only && CAPS.supports(action) => {
+                    self.output = Some(File::create(output.as_ref())?);
+                    self.env = env
+                        .into_iter()
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect();
+                    self.text = code.into_owned();
+                    // Zero is EOF; an empty cell still requires a response.
+                    return Ok(self.text.len() + 1);
+                }
+                _ => bail!("Unexpected Blood worker request"),
+            }
+        }
+    }
+
+    fn call(&mut self, op: &str, arg: &str) -> Result<String> {
+        match op {
+            "read" => worker::read_text(arg),
+            "fh_field" => {
+                ensure!(!arg.contains('\0'), "NUL in path or replacement argument");
+                Ok(format!("{arg}\0"))
+            }
+            "fh_write" => {
+                let (path, text) = arg.split_once('\0').context("Expected path and text")?;
+                std::fs::write(path, text).with_context(|| format!("Writing {path}"))?;
+                Ok(String::new())
+            }
+            "fh_replace" => {
+                let (old, rest) = arg.split_once('\0').context("Expected pattern")?;
+                let (new, text) = rest.split_once('\0').context("Expected replacement")?;
+                worker::replace_once(text, old, new)
+            }
+            "run" => {
+                let mut argv = command(arg)?;
+                let (status, out, err) = worker::run(&argv.remove(0), argv, &self.env)?;
+                ensure!(status == 0, "exit {status}: {out}{err}");
+                Ok(out)
+            }
+            "capture" => {
+                let result = worker::parallel_capture(vec![command(arg)?], &self.env)?;
+                Ok(serde_json::to_string(&result[0])?)
+            }
+            "parallel" => {
+                let mut out = Vec::new();
+                worker::parallel(serde_json::from_str(arg)?, &self.env, &mut out)?;
+                Ok(String::from_utf8(out)?)
+            }
+            "parallel_capture" => Ok(serde_json::to_string(&worker::parallel_capture(
+                serde_json::from_str(arg)?,
+                &self.env,
+            )?)?),
+            "spawn" | "fh_spawn_for" => {
+                let (timeout, cmd) = if op == "fh_spawn_for" {
+                    let (seconds, cmd) = arg.split_once('\0').context("Missing job timeout")?;
+                    (seconds.parse()?, cmd)
+                } else {
+                    (120, arg)
+                };
+                let mut argv = command(cmd)?;
+                Ok(worker::jobs()
+                    .spawn(&argv.remove(0), argv, timeout)?
+                    .to_string())
+            }
+            "poll" => Ok(worker::jobs().poll(arg.parse()?)?.to_string()),
+            "wait" | "await" => Ok(serde_json::to_string(&worker::jobs().wait(arg.parse()?)?)?),
+            "cancel" => {
+                worker::jobs().cancel(arg.parse()?)?;
+                Ok(String::new())
+            }
+            _ => bail!("Unknown host operation: {op}"),
+        }
+    }
+
+    fn finish(&mut self, status: i32, text: &str) -> Result<()> {
+        let mut output = self.output.take().context("No active cell")?;
+        if !text.is_empty() {
+            output.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                writeln!(output)?;
+            }
+        }
+        output.flush()?;
+        drop(output);
+        self.env.clear();
+        send(Worker::Completed {
+            status,
+            launches: worker::take_launches(),
+            depth: 0,
+            bindings: std::mem::take(&mut self.bindings),
+            table: None,
+        })
+    }
+}
+
+// Blood invokes all callbacks synchronously on its main thread. The scratch
+// string stays owned by Rust until Blood copies it into an exact-size slice.
+thread_local! { static STATE: RefCell<Notebook> = RefCell::default(); }
+
+fn protocol<T>(result: Result<T>) -> T {
+    result.unwrap_or_else(|error| {
+        let _ = send(Worker::Error {
+            message: format!("{error:#}"),
+        });
+        std::process::exit(1)
+    })
+}
+
+unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
+    if len == 0 {
+        return "";
+    }
+    // SAFETY: a Blood [u8] argument borrows these bytes until callback return.
+    str::from_utf8(unsafe { slice::from_raw_parts(ptr, len) }).expect("Blood str is UTF-8")
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fh_next() -> usize {
+    protocol(STATE.with_borrow_mut(Notebook::next))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fh_copy(ptr: *mut u8, len: usize) {
+    STATE.with_borrow_mut(|s| {
+        assert_eq!(s.text.len(), len, "Blood requested a different buffer size");
+        // SAFETY: Bridge.copy provides an exclusive nonempty slice of this length.
+        unsafe { slice::from_raw_parts_mut(ptr, len) }.copy_from_slice(s.text.as_bytes());
+        s.text = String::new();
+    });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fh_call(op: *const u8, n: usize, arg: *const u8, m: usize) -> usize {
+    // SAFETY: the native Bridge supplies both immutable slices for this call.
+    let (op, arg) = unsafe { (text(op, n), text(arg, m)) };
+    STATE.with_borrow_mut(|s| {
+        let result = s.call(op, arg);
+        s.failed = result.is_err();
+        s.text = result.unwrap_or_else(|error| format!("{error:#}"));
+        s.text.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fh_failed() -> u64 {
+    STATE.with_borrow(|s| u64::from(s.failed))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fh_binding(name: *const u8, n: usize, ty: *const u8, m: usize) {
+    // SAFETY: both slices are borrowed from Session.variables for this call.
+    let (name, ty) = unsafe { (text(name, n), text(ty, m)) };
+    STATE.with_borrow_mut(|s| {
+        if s.bindings.len() < 512 && n <= 1024 && m <= 1024 {
+            s.bindings.push(("Values".into(), name.into(), ty.into()));
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fh_finish(status: u64, ptr: *const u8, len: usize) {
+    // SAFETY: the result remains alive for the duration of Bridge.finish.
+    let result = unsafe { text(ptr, len) };
+    protocol(STATE.with_borrow_mut(|s| s.finish(status as i32, result)));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fh_library() -> usize {
+    STATE.with_borrow_mut(|s| {
+        s.text = include_str!("std.pack").into();
+        s.text.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fh_check_only() -> u64 {
+    STATE.with_borrow(|s| u64::from(s.check_only))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fh_checked(start: usize, end: usize, ptr: *const u8, len: usize) {
+    // SAFETY: the native checker keeps the message alive for this call.
+    let message = unsafe { text(ptr, len) };
+    let errors = if message.is_empty() {
+        vec![]
+    } else {
+        vec![wire::Diagnostic {
+            start,
+            end,
+            message: message[..message.floor_char_boundary(4096)].into(),
+        }]
+    };
+    protocol(send(Worker::Diagnostics { errors }));
+}

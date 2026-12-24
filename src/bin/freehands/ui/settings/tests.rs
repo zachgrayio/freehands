@@ -225,6 +225,8 @@ async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<
         screen.contains("[x] bash") && screen.contains("[ ] custom"),
         "{screen}"
     );
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    assert!(screen.contains("[ ] blood"), "{screen}");
     click(&mut menu, "[ ] custom");
     press(&mut menu, Key::Esc);
     click(&mut menu, "auto_providers");
@@ -234,7 +236,9 @@ async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<
     click(&mut menu, "[x] bash");
     click(&mut menu, "Apply");
     assert!(menu.changed().await.is_some());
-    let expected: Vec<_> = ToolMode::bundled().filter(|m| m.name() != "bash").collect();
+    let expected: Vec<_> = ToolMode::auto_defaults()
+        .filter(|m| m.name() != "bash")
+        .collect();
     assert_eq!(
         freehands::config(dir.path())?["auto_providers"],
         json!(expected)
