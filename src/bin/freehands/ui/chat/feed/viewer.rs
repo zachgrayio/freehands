@@ -14,9 +14,19 @@ use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_DOCUMENT: u64 = 1 << 20;
 
+#[derive(Clone, Copy)]
+enum ZoomAction {
+    Out,
+    In,
+    Fit,
+    Native,
+}
+
 pub(in crate::ui::chat) struct Viewer {
     name: String,
     image: bool,
+    view: super::images::ImageView,
+    controls: Vec<(Rect, ZoomAction)>,
     pub(in crate::ui::chat) feed: Feed,
     loading: Option<JoinHandle<Option<Feed>>>,
 }
@@ -104,7 +114,7 @@ impl Ui {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 selection.cancel();
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                let movement = match key.code {
+                match key.code {
                     KeyCode::Char('q' | 'c' | 'C') if ctrl => {
                         self.viewer = None;
                         return self.prompt.input(event);
@@ -113,25 +123,49 @@ impl Ui {
                         self.viewer = None;
                         return Input::None;
                     }
-                    KeyCode::Up => Scroll::Lines(-1),
-                    KeyCode::Down => Scroll::Lines(1),
-                    KeyCode::PageUp => Scroll::PageUp,
-                    KeyCode::PageDown => Scroll::PageDown,
-                    KeyCode::Home => Scroll::First,
-                    KeyCode::End => Scroll::Latest,
+                    _ if viewer.image => viewer.image_key(key.code),
+                    KeyCode::Up => viewer.feed.scroll(Scroll::Lines(-1)),
+                    KeyCode::Down => viewer.feed.scroll(Scroll::Lines(1)),
+                    KeyCode::PageUp => viewer.feed.scroll(Scroll::PageUp),
+                    KeyCode::PageDown => viewer.feed.scroll(Scroll::PageDown),
+                    KeyCode::Home => viewer.feed.scroll(Scroll::First),
+                    KeyCode::End => viewer.feed.scroll(Scroll::Latest),
                     _ => return Input::None,
-                };
-                viewer.feed.scroll(movement);
+                }
             }
             Event::Mouse(m) => {
                 let pos = Position::new(m.column, m.row);
                 match m.kind {
+                    Mouse::ScrollUp if viewer.image => {
+                        if m.modifiers.contains(KeyModifiers::CONTROL) {
+                            viewer.zoom(ZoomAction::In);
+                        } else if m.modifiers.contains(KeyModifiers::SHIFT) {
+                            viewer.pan_fraction(-1, 0, 8);
+                        } else {
+                            viewer.pan_fraction(0, -1, 8);
+                        }
+                    }
+                    Mouse::ScrollDown if viewer.image => {
+                        if m.modifiers.contains(KeyModifiers::CONTROL) {
+                            viewer.zoom(ZoomAction::Out);
+                        } else if m.modifiers.contains(KeyModifiers::SHIFT) {
+                            viewer.pan_fraction(1, 0, 8);
+                        } else {
+                            viewer.pan_fraction(0, 1, 8);
+                        }
+                    }
+                    Mouse::ScrollLeft if viewer.image => viewer.pan_fraction(-1, 0, 8),
+                    Mouse::ScrollRight if viewer.image => viewer.pan_fraction(1, 0, 8),
                     Mouse::ScrollUp => viewer.feed.scroll(Scroll::Lines(-3)),
                     Mouse::ScrollDown => viewer.feed.scroll(Scroll::Lines(3)),
                     Mouse::Down(Left) => selection.begin(pos),
                     Mouse::Drag(Left) => selection.extend(pos),
                     Mouse::Up(Left) if selection.release_is_click(pos) => {
-                        if let Some(link) = viewer
+                        if let Some(&(_, action)) =
+                            viewer.controls.iter().find(|(rect, _)| rect.contains(pos))
+                        {
+                            viewer.zoom(action);
+                        } else if let Some(link) = viewer
                             .feed
                             .link_at(pos, self.theme.palette())
                             .map(str::to_owned)
@@ -165,12 +199,14 @@ impl Viewer {
         if super::images::supported(&path) {
             let image = feed
                 .images
-                .file(&name, None)
+                .viewer_file(&name)
                 .ok_or("Image previews are disabled")?;
             feed.push(Kind::Image(Box::new(image)), "");
             return Ok(Self {
                 name,
                 image: true,
+                view: Default::default(),
+                controls: Vec::new(),
                 feed,
                 loading: None,
             });
@@ -205,12 +241,54 @@ impl Viewer {
         Ok(Self {
             name,
             image: false,
+            view: Default::default(),
+            controls: Vec::new(),
             feed: Feed::default(),
             loading: Some(loading),
         })
     }
 
+    fn zoom(&mut self, action: ZoomAction) {
+        let metrics = self.feed.images.metrics(0);
+        match action {
+            ZoomAction::In => self.view.zoom_in(metrics),
+            ZoomAction::Out => self.view.zoom_out(metrics),
+            ZoomAction::Fit => self.view.reset_fit(),
+            ZoomAction::Native => self.view.set_native(),
+        }
+    }
+
+    fn pan_fraction(&mut self, dir_x: i32, dir_y: i32, divisor: i32) {
+        let Some(metrics) = self.feed.images.metrics(0) else {
+            return;
+        };
+        let step_x = (i32::from(metrics.viewport.width) / divisor).max(24);
+        let step_y = (i32::from(metrics.viewport.height) / divisor).max(24);
+        self.view.pan(dir_x * step_x, dir_y * step_y, Some(metrics));
+    }
+
+    fn image_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Char('+' | '=') => self.zoom(ZoomAction::In),
+            KeyCode::Char('-' | '_') => self.zoom(ZoomAction::Out),
+            KeyCode::Char('0') => self.zoom(ZoomAction::Fit),
+            KeyCode::Char('1') => self.zoom(ZoomAction::Native),
+            KeyCode::Left => self.pan_fraction(-1, 0, 8),
+            KeyCode::Right => self.pan_fraction(1, 0, 8),
+            KeyCode::Up => self.pan_fraction(0, -1, 8),
+            KeyCode::Down => self.pan_fraction(0, 1, 8),
+            KeyCode::PageUp => self.pan_fraction(0, -1, 2),
+            KeyCode::PageDown => self.pan_fraction(0, 1, 2),
+            KeyCode::Home => {
+                self.view.pan_x = 0;
+                self.view.pan_y = 0;
+            }
+            _ => (),
+        }
+    }
+
     pub(in crate::ui::chat) fn draw(&mut self, f: &mut Frame, p: Palette) {
+        self.controls.clear();
         let [title, body, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(0),
@@ -224,6 +302,41 @@ impl Viewer {
                 .bg(p.panel),
             title,
         );
+        if self.image {
+            let metrics = self.feed.images.metrics(0);
+            if let Some(metrics) = metrics {
+                self.view.clamp_pan(metrics);
+            }
+            let pct = self.view.effective_percent(metrics);
+            let label = match self.view.zoom {
+                super::images::ImageZoom::Fit => format!("Fit {pct}%"),
+                super::images::ImageZoom::Percent(_) => format!("{pct}%"),
+            };
+            let items: [(&str, Option<ZoomAction>); 5] = [
+                ("[-] ", Some(ZoomAction::Out)),
+                (&label, None),
+                (" [+]", Some(ZoomAction::In)),
+                (" [Fit]", Some(ZoomAction::Fit)),
+                (" [100%]", Some(ZoomAction::Native)),
+            ];
+            let total: usize = items.iter().map(|(s, _)| s.len()).sum::<usize>() + 1;
+            if usize::from(title.width) > self.name.len() + total + 3 {
+                let mut x = title.right().saturating_sub(total as u16);
+                for (text, action) in items {
+                    let w = text.len() as u16;
+                    let rect = Rect::new(x, title.y, w, 1);
+                    let style = match action {
+                        Some(_) => Style::new().fg(p.text).bg(p.panel),
+                        None => Style::new().fg(p.muted).bg(p.panel),
+                    };
+                    f.render_widget(Span::styled(text, style), rect);
+                    if let Some(action) = action {
+                        self.controls.push((rect, action));
+                    }
+                    x = x.saturating_add(w);
+                }
+            }
+        }
         let hint = if self.loading.is_some() {
             self.feed.images.begin_frame();
             f.render_widget("  Loading…".fg(p.muted), body);
@@ -232,8 +345,17 @@ impl Viewer {
             && let Some(Kind::Image(image)) = self.feed.lines.first().map(|row| &row.kind)
         {
             self.feed.images.begin_frame();
-            self.feed.images.fullscreen(f, body, image, p);
-            " Esc close"
+            self.feed.images.fullscreen(f, body, image, self.view, p);
+            if self
+                .feed
+                .images
+                .metrics(0)
+                .is_some_and(|m| m.max_pan != (0, 0))
+            {
+                " Esc close  ·  +/- zoom  ·  0 fit  ·  1 100%  ·  ↑↓←→/scroll pan"
+            } else {
+                " Esc close  ·  +/- zoom  ·  0 fit  ·  1 100%"
+            }
         } else {
             self.feed.draw(f, body, p);
             " Esc close  ·  ↑↓ scroll  ·  PgUp/PgDn  ·  Home/End"

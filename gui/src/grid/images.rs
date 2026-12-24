@@ -23,9 +23,7 @@ impl GridSize {
         let limit = self.max_texture_dimension_2d.min(3072) as u16;
         Size::new(
             (width as u16).min(limit),
-            ((f32::from(area.height) * LINE * self.scale).floor() as u16)
-                .min(2048)
-                .min(limit),
+            ((f32::from(area.height) * LINE * self.scale).floor() as u16).min(limit),
         )
     }
 
@@ -41,6 +39,7 @@ impl GridSize {
 #[derive(Default)]
 pub struct GridFrame {
     pub buffer: Grid,
+    pub base: Option<ratatui::style::Color>,
     pub images: Vec<Placement>,
     /// Hit areas in grid cells. Pointer motion stays local to the window.
     pub hints: Vec<(Rect, &'static str)>,

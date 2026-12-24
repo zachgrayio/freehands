@@ -201,3 +201,31 @@ fn atlas_reuses_scroll_pixels_but_never_aliases_sessions() {
     assert_eq!(pictures.rasterize(id, 1, 1).data, [0; 4]);
     assert_eq!(pictures.rasterize(0, 1, 1).data, [255]);
 }
+
+#[test]
+fn viewer_title_bar_does_not_cover_body_images_with_opaque_fills() {
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+    let base = Ink::Rgb(15, 17, 26);
+    let panel = Ink::Rgb(24, 28, 42);
+    let mut buffer = Grid::empty(Rect::new(0, 0, 20, 6));
+    buffer.set_style(buffer.area, Style::default().bg(base));
+    buffer.set_style(Rect::new(0, 0, 20, 1), Style::default().bg(panel));
+    let explicit = GridFrame {
+        buffer: buffer.clone(),
+        base: Some(base),
+        ..Default::default()
+    };
+    let inferred = GridFrame {
+        buffer,
+        ..Default::default()
+    };
+    for frame in [explicit, inferred] {
+        let detected = base_color(&frame);
+        assert_eq!(detected, base);
+        let fills = backgrounds(&frame.buffer, 1., detected);
+        assert_eq!(fills.len(), 1, "only the top title bar should emit a fill");
+        assert_eq!(fills[0].top, 0.);
+        assert_eq!(fills[0].height, LINE);
+    }
+}

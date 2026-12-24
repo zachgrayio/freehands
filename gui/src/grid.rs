@@ -272,6 +272,29 @@ fn shape(fonts: &mut FontSystem, face: Face, symbol: &str, style: usize) -> Buff
     text
 }
 
+fn base_color(frame: &GridFrame) -> Ink {
+    if let Some(base @ Ink::Rgb(..)) = frame.base {
+        return base;
+    }
+    // Fall back to the dominant RGB background so a top title bar (e.g.
+    // Viewer or Warnings) never causes body fills to cover images below.
+    let mut counts: Vec<(Ink, usize)> = Vec::new();
+    for cell in &frame.buffer.content {
+        if !matches!(cell.bg, Ink::Rgb(..)) {
+            continue;
+        }
+        if let Some((_, count)) = counts.iter_mut().find(|(c, _)| *c == cell.bg) {
+            *count += 1;
+        } else {
+            counts.push((cell.bg, 1));
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .map_or(Ink::Rgb(0, 0, 0), |(color, _)| color)
+}
+
 fn gpu_resources(cx: &SurfaceRenderCx<'_>) -> (Viewport, TextAtlas, TextRenderer) {
     let device = cx.device;
     let cache = Cache::new(device);
@@ -324,11 +347,7 @@ impl Painter {
         self.face = face;
         // Only copy frames which require normalization. Use the active
         // theme's colors for Reset, rather than substituting Phosphor.
-        let base = grid
-            .content
-            .iter()
-            .find_map(|c| matches!(c.bg, Ink::Rgb(..)).then_some(c.bg))
-            .unwrap_or(Ink::Rgb(0, 0, 0));
+        let base = base_color(frame);
         let mut normalized;
         let grid = if grid.content.iter().any(|c| {
             !matches!(c.fg, Ink::Rgb(..))

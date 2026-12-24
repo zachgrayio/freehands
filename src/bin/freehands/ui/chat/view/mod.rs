@@ -112,6 +112,10 @@ impl Ui {
                 graphics.hints = self.composer.hints();
             }
             let p = self.theme.palette();
+            #[cfg(feature = "gui")]
+            {
+                graphics.base = Some(p.base);
+            }
             overlay(f, p);
             // Selection reads plain cells. Even modal dialogs must finish
             // painting before we decide whether the preview is unobscured.

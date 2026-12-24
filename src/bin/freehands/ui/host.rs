@@ -45,6 +45,8 @@ pub(super) struct Graphics {
     // None means the feed was not drawn, e.g. behind full-screen settings.
     pub kitty: Option<Vec<u32>>,
     #[cfg(feature = "gui")]
+    pub base: Option<ratatui::style::Color>,
+    #[cfg(feature = "gui")]
     pub images: Vec<freehands_gui::Placement>,
     #[cfg(feature = "gui")]
     pub hints: Vec<(ratatui::layout::Rect, &'static str)>,

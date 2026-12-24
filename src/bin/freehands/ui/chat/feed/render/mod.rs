@@ -447,7 +447,7 @@ impl Feed {
             if let Kind::Image(image) = &row.kind {
                 let indent = rect.width.min(if rail { 4 } else { 2 });
                 let body = Rect::new(rect.x + indent, y, rect.width - indent, height);
-                self.images.request(index, image, body, cut, false);
+                self.images.request(index, image, body, cut, None);
                 if image.height == 0 {
                     row.paint(f, rect, cut, p, None, rail);
                 } else if rail {
