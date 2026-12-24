@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+
 class Reset(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="freehands reset ")
@@ -29,6 +30,9 @@ class Reset(unittest.TestCase):
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode == 0, ok, result.stderr)
+        if not ok:
+            self.assertIn("Reset stopped:", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
         return result.stdout
 
     def test_preview_single_both_and_repeat(self):
@@ -56,6 +60,18 @@ class Reset(unittest.TestCase):
         self.reset("--apply", "nbb")
         self.assertEqual(json.loads(self.config.read_bytes()), {"tool": "sql"})
         self.assertTrue((self.modes / "babashka.toml").exists())
+
+    def test_invalid_args_refused_before_changes(self):
+        before = '{"auto_providers":["babashka","nbb"]}'
+        self.config.write_text(before)
+        registration = self.modes / "nbb.toml"
+        for args in ('42', '"nbb"', '[false]', '["optional_code_modes/nbb/worker.mjs", 42]'):
+            with self.subTest(args=args):
+                registration.write_text(f'name="nbb"\nargs={args}')
+                self.reset("--apply", ok=False)
+                self.assertTrue(registration.exists())
+                self.assertTrue((self.modes / "babashka.toml").exists())
+                self.assertEqual(self.config.read_text(), before)
 
     def test_refuse_dropin_or_unrelated_registration_before_changes(self):
         dropin = self.modes / "nbb"

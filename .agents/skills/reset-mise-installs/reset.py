@@ -91,9 +91,12 @@ def reset(exe, home, targets, apply):
         if path.exists():
             with path.open("rb") as file:
                 plugin = tomllib.load(file)
+            args = plugin.get("args")
+            if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                raise ValueError(f"Expected args to be a list of strings in {name}.toml")
             suffix = ("optional_code_modes", name, WORKERS[name])
             if plugin.get("name") != name or not any(
-                Path(arg).parts[-3:] == suffix for arg in plugin.get("args", [])
+                Path(arg).parts[-3:] == suffix for arg in args
             ):
                 raise ValueError(f"Not a shipped {name} registration; refusing to remove it")
             remove.append(name)

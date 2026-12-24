@@ -345,3 +345,28 @@ fn auto_boot_and_code_menu_offer_only_missing_optional_workers() -> anyhow::Resu
     );
     Ok(())
 }
+
+#[test]
+fn code_menu_promotes_newly_registered_modes_before_auto() -> anyhow::Result<()> {
+    use freehands::shell::ToolMode;
+    let home = tempfile::tempdir()?;
+    let mut ui = Ui::default();
+    let (installed, mut pending) = ToolMode::catalog(home.path(), |_| {})?;
+    // Simulate a stale snapshot using an already registered bundled worker.
+    let bash = "bash".parse::<ToolMode>().expect("mode");
+    assert!(bash.registered());
+    pending[0].mode = bash;
+    ui.prompt.pending_modes = pending;
+    ui.prompt.code_modes = installed.iter().copied().filter(|m| *m != bash).collect();
+    ui.prompt.set("/code ");
+    for _ in 0..2 {
+        ui.prompt.suggest();
+        let mut expected: Vec<_> = installed
+            .iter()
+            .map(|m| format!("/code {}", m.name()))
+            .collect();
+        expected.extend(["/code auto".into(), "/code nbb".into()]);
+        assert_eq!(ui.prompt.menu, expected);
+    }
+    Ok(())
+}

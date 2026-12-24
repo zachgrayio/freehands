@@ -193,7 +193,14 @@ impl Prompt {
                     match name {
                         "theme" => Theme::value_variants().iter().for_each(|t| add(t.name())),
                         "code" => {
-                            self.code_modes.iter().for_each(|mode| add(mode.name()));
+                            // /code, Settings or another tab can publish a provider
+                            // after this catalog snapshot. Keep installed IDs sorted.
+                            let installed = &mut self.code_modes;
+                            for p in self.pending_modes.extract_if(.., |p| p.mode.registered()) {
+                                let i = installed.partition_point(|m| m.name() < p.mode.name());
+                                installed.insert(i, p.mode);
+                            }
+                            installed.iter().for_each(|mode| add(mode.name()));
                             add("auto");
                             for provider in &self.pending_modes {
                                 add(provider.mode.name());
@@ -230,7 +237,6 @@ impl Prompt {
             self.menu = items;
         }
     }
-    // Settings or another desktop session may have installed it since open.
     pub fn pending_provider(&self, name: &str) -> Option<&freehands::shell::PendingProvider> {
         self.pending_modes
             .iter()
