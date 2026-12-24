@@ -107,7 +107,7 @@ impl Ui {
                     .await?;
                 a.switch_code_mode(prepared, reads, context.block).await?;
                 self.drafts.reset_views();
-                self.prompt.notebooks = a.auto_notebooks().collect();
+                self.sync_code_mode(a);
                 #[cfg(feature = "gui")]
                 term.listen(a).await;
                 self.feed.line(format!(

@@ -1502,3 +1502,38 @@ async fn auto_view_preserves_drafts_without_restricting_tools() -> anyhow::Resul
     assert_eq!(sessions[0].code_mode.expect("session mode").name(), "auto");
     Ok(())
 }
+
+#[tokio::test]
+async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_defaults()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let config = home.path().join("config.json");
+    let initial = r#"{"auto_providers":["bash","missing_provider"]}"#;
+    fs::write(&config, initial)?;
+    let (_, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Auto · 1/2").await;
+    term.type_keys("\x1b[15~");
+    term.until("missing_provider:").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+    assert_eq!(saved["auto_providers"], json!(["bash", "missing_provider"]));
+    assert!(saved.get("tool").is_none());
+    // The enabled set stays the same. A reload must still replace the warning.
+    saved["auto_providers"] = json!(["bash"]);
+    fs::write(&config, serde_json::to_vec(&saved)?)?;
+    term.type_keys("/code auto\r");
+    term.until("Auto · 1/1").await;
+    term.type_keys("/code bash\r");
+    term.until("Bash · /code auto").await;
+    let sessions = freehands::session::list(home.path(), dir.path())?;
+    let id = &sessions.first().expect("mode saved to session").id;
+    term.type_keys("/reset\r");
+    term.until("Auto · 1/1").await;
+    term.type_keys(&format!("/resume {id}\r"));
+    term.until("Bash · /code auto").await;
+    Ok(())
+}

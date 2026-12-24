@@ -153,6 +153,20 @@ impl Ui {
         }
     }
 
+    // Keep the model-facing list, status and warnings on the same committed selection.
+    fn sync_code_mode(&mut self, a: &Agent) {
+        self.prompt.notebooks = a.auto_notebooks().collect();
+        let mode = a.settings.tool;
+        let failures = a.settings.auto_failures();
+        self.warnings.set_providers(failures);
+        self.composer.mode = if mode.is_auto() {
+            let n = self.prompt.notebooks.len();
+            format!("Auto · {n}/{} ▾", n + failures.len())
+        } else {
+            format!("{} · /code auto", clean(mode.label()))
+        };
+    }
+
     async fn apply_auto(&mut self, a: &mut Agent, _term: &mut Terminal) -> bool {
         #[cfg(feature = "gui")]
         if let Terminal::Native { panel, .. } = _term
@@ -171,7 +185,7 @@ impl Ui {
                 .line(format!("Error: Auto update failed: {error:#}"));
             return false;
         }
-        self.prompt.notebooks = a.auto_notebooks().collect();
+        self.sync_code_mode(a);
         self.drafts.retain(&self.prompt.notebooks);
         let names = self
             .prompt
