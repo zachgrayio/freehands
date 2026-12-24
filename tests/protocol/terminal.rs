@@ -206,7 +206,10 @@ async fn ctrl_g_prioritizes_a_rejected_steer_without_draining_enter_followups() 
         json!({"type":"response.created","response":{"id":"r1"}}),
     )
     .await;
-    term.until("Steer").await;
+    #[cfg(unix)]
+    term.until("Steer      Ctrl+G").await;
+    #[cfg(windows)]
+    term.until("Steer      Ctrl+Enter").await;
     term.type_keys("later\r");
     term.until("queued").await;
     term.type_keys("priority\x07");

@@ -4,6 +4,8 @@ use futures_util::{StreamExt, stream::BoxStream};
 
 type Item = std::io::Result<Event>;
 pub(super) struct EventStream {
+    // Native events distinguish Enter modifiers. Unix consoles negotiate them.
+    pub(super) modified_enter: bool,
     #[cfg(windows)]
     native: bool,
     keys: BoxStream<'static, Item>,
@@ -31,6 +33,7 @@ fn ignored_motion(item: &std::io::Result<Event>) -> bool {
 impl EventStream {
     pub(super) fn new(keys: impl futures_util::Stream<Item = Item> + Send + 'static) -> Self {
         Self {
+            modified_enter: true,
             #[cfg(windows)]
             native: false,
             keys: keys.map(normalize).boxed(),

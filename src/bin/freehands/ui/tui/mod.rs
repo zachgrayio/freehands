@@ -194,6 +194,11 @@ pub(super) async fn start(
         EnableBracketedPaste,
         mouse
     )?;
+    // Query before stdout capture and before starting the event reader. A
+    // terminal can still send modified Enter without advertising support,
+    // so this only selects a hint and never disables a shortcut.
+    let modified_enter =
+        cfg!(windows) || crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     // Windows reports modifiers natively; its legacy console rejects
     // keyboard enhancement commands. ANSI terminals can opt in here.
     #[cfg(not(windows))]
@@ -205,16 +210,9 @@ pub(super) async fn start(
     )?;
     // Declare after TerminalGuard so errors restore stdout before teardown.
     let capture = super::capture::start()?;
-    let agent = chat::drive(
-        settings,
-        cwd,
-        options,
-        model,
-        effort,
-        term,
-        EventStream::new(crossterm::event::EventStream::new()),
-    )
-    .await?;
+    let mut keys = EventStream::new(crossterm::event::EventStream::new());
+    keys.modified_enter = modified_enter;
+    let agent = chat::drive(settings, cwd, options, model, effort, term, keys).await?;
     drop(capture);
     drop(guard);
     if let Some(hint) = agent.as_ref().and_then(resume_hint) {

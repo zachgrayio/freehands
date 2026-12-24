@@ -131,9 +131,9 @@ For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDE
 Press **Enter** to send. While the agent works, choose when it should receive your message:
 
 - **Queue** (Enter) waits for the turn to finish. Click **↗** on a queued message to prioritize it or **×** to remove it. Alt+Up recalls the latest pending message into the composer.
-- **Steer** (Ctrl+G or Ctrl+Enter, also Cmd+Enter on macOS) tries to reach the active response. The same button reads **Next step** when live steering is unavailable, including during tool execution. If steering is rejected, the message waits for the next step. If the turn finishes first, it becomes a follow-up.
+- **Steer** (Ctrl+Enter, or Cmd+Enter on macOS) tries to reach the active response. The same button reads **Next step** when live steering is unavailable, including during tool execution. If steering is rejected, the message waits for the next step. If the turn finishes first, it becomes a follow-up.
 
-Use Ctrl+G if your terminal treats Ctrl+Enter as Enter. Shift+Enter or Alt+Enter inserts a newline where supported. **Stop** (Esc) interrupts the turn; prioritizing a message does not stop a running command.
+On Unix, the terminal UI shows **Ctrl+G** instead if it cannot confirm enhanced keyboard support. If Freehands later receives Ctrl+Enter or Cmd+Enter, it updates the hint. You can always use Ctrl+G if the terminal sends plain Enter for both keys. Shift+Enter or Alt+Enter inserts a newline where supported. **Stop** (Esc) interrupts the turn; prioritizing a message does not stop a running command.
 
 ChatGPT login defaults to WebSockets and can fall back to HTTP/2 before submission, never after sending a WebSocket request. `--chatgpt-websocket=false` selects HTTP/2 and uses **Next step** instead of **Steer**.
 

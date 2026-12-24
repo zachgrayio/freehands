@@ -16,11 +16,22 @@ pub(super) enum Action {
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) show_ctrl_g: bool,
     hits: Vec<(Rect, Action)>,
     pressed: Option<Action>,
 }
 
 impl Controls {
+    pub(super) fn priority_key(&self) -> &'static str {
+        if self.show_ctrl_g {
+            "Ctrl+G"
+        } else if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        }
+    }
+
     #[cfg(feature = "gui")]
     pub(super) fn hints(&self) -> Vec<(Rect, &'static str)> {
         self.hits
@@ -31,7 +42,10 @@ impl Controls {
                     match action {
                         Action::Send => "Send message · Enter",
                         Action::Queue => "Send after this turn · Enter",
-                        Action::Priority => "Send as soon as possible · Ctrl+G or Ctrl+Enter",
+                        Action::Priority if cfg!(target_os = "macos") => {
+                            "Send as soon as possible · Cmd+Enter"
+                        }
+                        Action::Priority => "Send as soon as possible · Ctrl+Enter",
                         Action::Stop => "Stop this turn · Esc",
                         Action::Promote(_) => "Send this follow-up as soon as possible",
                         Action::Remove(_) => "Remove from queue",
@@ -64,14 +78,7 @@ impl Controls {
     }
 
     // Fill from the right edge. Record exactly the painted cells, never the gaps.
-    fn button(
-        &mut self,
-        f: &mut Frame,
-        row: &mut Rect,
-        action: Action,
-        text: &'static str,
-        p: Palette,
-    ) {
+    fn button(&mut self, f: &mut Frame, row: &mut Rect, action: Action, text: &str, p: Palette) {
         let width = text.width() as u16;
         if row.is_empty() || row.width < width {
             return;
@@ -106,10 +113,14 @@ impl Controls {
         }
         let compact = area.width < 32;
         self.button(f, &mut row, Action::Stop, " ■ ", p);
+        let wide;
         let priority = match (area.width, live) {
             (..32, _) => " ↗ ",
-            (52.., true) => " ↗ Steer      Ctrl+G ",
-            (52.., false) => " ↗ Next step  Ctrl+G ",
+            (52.., _) => {
+                let action = if live { "Steer" } else { "Next step" };
+                wide = format!(" ↗ {action:<9}  {} ", self.priority_key());
+                &wide
+            }
             (_, true) => "   ↗ Steer   ",
             (_, false) => " ↗ Next step ",
         };
