@@ -187,3 +187,44 @@ pub(super) fn read_file(root: &Path, name: &Path, limit: u64) -> Option<Vec<u8>>
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() <= limit as usize).then_some(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_accepts_canonical_absolute_path_under_symlinked_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        fs::create_dir_all(real.join("src")).expect("src");
+        let file = real.join("src/main.rs");
+        fs::write(&file, "fn main() {}\n").expect("write");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let canonical_file = file.canonicalize().expect("canonical");
+        assert_eq!(
+            resolve(&link, Path::new(""), canonical_file.to_str().expect("utf8")),
+            Some(PathBuf::from("src/main.rs"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_handles_windows_case_and_verbatim_roots() {
+        let lower = Path::new(r"c:\work tree");
+        let verbatim = Path::new(r"\\?\C:\work tree");
+        assert_eq!(
+            resolve(lower, Path::new("docs"), "../src/main.rs"),
+            Some(PathBuf::from("src/main.rs"))
+        );
+        assert_eq!(
+            resolve(verbatim, Path::new("docs"), "guide.md"),
+            Some(PathBuf::from("docs/guide.md"))
+        );
+        assert_eq!(
+            resolve(lower, Path::new(""), r"C:\WORK TREE\src\main.rs"),
+            Some(PathBuf::from("src/main.rs"))
+        );
+    }
+}

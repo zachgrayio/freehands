@@ -175,12 +175,12 @@ impl Viewer {
                 loading: None,
             });
         }
-        let extension = path
+        let is_markdown = path
             .extension()
-            .or_else(|| path.file_name())
             .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .is_some_and(|ext| {
+                matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx")
+            });
         // File I/O, Markdown parsing and syntax highlighting stay off the
         // input loop. An abandoned load has no access to the replacement UI.
         let loading = tokio::task::spawn_blocking(move || {
@@ -190,15 +190,11 @@ impl Viewer {
                 return None;
             }
             feed.document = Some(path.parent()?.to_owned());
-            if matches!(extension.as_str(), "md" | "markdown" | "mdx") {
+            if is_markdown {
                 let raw = clean(text);
                 feed.markdown_rows(&raw, 0);
             } else {
-                let language = match extension.as_str() {
-                    "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => "js",
-                    _ => &extension,
-                };
-                let source = Cell::syntax(clean(text.strip_suffix('\n').unwrap_or(text)), language);
+                let source = Cell::for_path(clean(text.strip_suffix('\n').unwrap_or(text)), &path);
                 for (i, line) in source.source_lines().into_iter().enumerate() {
                     feed.push(Kind::Source(i + 1), line);
                 }
