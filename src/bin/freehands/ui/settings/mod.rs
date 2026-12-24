@@ -156,7 +156,8 @@ impl Menu {
             Ok(Action::Close) => self.page = None,
             Ok(Action::Apply) => {
                 if page.scope == Scope::Live && page.providers_changed() {
-                    let providers = page.configured_providers();
+                    let providers = (!page.data["auto_providers"].is_null())
+                        .then(|| page.configured_providers());
                     let home = page.home.clone();
                     self.job = Some(tokio::spawn(async move {
                         freehands::agent::PreparedCodeMode::auto(&home, providers)

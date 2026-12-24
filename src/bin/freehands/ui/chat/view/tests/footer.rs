@@ -267,3 +267,23 @@ fn warnings_only_appear_after_output_and_remain_outside_chat() {
     key(&mut ui, KeyCode::Esc);
     assert!(!snapshot(&mut ui, 80, 24).contains(long));
 }
+
+#[test]
+fn code_mode_control_opens_choices_without_replacing_drafts() {
+    let mut ui = sample();
+    ui.composer.mode = "Auto · 1/2 ▾".into();
+    ui.warnings.set_providers(&["bad: invalid worker".into()]);
+    let screen = snapshot(&mut ui, 80, 24);
+    assert!(screen.contains("F5 warnings"));
+    click(&mut ui, &screen, "Auto · 1/2");
+    assert!(ui.prompt.menu.iter().any(|s| s == "/code auto"));
+    ui.prompt.set("keep this draft");
+    let screen = snapshot(&mut ui, 40, 20);
+    click(&mut ui, &screen, "Auto · 1/2");
+    assert_eq!(ui.prompt.area.lines(), ["keep this draft"]);
+    key(&mut ui, KeyCode::F(5));
+    assert!(snapshot(&mut ui, 80, 24).contains("bad: invalid worker"));
+    key(&mut ui, KeyCode::Esc);
+    ui.warnings.set_providers(&[]);
+    assert!(!snapshot(&mut ui, 80, 24).contains("F5 warnings"));
+}

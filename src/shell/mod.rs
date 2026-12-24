@@ -16,6 +16,7 @@ pub use notebook::{
 };
 
 mod plugin;
+pub(crate) use plugin::AutoProviders;
 pub use plugin::ToolMode;
 pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
     format!(

@@ -203,7 +203,7 @@ async fn help_does_not_split_reads_or_consume_prewarm_slots() -> Result<()> {
         demand: Default::default(),
     })?;
     agent.settings.tool = "auto".parse().expect("auto");
-    agent.settings.auto_tools = ["bash", "javascript"]
+    agent.settings.auto.enabled = ["bash", "javascript"]
         .map(|id| id.parse().expect("mode"))
         .to_vec();
     let calls = [

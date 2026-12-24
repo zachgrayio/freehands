@@ -1,4 +1,4 @@
-//! Read-only process-wide diagnostics. Keep scroll state local to each chat.
+//! Process-wide output plus diagnostics for this chat’s active Auto selection.
 use super::{Interaction, clean, theme::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -14,6 +14,7 @@ const NEW_ISSUE: &str = "https://github.com/zachgrayio/freehands/issues/new";
 pub(super) struct Warnings {
     pub log: watch::Receiver<VecDeque<u8>>,
     pub open: bool,
+    providers: String,
     from_end: u16,
     pub body: Rect,
     copy: Rect,
@@ -26,6 +27,7 @@ impl Default for Warnings {
         Self {
             log: crate::ui::capture::subscribe(),
             open: false,
+            providers: String::new(),
             from_end: 0,
             body: Rect::default(),
             copy: Rect::default(),
@@ -37,12 +39,30 @@ impl Default for Warnings {
 }
 impl Warnings {
     pub fn available(&self) -> bool {
-        !self.log.borrow().is_empty()
+        !self.providers.is_empty() || !self.log.borrow().is_empty()
+    }
+
+    pub fn set_providers(&mut self, failures: &[String]) {
+        self.providers = if failures.is_empty() {
+            String::new()
+        } else {
+            let reasons = failures.join("\n");
+            clean(&format!(
+                "Auto skipped these providers:\n{reasons}\nCheck /settings or repair the installation and restart Freehands."
+            ))
+        };
     }
 
     fn text(&self) -> String {
         let bytes: Vec<_> = self.log.borrow().iter().copied().collect();
-        clean(&String::from_utf8_lossy(&bytes))
+        let mut text = clean(&String::from_utf8_lossy(&bytes));
+        if !self.providers.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&self.providers);
+        }
+        text
     }
 
     fn open_link(&mut self, url: &'static str) {
@@ -108,7 +128,7 @@ impl Warnings {
 
     pub fn draw(&mut self, f: &mut Frame, p: Palette) {
         let screen = f.area();
-        let title = if screen.width >= 50 {
+        let title = if screen.width >= 50 && self.providers.is_empty() {
             " Warnings · stdout / stderr "
         } else {
             " Warnings "

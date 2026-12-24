@@ -9,6 +9,14 @@ use std::{
     sync::OnceLock,
 };
 
+/// Results of one Auto selection. Diagnostics belong to that selection, not
+/// the process-wide registry or the model transcript.
+#[derive(Clone, Default)]
+pub(crate) struct AutoProviders {
+    pub enabled: Vec<ToolMode>,
+    pub failures: Vec<String>,
+}
+
 /// One code mode selected for a session. IDs also appear in saved journals.
 #[derive(
     Clone,
@@ -286,13 +294,42 @@ impl ToolMode {
         Ok(())
     }
 
-    // Explicit lists still reject typos and missing providers. Only the bundled
-    // C++ runtime is optional when a usable alternative remains.
+    // Only Bazel distributions declare an expected bundle. Never add an absent
+    // ID to the probe list: it could resolve to a user installation instead.
+    fn missing_bundled(root: &Path, expected: &str, candidates: &[Self]) -> Vec<String> {
+        expected
+            .split(',')
+            .filter_map(|id| {
+                let mode = id.parse::<Self>().ok()?;
+                if candidates.contains(&mode) {
+                    return None;
+                }
+                Some(match mode.load(root) {
+                    Err(e) => format!("{id}: {e:#}"),
+                    Ok(_) => format!("{id}: restart Freehands to load the repaired provider"),
+                })
+            })
+            .collect()
+    }
+
+    // Strict validation (CLI overrides and live edits) rejects failed probes
+    // except for bundled C++ when a usable alternative remains.
     pub(crate) async fn auto_providers(
         home: &Path,
-        mut candidates: Vec<Self>,
+        requested: Option<Vec<Self>>,
         strict: bool,
-    ) -> Result<Vec<Self>> {
+    ) -> Result<AutoProviders> {
+        let mut warnings = Vec::new();
+        let mut candidates = match requested {
+            Some(ids) => ids,
+            None => {
+                let bundled = Self::bundled().collect::<Vec<_>>();
+                if let Some(expected) = option_env!("FREEHANDS_BUNDLED_MODES") {
+                    warnings = Self::missing_bundled(&binary_dir()?, expected, &bundled);
+                }
+                bundled
+            }
+        };
         let mut seen = std::collections::HashSet::new();
         if strict {
             for mode in &candidates {
@@ -308,7 +345,6 @@ impl ToolMode {
         }
         use futures_util::{StreamExt, stream};
         let mut failures = Vec::new();
-        let mut unavailable_cpp = None;
         let mut providers = Vec::new();
         let mut probes = stream::iter(candidates)
             .map(|mode| async move { (mode, mode.auto_probe(home).await) })
@@ -317,25 +353,28 @@ impl ToolMode {
             match result {
                 Ok(()) => providers.push(mode),
                 Err(e) if mode.is_bundled_cpp() => {
-                    unavailable_cpp = Some(format!("cpp: {e:#}"));
+                    warnings.push(format!("cpp: {e:#}"));
                 }
                 Err(e) => failures.push(format!("{}: {e:#}", mode.name())),
             }
         }
         if providers.is_empty() {
-            failures.extend(unavailable_cpp);
+            failures.extend(warnings);
+            anyhow::bail!(
+                "No usable auto providers. Check auto_providers and installed workers. {}",
+                failures.join("; ")
+            );
         }
-        ensure!(
-            !providers.is_empty(),
-            "No usable auto providers. Check auto_providers and installed workers. {}",
-            failures.join("; ")
-        );
         ensure!(
             !strict || failures.is_empty(),
             "Cannot enable auto providers: {}",
             failures.join("; ")
         );
-        Ok(providers)
+        warnings.extend(failures);
+        Ok(AutoProviders {
+            enabled: providers,
+            failures: warnings,
+        })
     }
     /// All available modes. Reading metadata never launches an executable.
     pub fn installed(home: &Path) -> Vec<Self> {
@@ -568,4 +607,18 @@ mod tests {
             fs::canonicalize(&target).expect("canonical target")
         );
     }
+}
+
+#[test]
+fn code_mode_missing_bundle_diagnoses_only_missing_or_broken_registrations() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("code_modes");
+    std::fs::create_dir(&dir)?;
+    std::fs::write(dir.join("broken.toml"), "not toml!")?;
+    let ready = "ready".parse().expect("valid ID");
+    let failures = ToolMode::missing_bundled(root.path(), "missing,ready,broken", &[ready]);
+    assert_eq!(failures.len(), 2);
+    assert!(failures[0].contains("missing.toml"));
+    assert!(failures[1].contains("Invalid code-mode manifest"));
+    Ok(())
 }
