@@ -1,5 +1,8 @@
 //! Discovery reads manifests without executing code. Sessions select providers
 //! independently; only immutable metadata and negotiated prompts are shared.
+mod mise;
+pub use mise::VerifiedInstall;
+
 use anyhow::{Context, Result, ensure};
 use arrayvec::ArrayString;
 use freehands_code_mode::{Capabilities, VERSION};
@@ -87,12 +90,68 @@ struct Plugin {
     #[serde(default)]
     editor: freehands_code_mode::Editor,
 }
+/// A provider awaiting explicit approval. Keep the displayed source and the
+/// installation path together, even if another provider appears meanwhile.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct PendingProvider {
+    /// Manifest ID, also the name of the directory.
+    pub mode: ToolMode,
+    /// Display name for the approval dialog.
+    pub label: String,
+    /// The trusted user or distribution directory containing plugin.toml.
+    pub directory: PathBuf,
+}
+
 struct Prompt {
     instructions: String,
     with_jobs: Option<String>,
 }
 // One trusted user registry per process. Never load a worker from session paths.
-static USER: OnceLock<(PathBuf, Vec<(ToolMode, Plugin)>)> = OnceLock::new();
+static USER: OnceLock<(PathBuf, Registry)> = OnceLock::new();
+
+// Active notebooks borrow metadata for the lifetime of the process. Settings
+// may append a verified installation, but must never replace an active worker.
+struct Registry {
+    plugins: Vec<(ToolMode, Plugin)>,
+    next: OnceLock<Box<Registry>>,
+}
+impl Registry {
+    fn user(home: &Path) -> Result<&'static Self> {
+        let (root, plugins) = USER.get_or_init(|| (home.to_owned(), Self::new(discover(home))));
+        ensure!(
+            root == home,
+            "Code mode registry belongs to another Freehands home"
+        );
+        Ok(plugins)
+    }
+    fn new(plugins: Vec<(ToolMode, Plugin)>) -> Self {
+        Self {
+            plugins,
+            next: OnceLock::new(),
+        }
+    }
+    fn get(&self, mode: ToolMode) -> Option<&Plugin> {
+        let mut registry = self;
+        loop {
+            if let Some((_, plugin)) = registry.plugins.iter().find(|(id, _)| *id == mode) {
+                return Some(plugin);
+            }
+            registry = registry.next.get()?;
+        }
+    }
+    fn append(&self, mode: ToolMode, plugin: Plugin) {
+        let mut registry = self;
+        let mut entry = Box::new(Self::new(vec![(mode, plugin)]));
+        while !registry.plugins.iter().any(|(id, _)| *id == mode) {
+            match registry.next.set(entry) {
+                Ok(()) => return,
+                Err(unused) => entry = unused,
+            }
+            registry = registry.next.get().expect("already initialized");
+        }
+    }
+}
 
 fn canonicalize_executable(exe: PathBuf) -> PathBuf {
     #[cfg(unix)]
@@ -126,13 +185,16 @@ static BUNDLED: std::sync::LazyLock<Vec<(ToolMode, Plugin)>> = std::sync::LazyLo
     plugins
 });
 fn discover(root: &Path) -> Vec<(ToolMode, Plugin)> {
-    discover_with(root, |_| {})
+    discover_with(&root.join("code_modes"), &mut Vec::new(), |_| {})
 }
 
-fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolMode, Plugin)> {
+fn discover_with(
+    directory: &Path,
+    pending: &mut Vec<PendingProvider>,
+    mut warn: impl FnMut(anyhow::Error),
+) -> Vec<(ToolMode, Plugin)> {
     let mut found = Vec::new();
-    let directory = root.join("code_modes");
-    let entries = match std::fs::read_dir(&directory) {
+    let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
@@ -152,29 +214,44 @@ fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolM
                 continue;
             }
         };
-        let (name, file) = if path.is_dir() {
+        let manual = path.is_dir();
+        let (name, file) = if manual {
             (path.file_name(), path.join("plugin.toml"))
         } else if path.extension().is_some_and(|s| s == "toml") {
             (path.file_stem(), path.clone())
         } else {
             continue;
         };
-        let load = || -> Result<_> {
+        let mut load = || -> Result<_> {
             let id = name
                 .and_then(|s| s.to_str())
                 .context("Non-UTF8 provider name")?
                 .parse::<ToolMode>()
                 .map_err(anyhow::Error::msg)?;
-            Ok((id, Plugin::read(&file, id.name())?))
+            let plugin = Plugin::parse(&file, id.name())?;
+            if manual && plugin.needs_mise(&path)? {
+                pending.push(PendingProvider {
+                    mode: id,
+                    label: plugin
+                        .label
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| id.name().to_owned()),
+                    directory: path.clone(),
+                });
+                return Ok(None);
+            }
+            Ok(Some((id, plugin.ready(&file)?)))
         };
         match load() {
-            Ok((id, _)) if found.iter().any(|(existing, _)| *existing == id) => {
+            Ok(None) => (),
+            Ok(Some((id, _))) if found.iter().any(|(existing, _)| *existing == id) => {
                 warn(anyhow::anyhow!(
-                    "Duplicate registration: {}",
-                    file.display()
+                    "Duplicate registration: ignoring {}; using {}",
+                    file.display(),
+                    directory.join(id.name()).join("plugin.toml").display()
                 ));
             }
-            Ok(provider) => found.push(provider),
+            Ok(Some(provider)) => found.push(provider),
             Err(e) => warn(e.context(file.display().to_string())),
         }
     }
@@ -182,16 +259,49 @@ fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolM
 }
 impl Plugin {
     fn read(file: &Path, id: &str) -> Result<Self> {
-        ensure!(id != "auto", "auto is a reserved selection, not a provider");
-        let dir = file.parent().context("Missing plugin directory")?;
-        let mut plugin: Plugin = toml::from_str(
+        Self::parse(file, id)?.ready(file)
+    }
+    fn needs_mise(&self, dir: &Path) -> Result<bool> {
+        if self.tools()?.is_empty() {
+            return Ok(false);
+        }
+        ensure!(
+            dir.join("mise.toml").is_file(),
+            "Missing mise.toml in {}",
+            dir.display()
+        );
+        Ok(true)
+    }
+    fn ready(mut self, file: &Path) -> Result<Self> {
+        ensure!(
+            self.tools()?.is_empty(),
+            "Unresolved tool in {}. Review mise.toml and mise.lock, then use code_mode install {}",
+            self.name,
+            self.name
+        );
+        self.resolve(file.parent().context("Missing plugin directory")?)?;
+        Ok(self)
+    }
+    fn parse(file: &Path, id: &str) -> Result<Self> {
+        let plugin = Self::manifest(file)
+            .with_context(|| format!("Unknown tool {id}: cannot load {}", file.display()))?;
+        ensure!(plugin.name == id, "Wrong plugin protocol or name for {id}");
+        Ok(plugin)
+    }
+    fn manifest(file: &Path) -> Result<Self> {
+        let plugin: Plugin = toml::from_str(
             &std::fs::read_to_string(file)
-                .with_context(|| format!("Unknown tool {id}: cannot read {}", file.display()))?,
+                .with_context(|| format!("Cannot read {}", file.display()))?,
         )
         .context("Invalid code-mode manifest")?;
         ensure!(
-            plugin.protocol == VERSION && plugin.name == id,
-            "Wrong plugin protocol or name for {id}"
+            plugin.name != "auto",
+            "auto is a reserved selection, not a provider"
+        );
+        ensure!(
+            plugin.protocol == VERSION,
+            "Wrong plugin protocol or name for {}",
+            plugin.name
         );
         ensure!(
             plugin
@@ -228,25 +338,38 @@ impl Plugin {
             c.persistent || !(c.bindings || c.pop || c.stack || c.managed_jobs),
             "Bindings, stack, pop and managed jobs require a persistent worker"
         );
+        Ok(plugin)
+    }
+    fn resolve(&mut self, dir: &Path) -> Result<()> {
         // Never search the workspace for the worker executable. Preserve symlinks
         // (notably Python virtual environments) when making paths absolute.
-        plugin.command = std::path::absolute(dir.join(&plugin.command))?;
+        self.command = std::path::absolute(dir.join(&self.command))?;
         #[cfg(windows)]
-        if plugin.command.extension().is_none() {
-            plugin.command.set_extension("exe");
+        if self.command.extension().is_none() {
+            self.command.set_extension("exe");
         }
         ensure!(
-            plugin.command.is_file(),
+            self.command.is_file(),
             "Missing plugin executable {}",
-            plugin.command.display()
+            self.command.display()
         );
-        for arg in &mut plugin.args {
+        for arg in &mut self.args {
             *arg = arg.replace(
                 "{plugin}",
                 dir.to_str().context("Non-UTF8 plugin directory")?,
             );
         }
-        Ok(plugin)
+        Ok(())
+    }
+    fn persist(&self, file: &Path) -> Result<()> {
+        use std::io::Write;
+        let root = file.parent().context("Missing registration directory")?;
+        std::fs::create_dir_all(root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        tmp.write_all(toml::to_string(self)?.as_bytes())?;
+        tmp.persist_noclobber(file)
+            .context("Cannot install registration; remove any existing registration first")?;
+        Ok(())
     }
 }
 impl ToolMode {
@@ -387,16 +510,42 @@ impl ToolMode {
         modes.dedup();
         modes
     }
-    /// Report malformed registrations only on explicit CLI discovery, never
-    /// on a GUI refresh or while the terminal is in raw mode.
-    pub fn list(home: &Path, mut warn: impl FnMut(anyhow::Error)) -> Result<Vec<Self>> {
-        let mut modes = Vec::new();
-        for root in [binary_dir()?.as_path(), home] {
-            modes.extend(discover_with(root, &mut warn).into_iter().map(|(id, _)| id));
-        }
+    /// List runnable modes and report malformed registrations to the caller.
+    pub fn list(home: &Path, warn: impl FnMut(anyhow::Error)) -> Result<Vec<Self>> {
+        Self::catalog(home, warn).map(|(installed, _)| installed)
+    }
+    /// Read installed and pending providers separately, without running either.
+    /// A verified registration takes precedence over its unresolved source.
+    pub fn catalog(
+        home: &Path,
+        mut warn: impl FnMut(anyhow::Error),
+    ) -> Result<(Vec<Self>, Vec<PendingProvider>)> {
+        let bin = binary_dir()?;
+        let bundled = discover_with(&bin.join("code_modes"), &mut Vec::new(), &mut warn);
+        let mut pending = Vec::new();
+        let user = discover_with(&home.join("code_modes"), &mut pending, &mut warn);
+        let mut modes: Vec<_> = bundled.into_iter().chain(user).map(|(id, _)| id).collect();
         modes.sort_by_key(|m| m.0);
         modes.dedup();
-        Ok(modes)
+
+        // Optional definitions are menu entries, never bundled workers.
+        // Discovery does not run mise or add them to Auto.
+        let mut optional = Vec::new();
+        discover_with(&bin.join("optional_code_modes"), &mut optional, warn);
+        for provider in optional {
+            // Never silently fall back to another source for a user-defined ID.
+            if !provider.mode.directory(home).try_exists()? {
+                pending.push(provider);
+            }
+        }
+        pending.retain(|p| !modes.contains(&p.mode));
+        Ok((modes, pending))
+    }
+    /// Read a provider ID and whether its tool placeholders require mise.
+    pub fn from_directory(dir: &Path) -> Result<(Self, bool)> {
+        let plugin = Plugin::manifest(&dir.join("plugin.toml"))?;
+        let id = plugin.name.parse().map_err(anyhow::Error::msg)?;
+        Ok((id, plugin.needs_mise(dir)?))
     }
     /// Highest-priority bundled provider. Never auto-select a user installation.
     pub fn preferred() -> Result<Self> {
@@ -419,30 +568,57 @@ impl ToolMode {
     }
     fn load(self, home: &Path) -> Result<Plugin> {
         let file = self.registration(home)?;
-        let manual = file.with_extension("").join("plugin.toml");
-        Plugin::read(if manual.exists() { &manual } else { &file }, self.name())
+        let manual = self.directory(home).join("plugin.toml");
+        if manual.exists() {
+            let plugin = Plugin::parse(&manual, self.name())?;
+            if !file.exists() || plugin.tools()?.is_empty() {
+                return plugin.ready(&manual);
+            }
+        }
+        if !file.exists()
+            && binary_dir()?
+                .join("optional_code_modes")
+                .join(self.name())
+                .join("plugin.toml")
+                .is_file()
+        {
+            anyhow::bail!(
+                "{} is not installed. Review the provider, then use code_mode install {}",
+                self.name(),
+                self.name()
+            );
+        }
+        Plugin::read(&file, self.name())
+    }
+    /// Directory for a manually supplied provider in the user registry.
+    pub fn directory(self, home: &Path) -> PathBuf {
+        home.join("code_modes").join(self.name())
+    }
+    fn install_target(self, home: &Path, source: Option<&Path>) -> Result<PathBuf> {
+        ensure!(
+            self.plugin().is_none(),
+            "A bundled or active provider already uses that name"
+        );
+        let file = self.registration(home)?;
+        let manual = self.directory(home);
+        if manual.try_exists()? {
+            let source = source.context("A manual installation already exists")?;
+            ensure!(
+                source.canonicalize()? == manual.canonicalize()?,
+                "A manual installation already exists"
+            );
+        }
+        ensure!(
+            !file.try_exists()?,
+            "Cannot install registration; remove any existing registration first"
+        );
+        Ok(file)
     }
     /// Install a trusted manifest. Keep executables and scripts at their original locations.
     pub fn install(self, home: &Path, dir: &Path) -> Result<()> {
-        use std::io::Write;
-        ensure!(
-            self.plugin().is_none(),
-            "A bundled provider already uses that name"
-        );
-        let file = self.registration(home)?;
+        let file = self.install_target(home, None)?;
         let dir = std::path::absolute(dir)?;
-        let plugin = Plugin::read(&dir.join("plugin.toml"), self.name())?;
-        ensure!(
-            !file.with_extension("").exists(),
-            "A manual installation already exists"
-        );
-        let root = home.join("code_modes");
-        std::fs::create_dir_all(&root)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-        tmp.write_all(toml::to_string(&plugin)?.as_bytes())?;
-        tmp.persist_noclobber(file)
-            .context("Cannot install registration; remove any existing registration first")?;
-        Ok(())
+        Plugin::read(&dir.join("plugin.toml"), self.name())?.persist(&file)
     }
     /// Remove only the managed manifest, never user programs or directories.
     pub fn uninstall(self, home: &Path) -> Result<()> {
@@ -454,16 +630,9 @@ impl ToolMode {
             !self.is_auto(),
             "auto is a reserved selection, not a provider"
         );
-        if !BUNDLED.iter().any(|(id, _)| *id == self) {
-            let (root, plugins) = USER.get_or_init(|| (home.to_owned(), discover(home)));
-            ensure!(
-                root == home,
-                "Code mode registry belongs to another Freehands home"
-            );
-            if !plugins.iter().any(|(id, _)| *id == self) {
-                self.load(home)?;
-                anyhow::bail!("Restart Freehands to load the newly installed provider");
-            }
+        if !BUNDLED.iter().any(|(id, _)| *id == self) && Registry::user(home)?.get(self).is_none() {
+            self.load(home)?;
+            anyhow::bail!("Restart Freehands to load the newly installed provider");
         }
         self.prepare().await
     }
@@ -486,7 +655,8 @@ impl ToolMode {
             .await?;
         Ok(())
     }
-    pub(crate) fn registered(self) -> bool {
+    /// Whether the running process already has a worker for this ID.
+    pub fn registered(self) -> bool {
         self.plugin().is_some()
     }
     fn plugin(self) -> Option<&'static Plugin> {
@@ -494,13 +664,7 @@ impl ToolMode {
             .iter()
             .find(|(id, _)| *id == self)
             .map(|(_, p)| p)
-            .or_else(|| {
-                USER.get()?
-                    .1
-                    .iter()
-                    .find(|(id, _)| *id == self)
-                    .map(|(_, p)| p)
-            })
+            .or_else(|| USER.get()?.1.get(self))
     }
     /// Stable tool ID.
     pub fn name(&self) -> &str {

@@ -1,0 +1,9 @@
+{
+  "name": "freehands-nbb-worker",
+  "private": true,
+  "type": "module",
+  "description": "Freehands protocol v1 code mode for nbb (ClojureScript on Node.js)",
+  "dependencies": {
+    "nbb": "1.6.215"
+  }
+}

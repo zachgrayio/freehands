@@ -30,6 +30,54 @@ impl Ui {
             .ok_or(s)
     }
 
+    async fn ensure_installed(
+        &mut self,
+        home: &std::path::Path,
+        mode: freehands::shell::ToolMode,
+        keys: &mut EventStream,
+        term: &mut Terminal,
+    ) -> Result<bool> {
+        if mode.is_auto() || mode.registered() {
+            return Ok(true);
+        }
+        // Autocomplete is a snapshot. A user drop-in may have appeared or
+        // replaced a shipped definition since this session opened.
+        let root = home.to_owned();
+        (self.prompt.code_modes, self.prompt.pending_modes) = self
+            .wait(keys, term, async move {
+                tokio::task::spawn_blocking(move || {
+                    freehands::shell::ToolMode::catalog(&root, |_| {})
+                })
+                .await?
+            })
+            .await?;
+        let Some(provider) = self.prompt.pending_provider(mode.name()).cloned() else {
+            // Let normal registration report unknown or invalid providers.
+            return Ok(true);
+        };
+        let mut dialog = crate::ui::install::Dialog::new(home, provider);
+        loop {
+            term.draw(|f| dialog.draw(f.buffer_mut(), self.theme.palette()))?;
+            tokio::select! {
+                result = dialog.changed() => {
+                    if let Some(mode) = result {
+                        self.feed.line(format!("Installed {}", mode.name()));
+                        return Ok(true);
+                    }
+                }
+                event = super::next_event(keys) => {
+                    let Some(event) = event else {
+                        self.quitting = true;
+                        return Ok(false);
+                    };
+                    if dialog.dismissed(event?) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) async fn command(
         &mut self,
         a: &mut Agent,
@@ -89,6 +137,9 @@ impl Ui {
                 if mode == a.settings.tool {
                     self.feed.line(format!("Already using {}", mode.label()));
                     return Ok(false);
+                }
+                if !self.ensure_installed(home, mode, keys, term).await? {
+                    return Ok(self.quitting);
                 }
                 let options = crate::preferences::CodeOptions {
                     tool: Some(mode),

@@ -15,6 +15,10 @@ impl Menu {
         let area = buf.area;
         buf.set_style(area, Style::new().fg(p.text).bg(p.base));
         page.hits.clear();
+        if let Some(dialog) = &mut self.install {
+            dialog.draw(buf, p);
+            return;
+        }
         let path = clean(&page.home.join("config.json").display().to_string());
         let path = Paragraph::new(path).wrap(Wrap { trim: false }).fg(p.code);
         let height = path.line_count(area.width).min(4) as u16;
@@ -330,7 +334,9 @@ impl Editor {
                 };
                 buf.set_style(row, style);
                 let check = if enabled { "[x]" } else { "[ ]" };
-                let origin = if super::ToolMode::bundled().any(|m| m == *mode) {
+                let origin = if self.pending.iter().any(|p| p.mode == *mode) {
+                    " · install with mise"
+                } else if super::ToolMode::bundled().any(|m| m == *mode) {
                     ""
                 } else {
                     " · custom"
@@ -350,7 +356,11 @@ impl Editor {
         {
             let n = items.len().min(height);
             let start = area.y + (self.selected - self.top + 1).min(height - n) as u16;
-            let width = area.width.min(24);
+            let width = if self.fields[self.selected].path == ["tool"] {
+                area.width
+            } else {
+                area.width.min(24)
+            };
             for (offset, (i, item)) in items
                 .iter()
                 .enumerate()
@@ -367,8 +377,15 @@ impl Editor {
                     Style::new().bg(p.panel).fg(p.text)
                 };
                 buf.set_style(row, style);
+                let suffix = if self.fields[self.selected].path == ["tool"]
+                    && self.pending.iter().any(|p| item == p.mode.name())
+                {
+                    " · install with mise"
+                } else {
+                    ""
+                };
                 Line::from(format!(
-                    " {} {}",
+                    " {} {}{suffix}",
                     if i == index { "›" } else { " " },
                     text(item)
                 ))

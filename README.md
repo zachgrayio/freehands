@@ -46,7 +46,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 ### 1. Download a release
 
-Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, and `clang_resources/`.
+Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, `optional_code_modes/`, and `clang_resources/`.
 
 Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
 
@@ -62,13 +62,13 @@ freehands                    # Launch the TUI in the current project directory
 freehands --gui              # Launch the native desktop GUI instead
 ```
 
-Check installed providers with `freehands code_mode list` or verify auth with `freehands doctor`.
+Run `freehands code_mode list` to see installed and pending [code mode providers](docs/optional-code-modes-mise.md), or `freehands doctor` to verify auth.
 
 - **TUI (`freehands`):** Runs directly inside your terminal emulator, one session per process—ideal for terminal workflows, multiplexers and SSH.
 - **Desktop GUI (`freehands --gui`):** Opens a native GPU-rendered window (no terminal spawned) with a workspace chooser and sidebar that hosts multiple concurrent sessions inside one process ([desktop guide](gui/README.md)). Both frontends share the same agent loop, notebooks, context editor and peering.
 - **ACP editors (`freehands acp`):** Connect JetBrains AI Chat or other [Agent Client Protocol editors](docs/acp.md).
 
-**Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
+**Once enabled, tools run as your user without a sandbox or per-call confirmation.** Only run Freehands in environments you trust.
 
 ### 3. Start chatting
 
@@ -90,7 +90,9 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ### Pluggable Code Mode Protocol
 
-Each bundled language runs as an isolated worker executable talking framed JSON over pipes. Add your own runtime without touching the host—start from the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+
+Freehands also ships optional [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
 
 ### Peering
 
@@ -158,8 +160,9 @@ See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for fu
 
 ## Providers and Integrations
 
-- Currently supports OpenAI via API key or ChatGPT OAuth, but other providers have been proven out via standard adapter tools
-- Native support for other providers is on the roadmap, and PRs are welcome
+- Currently supports OpenAI via API key or ChatGPT OAuth, and other providers have been proven out via standard adapter tools.
+- To use Claude with an Anthropic API key, run [CLIProxyAPI as a local bridge](docs/cliproxyapi-setup.md).
+- Native support for other providers is on the roadmap, and PRs are welcome.
 
 ## Unleashing frontier models
 

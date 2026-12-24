@@ -69,6 +69,7 @@ impl Runfiles {
 pub(crate) struct Distribution {
     host: PathBuf,
     clang_resources: PathBuf,
+    optional: PathBuf,
     providers: Vec<Provider>,
     notices: Vec<Notice>,
 }
@@ -137,6 +138,7 @@ impl Distribution {
         Ok(Self {
             host,
             clang_resources,
+            optional: rf.resolve(env!("FH_OPTIONAL"))?,
             providers,
             notices,
         })
@@ -153,6 +155,7 @@ impl Distribution {
                 &dir.join("code_modes").join(format!("{}.toml", p.id)),
             )?;
         }
+        copy_tree(&self.optional, &dir.join("optional_code_modes"))?;
         copy_tree(&self.clang_resources, &dir.join("clang_resources"))?;
         let notices = dir.join("notices");
         for notice in &self.notices {
@@ -172,6 +175,28 @@ impl Distribution {
                 notice.dest.display()
             );
         }
+        // Listing validates the manifests but does not touch the locked tools
+        // or launch the optional workers. Check their payloads offline too.
+        let optional = dir.join("optional_code_modes");
+        for file in [
+            "babashka/mise.lock",
+            "babashka/worker.clj",
+            #[cfg(windows)]
+            "babashka/bb-launcher.exe",
+            "nbb/mise.lock",
+            "nbb/worker.mjs",
+            "nbb/notebook.cljs",
+            "nbb/prompt.md",
+        ] {
+            ensure!(
+                optional.join(file).is_file(),
+                "Missing optional provider file: {file}"
+            );
+        }
+        ensure!(
+            optional.join("nbb/.mise/locks/npm-nbb").is_dir(),
+            "Missing nbb dependency lock"
+        );
         verify_cpp_resources(dir)?;
         let resources = dir.join("clang_resources");
 
@@ -231,6 +256,11 @@ impl Distribution {
             .collect();
         actual.sort();
         let mut expected: Vec<String> = self.providers.iter().map(|p| p.id.clone()).collect();
+        // Optional providers must be discoverable without installing mise or
+        // running any unapproved code when verifying an archive.
+        for id in ["babashka", "nbb"] {
+            expected.push(format!("{id} (pending: code_mode install {id})"));
+        }
         expected.sort();
         ensure!(
             actual == expected,

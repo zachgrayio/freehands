@@ -782,6 +782,15 @@ async fn start_exec_in(
     } else {
         assert!(!instructions.contains("Bias towards action"));
     }
+    if matches!(tool, "babashka" | "nbb") {
+        ensure!(
+            instructions.contains("freehands rg")
+                && instructions.contains("parallel-capture")
+                && instructions.contains("replace-once")
+                && (instructions.contains("wait-job") != exec_options.contains(&"--peer")),
+            "{instructions}"
+        );
+    }
     if tool == "starlark" {
         let prompt = first["input"][0].to_string();
         ensure!(
