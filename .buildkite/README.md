@@ -24,6 +24,10 @@ cargo test --locked --manifest-path tools/ci/Cargo.toml
 cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 ```
 
+## Documentation-only changes
+
+For pre-merge builds, Buildkite evaluates `if_changed` at pipeline upload. If all changes are under `docs/` or are `README.md` files at any depth, only the generator runs. Any other path triggers the normal Rust checks and three native jobs. This includes packaged license notices, even though they are Markdown. Explicit `[bench-modes]` runs, `main` and tags bypass the filter.
+
 ## Releases
 
 - **App releases (`vMAJOR.MINOR.PATCH`):** Pushing a protected tag such as `v0.1.0` builds `-c opt` archives on Linux, macOS and Windows and runs [github-release.sh](../tools/ci/github-release.sh) to create a draft GitHub release with `SHA256SUMS` and generated notes.

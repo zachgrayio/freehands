@@ -1,6 +1,9 @@
 //! The UI runs this with Cargo. Only the generated pipeline goes to stdout.
 use anyhow::Result;
-use rust_buildkite::{bazel_build, bazel_run, bazel_test, pipeline};
+use rust_buildkite::{
+    IfChanged, IfChangedObjectExclude, IfChangedObjectInclude, Step, bazel_build, bazel_run,
+    bazel_test, pipeline,
+};
 use std::env;
 
 fn main() -> Result<()> {
@@ -138,7 +141,7 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
     if (branch != "main" || tagged) && message.contains("[bench-modes]") {
         linux_artifacts.push("criterion/**/*".into());
     }
-    let pipeline = pipeline! {
+    let mut pipeline = pipeline! {
         agents: { queue: "linux-medium" },
         allowed_commands: ["bash", "powershell.exe", "bazel"],
         env: { RUST_BACKTRACE: "1", GIT_LFS_SKIP_SMUDGE: "1" },
@@ -198,6 +201,25 @@ fn generate(branch: &str, tag: &str, message: &str) -> Result<String> {
             }
         ]
     };
+    // Skipped dependencies don't skip their dependants. Apply the same native
+    // upload-time filter to the checks gate and each platform job.
+    if pre_merge && !message.contains("[bench-modes]") {
+        let changes = IfChanged::Object {
+            include: IfChangedObjectInclude::String("**".into()),
+            exclude: Some(IfChangedObjectExclude::Array(vec![
+                "README.md".into(),
+                "**/README.md".into(),
+                "docs/**".into(),
+            ])),
+        };
+        for step in &mut pipeline.steps.0 {
+            if step.key() != Some("release")
+                && let Step::CommandStep(command) = step
+            {
+                command.if_changed = Some(changes.clone());
+            }
+        }
+    }
     Ok(serde_yaml::to_string(&pipeline)?)
 }
 
@@ -300,6 +322,36 @@ mod tests {
                         .collect();
                     assert_eq!(modes, [mode], "{cmd}");
                     assert!(!cmd.contains("BUILDKITE_JOB_ID"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_pre_merge_jobs_filter_out_documentation() -> Result<()> {
+        for (branch, tag, message, filtered) in [
+            ("feature", "", "", true),
+            ("feature", "", "[bench-modes]", false),
+            ("main", "", "", false),
+            ("release", "v1.2.3", "", false),
+            ("release", "ocaml-sdk-v1", "", false),
+        ] {
+            let yaml: Value = serde_yaml::from_str(&generate(branch, tag, message)?)?;
+            for step in yaml["steps"].as_sequence().expect("steps") {
+                let key = step["key"].as_str().expect("key");
+                let rule = &step["if_changed"];
+                if filtered && key != "release" {
+                    assert_eq!(rule["include"], "**", "{key}");
+                    assert_eq!(
+                        rule["exclude"],
+                        serde_yaml::to_value(["README.md", "**/README.md", "docs/**"])?
+                    );
+                } else {
+                    assert!(
+                        rule.is_null(),
+                        "unexpected filter for {branch} {tag} {message} {key}"
+                    );
                 }
             }
         }
