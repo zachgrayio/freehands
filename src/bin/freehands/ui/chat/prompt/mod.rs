@@ -200,7 +200,9 @@ impl Prompt {
                                 let i = installed.partition_point(|m| m.name() < p.mode.name());
                                 installed.insert(i, p.mode);
                             }
-                            installed.iter().for_each(|mode| add(mode.name()));
+                            for mode in installed {
+                                add(mode.name());
+                            }
                             add("auto");
                             for provider in &self.pending_modes {
                                 add(provider.mode.name());
