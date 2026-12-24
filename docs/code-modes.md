@@ -2,7 +2,7 @@
 
 A code mode is a language runtime the model invokes directly as its tool. New sessions default to [Auto mode](#auto-mode), letting the model pick the right code mode for each step rather than forcing every task through a shell.
 
-Persistent code modes (`persistent = true` in the [provider protocol](code-mode-protocol.md#handshake)—OCaml, JavaScript, Starlark, C++ and SQL) use a **collaborative notebook model**: keeping a live interpreter across turns empowers the model to hold data in memory and build up reusable helpers and abstractions throughout a session, while letting you follow its cells or run your own in **Code** (`/code`) without a model request. Non-persistent modes like Bash start fresh on each call.
+Persistent code modes (OCaml, JavaScript, Starlark, C++ and SQL) keep live interpreters across turns. You and the agent can reuse variables and helpers in the same session, either [inline in Chat](#inline-notebook) or in the dedicated worksheet (`/code`). Bash starts a fresh shell for each call.
 
 **Code runs as your user, without a sandbox.** Only use trusted projects and providers.
 
@@ -34,7 +34,7 @@ slow.map(r => r.path)
 // ["/search", "/export"]
 ```
 
-How far over budget was `/export`? In **Code**, run this cell with **Ctrl+Enter** or **Run cell**:
+How far over budget was `/export`? Between turns, select **JavaScript** from **Ask ▾** in Chat, enter this cell and press **Enter**. In the dedicated `/code` worksheet, use **Ctrl+Enter** or **Run cell** instead:
 
 ```js
 // You
@@ -85,9 +85,9 @@ New sessions default to **auto**. Enter `/code auto` between turns to switch bac
 
 The Auto label shows how many providers are ready out of those requested. For example, if you selected two providers and both are available, it shows **Auto · 2/2**. If Auto skips a provider, press **F5** to see its name and the reason. Providers you left out of your list do not count as failures.
 
-![Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL code modes in one session](images/auto.png)
+[See all six providers in the expanded notebook](images/notebook/overview.png).
 
-![Code view after that Auto chat showing all six live language tabs, the OCaml cell and its files binding in Environment](images/code-auto.png)
+![The optional /code worksheet with all six language tabs and a live OCaml binding](images/code-auto.png)
 
 `freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 

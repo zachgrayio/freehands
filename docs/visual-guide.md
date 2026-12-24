@@ -26,7 +26,7 @@ Freehands keeps the core SELF prompt tiny (**~0.7k tokens** across [`prompt.txt`
 
 Because persistent runtimes (`persistent = true`) stay resident in memory across turns:
 - The model chains search, parsing, transformation, and editing inside **one cell** and prints only the concise result back to context.
-- Intermediate data, parsed tables, and helper functions remain live in worker RAM—and you can inspect or run your own cells against the exact same variables in **Code** (`/code`) without spending a model call.
+- Intermediate data, parsed tables and helper functions stay in worker memory. Run a cell against the same variables from the [default inline notebook](code-modes.md#inline-notebook) or the `/code` worksheet without a model call.
 
 ---
 
@@ -94,7 +94,7 @@ Workers communicate over binary `stdin`/`stdout` pipes using a **4-byte unsigned
 
 - **Strict manifest validation ([`src/shell/plugin.rs`](../src/shell/plugin.rs)):** `plugin.toml` uses `#[serde(deny_unknown_fields)]`, resolves `command` relative to the manifest directory (never searching `PATH` or the workspace), enforces that `bindings`, `stack`, `pop`, and `managed_jobs` require `persistent = true`, and gives bundled IDs precedence over `$FREEHANDS_HOME/code_modes/`.
 - **Mid-cell managed jobs:** During an `execute` call, a worker with `managed_jobs = true` can send `job` frames (`spawn`, `poll`, `await`, `cancel`) to the host *instead of* `completed`, wait synchronously for `job_result`, and resume evaluating the cell.
-- **Draft diagnostics:** While you type in **Code** (`/code`), [`editor.rs`](../src/bin/freehands/ui/inspector/editor.rs) waits 350 ms and launches a disposable `initialize(check_only: true)` worker (`<= 32 KiB` draft, 3 s deadline) so syntax checking never blocks or mutates live notebook bindings.
+- **Draft diagnostics:** While you type code in Chat or the `/code` worksheet, the [shared draft checker](../src/bin/freehands/ui/shared/editor/diagnostics.rs) waits 350 ms and launches a disposable `initialize(check_only: true)` worker (`<= 32 KiB` draft, 3 s deadline) so syntax checking never blocks or mutates live notebook bindings.
 
 ### Parallel Read Waves & the Speculative `prewarm_inspect` Pool
 
