@@ -76,9 +76,9 @@ impl Ui {
         // appearance changes without accepting idle-only agent requests.
         #[cfg(feature = "gui")]
         if let super::Terminal::Native { panel, .. } = terminal
-            && let Some(theme) = panel.pending_theme()
+            && let Some(appearance) = panel.pending_appearance()
         {
-            self.theme = theme;
+            self.set_appearance(appearance);
         }
         match terminal {
             super::Terminal::Console(term, _) => {
@@ -102,6 +102,9 @@ impl Ui {
             #[cfg(feature = "gui")]
             if let Some(size) = graphics.size {
                 self.feed.image_size(size);
+                if let Some(viewer) = &mut self.viewer {
+                    viewer.feed.image_size(size);
+                }
             }
             self.render(f, busy);
             #[cfg(feature = "gui")]
@@ -112,7 +115,11 @@ impl Ui {
             overlay(f, p);
             // Selection reads plain cells. Even modal dialogs must finish
             // painting before we decide whether the preview is unobscured.
-            self.feed.paint_images(f, p, graphics);
+            if let Some(viewer) = &mut self.viewer {
+                viewer.feed.paint_images(f, p, graphics);
+            } else {
+                self.feed.paint_images(f, p, graphics);
+            }
         })
     }
     pub(super) fn render(&mut self, f: &mut Frame, busy: Option<Activity<'_>>) {
@@ -124,6 +131,11 @@ impl Ui {
         }
         let screen = f.area();
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
+        if let Some(viewer) = &mut self.viewer {
+            viewer.draw(f, p);
+            self.overlay(f, p, screen);
+            return;
+        }
         if self.warnings.open {
             self.warnings.draw(f, p);
             self.overlay(f, p, self.warnings.body);
@@ -152,6 +164,7 @@ impl Ui {
         ])
         .areas(area);
         let body = self.drawer.draw(f, body, p);
+        self.feed.set_files(&self.prompt.files);
         self.notebook.draw(&mut self.feed, f, body, p);
         composer.draw(self, f, input, menu, busy.map(|a| a.start), p);
         if self.feed.search.is_none()

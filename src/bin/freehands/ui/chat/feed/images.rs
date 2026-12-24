@@ -22,6 +22,7 @@ struct Layout {
 
 pub(super) struct Preview {
     source: Source,
+    pub link: Option<String>,
     layout: Option<Layout>,
     pub height: u16,
 }
@@ -30,6 +31,7 @@ impl Preview {
     fn new(source: Source) -> Self {
         Self {
             source,
+            link: None,
             layout: None,
             height: 0,
         }
@@ -63,15 +65,15 @@ impl Preview {
 enum Prepared {
     Console(ConsoleImage),
     #[cfg(feature = "gui")]
-    Native(freehands_gui::Bitmap, u16),
+    Native(freehands_gui::Bitmap, Size),
 }
 
 impl Prepared {
-    fn height(&self) -> u16 {
+    fn size(&self) -> Size {
         match self {
-            Self::Console(image) => image.size().height,
+            Self::Console(image) => image.size(),
             #[cfg(feature = "gui")]
-            Self::Native(_, rows) => *rows,
+            Self::Native(_, size) => *size,
         }
     }
 }
@@ -84,19 +86,44 @@ struct Job {
 
 #[derive(Default)]
 pub(super) struct Images {
-    target: Option<ImageTarget>,
-    root: Option<Arc<Path>>,
+    pub(super) target: Option<ImageTarget>,
+    pub(super) root: Option<Arc<Path>>,
     job: Option<Job>,
     cache: HashMap<usize, Prepared>,
     visible: Option<Vec<(usize, Rect, usize)>>,
 }
 
+pub(super) fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "svg"
+            )
+        })
+}
+
 impl Images {
-    pub fn enabled(&self) -> bool {
-        self.root.is_some()
+    pub fn width(&self, index: usize) -> u16 {
+        self.cache.get(&index).map_or(0, |image| image.size().width)
     }
-    pub fn file(&self, url: &str) -> Option<Preview> {
-        Some(Preview::new(Source::file(self.root.as_ref()?, url)?))
+    pub fn enabled(&self) -> bool {
+        self.root.is_some() && self.target.is_some()
+    }
+    pub fn file(&self, url: &str, base: Option<&Path>) -> Option<Preview> {
+        self.target.as_ref()?;
+        let root = self.root.as_ref()?;
+        let path;
+        let name = if let Some(base) = base {
+            path = super::local::resolve(root, base, url)?;
+            path.to_str()?
+        } else {
+            url
+        };
+        let mut preview = Preview::new(Source::file(root, name)?);
+        preview.link = Some(url.to_owned());
+        Some(preview)
     }
     pub fn svg(&self, text: &str) -> Option<Preview> {
         (self.enabled() && text.len() <= decode::MAX_SVG)
@@ -107,7 +134,14 @@ impl Images {
         self.visible = Some(Vec::new());
     }
 
-    pub fn request(&mut self, index: usize, preview: &Preview, area: Rect, cut: usize) {
+    pub fn request(
+        &mut self,
+        index: usize,
+        preview: &Preview,
+        mut area: Rect,
+        cut: usize,
+        fullscreen: bool,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -118,13 +152,20 @@ impl Images {
             ImageTarget::Console(picker) => {
                 let cell = picker.font_size();
                 Layout {
-                    bounds: Size::new(area.width.min(1440 / cell.width), 36.min(800 / cell.height)),
+                    bounds: Size::new(
+                        area.width.min(1440 / cell.width),
+                        (if fullscreen { area.height } else { 36 }).min(800 / cell.height),
+                    ),
                     scale: 1.,
                 }
             }
             #[cfg(feature = "gui")]
             ImageTarget::Native(grid) => Layout {
-                bounds: grid.image_bounds(area),
+                bounds: if fullscreen {
+                    grid.viewer_bounds(area)
+                } else {
+                    grid.image_bounds(area)
+                },
                 scale: grid.scale,
             },
         };
@@ -132,7 +173,14 @@ impl Images {
             if preview.height == 0 {
                 return;
             }
-            if self.cache.contains_key(&index) {
+            if let Some(prepared) = self.cache.get(&index) {
+                if fullscreen {
+                    let width = prepared.size().width;
+                    area.x += area.width.saturating_sub(width) / 2;
+                    area.y += area.height.saturating_sub(preview.height) / 2;
+                    area.width = area.width.min(width);
+                    area.height = area.height.min(preview.height);
+                }
                 self.visible
                     .get_or_insert_default()
                     .push((index, area, cut));
@@ -150,6 +198,20 @@ impl Images {
         }
     }
 
+    pub fn fullscreen(&mut self, f: &mut Frame, area: Rect, preview: &Preview, p: Palette) {
+        self.request(0, preview, area, 0, true);
+        if self.job.is_some() {
+            f.render_widget("Loading image…".fg(p.muted), area);
+        } else if preview.height == 0 {
+            f.render_widget("Cannot preview this image".fg(p.error), area);
+        }
+    }
+
+    pub fn hide(&mut self) {
+        // The console releases Kitty uploads when the viewer takes over.
+        self.cache.clear();
+    }
+
     pub async fn loaded(&mut self, lines: &mut [Row]) -> usize {
         let Some(job) = &mut self.job else {
             return std::future::pending().await;
@@ -162,7 +224,7 @@ impl Images {
         }) = lines.get_mut(index)
         {
             preview.layout = Some(job.layout);
-            preview.height = result.as_ref().map_or(0, Prepared::height);
+            preview.height = result.as_ref().map_or(0, |image| image.size().height);
             if let Some(image) = result {
                 self.cache.insert(index, image);
             }
@@ -183,7 +245,7 @@ impl Feed {
         self.image_workspace(cwd, trusted);
     }
     pub(in crate::ui::chat) fn image_workspace(&mut self, cwd: &Path, trusted: bool) {
-        self.images.root = (trusted && self.images.target.is_some()).then(|| cwd.into());
+        self.images.root = trusted.then(|| cwd.into());
     }
 
     #[cfg(feature = "gui")]

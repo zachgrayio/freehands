@@ -1,7 +1,12 @@
 //! Row layout, wrapped viewport cache and scroll anchoring.
 use super::{Feed, Fold, Kind, Row, Scroll};
-use crate::ui::chat::{DOT, prompt::Slash, theme::Palette};
+use crate::ui::chat::{
+    DOT,
+    prompt::{Files, Slash},
+    theme::Palette,
+};
 use clap::ValueEnum;
+use std::sync::Arc;
 mod cache;
 mod layout;
 #[cfg(test)]
@@ -42,16 +47,44 @@ fn banner_mark(row: usize, p: Palette, width: u16) -> Line<'static> {
 
 impl Row {
     fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'_>) {
+        self.layout(p, width, false, None, true)
+    }
+    fn layout(
+        &self,
+        p: Palette,
+        width: u16,
+        link_mask: bool,
+        files: Option<&Files>,
+        rail: bool,
+    ) -> (Line<'static>, Paragraph<'_>) {
         let mut text = Line::default().style(self.line.style);
         text.alignment = self.line.alignment;
         text.spans.reserve(self.line.spans.len());
         for source in &self.line.spans {
             let mut span = Span::styled(source.content.as_ref(), source.style);
+            if span.style.add_modifier.contains(Modifier::UNDERLINED) != link_mask {
+                span.style.bg = None;
+            }
             span.style.fg = span
                 .style
                 .fg
                 .map(|c| crate::ui::shared::markdown::color(c, p));
-            text.push_span(span);
+            if let Some(files) = files
+                && !matches!(self.kind, Kind::Banner(_) | Kind::Resume)
+                && source.style.bg.is_none()
+                && !matches!(source.style.fg, Some(Color::Rgb(..)))
+            {
+                super::links::project_links(
+                    &mut text,
+                    source.content.as_ref(),
+                    span.style,
+                    files,
+                    p.accent,
+                    link_mask,
+                );
+            } else {
+                text.push_span(span);
+            }
         }
         let mut style = Style::new().fg(p.text);
         let prefix = match self.kind {
@@ -98,16 +131,23 @@ impl Row {
             Kind::User => " ▸ ",
             Kind::Continuation => "   ",
             Kind::Image(ref image) => {
+                let prefix = if rail { " │  " } else { "  " };
                 return (
-                    Line::from(" │  ".fg(p.edge)),
+                    Line::from(prefix.fg(p.edge)),
                     Paragraph::new(image.fallback())
                         .fg(p.code)
                         .wrap(Wrap { trim: false }),
                 );
             }
             Kind::Diagram(ref diagram) => {
-                let prefix = if diagram.first { " │─ " } else { " │  " };
-                let body = diagram.text(width.saturating_sub(4));
+                let prefix = if !rail {
+                    "  "
+                } else if diagram.first {
+                    " │─ "
+                } else {
+                    " │  "
+                };
+                let body = diagram.text(width.saturating_sub(if rail { 4 } else { 2 }));
                 return (
                     Line::from(prefix.fg(p.edge)),
                     Paragraph::new(body).fg(p.code).wrap(Wrap { trim: false }),
@@ -122,6 +162,17 @@ impl Row {
             Kind::Error => {
                 style = style.fg(p.error);
                 " ! "
+            }
+            Kind::Source(number) => {
+                let gutter = if width >= 12 {
+                    Line::from(format!("{number:>4}  ").fg(p.muted))
+                } else {
+                    Line::default()
+                };
+                return (
+                    gutter,
+                    Paragraph::new(text).style(style).wrap(Wrap { trim: false }),
+                );
             }
             Kind::Body => "  ",
         };
@@ -159,17 +210,27 @@ fn command_sheet(width: u16, p: Palette) -> Text<'static> {
 }
 
 impl Row {
-    fn paint(&self, f: &mut Frame, area: Rect, cut: usize, p: Palette) -> u16 {
+    fn paint(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        cut: usize,
+        p: Palette,
+        files: Option<&Files>,
+        rail: bool,
+    ) -> u16 {
         let Rect { y, height, .. } = area;
-        let (prefix, body) = self.view(p, area.width);
+        let (prefix, body) = self.layout(p, area.width, false, files, rail);
         let indent = (prefix.width() as u16).min(area.width);
         if matches!(self.kind, Kind::User | Kind::Continuation) {
             f.buffer_mut().set_style(area, Style::new().bg(p.panel));
         }
-        if matches!(
-            self.kind,
-            Kind::Branch | Kind::Rail | Kind::Diagram(_) | Kind::Image(_)
-        ) {
+        if rail
+            && matches!(
+                self.kind,
+                Kind::Branch | Kind::Rail | Kind::Diagram(_) | Kind::Image(_)
+            )
+        {
             for dy in 0..height {
                 f.render_widget(" │".fg(p.edge), Rect::new(area.x, y + dy, indent, 1));
             }
@@ -185,6 +246,67 @@ impl Row {
 }
 
 impl Feed {
+    pub(in crate::ui::chat) fn set_files(&mut self, files: &Arc<Files>) {
+        let active = self.images.root.as_deref() == Some(files.root.as_path()) && !files.is_empty();
+        let next = active.then_some(files);
+        if self.files.as_ref().map(Arc::as_ptr) == next.map(Arc::as_ptr) {
+            return;
+        }
+        self.files = next.cloned();
+        // Only colors and click destinations change, not scroll anchors.
+        self.viewport.cache = Default::default();
+    }
+
+    pub(in crate::ui::chat) fn link_at(&self, pos: Position, p: Palette) -> Option<&str> {
+        use unicode_width::UnicodeWidthStr;
+        let view = &self.viewport;
+        if !view.area.contains(pos) || self.selected.is_some() {
+            return None;
+        }
+        let y = pos.y - view.area.y;
+        let segment = view.visible.iter().find(|s| y < s.offset + s.height)?;
+        let row = self.lines.get(segment.index)?;
+        if let Kind::Image(image) = &row.kind {
+            let indent = if self.document.is_some() { 2 } else { 4 };
+            let column = (pos.x - view.area.x).checked_sub(indent)?;
+            return image
+                .link
+                .as_deref()
+                .filter(|_| column < self.images.width(segment.index));
+        }
+        if matches!(
+            row.kind,
+            Kind::Fold(_) | Kind::Banner(_) | Kind::Resume | Kind::Help | Kind::Diagram(_)
+        ) || (self.files.is_none() && !row.line.spans.iter().any(|s| s.style.bg.is_some()))
+        {
+            return None;
+        }
+        // Let Paragraph do the exact same word wrapping as paint(), including
+        // wide glyphs, clipped rows and whitespace. No hit map on hot redraws.
+        let (prefix, body) = row.layout(
+            p,
+            view.area.width,
+            true,
+            self.files.as_deref(),
+            self.document.is_none(),
+        );
+        let indent = prefix.width() as u16;
+        let x = (pos.x - view.area.x).checked_sub(indent)?;
+        let rect = Rect::new(0, 0, view.area.width - indent, 1);
+        let mut mask = Buffer::empty(rect);
+        let cut = segment.cut + usize::from(y - segment.offset);
+        body.scroll((cut.min(u16::MAX as usize) as u16, 0))
+            .render(rect, &mut mask);
+        let mut col = 0;
+        while col < rect.width {
+            let cell = &mask[(col, 0)];
+            col += cell.symbol().width().max(1) as u16;
+            if col > x {
+                return self.links.get(cell.bg, self.files.as_deref());
+            }
+        }
+        None
+    }
     pub fn click(&mut self, pos: Position) -> Option<(&freehands::session::undo::Restore, bool)> {
         let view = &mut self.viewport;
         if !view.area.contains(pos) || self.selected.is_some() || self.search.is_some() {
@@ -321,13 +443,14 @@ impl Feed {
                 self.folds[id].draw(f, rect, cut, p);
                 continue;
             }
+            let rail = self.document.is_none();
             if let Kind::Image(image) = &row.kind {
-                let indent = rect.width.min(4);
+                let indent = rect.width.min(if rail { 4 } else { 2 });
                 let body = Rect::new(rect.x + indent, y, rect.width - indent, height);
-                self.images.request(index, image, body, cut);
+                self.images.request(index, image, body, cut, false);
                 if image.height == 0 {
-                    row.paint(f, rect, cut, p);
-                } else {
+                    row.paint(f, rect, cut, p, None, rail);
+                } else if rail {
                     for line in rect.rows() {
                         f.render_widget(" │".fg(p.edge), line);
                     }
@@ -335,10 +458,11 @@ impl Feed {
                 continue;
             }
             let indent = if cache {
-                view.cache
-                    .paint(f, rect, index, cut, |f| row.paint(f, rect, cut, p))
+                view.cache.paint(f, rect, index, cut, |f| {
+                    row.paint(f, rect, cut, p, self.files.as_deref(), rail)
+                })
             } else {
-                row.paint(f, rect, cut, p)
+                row.paint(f, rect, cut, p, self.files.as_deref(), rail)
             };
             if let Some(highlight) = &mut highlight {
                 let body = Rect::new(area.x + indent, y, area.width - indent, height);

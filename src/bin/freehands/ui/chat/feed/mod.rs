@@ -1,9 +1,12 @@
 //! Convert journal entries and incremental Markdown into display rows.
 mod fold;
 mod images;
+mod links;
+mod local;
 mod mermaid;
 mod render;
 mod search;
+pub(super) mod viewer;
 use fold::Fold;
 use ratatui::prelude::*;
 use render::Viewport;
@@ -28,6 +31,7 @@ pub(super) fn plain_patch(raw: std::sync::Arc<String>) -> std::sync::Arc<String>
 use super::markdown::FlatMarkdown;
 enum Kind {
     Body,
+    Source(usize),
     Banner(usize),
     Help,
     Resume,
@@ -66,6 +70,8 @@ pub struct Feed {
     // Stable logical feed rows, in submission order (not completion order).
     cell_rows: Vec<usize>,
     images: images::Images,
+    // Relative directory of a Markdown file displayed instead of chat.
+    document: Option<std::path::PathBuf>,
     active_tasks: Option<usize>,
     git_loads: tokio::task::JoinSet<(usize, usize, anyhow::Result<std::sync::Arc<String>>)>,
     running: Vec<(String, usize)>,
@@ -74,6 +80,8 @@ pub struct Feed {
     streaming: bool,
     selected: Option<usize>,
     lines: Vec<Row>,
+    links: links::Links,
+    files: Option<std::sync::Arc<super::prompt::Files>>,
     viewport: Viewport,
     pub(super) search: Option<Box<search::Search>>,
     partial: String,
@@ -86,10 +94,11 @@ pub struct Feed {
 }
 impl Feed {
     fn push(&mut self, kind: Kind, line: impl Into<Line<'static>>) {
-        self.lines.push(Row {
-            kind,
-            line: line.into(),
-        });
+        let mut line = line.into();
+        if !matches!(kind, Kind::Fold(_) | Kind::Resume | Kind::Banner(_)) {
+            self.links.detect(&mut line);
+        }
+        self.lines.push(Row { kind, line });
     }
     fn gap(&mut self) {
         if self
@@ -162,13 +171,14 @@ impl Feed {
     }
     fn user_rows(&mut self, text: &str) {
         for (i, l) in text.lines().enumerate() {
+            let line = self.links.literal(l);
             self.push(
                 if i == 0 {
                     Kind::User
                 } else {
                     Kind::Continuation
                 },
-                l.to_string(),
+                line,
             );
         }
     }
@@ -251,7 +261,7 @@ impl Feed {
             if first && l.width() == 0 {
                 continue;
             }
-            if first {
+            if first && self.document.is_none() {
                 self.push(Kind::Rail, "")
             }
             let mut line = Line::default();
@@ -262,7 +272,9 @@ impl Feed {
                 ))
             }
             self.push(
-                if first && branch {
+                if self.document.is_some() {
+                    Kind::Body
+                } else if first && branch {
                     Kind::Branch
                 } else {
                     Kind::Rail

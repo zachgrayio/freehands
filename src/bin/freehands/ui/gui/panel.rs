@@ -1,6 +1,10 @@
 //! Worker end of the desktop bridge. The session lock stays with its agent.
 use super::{Panel, Request, Update};
-use crate::ui::{chat, host, inspector::Command, shared::theme::Theme};
+use crate::ui::{
+    chat, host,
+    inspector::Command,
+    shared::theme::{Appearance, Theme},
+};
 use anyhow::{Result, ensure};
 use freehands::agent::Agent;
 use freehands_gui::{GridFrame, GridSize, Tab};
@@ -63,11 +67,11 @@ impl Panel {
     pub async fn set_theme(&self, theme: Theme) {
         self.send(Update::Theme(theme)).await;
     }
-    pub fn pending_theme(&mut self) -> Option<Theme> {
-        self.theme
+    pub fn pending_appearance(&mut self) -> Option<Appearance> {
+        self.appearance
             .has_changed()
             .unwrap_or(false)
-            .then(|| *self.theme.borrow_and_update())
+            .then(|| *self.appearance.borrow_and_update())
     }
     pub fn take_auto(&mut self, session: &str) -> Option<freehands::agent::PreparedCodeMode> {
         if !self.auto.has_changed().unwrap_or(false) {
@@ -79,7 +83,7 @@ impl Panel {
     }
     pub async fn idle_signal(&mut self) -> host::Signal {
         tokio::select! {
-            Ok(())=self.theme.changed()=>host::Signal::Theme(*self.theme.borrow_and_update()),
+            Ok(())=self.appearance.changed()=>host::Signal::Appearance(*self.appearance.borrow_and_update()),
             Ok(())=self.auto.changed()=> {
                 // The idle loop and turn boundaries both consume via take_auto.
                 self.auto.mark_changed();
@@ -141,7 +145,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
     use crate::ui::host::Terminal;
     use tokio::sync::{mpsc, watch};
     use tokio_util::sync::CancellationToken;
-    let (theme, changes) = watch::channel(Theme::Phosphor);
+    let (appearance, changes) = watch::channel(Appearance::default());
     let (frame, frames) = watch::channel(None);
     let panel = Panel {
         auto: watch::channel(None).1,
@@ -155,7 +159,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         .1,
         frame,
         updates: mpsc::channel(1).0,
-        theme: changes,
+        appearance: changes,
     };
     let mut term = Terminal::Native {
         panel,
@@ -179,7 +183,7 @@ fn busy_frames_follow_desktop_theme_without_waiting_for_idle() -> Result<()> {
         Theme::Light,
         Theme::Phosphor,
     ] {
-        theme.send_replace(next);
+        appearance.send_modify(|a| a.theme = next);
         ui.draw(
             &mut term,
             Some(chat::Activity {

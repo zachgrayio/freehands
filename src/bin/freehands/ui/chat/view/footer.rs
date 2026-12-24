@@ -56,7 +56,7 @@ impl Ui {
         if warnings {
             left.push_span("  F5 warnings".fg(p.warn).bold());
         }
-        let cost = if self.footer.is_empty() {
+        let cost = if !self.show_cost || self.footer.is_empty() {
             String::new()
         } else {
             format!("  {}", self.footer)

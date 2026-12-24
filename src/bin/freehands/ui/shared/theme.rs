@@ -1,15 +1,33 @@
 use clap::ValueEnum;
 use ratatui::style::Color;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::ui) struct Appearance {
+    pub theme: Theme,
+    pub show_cost: bool,
+}
+
+impl Appearance {
+    pub fn from_config(config: &serde_json::Value) -> Self {
+        Self {
+            theme: config["theme"]
+                .as_str()
+                .and_then(|s| Theme::from_str(s, true).ok())
+                .unwrap_or_default(),
+            show_cost: config["show_cost"].as_bool().unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(
     Clone, Copy, Default, ValueEnum, Debug, PartialEq, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     Phosphor,
     Light,
     Dark,
+    #[default]
     Midnight,
     Dracula,
     Slate,

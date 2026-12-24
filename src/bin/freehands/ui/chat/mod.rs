@@ -25,10 +25,7 @@ use super::{
 };
 use anyhow::{Context, Result};
 pub(super) use feed::Feed;
-use freehands::{
-    agent::{Agent, Control},
-    workspace,
-};
+use freehands::agent::{Agent, Control};
 use interaction::Interaction;
 use prompt::{Input, Prompt};
 pub(super) use startup::drive;
@@ -55,11 +52,14 @@ pub(super) struct Activity<'a> {
 #[derive(Default)]
 pub(super) struct Ui {
     theme: Theme,
+    show_cost: bool,
     preferences: super::settings::Menu,
     providers_pinned: bool,
     pending_auto: Option<freehands::agent::PreparedCodeMode>,
     code_options: crate::preferences::CodeOptions,
     feed: Feed,
+    viewer: Option<Box<feed::viewer::Viewer>>,
+    browser: tokio::task::JoinSet<Option<String>>,
     notebook: notebook::Notebook,
     drawer: drawer::Drawer,
     warnings: warnings::Warnings,
@@ -67,6 +67,7 @@ pub(super) struct Ui {
     table_reports: Option<tokio::sync::mpsc::Receiver<String>>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
+    file_index: prompt::FileIndex,
     composer: composer::Controls,
     // Follow-ups must not wake the active transport's steering inbox.
     followups: std::collections::VecDeque<String>,
@@ -142,8 +143,18 @@ impl Ui {
         );
         self.preferences.open(home, scope);
     }
+    fn mentioning_active(&self) -> bool {
+        self.prompt.mentioning
+            && self.viewer.is_none()
+            && !self.preferences.active()
+            && !self.warnings.open
+    }
+    fn set_appearance(&mut self, appearance: theme::Appearance) {
+        self.theme = appearance.theme;
+        self.show_cost = appearance.show_cost;
+    }
     fn applied(&mut self, applied: super::settings::Applied, busy: bool) {
-        self.theme = applied.theme;
+        self.set_appearance(applied.appearance);
         if let Some(prepared) = applied.providers {
             self.pending_auto = Some(prepared);
             if busy {
@@ -258,6 +269,11 @@ impl Ui {
             tokio::select! {
                 biased;
                 result = &mut work => return result.map(Some),
+                ()=feed::viewer::loaded(&mut self.viewer)=>tick.reset_immediately(),
+                error = feed::viewer::browser_error(&mut self.browser) => {
+                    self.interaction.notify(format!("Cannot open browser: {error}"));
+                    tick.reset_immediately();
+                }
                 _ = tick.tick() => {
                     self.feed.phase = format!("{} {phase}", spinner(start.elapsed()));
                     self.draw(term, Some(Activity { start, control: None }))?;
@@ -285,28 +301,24 @@ impl Ui {
         mut initial_prompt: Option<String>,
     ) -> Result<Agent> {
         let mut cwd = a.session.meta.cwd.clone();
-        let mut stop = tokio_util::sync::CancellationToken::new().drop_guard();
-        let mut index = start_index(&cwd, stop.token());
-        let mut indexing = true;
         let mut models = tokio::task::JoinSet::new();
         loop {
             if cwd != a.session.meta.cwd {
                 cwd.clone_from(&a.session.meta.cwd);
-                self.prompt.files.clear();
-                stop = tokio_util::sync::CancellationToken::new().drop_guard();
-                index = start_index(&cwd, stop.token());
-                indexing = true;
+                self.prompt.replace_files(Default::default());
+                self.file_index = Default::default();
             }
             self.apply_auto(&mut a, term).await;
             self.draw(term, None)?;
             let initial = initial_prompt.is_some();
+            let mentioning = self.mentioning_active();
             let input = tokio::select! {
                 _ = std::future::ready(()), if initial => {
                     Input::Submit(initial_prompt.take().expect("initial prompt"))
                 }
                 signal = term.idle_signal() => {
                     match signal {
-                        host::Signal::Theme(theme)=> self.theme=theme,
+                        host::Signal::Appearance(appearance)=> self.set_appearance(appearance),
                         #[cfg(feature="gui")]
                         host::Signal::Auto => (),
                         #[cfg(feature="gui")]
@@ -325,6 +337,11 @@ impl Ui {
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.content_loaded()=>continue,
+                ()=feed::viewer::loaded(&mut self.viewer)=>continue,
+                error = feed::viewer::browser_error(&mut self.browser) => {
+                    self.interaction.notify(format!("Cannot open browser: {error}"));
+                    continue;
+                }
                 Some(note) = table_report(&mut self.table_reports) => { self.feed.line(note); continue; }
                 ()=branch::BranchWatch::changed(&mut self.branch)=>{
                     self.show_workspace(&cwd);
@@ -339,12 +356,8 @@ impl Ui {
                     self.feed.peer_diff(&title, feed::plain_patch(patch));
                     continue;
                 }
-                r = &mut index, if indexing => {
-                    indexing = false;
-                    if self.prompt.files.is_empty() {
-                        self.prompt.files = r?;
-                        self.prompt.suggest();
-                    }
+                files = self.file_index.changed(&cwd, mentioning) => {
+                    self.prompt.replace_files(files?);
                     continue;
                 }
                 Some(r) = models.join_next() => {
@@ -428,7 +441,6 @@ impl Ui {
                 Input::Submit(s) if !s.is_empty() => {
                     match if initial { Ok(s) } else { self.expand(s) } {
                         Ok(text) => {
-                            stop.token().cancel();
                             let quit;
                             #[cfg(feature = "gui")]
                             term.working(true).await;
@@ -456,18 +468,4 @@ impl Ui {
         models.shutdown().await;
         Ok(a)
     }
-}
-
-fn start_index(
-    cwd: &std::path::Path,
-    worker: &tokio_util::sync::CancellationToken,
-) -> tokio::task::JoinHandle<Vec<prompt::Candidate>> {
-    let cwd = cwd.to_owned();
-    let worker = worker.clone();
-    tokio::task::spawn_blocking(move || {
-        workspace::files(&cwd, &worker)
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    })
 }

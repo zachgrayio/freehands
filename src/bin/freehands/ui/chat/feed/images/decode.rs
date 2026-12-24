@@ -1,13 +1,13 @@
 //! Local-only image inputs. All file I/O, decoding and protocol encoding
 //! happens on a blocking worker, never in the UI event loop.
+use super::super::local::read_file;
 use super::{ConsoleImage, Prepared, svg};
 use crate::ui::host::ImageTarget;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops::FilterType};
 use ratatui::layout::Size;
 use ratatui_image::{Resize, picker::Picker};
 use std::{
-    fs,
-    io::{Cursor, Read},
+    io::Cursor,
     path::{Component, Path},
     sync::Arc,
 };
@@ -31,10 +31,7 @@ impl Source {
             || !path
                 .components()
                 .all(|c| matches!(c, Component::CurDir | Component::Normal(_)))
-            || !matches!(
-                path.extension()?.to_str()?.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "svg"
-            )
+            || !super::supported(path)
         {
             return None;
         }
@@ -52,7 +49,10 @@ impl Source {
                 let image = self.decode(bounds, FilterType::Lanczos3)?;
                 let size = Size::new(image.width() as u16, image.height() as u16);
                 let bitmap = freehands_gui::Bitmap::new(size, image.into_rgba8().into_raw())?;
-                Some(Prepared::Native(bitmap, grid.rows(size.height)))
+                Some(Prepared::Native(
+                    bitmap,
+                    Size::new(grid.columns(size.width), grid.rows(size.height)),
+                ))
             }
         }
     }
@@ -94,41 +94,6 @@ impl Source {
             }
         }
     }
-}
-
-fn read_file(root: &Path, name: &Path, limit: u64) -> Option<Vec<u8>> {
-    let root = root.canonicalize().ok()?;
-    let mut file = root.clone();
-    for part in name.components() {
-        match part {
-            Component::CurDir => continue,
-            Component::Normal(name) => file.push(name),
-            _ => return None,
-        }
-        if file.symlink_metadata().ok()?.is_symlink() {
-            return None;
-        }
-    }
-    let file = file.canonicalize().ok()?;
-    if !file.starts_with(root) || !file.is_file() {
-        return None;
-    }
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        // Don't wait for a writer if a FIFO replaces the file before open.
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = options.open(file).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= limit as usize).then_some(bytes)
 }
 
 fn raster(bytes: Vec<u8>) -> Option<DynamicImage> {

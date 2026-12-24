@@ -14,6 +14,23 @@ fn quit_hint_takes_priority_even_on_narrow_terminals() {
 }
 
 #[test]
+fn cost_is_opt_in_and_does_not_move_the_meter_when_hidden() {
+    let mut ui = Ui {
+        window: 100,
+        ..Ui::default()
+    };
+    ui.usage(32, None);
+    let before = snapshot(&mut ui, 80, 24);
+    ui.usage(32, Some(99.12));
+    assert_eq!(snapshot(&mut ui, 80, 24), before);
+    assert!(before.contains("32%"));
+    ui.set_appearance(crate::ui::shared::theme::Appearance::from_config(
+        &serde_json::json!({"show_cost":true}),
+    ));
+    assert!(snapshot(&mut ui, 80, 24).contains("32%  $99.120"));
+}
+
+#[test]
 fn live_usage_can_fall_while_cost_increases() {
     let mut ui = sample();
     ui.window = 272_000;
