@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const worker = fileURLToPath(new URL('worker.mjs', import.meta.url));
+function frame(message) {
+  const data = Buffer.from(JSON.stringify(message));
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(data.length);
+  return Buffer.concat([header, data]);
+}
+
+function run(t, code) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nbb-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const output = path.join(cwd, 'output');
+  fs.writeFileSync(path.join(cwd, 'child.cjs'), `
+    console.log('child stdout');
+    console.error('child stderr');
+    if (process.send) process.send('ipc ok');
+  `);
+  const input = Buffer.concat([
+    frame({ type: 'initialize', protocol: 1 }),
+    frame({ type: 'execute', action: 'eval', code, description: 'test', output, env: [] }),
+    frame({ type: 'execute', action: 'stack', code: '', description: '', output: output + '.stack', env: [] }),
+  ]);
+  const { status, stdout, stderr } = spawnSync(process.execPath, [worker], { cwd, input, timeout: 10000 });
+  assert.equal(status, 0, stderr.toString());
+  assert.equal(stderr.length, 0, stderr.toString());
+  let offset = 0;
+  function reply() {
+    const size = stdout.readUInt32BE(offset);
+    offset += 4;
+    const body = stdout.subarray(offset, offset + size);
+    offset += size;
+    return JSON.parse(body.toString());
+  }
+  const text = fs.readFileSync(output, 'utf8');
+  assert.equal(reply().type, 'ready');
+  assert.equal(reply().status, 0, text);
+  assert.equal(reply().status, 0);
+  assert.equal(offset, stdout.length);
+  return text;
+}
+
+test('fork captures inherited output and retains IPC and silent mode', (t) => {
+  const text = run(t, `
+    (require '["node:child_process" :as cp])
+    (defn child [opts]
+      (js/Promise. (fn [resolve reject]
+        (let [p (if opts (cp/fork "child.cjs" opts) (cp/fork "child.cjs"))]
+          (.on p "message" println)
+          (.on p "error" reject)
+          (when (.-stdout p) (.on (.-stdout p) "data" #(println "silent" (str %))))
+          (.on p "close" resolve)))))
+    (-> (child nil)
+        (.then (fn [] (child #js {:stdio "inherit"})))
+        (.then (fn [] (child #js {:silent true}))))`);
+  assert.equal(text.match(/ipc ok/g)?.length, 3, text);
+  assert.equal(text.match(/child stderr/g)?.length, 2, text);
+  assert.equal(text.match(/child stdout/g)?.length, 3, text);
+  assert.match(text, /silent child stdout/);
+});
+
+test('cross-mapped descriptors cannot write to the protocol or raw stderr', (t) => {
+  const text = run(t, `
+    (require '["node:child_process" :as cp])
+    (cp/spawnSync js/process.execPath #js ["child.cjs"] #js {:stdio #js ["ignore" 2 1]})
+    nil`);
+  assert.match(text, /child stdout/);
+  assert.match(text, /child stderr/);
+});
+
+test('multi-chunk UTF-8 frame followed by a second request', (t) => {
+  assert.match(run(t, `(count "${'λ'.repeat(500000)}")`), /500000/);
+});

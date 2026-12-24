@@ -1,0 +1,22 @@
+name = "nbb"
+label = "nbb"
+protocol = 1
+description = "Evaluate ClojureScript in a persistent nbb (Node.js) interpreter."
+# Set this to the absolute path of a trusted Node.js 18+ executable. Run
+# `npm install` in this directory first so worker.mjs can import nbb.
+command = "/usr/local/bin/node"
+args = ["{plugin}/worker.mjs"]
+startup_timeout_s = 20
+
+[editor]
+extension = "clj"
+example = "(def x 21)"
+keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref await clj->js js->clj run read-lines read-many parallel parallel-capture count-matches replace-once"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true
+inspect = true
+stack = true
+pop = true

@@ -211,8 +211,9 @@ See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for fu
 
 ## Providers and Integrations
 
-- Currently supports OpenAI via API key or ChatGPT OAuth, but other providers have been proven out via standard adapter tools
-- Native support for other providers is on the roadmap, and PRs are welcome
+- Currently supports OpenAI via API key or ChatGPT OAuth, and other providers have been proven out via standard adapter tools.
+- To use Claude with an Anthropic API key, run [CLIProxyAPI as a local bridge](docs/cliproxyapi-setup.md).
+- Native support for other providers is on the roadmap, and PRs are welcome.
 
 ## Unleashing frontier models
 

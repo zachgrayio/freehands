@@ -980,3 +980,167 @@ fn list_reports_bad_manifests_and_rejects_mixed_case_ids() -> Result<()> {
     }
     Ok(())
 }
+
+// Runs the Babashka example end to end when `bb` is installed (or set `BB`).
+#[cfg(unix)]
+#[tokio::test]
+async fn babashka_example_worker() -> Result<()> {
+    let Some(bb) = std::env::var_os("BB")
+        .map(std::path::PathBuf::from)
+        .or_else(|| which::which("bb").ok())
+    else {
+        eprintln!("Skipping: Babashka (bb) not installed");
+        return Ok(());
+    };
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("babashka plugin");
+    fs::create_dir_all(&dir)?;
+    let spec = include_str!("../../../code_modes/examples/babashka/plugin.toml");
+    ensure!(spec.contains("/usr/local/bin/bb"));
+    fs::write(
+        dir.join("plugin.toml"),
+        spec.replace("/usr/local/bin/bb", bb.to_str().context("bb path")?),
+    )?;
+    fs::write(
+        dir.join("worker.clj"),
+        include_str!("../../../code_modes/examples/babashka/worker.clj"),
+    )?;
+    cli(
+        home.path(),
+        &["add", "babashka", dir.to_str().context("plugin path")?],
+    )?;
+    cli(home.path(), &["check", "babashka"])?;
+    let (_dir, _home, mut child, mut ws) = start_session("babashka", home).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "(def x 21) (defn twice [n] (* 2 n))",
+            "new notebook",
+        ),
+        ("eval", "(twice x)", "42"),
+        ("eval", "(def x 99) (throw (ex-info \"boom\" {}))", "boom"),
+        ("eval", "(println (twice x))", "42"),
+        ("inspect", "(prn (resolve 'x))", "nil"),
+        (
+            "eval",
+            "(process/shell \"echo\" \"from-shell\")",
+            "from-shell",
+        ),
+        ("eval", "(def y 1) y", "1"),
+        ("stack", "", "5 cells"),
+        ("pop", "", "Restored 4 cells"),
+        ("eval", "(prn (resolve 'y))", "nil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "babashka",
+            &format!("bb{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{action} {code}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+// Runs the nbb example end to end when Node.js and the example's
+// `node_modules` (from `npm install`) are available. Set `NODE` and
+// `NBB_NODE_MODULES` to override discovery.
+#[tokio::test]
+async fn nbb_example_worker() -> Result<()> {
+    let modules = std::env::var_os("NBB_NODE_MODULES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "code_modes/examples/nbb/node_modules".into());
+    let Some(node) = std::env::var_os("NODE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| which::which("node").ok())
+        .filter(|_| modules.join("nbb").is_dir())
+    else {
+        eprintln!("Skipping: needs node and `npm install` in code_modes/examples/nbb");
+        return Ok(());
+    };
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("nbb plugin");
+    fs::create_dir_all(&dir)?;
+    let spec = include_str!("../../../code_modes/examples/nbb/plugin.toml");
+    ensure!(spec.contains("\"/usr/local/bin/node\""));
+    fs::write(
+        dir.join("plugin.toml"),
+        spec.replace("\"/usr/local/bin/node\"", &serde_json::to_string(&node)?),
+    )?;
+    for (name, text) in [
+        (
+            "worker.mjs",
+            include_str!("../../../code_modes/examples/nbb/worker.mjs"),
+        ),
+        (
+            "notebook.cljs",
+            include_str!("../../../code_modes/examples/nbb/notebook.cljs"),
+        ),
+        (
+            "prompt.md",
+            include_str!("../../../code_modes/examples/nbb/prompt.md"),
+        ),
+    ] {
+        fs::write(dir.join(name), text)?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(std::path::absolute(&modules)?, dir.join("node_modules"))?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(std::path::absolute(&modules)?, dir.join("node_modules"))?;
+    cli(
+        home.path(),
+        &["add", "nbb", dir.to_str().context("plugin path")?],
+    )?;
+    cli(home.path(), &["check", "nbb"])?;
+    let (_dir, _home, mut child, mut ws) = start_session("nbb", home).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "(def x 21) (defn twice [n] (* 2 n))",
+            "new notebook",
+        ),
+        ("eval", "(twice x)", "42"),
+        ("eval", "(def x 99) (throw (ex-info \"boom\" {}))", "boom"),
+        ("eval", "(println (twice x))", "42"),
+        ("inspect", "(prn (resolve 'x))", "nil"),
+        ("eval", "(js/Promise.resolve (+ x 1))", "22"),
+        (
+            "eval",
+            "(:out (run \"node\" \"-e\" \"console.log(6*7)\"))",
+            "42",
+        ),
+        ("eval", "(def y 1) y", "1"),
+        ("stack", "", "6 cells"),
+        ("pop", "", "Restored 5 cells"),
+        ("eval", "(prn (resolve 'y))", "nil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "nbb",
+            &format!("nbb{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{action} {code}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}

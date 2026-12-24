@@ -39,6 +39,8 @@ In a separate project, start `freehands --tool python`. Open **Code** and run `x
 
 `add DIRECTORY` reads the provider name from `plugin.toml`. Without runtime placeholders it only registers metadata. The older `add NAME DIRECTORY` form also checks that `NAME` matches the manifest.
 
+For Clojure, the [Babashka](../code_modes/examples/babashka/README.md) and [nbb (ClojureScript)](../code_modes/examples/nbb/README.md) examples install the same way. They also implement `inspect`, `stack` and `pop`.
+
 `add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
 
 For manual installation, place `plugin.toml` and the worker in `$FREEHANDS_HOME/code_modes/NAME/`. Remove that directory yourself to uninstall it. Freehands does not search project directories.
