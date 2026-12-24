@@ -131,7 +131,12 @@ impl Source {
             }
             #[cfg(feature = "gui")]
             ImageTarget::Native(grid) => {
-                let (image, metrics) = self.decode_view(bounds, FilterType::Lanczos3, view)?;
+                let filter = if view.is_some() {
+                    FilterType::Triangle
+                } else {
+                    FilterType::Lanczos3
+                };
+                let (image, metrics) = self.decode_view(bounds, filter, view)?;
                 let size = Size::new(image.width() as u16, image.height() as u16);
                 let bitmap = freehands_gui::Bitmap::new(size, image.into_rgba8().into_raw())?;
                 Some(Prepared::native(
