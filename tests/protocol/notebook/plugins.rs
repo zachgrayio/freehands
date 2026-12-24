@@ -1212,9 +1212,23 @@ fn mise_shipped_manifests_and_locks_stay_in_sync() -> Result<()> {
             );
         }
     }
-    let aube =
-        include_str!("../../../code_modes/optional/nbb/.mise/locks/npm-nbb/1.6.215/aube-lock.yaml");
-    ensure!(aube.contains("nbb@1.6.215:") && aube.contains("integrity: sha512-"));
+    let nbb_lock: toml::Table =
+        toml::from_str(include_str!("../../../code_modes/optional/nbb/mise.lock"))?;
+    let nbb_entry = nbb_lock["tools"]["npm:nbb"]
+        .as_array()
+        .and_then(|a| a.first())
+        .context("locked npm:nbb entry")?;
+    let nbb_version = nbb_entry["version"].as_str().context("nbb version")?;
+    let aube_path = nbb_entry["aube"]["path"].as_str().context("aube path")?;
+    let staged_nbb = Path::new(crate::host::executable())
+        .parent()
+        .context("host dir")?
+        .join("optional_code_modes/nbb");
+    let aube = fs::read_to_string(staged_nbb.join(aube_path).join("aube-lock.yaml"))?;
+    ensure!(
+        aube.contains(&format!("nbb@{nbb_version}:")) && aube.contains("integrity: sha512-"),
+        "aube lock mismatch for nbb@{nbb_version}"
+    );
     Ok(())
 }
 
@@ -1228,14 +1242,21 @@ const BB_SHELL: &str = r#"(process/shell (System/getenv "ComSpec") "/d" "/c" "ec
 #[cfg(unix)]
 const BB_SHELL: &str = r#"(process/shell "/bin/echo" "from-shell")"#;
 
-fn babashka() -> Option<std::path::PathBuf> {
-    let bb = std::env::var_os("BB")
-        .map(std::path::PathBuf::from)
-        .or_else(|| which::which("bb").ok());
-    if bb.is_none() {
-        eprintln!("Skipping: Babashka (bb) not installed");
+fn locked_runtime(rlocation: &str) -> Result<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(crate::host::resolve_rlocation(rlocation));
+    ensure!(
+        path.is_file(),
+        "Missing locked test runtime: {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn babashka() -> Result<std::path::PathBuf> {
+    match std::env::var_os("BB") {
+        Some(path) => Ok(std::path::PathBuf::from(path)),
+        None => locked_runtime(env!("FREEHANDS_TEST_BB")),
     }
-    bb
 }
 
 // Both examples use the host supervisor. Their sessions have an empty PATH
@@ -1281,13 +1302,11 @@ async fn check_clojure_jobs(ws: &mut Socket, mode: &str) -> Result<()> {
     Ok(())
 }
 
-// Runs the Babashka example end to end when `bb` is installed (or set `BB`).
-// Unix launches it through /bin/sh and Windows through bb-launcher.
+// Runs the Babashka provider end to end using the locked `bb` from mise.lock
+// (or an explicit `BB` override). Unix uses /bin/sh and Windows uses bb-launcher.
 #[tokio::test]
 async fn babashka_example_worker() -> Result<()> {
-    let Some(bb) = babashka() else {
-        return Ok(());
-    };
+    let bb = babashka()?;
     let home = tempfile::tempdir()?;
     install_shipped(home.path(), "babashka", &bb, None)?;
     let (_dir, _home, mut child, mut ws) = start_exec("babashka", home, true, &[]).await?;
@@ -1371,9 +1390,7 @@ with socket.create_connection(('127.0.0.1', int(port)), timeout=15) as sock:
 #[test]
 fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
     use std::io::{Read, Write};
-    let Some(bb) = babashka() else {
-        return Ok(());
-    };
+    let bb = babashka()?;
     let dir = tempfile::tempdir()?;
     let worker = dir.path().join("worker.clj");
     fs::write(
@@ -1443,24 +1460,28 @@ fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
     Ok(())
 }
 
-// Runs the nbb example end to end when Node.js and the example's
-// `node_modules` (from `npm install`) are available. Set `NODE` and
-// `NBB_NODE_MODULES` to override discovery.
+// Runs the nbb provider end to end using the locked Node.js and nbb from
+// mise.lock (or explicit `NODE` / `NBB_NODE_MODULES` overrides).
 #[tokio::test]
 async fn nbb_example_worker() -> Result<()> {
-    let modules = std::env::var_os("NBB_NODE_MODULES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "code_modes/optional/nbb/node_modules".into());
-    let Some(node) = std::env::var_os("NODE")
-        .map(std::path::PathBuf::from)
-        .or_else(|| which::which("node").ok())
-        .filter(|_| modules.join("nbb").is_dir())
-    else {
-        eprintln!("Skipping: needs node and `npm install` in code_modes/optional/nbb");
-        return Ok(());
+    let node = match std::env::var_os("NODE") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => locked_runtime(env!("FREEHANDS_TEST_NODE"))?,
+    };
+    let nbb_bin = match std::env::var_os("NBB_NODE_MODULES") {
+        Some(dir) => {
+            let modules = std::path::PathBuf::from(dir);
+            ensure!(
+                modules.join("nbb").is_dir(),
+                "Missing nbb in {}",
+                modules.display()
+            );
+            modules.join(".bin/nbb")
+        }
+        None => locked_runtime(env!("FREEHANDS_TEST_NBB_BIN"))?,
     };
     let home = tempfile::tempdir()?;
-    install_shipped(home.path(), "nbb", &node, Some(&modules.join(".bin/nbb")))?;
+    install_shipped(home.path(), "nbb", &node, Some(&nbb_bin))?;
     let (_dir, _home, mut child, mut ws) = start_exec("nbb", home, true, &[]).await?;
     for (i, (action, code, expected)) in [
         (

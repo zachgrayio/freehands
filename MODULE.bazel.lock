@@ -318,6 +318,30 @@
         }
       }
     },
+    "//bazel:optional_runtimes.bzl%optional_runtimes": {
+      "general": {
+        "bzlTransitiveDigest": "K2OQ+TICicd4MP6+l8i3FLSmfz69F6prLj8d0YXclwA=",
+        "usagesDigest": "CD9BwWDZc/aYYt1er+5O4jtP+f4BMgdjIiiRRiggQew=",
+        "recordedInputs": [
+          "FILE:@@//code_modes/optional/nbb/mise.lock 6769208e089eaaec00b8a878ac65f14d66df170c930a7df3caa50f42653aabba"
+        ],
+        "generatedRepoSpecs": {
+          "optional_bb": {
+            "repoRuleId": "@@//bazel:optional_runtimes.bzl%_optional_bb_repo",
+            "attributes": {
+              "lock": "@@//code_modes:optional/babashka/mise.lock"
+            }
+          },
+          "optional_nbb": {
+            "repoRuleId": "@@//bazel:optional_runtimes.bzl%_optional_nbb_repo",
+            "attributes": {
+              "lock": "@@//code_modes:optional/nbb/mise.lock",
+              "aube_lock": "@@//code_modes:optional/nbb/.mise/locks/npm-nbb/1.6.215/aube-lock.yaml"
+            }
+          }
+        }
+      }
+    },
     "@@rules_kotlin+//src/main/starlark/core/repositories:bzlmod_setup.bzl%rules_kotlin_extensions": {
       "general": {
         "bzlTransitiveDigest": "WDuVCwqV73DvcHB5Of+02lhUZgPxr9MqtpvMRyUi0eQ=",

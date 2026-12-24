@@ -19,6 +19,21 @@ pub(crate) fn resolve(relative: &str) -> String {
         .expect("UTF-8 test executable path")
 }
 #[allow(dead_code)]
+pub(crate) fn resolve_rlocation(rlocation: &str) -> String {
+    if let Some(file) = std::env::var_os("RUNFILES_MANIFEST_FILE") {
+        return runfiles::lookup_rlocation(
+            &std::fs::read_to_string(file).expect("Bazel runfiles"),
+            rlocation,
+        )
+        .expect("Bazel runfile");
+    }
+    std::path::absolute(std::path::Path::new("..").join(rlocation))
+        .expect("test runfiles")
+        .into_os_string()
+        .into_string()
+        .expect("UTF-8 test runfile path")
+}
+#[allow(dead_code)]
 pub fn executable() -> &'static str {
     static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HOST.get_or_init(|| resolve(env!("CARGO_BIN_EXE_freehands")))

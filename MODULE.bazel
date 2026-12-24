@@ -42,6 +42,9 @@ python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11")
 use_repo(python, "python_3_11")
 
+optional_runtimes = use_extension("//bazel:optional_runtimes.bzl", "optional_runtimes", dev_dependency = True)
+use_repo(optional_runtimes, "optional_bb", "optional_nbb")
+
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(
     module_name = "llvm",

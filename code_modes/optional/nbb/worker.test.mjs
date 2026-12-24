@@ -29,7 +29,8 @@ function run(t, code, jobs = []) {
     ...jobs.map(([, result]) => frame({ type: 'job_result', result })),
     frame({ type: 'execute', action: 'stack', code: '', description: '', output: output + '.stack', env: [] }),
   ]);
-  const { status, stdout, stderr } = spawnSync(process.execPath, [worker], { cwd, input, timeout: 10000 });
+  const args = process.env.FREEHANDS_NBB_BIN ? [worker, process.env.FREEHANDS_NBB_BIN] : [worker];
+  const { status, stdout, stderr } = spawnSync(process.execPath, args, { cwd, input, timeout: 10000 });
   assert.equal(status, 0, stderr.toString());
   assert.equal(stderr.length, 0, stderr.toString());
   let offset = 0;

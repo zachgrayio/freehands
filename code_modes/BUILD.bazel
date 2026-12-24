@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 
 exports_files([
@@ -10,14 +11,34 @@ exports_files([
     "optional/babashka/worker.clj",
     "optional/nbb/mise.lock",
     "optional/nbb/plugin.toml",
-    "optional/nbb/.mise/locks/npm-nbb/1.6.215/aube-lock.yaml",
-])
+] + glob(["optional/nbb/.mise/locks/**"], allow_empty = False))
 
 # Std-only launcher for the Babashka provider on Windows. It has no crate dependencies.
 rust_binary(
     name = "bb-launcher",
     srcs = ["optional/babashka/launcher.rs"],
     visibility = ["//tests:__pkg__"],
+)
+
+py_test(
+    name = "nbb_worker_test",
+    srcs = ["optional/nbb/run_worker_test.py"],
+    main = "optional/nbb/run_worker_test.py",
+    args = [
+        "$(rlocationpath @optional_nbb//:node)",
+        "$(rlocationpath @optional_nbb//:nbb_bin)",
+        "$(rlocationpath optional/nbb/worker.test.mjs)",
+    ],
+    data = [
+        "optional/nbb/notebook.cljs",
+        "optional/nbb/prompt.md",
+        "optional/nbb/worker.mjs",
+        "optional/nbb/worker.test.mjs",
+        "@optional_nbb//:nbb_bin",
+        "@optional_nbb//:nbb_modules",
+        "@optional_nbb//:node",
+    ],
+    deps = ["@rules_python//python/runfiles"],
 )
 
 # Ship only the install definitions and worker sources, never local runtimes,
