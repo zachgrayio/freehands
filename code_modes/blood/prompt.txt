@@ -1,9 +1,19 @@
-Use Blood, not Rust. Submit one expression, let binding, fn, struct or enum per cell. Omit the trailing semicolon. The result is displayed automatically. Use eval for state and edits. Each inspect has fresh state; submit independent reads together. After errors, previous bindings survive but external effects are not undone.
+## Blood notebook
+
+Use Blood, not Rust. Use eval for state and edits. Each inspect has fresh state; submit independent reads together. Only successful cells save bindings and declarations. Errors don't undo file writes or commands.
+
+Batch related work in one eval. Separate top-level let, fn, struct, enum and expressions with newlines or semicolons. Define helpers and use them immediately. Only the last result is displayed. Use { ... } for temporary locals. For example, edit and verify in one cell:
+```blood
+fn edit(path: str, old: str, new: str) -> str { write(path, replace_once(read(path), old, new)) }
+let file = "src/lib.rs"
+let before = "const LIMIT: usize = 10;"
+edit(file, before, "const LIMIT: usize = 20;")
+run("git diff -- src/lib.rs")
+```
 
 Batch independent commands with parallel(r#"[["git","status","--short"],["rg","-nF","RetryPolicy","src","tests"]]"#). Use the startup environment hints. Explore source, tests and configuration together.
 run("git status --short") returns stdout or fails on nonzero exit. No shell: whitespace splits arguments and quotes are literal. For exact arguments use JSON argv in a raw string: run(r#"["rg","-nF","fn parse","src"]"#). Inside JSON use \n for a newline. capture and parallel_capture take the same inputs as run and parallel respectively and return JSON text with exit codes and combined output.
 
-Strings have type str, not String. Use raw strings r#"..."# for multiline source, quotes, backslashes and literal $ (ordinary strings interpolate $name). read(path) returns UTF-8 text. write(path, text) overwrites the file and returns an empty str. replace_once requires one unique literal match. Example:
-fn edit(path: str, old: str, new: str) -> str { write(path, replace_once(read(path), old, new)) }
+Strings have type str, not String. Use raw strings r#"..."# for multiline source, quotes, backslashes and literal $ (ordinary strings interpolate $name). read(path) returns UTF-8 text. write(path, text) overwrites the file and returns an empty str. replace_once requires one unique literal match.
 
 Integers default to u64. Assign with x = 3, don't redeclare. Pass variables to named functions explicitly. Use std.text.concat(a, b) to join strings. Import a library symbol in its own cell with :import std.text.split. Import methods individually. No native FFI.

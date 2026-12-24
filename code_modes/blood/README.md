@@ -13,7 +13,7 @@ include `blood` in [auto_providers](../../docs/code-modes.md#auto-mode).
 
 ## Cells
 
-Submit each line as a separate cell. A declaration can span multiple lines.
+Run this example as one cell. Separate statements with newlines or semicolons.
 Strings have type `str`. Use `r#"..."#` for literal source text, including
 newlines, quotes, backslashes and `$` without interpolation.
 
@@ -24,12 +24,13 @@ let answer = double(numbers[1]) + 2
 answer
 ```
 
-The last cell displays `42`. Bindings, declarations and imports live in a resident
-Blood REPL session. Failed cells do not replay or undo external effects. Each
+The last result is `42`. Top-level bindings and declarations persist together
+when the cell succeeds. Use `{ ... }` for temporary locals. A failed cell leaves
+notebook state unchanged but does not undo file writes or commands. Each
 inspection runs in a fresh worker. A timeout, cancellation or reset can discard
 the live session. There is no Stack or Pop. The editor checks syntax, not types.
 
-Import individual standard-library symbols before use:
+Submit each `:import` in its own cell, then run the remaining lines together:
 
 ```blood
 :import std.text.split
@@ -43,7 +44,7 @@ std.text.join(words, ",")
 The first import loads the embedded sources into a private, in-memory compiler
 store. Allow several seconds once per worker. Ordinary cells and the helpers below
 do not require that load. The worker does not load workspace packages or run
-native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/a69a31be5a9ab6423b3dcbaa2f6f415926968ff1/docs/repl.md)
+native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/64da3ad77979dabd45e99804b4373d4028bbf2c0/docs/repl.md)
 describes the supported language subset.
 
 ## Host helpers

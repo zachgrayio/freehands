@@ -128,6 +128,12 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ("ocaml", "let x = 3", false),
         ("blood", r#"write("not-run", "test")"#, true),
         ("blood", r#"let x = "π" + )"#, false),
+        (
+            "blood",
+            "fn twice(x: u64) -> u64 { x * 2 }\nlet n = 21; twice(n)",
+            true,
+        ),
+        ("blood", "let s = \"π\"\nfn incomplete(\n", false),
         ("starlark", r#"write("not-run", "test")"#, true),
         ("starlark", "for i in range(4):\n    print(i)", true),
         ("starlark", "x = 'π' + )", false),
@@ -1543,7 +1549,12 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("blood").await?;
     let path = dir.path().join("example.txt");
     std::fs::write(&path, "before")?;
-    let edit = r#"write("example.txt", replace_once(read("example.txt"), "before", "π"))"#;
+    let edit = r#"fn edit(path: str, old: str, new: str) -> str {
+        write(path, replace_once(read(path), old, new))
+    }
+    let file = "example.txt"
+    edit(file, "before", "π")
+    read(file)"#;
     call_mode(
         &mut ws,
         "blood",
@@ -1554,11 +1565,24 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
     assert_eq!(std::fs::read_to_string(&path)?, "π");
     std::fs::write(&path, "after")?;
     for (i, (action, code, expected)) in [
-        ("eval", "let numbers = [10u64, 20u64, 30u64]", "20"),
-        ("eval", "fn double(x: u64) -> u64 { x * 2 }", "double"),
-        ("eval", "let answer = double(numbers[1]) + 2", "42"),
+        (
+            "eval",
+            concat!(
+                "let numbers = [10u64, 20u64, 30u64]\n",
+                "fn double(x: u64) -> u64 { x * 2 }\n",
+                "let answer = double(numbers[1]) + 2\n",
+                "answer",
+            ),
+            "42",
+        ),
+        ("eval", "double(numbers[0]) + answer", "62"),
         ("inspect", "answer", "unbound_name"),
-        ("eval", "answer / (answer - 42)", "division_by_zero"),
+        (
+            "eval",
+            "let transient = answer; answer = 0; transient / answer",
+            "division_by_zero",
+        ),
+        ("eval", "transient", "unbound_name"),
         (
             "eval",
             r#"replace_once("aaa", "aa", "z")"#,

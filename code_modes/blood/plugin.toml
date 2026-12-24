@@ -3,7 +3,7 @@ label = "Blood"
 protocol = 1
 explicit_only = true
 command = "../freehands_blood"
-description = "Persistent Blood notebook. Submit one expression, let binding or declaration per cell. Example: let source = read(\"README.md\")"
+description = "Persistent Blood notebook. Batch declarations, bindings and expressions in one cell. Example: let source = read(\"README.md\"); source.len"
 
 [editor]
 extension = "blood"

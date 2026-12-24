@@ -67,28 +67,18 @@ priv fn library() -> blood.repl.Project needs { std.sys.Fs, std.sys.Process } fa
     blood.repl.Project.open(blood.query.PinnedCheckout.open(move owner)?, move req)?
 }
 
-/// Parse without linking or running anything. Undo the synthetic function's
-/// prefix when projecting the first parser diagnostic back into the draft.
+/// Use the same grammar and source offsets as eval, without running the cell.
 priv fn check(code: str) {
-    let prefix = ""
     let start = 0u64
     let end = code.len
     let message = try {
-        let tokens = blood.parse_lex(code)?
-        if tokens.len() > 0 && !code.trim().starts_with(":import ") {
-            if tokens[0].text is "fn" | "struct" | "enum" | "pub" | "priv" {
-                let _ = blood.parse(code)?
-            } else {
-                prefix = "fn draft() { "
-                let _ = blood.parse("$prefix$code\n}")?
-            }
-        }
+        if !code.trim().starts_with(":import ") { let _ = parse_cell(code)? }
         ""
     } catch {
         blood.Rejected { diags } => {
-            if diags.len() > 0 && diags[0].site is .Text { lo, hi } && lo.to_u64() >= prefix.len {
-                start = lo.to_u64() - prefix.len
-                end = hi.to_u64() - prefix.len
+            if diags.len() > 0 && diags[0].site is .Text { lo, hi } {
+                start = lo.to_u64()
+                end = hi.to_u64()
                 if start > code.len { start = code.len }
                 if end > code.len { end = code.len }
             }
