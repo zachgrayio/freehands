@@ -70,12 +70,6 @@ Run `freehands code_mode list` to see installed and pending [code mode providers
 
 **Once enabled, tools run as your user without a sandbox or per-call confirmation.** Only run Freehands in environments you trust.
 
-### 3. Start chatting
-
-Ask a question such as “Which weather station recorded the strongest wind?” In [Auto mode](docs/code-modes.md#auto-mode), the agent chooses a language for each step. Open a cell to inspect its work, or select **Cells** in the right pane to jump to an earlier step.
-
-To run your own cell between turns, choose a language from **Ask ▾** and press **Enter**. This runs locally without another model request. Use `/notebook` to switch to classic Chat and back without changing the agent’s tools or resetting live bindings.
-
 ### Build from source
 
 Building from source uses Bazel. Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
@@ -102,11 +96,11 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Code Modes
 
-[OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL](code_modes/sql/README.md) keep their own variables and helpers across turns. [Bash](docs/images/bash.png) starts a fresh shell for each command. Use `/code` for a dedicated worksheet with language tabs, or [run a cell directly in Chat](docs/code-modes.md#inline-notebook).
+In [Auto mode](docs/code-modes.md#auto-mode) (default), the agent chooses the right code mode for each step. Persistent modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL](code_modes/sql/README.md)) keep their own variables and helpers across turns, while [Bash](docs/images/bash.png) starts a fresh shell for each command.
 
-**Chat opens as a [notebook](docs/code-modes.md#inline-notebook) by default** in both the terminal and desktop app. Click a cell to see the code and its result. The **Environment** pane shows live variables and helpers by language.
+**Chat opens as a [notebook](docs/code-modes.md#inline-notebook) by default** in both the terminal and desktop app. Open a cell to inspect its code and output, use **Environment** and **Cells** in the right pane to inspect live bindings or jump to earlier steps, or choose a language from **Ask ▾** and press **Enter** to run your own cell locally without another model request. Use `/notebook` to switch to classic Chat and back without changing the agent's tools or resetting live bindings, or `/code` for a dedicated worksheet with language tabs.
 
-![Default terminal notebook: six collapsed cells compare weather stations, with live bindings on the right and Auto · 6/6 below the prompt](docs/images/notebook/default.png)
+![Default terminal notebook: six collapsed cells across all bundled code modes, with live bindings on the right and Auto · 6/6 below the prompt](docs/images/notebook/default.png)
 
 [See the same notebook with all six cells expanded](docs/images/notebook/overview.png) · [View the four-column SQL result](docs/images/notebook/sql.png)
 
