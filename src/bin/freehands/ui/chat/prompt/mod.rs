@@ -2,7 +2,7 @@ mod mentions;
 use super::{feed::Scroll, theme::Theme};
 use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseEventKind};
-pub(super) use mentions::Candidate;
+pub(super) use mentions::{FileIndex, Files};
 use ratatui::prelude::*;
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::BTreeMap, time::Duration};
@@ -103,7 +103,8 @@ pub struct Prompt {
     pub stopping: Option<String>,
     pub quit_until: Option<Instant>,
     pub commands: BTreeMap<String, String>,
-    pub files: Vec<Candidate>,
+    pub files: std::sync::Arc<Files>,
+    pub(super) mentioning: bool,
     pub(super) layout: Option<(u16, usize)>,
     pub current_model: String,
     pub(super) model_picker_open: bool,
@@ -155,7 +156,23 @@ impl Prompt {
         self.area.insert_str(text);
         self.close()
     }
+    pub(super) fn replace_files(&mut self, files: std::sync::Arc<Files>) {
+        if std::sync::Arc::ptr_eq(&self.files, &files) {
+            return;
+        }
+        self.files = files;
+        if self.mentioning {
+            let selected = self.menu.get(self.index).cloned();
+            self.suggest();
+            if let Some(selected) = selected
+                && let Some(i) = self.menu.iter().position(|path| *path == selected)
+            {
+                self.index = i;
+            }
+        }
+    }
     pub fn close(&mut self) {
+        self.mentioning = false;
         self.menu.clear();
         self.model_picker_open = false;
         self.index = 0;
@@ -182,7 +199,8 @@ impl Prompt {
     pub fn suggest(&mut self) {
         self.close();
         if let Some(q) = self.mention() {
-            self.menu = mentions::top(&self.files, q);
+            self.menu = self.files.top(q);
+            self.mentioning = true;
         } else if let [text] = self.area.lines()
             && let Some(cmd) = text.strip_prefix('/')
         {
@@ -326,7 +344,9 @@ impl Prompt {
             }
             Key::Char('?') if empty => self.help = !self.help,
             Key::Esc if self.area.is_selecting() => self.area.cancel_selection(),
-            Key::Esc if menu || self.model_picker_open || self.help => self.close(),
+            Key::Esc if menu || self.mentioning || self.model_picker_open || self.help => {
+                self.close()
+            }
             Key::Esc => return Input::Cancel,
             Key::PageUp => return Input::Scroll(Scroll::PageUp),
             Key::PageDown => return Input::Scroll(Scroll::PageDown),

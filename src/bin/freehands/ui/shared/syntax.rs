@@ -51,12 +51,19 @@ impl Cell {
         self.tokens.get(i).map_or(p.text, |&(_, c)| color(c, p))
     }
     pub fn lines(&self, p: Palette) -> Vec<Line<'static>> {
+        self.lines_with(|c| color(c, p))
+    }
+    /// Feed rows bind the palette at paint time, including after a theme change.
+    pub fn source_lines(&self) -> Vec<Line<'static>> {
+        self.lines_with(std::convert::identity)
+    }
+    fn lines_with(&self, ink: impl Fn(Color) -> Color + Copy) -> Vec<Line<'static>> {
         let mut start = 0;
         self.text
             .split('\n')
             .map(|s| {
                 let mut line = Line::default();
-                self.draw(&mut line, start, s.len(), p);
+                self.draw_with(&mut line, start, s.len(), ink);
                 start += s.len() + 1;
                 Line::from(
                     line.spans
@@ -67,17 +74,26 @@ impl Cell {
             })
             .collect()
     }
-    pub fn draw<'a>(&'a self, line: &mut Line<'a>, mut start: usize, len: usize, p: Palette) {
+    pub fn draw<'a>(&'a self, line: &mut Line<'a>, start: usize, len: usize, p: Palette) {
+        self.draw_with(line, start, len, |c| color(c, p));
+    }
+    fn draw_with<'a>(
+        &'a self,
+        line: &mut Line<'a>,
+        mut start: usize,
+        len: usize,
+        ink: impl Fn(Color) -> Color,
+    ) {
         let end = start + len;
         let first = self.tokens.partition_point(|&(at, _)| at <= start);
         for &(at, c) in &self.tokens[first..] {
             let next = at.min(end);
-            push_text(line, &self.text[start..next], color(c, p));
+            push_text(line, &self.text[start..next], ink(c));
             start = next;
             if start == end {
                 return;
             }
         }
-        push_text(line, &self.text[start..end], p.text);
+        push_text(line, &self.text[start..end], ink(Color::Reset));
     }
 }

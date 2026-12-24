@@ -110,7 +110,7 @@ pub(super) struct Chrome {
 impl Default for Chrome {
     fn default() -> Self {
         Self {
-            theme: "phosphor",
+            theme: "midnight",
             ready: false,
             tab: Tab::Chat,
             workspaces: Default::default(),
@@ -142,12 +142,12 @@ fn tokens(id: &str) -> (ColorScheme, Theme) {
     let theme = match id {
         "light" => Theme::light().with_css(include_str!("../../assets/light.css")),
         "dark" => Theme::dark().with_css(include_str!("../../assets/dark.css")),
-        "midnight" => Preset::Midnight.dark(),
+        "phosphor" => Theme::dark().with_css(crate::PHOSPHOR),
         "dracula" => Theme::dark().with_css(include_str!("../../assets/dracula.css")),
         "slate" => Theme::dark().with_css("--zui-color-background:#14161a;--zui-color-sidebar:#1f2430;--zui-color-foreground:#e2e8f0;--zui-color-primary:#38bdf8;"),
         "paper" => Theme::light().with_css("--zui-color-background:#faf8f2;--zui-color-sidebar:#e6ebf2;--zui-color-foreground:#242a39;--zui-color-primary:#115aae;"),
         "grove" => Theme::dark().with_css("--zui-color-background:#101c1a;--zui-color-sidebar:#1b302b;--zui-color-foreground:#e1eee6;--zui-color-primary:#69e1bc;"),
-        _ => Theme::dark().with_css(crate::PHOSPHOR),
+        _ => Preset::Midnight.dark(),
     };
     let scheme = if matches!(id, "light" | "paper") {
         ColorScheme::Light

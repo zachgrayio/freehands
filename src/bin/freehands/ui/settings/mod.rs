@@ -8,7 +8,7 @@ mod view;
 use super::{
     clean,
     install::Dialog,
-    shared::{syntax::Cell, theme::Theme},
+    shared::{syntax::Cell, theme::Appearance},
 };
 use anyhow::{Result, ensure};
 use crossterm::event::{
@@ -50,7 +50,7 @@ impl Scope {
 }
 
 pub(super) struct Applied {
-    pub theme: Theme,
+    pub appearance: Appearance,
     pub providers: Option<freehands::agent::PreparedCodeMode>,
 }
 
@@ -60,8 +60,8 @@ enum Completion {
     Applied(Applied),
 }
 
-fn save(home: &Path, original: &Value, draft: &Value) -> Result<Theme> {
-    let theme = schema::validate(draft, &ToolMode::installed(home))?;
+fn save(home: &Path, original: &Value, draft: &Value) -> Result<Appearance> {
+    let appearance = schema::validate(draft, &ToolMode::installed(home))?;
     let _guard = freehands::lock(&home.join("config.lock"))?;
     ensure!(
         freehands::config(home)? == *original,
@@ -70,7 +70,7 @@ fn save(home: &Path, original: &Value, draft: &Value) -> Result<Theme> {
     if original != draft {
         freehands::atomic(&home.join("config.json"), draft)?;
     }
-    Ok(theme)
+    Ok(appearance)
 }
 
 impl Drop for Menu {
@@ -114,8 +114,11 @@ impl Menu {
         let home = page.home.clone();
         self.committing = true;
         self.job = Some(tokio::task::spawn_blocking(move || {
-            let theme = save(&home, &original, &draft)?;
-            Ok(Completion::Applied(Applied { theme, providers }))
+            let appearance = save(&home, &original, &draft)?;
+            Ok(Completion::Applied(Applied {
+                appearance,
+                providers,
+            }))
         }));
     }
     pub async fn changed(&mut self) -> Option<Applied> {

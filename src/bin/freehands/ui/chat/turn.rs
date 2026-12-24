@@ -8,7 +8,6 @@ use freehands::{
         journal,
         undo::{Diff, Snapshots},
     },
-    workspace,
 };
 use std::time::{Duration, Instant};
 
@@ -20,7 +19,6 @@ const STREAM: Duration = Duration::from_millis(50);
 struct CompletedTurn {
     agent: Agent,
     changes: Result<Diff>,
-    files: Vec<super::prompt::Candidate>,
     result: Result<()>,
 }
 
@@ -28,14 +26,6 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
     // Only tool execution needs to wait for the before image.
     let start = control.checkpoint(Snapshots::new(&agent.session), &text);
     let (turn, result) = tokio::join!(start, agent.turn(text, &control));
-    let dir = agent.session.meta.cwd.clone();
-    let stop = control.cancel.clone();
-    let files = tokio::task::spawn_blocking(move || {
-        workspace::files(&dir, &stop)
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    });
     let changes = async {
         let Some(turn) = turn else {
             return Ok(Diff::default());
@@ -65,7 +55,6 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
         agent,
         result,
         changes,
-        files: files.await?,
     })
 }
 
@@ -217,7 +206,6 @@ impl Ui {
             let CompletedTurn {
                 agent,
                 changes,
-                files,
                 result,
             } = loop {
                 tokio::select! {
@@ -230,8 +218,13 @@ impl Ui {
                         next = tokio::time::Instant::now();
                         scheduled = true;
                     }
+                    Ok(files)=self.file_index.changed(&cwd, self.prompt.mentioning)=>{
+                        self.prompt.replace_files(files);
+                        next=tokio::time::Instant::now();scheduled=true;
+                    }
                     ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
+                    ()=super::feed::viewer::loaded(&mut self.viewer)=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.feed.content_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=super::branch::BranchWatch::changed(&mut self.branch)=>{
                         self.show_workspace(&cwd);
@@ -315,9 +308,9 @@ impl Ui {
             }
             self.feed.end_response();
             self.feed.end_tools();
-            if !control.cancel.is_cancelled() {
-                self.prompt.files = files;
-            }
+            // Even a cancelled turn can leave new files. Discard a pre-turn
+            // scan and schedule one fresh walk without delaying the result.
+            self.file_index = Default::default();
             match changes {
                 Ok(diff) => {
                     for update in diff.git_updates.iter() {

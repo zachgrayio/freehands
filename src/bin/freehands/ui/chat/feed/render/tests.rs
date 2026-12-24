@@ -98,7 +98,7 @@ fn cached_cells_and_clipping_match_eager_rendering() {
                     let area = f.area();
                     f.render_widget(Block::new().bg(p.base).fg(p.text), area);
                     for (rect, &(index, cut)) in area.rows().zip(&rows[top..]) {
-                        feed.lines[index].paint(f, rect, cut, p);
+                        feed.lines[index].paint(f, rect, cut, p, None);
                     }
                 })
                 .unwrap();
@@ -283,4 +283,44 @@ fn mermaid_multiple_diagrams_preserve_links_and_searchable_labels() {
         !text.contains("sequenceDiagram") && !text.contains("graph TD"),
         "{text}"
     );
+}
+
+#[test]
+fn links_follow_wrapped_labels_scroll_and_theme_changes() {
+    let mut feed = Feed::default();
+    feed.markdown("[**界 Docs**](guide.md) and [Docs][site]\n\n[site]: https://example.org/a");
+    let mut term = screen(80, 5);
+    paint(&mut feed, &mut term, Theme::Slate);
+    let at = |x, y| feed.link_at(Position::new(x, y), Theme::Slate.palette());
+    assert_eq!(at(3, 1), None);
+    assert_eq!(at(4, 1), Some("guide.md"));
+    assert_eq!(at(5, 1), Some("guide.md"));
+    assert_eq!(at(13, 1), Some("guide.md"));
+    assert_eq!(at(24, 1), None);
+    assert_eq!(at(28, 1), Some("https://example.org/a"));
+    assert_eq!(
+        term.backend().buffer()[(4, 1)].bg,
+        Theme::Slate.palette().base
+    );
+    let mut term = screen(14, 1);
+    paint(&mut feed, &mut term, Theme::Paper);
+    assert_eq!(
+        feed.link_at(Position::new(4, 0), Theme::Paper.palette()),
+        Some("https://example.org/a")
+    );
+}
+
+#[test]
+fn bare_links_keep_queries_and_balanced_parentheses_not_punctuation() {
+    let mut feed = Feed::default();
+    feed.user("Go (https://example.org/a_(b)?x=2&y=3), now.");
+    feed.markdown("See HTTP://localhost:8080/a.");
+    feed.user("[Help](docs/help.md)");
+    let mut term = screen(70, 6);
+    paint(&mut feed, &mut term, Theme::Slate);
+    let at = |x, y| feed.link_at(Position::new(x, y), Theme::Slate.palette());
+    assert_eq!(at(7, 0), Some("https://example.org/a_(b)?x=2&y=3"));
+    assert_eq!(at(40, 0), None);
+    assert_eq!(at(9, 2), Some("HTTP://localhost:8080/a"));
+    assert_eq!(at(5, 4), Some("docs/help.md"));
 }

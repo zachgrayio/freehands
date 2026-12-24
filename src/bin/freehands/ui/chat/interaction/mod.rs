@@ -92,6 +92,9 @@ impl Ui {
             self.preferences.input(event);
             return Input::None;
         }
+        if self.viewer.is_some() {
+            return self.viewer_input(event);
+        }
         if self.warnings.open {
             self.warnings.input(event, &mut self.interaction);
             if !self.warnings.open {
@@ -172,7 +175,9 @@ impl Ui {
                                     Some((Notice::Stats, Instant::now() + Duration::from_secs(6)));
                             } else {
                                 ui.toast = None;
-                                if let Some((restore, inline)) = self.feed.click(pos) {
+                                if let Some(link) = self.feed.link_at(pos, self.theme.palette()) {
+                                    self.open_link(link.to_owned());
+                                } else if let Some((restore, inline)) = self.feed.click(pos) {
                                     if idle {
                                         ui.undo = Some((
                                             super::undo::Dialog::new(restore, inline),

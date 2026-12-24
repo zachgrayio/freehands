@@ -54,7 +54,7 @@ pub(super) struct Graphics {
 
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(super) enum Signal {
-    Theme(super::shared::theme::Theme),
+    Appearance(super::shared::theme::Appearance),
     #[cfg(feature = "gui")]
     Request(super::gui::Request),
     #[cfg(feature = "gui")]

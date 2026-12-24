@@ -220,11 +220,17 @@ async fn native_png_retains_intrinsic_pixels_until_it_needs_to_shrink() {
     for (width, expected) in [(24, Size::new(144, 72)), (12, Size::new(72, 36))] {
         draw(&mut feed, width, 8);
         load(&mut feed).await;
-        let Some(Prepared::Native(bitmap, rows)) = feed.images.cache.values().next() else {
+        draw(&mut feed, width, 8);
+        let Some(Prepared::Native(bitmap, cells)) = feed.images.cache.values().next() else {
             panic!("missing preview");
         };
         assert_eq!(bitmap.size(), expected);
-        assert_eq!(*rows, grid.rows(expected.height));
+        assert_eq!(cells.height, grid.rows(expected.height));
+        assert_eq!(cells.width, grid.columns(expected.width));
+        let at = |x, y| feed.link_at(Position::new(x, y), Theme::Slate.palette());
+        assert_eq!(at(4, 1), Some("chart.png"));
+        assert_eq!(at(4, 3), Some("chart.png"));
+        assert_eq!(at(4 + cells.width, 3), None);
     }
 }
 

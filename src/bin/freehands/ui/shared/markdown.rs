@@ -1,8 +1,17 @@
 //! Late palette binding shared by conversation rows and collaboration notes.
 use super::theme::Palette;
 use ratatui::prelude::*;
-#[derive(Clone)]
-pub(in crate::ui) struct FlatMarkdown;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
+
+#[derive(Clone, Default)]
+pub(in crate::ui) struct FlatMarkdown {
+    // The renderer clones the stylesheet, then consumes events one by one.
+    // Carry a transient destination ID through formatting and table layout.
+    pub link_id: Arc<AtomicU32>,
+}
 impl tui_markdown::StyleSheet for FlatMarkdown {
     fn heading(&self, _: u8) -> Style {
         Style::new().bold().blue()
@@ -17,7 +26,18 @@ impl tui_markdown::StyleSheet for FlatMarkdown {
         ""
     }
     fn link(&self) -> Style {
-        Style::new().blue().underlined()
+        let style = Style::new().blue().underlined();
+        match self.link_id.load(Ordering::Relaxed) {
+            0 => style,
+            id => style.bg(Color::from_u32(id)),
+        }
+    }
+    fn image_alt(&self) -> Style {
+        if self.link_id.load(Ordering::Relaxed) == 0 {
+            Style::new().dim().italic()
+        } else {
+            self.link().italic()
+        }
     }
 }
 
@@ -45,7 +65,10 @@ pub(in crate::ui) fn color(c: Color, p: Palette) -> Color {
 pub(in crate::ui) fn outbox(source: &str, p: Palette) -> Text<'static> {
     use super::clean;
     let raw = clean(source);
-    let md = tui_markdown::from_str_with_options(&raw, &tui_markdown::Options::new(FlatMarkdown));
+    let md = tui_markdown::from_str_with_options(
+        &raw,
+        &tui_markdown::Options::new(FlatMarkdown::default()),
+    );
     let mut text = Text::default().fg(p.text);
     for line in md.lines {
         let mut row = Line::default().style(line.style);
