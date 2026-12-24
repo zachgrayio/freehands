@@ -380,7 +380,7 @@ async fn mise_code_switch_checks_the_current_source_and_requires_approval() -> R
     term.type_keys("/code python\r");
     term.until("Install python via mise?").await;
     term.type_keys("\r"); // default No
-    term.until("Bash · /code auto").await;
+    term.until("Bash ▾").await;
     ensure!(!dir.join("calls").exists() && !registration.exists());
 
     fs::remove_file(dir.join("mise.lock"))?;
@@ -389,19 +389,19 @@ async fn mise_code_switch_checks_the_current_source_and_requires_approval() -> R
     term.type_keys("y");
     term.until("Missing mise.lock").await;
     term.type_keys("\r");
-    term.until("Bash · /code auto").await;
+    term.until("Bash ▾").await;
     ensure!(!registration.exists());
 
     fs::write(dir.join("mise.lock"), "fixture")?;
     term.type_keys("/code python\r");
     term.until("Install python via mise?").await;
     term.type_keys("y");
-    term.until("python · /code auto").await;
+    term.until("python ▾").await;
     ensure!(registration.is_file());
     term.type_keys("/code bash\r");
-    term.until("Bash · /code auto").await;
+    term.until("Bash ▾").await;
     term.type_keys("/code python\r");
-    term.until("python · /code auto").await;
+    term.until("python ▾").await;
     assert_eq!(freehands::config(home)?, config);
     assert_eq!(
         fs::read_to_string(dir.join("calls"))?

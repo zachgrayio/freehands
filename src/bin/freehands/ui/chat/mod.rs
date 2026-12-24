@@ -163,7 +163,7 @@ impl Ui {
             let n = self.prompt.notebooks.len();
             format!("Auto · {n}/{} ▾", n + failures.len())
         } else {
-            format!("{} · /code auto", clean(mode.label()))
+            format!("{} ▾", clean(mode.label()))
         };
     }
 

@@ -1528,7 +1528,7 @@ async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_de
     term.type_keys("/code auto\r");
     term.until("Auto · 1/1").await;
     term.type_keys("/code bash\r");
-    term.until("Bash · /code auto").await;
+    term.until("Bash ▾").await;
     // The PTY child may see a resolved cwd (e.g. /private/var vs /var on macOS).
     // This home is isolated; check its only session without filtering by cwd.
     let sessions = freehands::session::all(home.path())?;
@@ -1543,6 +1543,6 @@ async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_de
     term.type_keys("/reset\r");
     term.until("Auto · 1/1").await;
     term.type_keys(&format!("/resume {id}\r"));
-    term.until("Bash · /code auto").await;
+    term.until("Bash ▾").await;
     Ok(())
 }
