@@ -18,11 +18,10 @@ load("//bazel:host_test.bzl", "host_test")
         "//code_modes:examples/python/plugin.toml",
         "//code_modes:examples/python/worker.py",
     ] if suite == "protocol" else [],
-    data = ["//code_modes:bb-launcher"],
+    data = ["//code_modes:bb-launcher"] if suite == "protocol" else [],
     rustc_env = {
         "CARGO_BIN_EXE_freehands": "$(rootpath //src/bin:freehands)",
-        "FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)",
-    },
+    } | ({"FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)"} if suite == "protocol" else {}),
     aliases = aliases(),
     crate_features = crate_data()["crate_features"],
     deps = ["//src:core"] + all_crate_deps(normal = True, normal_dev = True),

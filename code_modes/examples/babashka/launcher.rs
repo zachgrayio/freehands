@@ -44,13 +44,35 @@ fn token() -> io::Result<String> {
     Ok(text)
 }
 
-fn pump(mut from: impl Read, mut to: impl Write) {
+fn pump(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
     let mut buf = [0; 65536];
-    while let Ok(n @ 1..) = from.read(&mut buf) {
-        if to.write_all(&buf[..n]).and_then(|()| to.flush()).is_err() {
-            break;
+    loop {
+        let n = from.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        to.write_all(&buf[..n])?;
+        to.flush()?;
+    }
+}
+
+// A socket timeout applies per read. Partial reads must not extend the deadline.
+fn authenticate(stream: &mut TcpStream, token: &str, deadline: Instant) -> io::Result<bool> {
+    let until = deadline.min(Instant::now() + Duration::from_secs(2));
+    let mut got = vec![0; token.len()];
+    let mut remaining = got.as_mut_slice();
+    while !remaining.is_empty() {
+        let timeout = until.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            return Ok(false);
+        }
+        stream.set_read_timeout(Some(timeout))?;
+        match stream.read(remaining) {
+            Ok(0) | Err(_) => return Ok(false),
+            Ok(n) => remaining = &mut remaining[n..],
         }
     }
+    Ok(Instant::now() < until && got == token.as_bytes())
 }
 
 /// Wait for the one connection that presents the token. Ignore all others.
@@ -58,24 +80,22 @@ fn accept(listener: &TcpListener, token: &str, child: &mut Child) -> io::Result<
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + CONNECT;
     loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("Babashka did not connect"));
+        }
+        if child.try_wait()?.is_some() {
+            return Err(io::Error::other("Babashka exited before connecting"));
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream.set_nonblocking(false)?;
-                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                let mut got = vec![0; token.len()];
-                if stream.read_exact(&mut got).is_ok() && got == token.as_bytes() {
+                if authenticate(&mut stream, token, deadline)? {
                     stream.set_read_timeout(None)?;
                     stream.set_nodelay(true)?;
                     return Ok(stream);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if child.try_wait()?.is_some() {
-                    return Err(io::Error::other("Babashka exited before connecting"));
-                }
-                if Instant::now() > deadline {
-                    return Err(io::Error::other("Babashka did not connect"));
-                }
                 thread::sleep(Duration::from_micros(200));
             }
             Err(e) => return Err(e),
@@ -96,29 +116,34 @@ fn run() -> io::Result<ExitCode> {
         .stdout(Stdio::null())
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", bb.display())))?;
+    let result = bridge(listener, &token, &mut child);
+    if result.is_err() {
+        // The host can close stdout while keeping stdin open. Do not wait for
+        // an EOF that may never arrive, or leave bb running after a failure.
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    let code = status.code().unwrap_or(1);
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+fn bridge(listener: TcpListener, token: &str, child: &mut Child) -> io::Result<()> {
     // Closing stdin after this line lets a cell read end-of-file from it.
-    let sent = match child.stdin.take() {
-        Some(mut stdin) => writeln!(stdin, "{} {token}", listener.local_addr()?.port()),
-        None => Err(io::Error::other("Babashka has no stdin")),
-    };
-    let stream = match sent.and_then(|()| accept(&listener, &token, &mut child)) {
-        Ok(stream) => stream,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e);
-        }
-    };
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("Babashka has no stdin"))?;
+    writeln!(stdin, "{} {token}", listener.local_addr()?.port())?;
+    drop(stdin);
+    let stream = accept(&listener, token, child)?;
     drop(listener);
     let up = stream.try_clone()?;
-    thread::spawn(move || {
-        pump(io::stdin().lock(), &up);
-        // The host closed its end. Babashka reads end-of-file and exits.
+    thread::Builder::new().spawn(move || {
+        let _ = pump(io::stdin().lock(), &up);
         let _ = up.shutdown(Shutdown::Write);
-    });
-    pump(&stream, io::stdout().lock());
-    let code = child.wait()?.code().unwrap_or(1);
-    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+    })?;
+    pump(&stream, io::stdout().lock())
 }
 
 fn main() -> ExitCode {

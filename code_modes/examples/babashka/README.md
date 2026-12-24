@@ -27,7 +27,9 @@ freehands --tool babashka
 
 Windows has no `/bin/sh`, so `plugin.windows.toml` starts `bb-launcher` instead. The launcher keeps the control pipes, starts `bb` with stdin closed and stdout discarded, and copies frames over a loopback socket guarded by a random token. Build it with `bazel build //code_modes:bb-launcher`, copy `bb-launcher.exe` beside the plugin files, rename `plugin.windows.toml` to `plugin.toml` and set its first argument to your `bb.exe`.
 
-The launcher is tested on Linux and macOS at the protocol level only, and has not been run on Windows. It cannot replace `/bin/sh` on macOS or Linux: there the host requires a notebook worker to have no child processes after each cell, and `bb` would be the launcher's child.
+Set `BB` to the full path of `bb.exe` and run `bazel test //tests:protocol_windows --test_arg=babashka` to exercise the launcher and a real notebook session. Without `bb`, the suite still tests the bridge with an echo worker.
+
+The launcher cannot replace `/bin/sh` on macOS or Linux: there the host requires a notebook worker to have no child processes after each cell, and `bb` would be the launcher's child.
 
 ## Behaviour
 

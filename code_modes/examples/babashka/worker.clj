@@ -299,3 +299,6 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
                 :bindings (bindings-snapshot)})
         (recur))
       (send! {:type "error" :message "unsupported request"}))))
+
+;; On Windows, leaving this socket open at process exit resets the connection.
+(when control (.close control))

@@ -1,7 +1,7 @@
 //! Resolve Bazel runfiles before a test changes the child working directory.
 #[path = "../../bazel/runfiles.rs"]
 mod runfiles;
-fn resolve(relative: &str) -> String {
+pub(crate) fn resolve(relative: &str) -> String {
     // Windows Bazel uses a manifest rather than a runfiles symlink tree.
     if std::path::Path::new(relative).is_relative()
         && let Some(file) = std::env::var_os("RUNFILES_MANIFEST_FILE")
@@ -22,10 +22,4 @@ fn resolve(relative: &str) -> String {
 pub fn executable() -> &'static str {
     static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HOST.get_or_init(|| resolve(env!("CARGO_BIN_EXE_freehands")))
-}
-/// The Babashka example's launcher, built beside the host.
-#[allow(dead_code)]
-pub fn bb_launcher() -> &'static str {
-    static LAUNCHER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LAUNCHER.get_or_init(|| resolve(env!("FREEHANDS_BB_LAUNCHER")))
 }
