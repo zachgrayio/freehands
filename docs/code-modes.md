@@ -61,7 +61,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
-Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
+Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md). Providers with a `mise.lock` and tool placeholders support [optional installation with mise](code-mode-protocol.md#install-locked-runtime-tools-with-mise).
 
 ## Auto mode
 

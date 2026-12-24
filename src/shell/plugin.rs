@@ -1,5 +1,7 @@
 //! Discovery reads manifests without executing code. Sessions select providers
 //! independently; only immutable metadata and negotiated prompts are shared.
+mod mise;
+
 use anyhow::{Context, Result, ensure};
 use arrayvec::ArrayString;
 use freehands_code_mode::{Capabilities, VERSION};
@@ -182,9 +184,17 @@ fn discover_with(root: &Path, mut warn: impl FnMut(anyhow::Error)) -> Vec<(ToolM
 }
 impl Plugin {
     fn read(file: &Path, id: &str) -> Result<Self> {
+        let mut plugin = Self::parse(file, id)?;
+        ensure!(
+            plugin.tools()?.is_empty(),
+            "Unresolved tool in {id}. Review the provider, then use code_mode add --mise {id} DIRECTORY"
+        );
+        plugin.resolve(file.parent().context("Missing plugin directory")?)?;
+        Ok(plugin)
+    }
+    fn parse(file: &Path, id: &str) -> Result<Self> {
         ensure!(id != "auto", "auto is a reserved selection, not a provider");
-        let dir = file.parent().context("Missing plugin directory")?;
-        let mut plugin: Plugin = toml::from_str(
+        let plugin: Plugin = toml::from_str(
             &std::fs::read_to_string(file)
                 .with_context(|| format!("Unknown tool {id}: cannot read {}", file.display()))?,
         )
@@ -228,25 +238,38 @@ impl Plugin {
             c.persistent || !(c.bindings || c.pop || c.stack || c.managed_jobs),
             "Bindings, stack, pop and managed jobs require a persistent worker"
         );
+        Ok(plugin)
+    }
+    fn resolve(&mut self, dir: &Path) -> Result<()> {
         // Never search the workspace for the worker executable. Preserve symlinks
         // (notably Python virtual environments) when making paths absolute.
-        plugin.command = std::path::absolute(dir.join(&plugin.command))?;
+        self.command = std::path::absolute(dir.join(&self.command))?;
         #[cfg(windows)]
-        if plugin.command.extension().is_none() {
-            plugin.command.set_extension("exe");
+        if self.command.extension().is_none() {
+            self.command.set_extension("exe");
         }
         ensure!(
-            plugin.command.is_file(),
+            self.command.is_file(),
             "Missing plugin executable {}",
-            plugin.command.display()
+            self.command.display()
         );
-        for arg in &mut plugin.args {
+        for arg in &mut self.args {
             *arg = arg.replace(
                 "{plugin}",
                 dir.to_str().context("Non-UTF8 plugin directory")?,
             );
         }
-        Ok(plugin)
+        Ok(())
+    }
+    fn persist(&self, file: &Path) -> Result<()> {
+        use std::io::Write;
+        let root = file.parent().context("Missing registration directory")?;
+        std::fs::create_dir_all(root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        tmp.write_all(toml::to_string(self)?.as_bytes())?;
+        tmp.persist_noclobber(file)
+            .context("Cannot install registration; remove any existing registration first")?;
+        Ok(())
     }
 }
 impl ToolMode {
@@ -422,27 +445,27 @@ impl ToolMode {
         let manual = file.with_extension("").join("plugin.toml");
         Plugin::read(if manual.exists() { &manual } else { &file }, self.name())
     }
-    /// Install a trusted manifest. Keep executables and scripts at their original locations.
-    pub fn install(self, home: &Path, dir: &Path) -> Result<()> {
-        use std::io::Write;
+    fn install_target(self, home: &Path) -> Result<PathBuf> {
         ensure!(
             self.plugin().is_none(),
             "A bundled provider already uses that name"
         );
         let file = self.registration(home)?;
-        let dir = std::path::absolute(dir)?;
-        let plugin = Plugin::read(&dir.join("plugin.toml"), self.name())?;
         ensure!(
-            !file.with_extension("").exists(),
+            !file.with_extension("").try_exists()?,
             "A manual installation already exists"
         );
-        let root = home.join("code_modes");
-        std::fs::create_dir_all(&root)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-        tmp.write_all(toml::to_string(&plugin)?.as_bytes())?;
-        tmp.persist_noclobber(file)
-            .context("Cannot install registration; remove any existing registration first")?;
-        Ok(())
+        ensure!(
+            !file.try_exists()?,
+            "Cannot install registration; remove any existing registration first"
+        );
+        Ok(file)
+    }
+    /// Install a trusted manifest. Keep executables and scripts at their original locations.
+    pub fn install(self, home: &Path, dir: &Path) -> Result<()> {
+        let file = self.install_target(home)?;
+        let dir = std::path::absolute(dir)?;
+        Plugin::read(&dir.join("plugin.toml"), self.name())?.persist(&file)
     }
     /// Remove only the managed manifest, never user programs or directories.
     pub fn uninstall(self, home: &Path) -> Result<()> {

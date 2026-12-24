@@ -15,14 +15,17 @@ fn cli(home: &Path, args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8(out.stdout)?)
 }
-fn install(home: &Path, script: &str) -> Result<()> {
-    let dir = home.join("example plugin");
-    fs::create_dir_all(&dir)?;
-    let python = std::env::var_os("PYTHON3")
+fn python_executable() -> Result<std::path::PathBuf> {
+    std::env::var_os("PYTHON3")
         .map(std::path::PathBuf::from)
         .or_else(|| which::which("python3").ok())
         .or_else(|| which::which("python").ok())
-        .context("Python 3 required")?;
+        .context("Python 3 required")
+}
+fn install(home: &Path, script: &str) -> Result<()> {
+    let dir = home.join("example plugin");
+    fs::create_dir_all(&dir)?;
+    let python = python_executable()?;
     #[cfg(windows)]
     let python = if home.join("venv/Scripts/python.exe").exists() {
         home.join("venv/Scripts/python.exe")
@@ -39,6 +42,108 @@ fn install(home: &Path, script: &str) -> Result<()> {
     )?;
     Ok(())
 }
+// No network or installed mise needed. Record calls relative to the provider
+// and return a real interpreter so the staged protocol check is not mocked.
+#[test]
+fn mise_provisions_only_on_explicit_add_and_checks_before_publish() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let dir = home.join("trusted plugin");
+    let bin = home.join("bin");
+    fs::create_dir(&dir)?;
+    fs::create_dir(&bin)?;
+    let manifest = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}")
+        .replace("worker.py\"]", "worker.py\", \"{tool:python}\"]");
+    fs::write(dir.join("plugin.toml"), &manifest)?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    let reg = home.join("code_modes/python.toml");
+    let calls = dir.join("calls");
+    let python = std::path::absolute(python_executable()?)?;
+    let run = |args: &[&str], tool: &Path| {
+        Command::new(crate::host::executable())
+            .env("FREEHANDS_HOME", home)
+            .env("PATH", &bin)
+            .env("TEST_TOOL", tool)
+            .arg("code_mode")
+            .args(args)
+            .arg(&dir)
+            .output()
+    };
+    let args = ["add", "--mise", "python"];
+    let add = || run(&args, &python);
+    let rejected = |out: std::process::Output, reason: &str| -> Result<()> {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        ensure!(
+            !out.status.success() && stderr.contains(reason),
+            "expected {reason}: {stderr}"
+        );
+        ensure!(!reg.exists(), "published after {reason}");
+        Ok(())
+    };
+    rejected(run(&["add", "python"], &python)?, "--mise")?;
+    rejected(add()?, "mise.lock")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    rejected(add()?, "Install mise")?;
+
+    #[cfg(windows)]
+    fs::write(
+        bin.join("mise.cmd"),
+        "@echo off\r\n>>calls echo %~1 %~2\r\nif exist fail exit /b 1\r\nif \"%~1\"==\"which\" echo %TEST_TOOL%\r\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mise = bin.join("mise");
+        fs::write(
+            &mise,
+            "#!/bin/sh\necho \"$*\" >> calls\nif test -f fail; then exit 1; fi\nif test \"$1\" = which; then echo \"$TEST_TOOL\"; fi\n",
+        )?;
+        fs::set_permissions(mise, fs::Permissions::from_mode(0o755))?;
+    }
+    fs::write(
+        dir.join("plugin.toml"),
+        manifest.replace("{tool:python}", "{tool:--help}"),
+    )?;
+    rejected(add()?, "Invalid tool name")?;
+    ensure!(!calls.exists());
+    fs::write(dir.join("plugin.toml"), manifest)?;
+    fs::write(dir.join("fail"), "")?;
+    rejected(add()?, "mise install --locked failed")?;
+    fs::remove_file(dir.join("fail"))?;
+    rejected(run(&args, Path::new("plugin.toml"))?, "absolute path")?;
+    // A valid prompt is insufficient: the handshake must match the manifest.
+    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    fs::write(
+        dir.join("worker.py"),
+        worker.replace("\"bindings\": True", "\"bindings\": False"),
+    )?;
+    rejected(add()?, "registration mismatch")?;
+    fs::remove_file(&calls)?;
+    fs::write(dir.join("worker.py"), worker)?;
+    let out = add()?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let saved: toml::Table = toml::from_str(&fs::read_to_string(&reg)?)?;
+    assert_eq!(saved["command"].as_str(), python.to_str());
+    assert_eq!(saved["args"][3].as_str(), python.to_str());
+    ensure!(!add()?.status.success(), "replaced existing plugin");
+    assert_eq!(
+        fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    fs::remove_dir_all(bin)?;
+    fs::remove_file(dir.join("mise.toml"))?;
+    fs::remove_file(dir.join("mise.lock"))?;
+    cli(home, &["check", "python"])?;
+    cli(home, &["remove", "python"])?;
+    ensure!(dir.join("worker.py").is_file() && !reg.exists());
+    Ok(())
+}
+
 #[tokio::test]
 async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
     // Stage a private bundle so this works both with and without a system SDK.
