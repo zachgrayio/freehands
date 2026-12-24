@@ -26,7 +26,7 @@ Run `freehands login` to sign in with ChatGPT, or set `OPENAI_API_KEY` outside t
 
 Run `freehands` in your project directory for the terminal UI (one session per process in your existing terminal), or `freehands --gui` for the [native desktop app](../gui/README.md) (a GPU-rendered window hosting multiple concurrent sessions and workspaces without launching a terminal). Both frontends share the same agent loop, notebooks, context editor and peering.
 
-Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](code-modes.md#share-a-repl).
+**Chat starts in [notebook view](code-modes.md#inline-notebook)** on both platforms. Try asking, “Where does this application start?” Click a collapsed cell to read its source and output. Open **Cells** to jump to a step or **Environment** to inspect live bindings. Between turns, select a language from **Ask ▾** to [run a cell yourself](code-modes.md#share-a-repl).
 
 Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` block to see an [inline diagram drawn with text characters](images/mermaid-chat.png). Put the fence at the top level, outside lists and quotes. If the diagram is unsupported, too large or too wide for the window, chat shows its source. Copying the whole reply preserves the Markdown.
 
@@ -43,12 +43,13 @@ Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal
 | Goal | Command |
 |---|---|
 | Choose a project in the desktop app | `freehands --gui` |
+| Start in classic Chat (toggle with `/notebook`) | `freehands --notebook=false` |
 | Continue the latest session in this directory | `freehands -c` |
 | Browse saved sessions | `freehands --resume` |
 | Fork a session by unique ID prefix | `freehands fork 1bc123` |
 | Use only JavaScript | `freehands --tool javascript` |
 | Limit Auto to SQL and Bash for one run | `freehands --auto-providers sql,bash` |
-| Analyze local data with [SQL (DuckDB)](../code_modes/sql/README.md) | `freehands --tool sql` |
+| Analyze local data with [SQL](../code_modes/sql/README.md) | `freehands --tool sql` |
 | Run one task and exit | `freehands exec "Run the tests"` |
 | Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
 

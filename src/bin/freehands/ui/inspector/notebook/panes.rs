@@ -42,31 +42,7 @@ impl Book {
             .bg(p.panel)
             .fg(if self.filtering { p.text } else { p.muted })
             .render(filter, buf);
-        let mut lines = Vec::new();
-        for group in ["Values", "Functions", "Modules", "Types"] {
-            let mut items: Vec<_> = state
-                .bindings
-                .iter()
-                .filter(|(kind, name, _)| {
-                    kind == group && (query.is_empty() || name.to_lowercase().contains(&query))
-                })
-                .collect();
-            if items.is_empty() {
-                continue;
-            }
-            items.sort_by_key(|(_, name, _)| name);
-            lines.push(Line::from(vec![
-                group.fg(p.accent).bold(),
-                format!("  {}", items.len()).fg(p.muted),
-            ]));
-            for (_, name, detail) in items {
-                lines.push(Line::raw(clean(name)).fg(p.text));
-                if !detail.is_empty() {
-                    lines.push(Line::raw(format!("  {}", clean(detail))).fg(p.muted));
-                }
-            }
-            lines.push(Line::default());
-        }
+        let mut lines = crate::ui::shared::bindings::rows(state, &query, p);
         if lines.is_empty() {
             lines.push(
                 Line::raw(if query.is_empty() && !state.live && inspected {
@@ -304,27 +280,11 @@ impl Book {
                     (last - first) as u16,
                 );
                 let skip = first - origin;
-                for (mut hit, action) in table.controls {
+                for (mut hit, action) in table.draw(buf, rect, skip) {
                     if (skip..skip + usize::from(rect.height)).contains(&usize::from(hit.y)) {
                         hit.x += rect.x;
                         hit.y = rect.y + (hit.y - skip as u16);
                         self.controls.push((hit, i, action));
-                    }
-                }
-                Widget::render(
-                    ratatui::widgets::Table::new(table.rows.into_iter().skip(skip), table.widths)
-                        .column_spacing(0),
-                    rect,
-                    buf,
-                );
-                let status = table_end - table.footer.len();
-                for (offset, line) in table.footer.into_iter().enumerate() {
-                    let y = status + offset;
-                    if (first..last).contains(&y) {
-                        line.render(
-                            Rect::new(rect.x, rect.y + (y - first) as u16, width, 1),
-                            buf,
-                        );
                     }
                 }
             }

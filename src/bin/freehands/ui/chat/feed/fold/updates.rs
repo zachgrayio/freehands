@@ -1,7 +1,7 @@
 //! Translate live and replayed tool events into feed disclosures.
 use super::super::plain_patch;
 use super::{Content, Diff, Feed, Fold, Kind, Row, Section, clean};
-use freehands::shell::ToolMode;
+use freehands::shell::{NotebookView, ProcessReport, ToolMode};
 use std::sync::Arc;
 impl Feed {
     fn fold(&mut self, title: &str, content: Content, open: bool) {
@@ -22,6 +22,7 @@ impl Feed {
         }
         self.push(Kind::Fold(self.folds.len()), "");
         self.folds.push(Fold {
+            notebook: self.notebook,
             hidden,
             title: clean(title),
             open,
@@ -65,7 +66,7 @@ impl Feed {
         if command.text.is_empty() {
             command.text.push_str("Details");
         }
-        command.notebook = Some(Box::new((tool, Default::default())));
+        command.notebook = Some(Box::new(super::cell::Cell::new(tool)));
         if self.active_tasks.is_none() {
             self.active_tasks = Some(self.folds.len());
             self.fold(
@@ -77,6 +78,7 @@ impl Feed {
                 true,
             );
         }
+        self.cell_rows.push(self.lines.len());
         self.running.push((id, self.lines.len()));
         self.fold(
             title,
@@ -119,18 +121,12 @@ impl Feed {
         command: &str,
         tool: ToolMode,
         output: &str,
-        sample: (Option<f64>, Option<f64>),
+        sample: ProcessReport,
     ) {
         self.start_tool(String::new(), title, command, tool, None);
-        self.tool_result(title, output);
-        if let Some(Fold {
-            content: Content::Tool { status, .. },
-            ..
-        }) = self.folds.last_mut()
-        {
-            *status = super::Status::Frozen(sample);
-        }
+        self.complete_tool("", title, output, sample, None);
     }
+    #[cfg(test)]
     pub fn tool_result(&mut self, summary: &str, output: &str) {
         self.finish_tool("", summary, output);
     }
@@ -178,7 +174,21 @@ impl Feed {
             n => format!("Running {n} commands"),
         };
     }
+    #[cfg(test)]
     pub fn finish_tool(&mut self, call_id: &str, summary: &str, output: &str) {
+        self.complete_tool(call_id, summary, output, ProcessReport::default(), None);
+    }
+
+    // Take the running row once. Apply the preview, meters and text together,
+    // then invalidate its geometry once, for live, direct and replayed calls.
+    pub(in crate::ui::chat) fn complete_tool(
+        &mut self,
+        call_id: &str,
+        summary: &str,
+        output: &str,
+        report: ProcessReport,
+        source: Option<(&[NotebookView], &std::path::Path)>,
+    ) {
         let Some(i) = self.running.iter().position(|(id, _)| id == call_id) else {
             return;
         };
@@ -189,13 +199,21 @@ impl Feed {
         let fold = &mut self.folds[id];
         let Content::Tool {
             output: result,
+            command,
             status,
             ..
         } = &mut fold.content
         else {
             unreachable!()
         };
-        status.freeze();
+        if report.usage == (None, None) {
+            status.freeze();
+        } else {
+            *status = super::Status::Frozen(report.usage);
+        }
+        if let Some(cell) = &mut command.notebook {
+            cell.attach(report.members, source);
+        }
         fold.title = clean(summary);
         let failed = summary
             .rsplit_once(" · exit ")

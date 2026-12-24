@@ -9,6 +9,7 @@ mod feed;
 mod history;
 mod interaction;
 mod live;
+mod notebook;
 mod prompt;
 mod startup;
 mod turn;
@@ -59,6 +60,7 @@ pub(super) struct Ui {
     pending_auto: Option<freehands::agent::PreparedCodeMode>,
     code_options: crate::preferences::CodeOptions,
     feed: Feed,
+    notebook: notebook::Notebook,
     drawer: drawer::Drawer,
     warnings: warnings::Warnings,
     drafts: super::inspector::Drafts,
@@ -155,6 +157,7 @@ impl Ui {
 
     // Keep the model-facing list, status and warnings on the same committed selection.
     fn sync_code_mode(&mut self, a: &Agent) {
+        self.notebook.attach(a);
         self.prompt.notebooks = a.auto_notebooks().collect();
         let mode = a.settings.tool;
         let failures = a.settings.auto_failures();
@@ -359,6 +362,7 @@ impl Ui {
                 }
                 // Clear a stale FPS reading once, without a periodic idle redraw.
                 _ = tokio::time::sleep(Duration::from_secs(1)), if self.draw_rate.fps(Instant::now()).is_some() => continue,
+                input=self.notebook.composer.checked()=>input,
                 _ = self.prompt.expire_quit() => continue,
                 _ = self.interaction.expire() => continue,
                 e = prompt_event(keys), if !initial => {
@@ -403,6 +407,11 @@ impl Ui {
                         .interaction
                         .notify(format!("Undo refused: {}", feed::clean(&e.to_string()))),
                 },
+                Input::RunCell => {
+                    if Box::pin(self.run_cell(&mut a, keys, term)).await? {
+                        break;
+                    }
+                }
                 Input::Quit => break,
                 Input::Cancel => models.abort_all(),
                 Input::Scroll(movement) => self.feed.scroll(movement),

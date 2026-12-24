@@ -112,6 +112,15 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
             true,
         ),
         ("sql", "CREATE TABLE t(x INT); SELECT '界' WHERE )", false),
+        ("bash", "echo hi > not-run", true),
+        ("bash", "if echo foo; then", false),
+        ("cpp", "int main_answer = ;", false),
+        ("cpp", "void incomplete() {", false),
+        ("cpp", "std::vector<int> v = {1, 2};", true),
+        ("cpp", r#"auto s = "("; // ["#, true),
+        ("cpp", "auto f = [] { return 42; }; f()", true),
+        ("cpp", "#include <vector>\nlist_project();", true),
+        ("cpp", r#"fh::write("not-run", "test");"#, true),
         ("ocaml", "let x = ;;", false),
         ("ocaml", "let π =", false),
         ("ocaml", r"let x = '\π';;", false),
@@ -1831,6 +1840,54 @@ async fn auto_cli_preserves_sql_across_other_calls_and_isolated_reset() -> Resul
         timeout(Duration::from_secs(10), child.wait())
             .await??
             .success()
+    );
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn notebook_foreground_tree_retains_child_arguments_after_exit() -> Result<()> {
+    let (_root, _listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = "javascript".parse().expect("JS provider");
+    let command = if cfg!(windows) {
+        r#"run('ping.exe', ['-n', '2', '127.0.0.1']); run('cmd.exe',['/C','echo','short-lived-marker'])"#
+    } else {
+        r#"run('sleep', ['1.01']); run('echo',['short-lived-marker'])"#
+    };
+    let live = agent.watch_process();
+    let result = agent
+        .user_notebook(Some(command), Default::default())
+        .await?;
+    assert_eq!(result.exit, 0, "{}", result.output);
+    assert!(
+        live.borrow()
+            .as_ref()
+            .is_some_and(|s| s.finished && s.ram.is_some())
+    );
+    let report = result.processes;
+    assert!(report.usage.0.is_some() && report.usage.1.is_some());
+    assert_eq!(
+        report
+            .members
+            .iter()
+            .filter(|m| m
+                .command
+                .as_deref()
+                .is_some_and(|c| c.contains("short-lived-marker")))
+            .count(),
+        1
+    );
+    let expected = if cfg!(windows) { "127.0.0.1" } else { "1.01" };
+    let child = report
+        .members
+        .iter()
+        .find(|p| p.command.as_deref().is_some_and(|s| s.contains(expected)))
+        .context("foreground helper arguments")?;
+    assert!(
+        report
+            .members
+            .iter()
+            .any(|p| Some(p.pid) == child.parent && p.image.contains("javascript"))
     );
     Ok(())
 }

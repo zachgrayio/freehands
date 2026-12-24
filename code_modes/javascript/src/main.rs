@@ -106,6 +106,7 @@ fn main() -> Result<()> {
                 }
                 out.flush()?;
                 Worker::Completed {
+                    launches: wire::worker::take_launches(),
                     table: None,
                     status: i32::from(result.is_err()),
                     depth: book.depth(),

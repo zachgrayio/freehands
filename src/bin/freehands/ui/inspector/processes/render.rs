@@ -53,8 +53,6 @@ fn metric(value: Option<f64>, mib: bool, width: u16, color: Color, p: Palette) -
         } else {
             format!("{v:.1}M")
         }
-    } else if v > 0. && v < 0.1 {
-        "<0.1%".into()
     } else {
         format!("{v:.1}%")
     };

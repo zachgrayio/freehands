@@ -173,6 +173,8 @@ The host translates the model's `{action, code}` arguments into an `execute` fra
 
 Actions: `eval`, `inspect`, `stack`, `pop`. The last two have empty code. `env` contains `[key,value]` pairs for this call only. Restore the environment and working directory afterwards. Write combined output to the supplied file, truncate it even for empty output and flush before replying. Do not put evaluation output in a control frame. The host manages edit declarations and deadlines.
 
+An optional `launches` array in `completed` can identify foreground helpers that exit between resource samples. Each entry has a numeric `pid`, a `program` string and a display-only `command` string. Send at most 64 entries, with at most 1,024 bytes for the program and 2,048 bytes for the command. Omit environment variables and sensitive arguments. The host never uses reported PIDs for process control. These hints do not affect the model result.
+
 A successful live evaluation can also include a `table` in `completed`, for example `{"columns":["n","note"],"rows":[["42",null]],"total_rows":1,"total_columns":2}`. This optional worksheet preview does not replace the text output file. Use 1–64 column names, at most 50 equal-width rows of strings or JSON nulls, and at most 65,536 UTF-8 bytes of names and values combined. Totals describe the full result before clipping. Omit `table` for plain output. Optional `numeric` flags and `widths` (maximum retained value widths in terminal cells) correspond to columns. For live evaluations with `table_cache = true` the host can supply a temporary `table_path` in `execute`. The worker can write up to 16 MiB and 500,000 fields there as newline-delimited JSON row arrays, reporting the number of complete rows as `cached_rows`. If no path is supplied, omit `cached_rows` or set it to zero. The cache starts at row one and is not part of the transcript.
 
 Return `status` zero on success, nonzero on evaluation failure. `depth` is the number of successful evaluations still on the stack (required for `stack` or `pop`; otherwise the host counts successful cells). Return at most 512 `[group,name,detail]` rows; groups are `Values`, `Functions`, `Modules`, `Types`. Limit names to 1,024 UTF-8 bytes and details to 4,096 bytes, within the overall frame limit. Omit `bindings` if unsupported. Do not serialize whole objects or invoke user printers when generating previews.
@@ -213,7 +215,7 @@ For host-side regression coverage, see the [plugin integration tests](../tests/p
 
 ## Protocol benchmarks
 
-Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wire latencies are Criterion medians (and median verified calls/s over 5 closed-loop trials for throughput); SQL (DuckDB) was measured with the same 64 KiB `fixture.txt` wire-protocol workload.
+Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wire latencies are Criterion medians (and median verified calls/s over 5 closed-loop trials for throughput); SQL was measured with the same 64 KiB `fixture.txt` wire-protocol workload.
 
 ### Wire-protocol latency and throughput
 
@@ -222,7 +224,7 @@ Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wi
 | **Starlark** | 5.40 ms | **208 µs** | **409 µs** | 5.85 ms | 322 µs | 1,078/s |
 | **JavaScript (V8)** | 7.12 ms | **265 µs** | 1.82 ms | 9.02 ms | 378 µs | 1,090/s |
 | **OCaml** | 140 ms | **929 µs** | 960 µs | 146 ms | 1.25 ms | 261/s |
-| **SQL (DuckDB)** | 23.4 ms | **14.6 ms** | — | 28.2 ms | 15.1 ms | — |
+| **SQL** | 23.4 ms | **14.6 ms** | — | 28.2 ms | 15.1 ms | — |
 | **C++ (Clang ORC JIT)** | 403 ms | **15.0 ms** | 13.5 ms | 414 ms | 52.2 ms | 64.9/s |
 | **Bash (Git Bash)** | 2.99 ms | 20.7 ms | — | 23.2 ms | 31.9 ms | 48.3/s |
 

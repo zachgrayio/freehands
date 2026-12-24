@@ -4,7 +4,7 @@
 
 The workspace chooser does not start an agent until you open or create a session. Switching sessions leaves open agents running; closing the window stops them.
 
-- **Code:** follow the agent's cells or [run your own](../docs/code-modes.md#share-a-repl) between turns.
+- **Chat:** [inline cells and the multi-runtime inspector](../docs/code-modes.md#inline-notebook) are on by default. Click a cell heading to expand it or [run your own](../docs/code-modes.md#share-a-repl) between turns. Use `/notebook` for classic Chat or `/code` for the standalone worksheet.
 - **Context:** [review and edit the working transcript](../docs/getting-started.md#shared-context) without changing chat history.
 - **Peers:** follow [plans, reservations and edits](../docs/peering.md#try-it) from other sessions in the same checkout.
 - **F5 warnings:** opens the latest 32 KiB of stdout/stderr warnings across sessions in this window (also works in the TUI).

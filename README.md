@@ -15,6 +15,12 @@
   <a href="docs/README.md">Documentation</a>
 </p>
 
+**Chat opens as a [notebook](docs/code-modes.md#inline-notebook) by default** in both the terminal and desktop app. Click a cell to see the code and its result. The **Environment** pane shows live variables and helpers by language.
+
+![Default terminal notebook: six collapsed cells compare weather stations, with live bindings on the right and Auto · 6/6 below the prompt](docs/images/notebook/default.png)
+
+[See the same notebook with all six cells expanded](docs/images/notebook/overview.png) · [View the four-column SQL result](docs/images/notebook/sql.png)
+
 Freehands builds on two ideas from Microsoft's [Freehand](https://arxiv.org/abs/2612.02442): the model interacts with the repository through a single code tool and manages its own working context.
 
 We extend this paradigm by giving the model not just one code tool but an array of [code modes](docs/code-modes.md) which it can select from per task, interacting with the OS and project with the most suitable tool for the job at hand, as well as a persistent notebook model for stateful runtimes that empowers the model to build up its own abstractions and helpers throughout the session as needed. In the spirit of the original paper, the harness does not dictate any of this; it empowers the model to manage its own workflow as it sees fit.
@@ -34,7 +40,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 - Anyone interested in maximizing agent token efficiency and cutting latency (see [Benchmarks](#benchmarks))
 - Engineers running multiple concurrent agents in one checkout who want to skip juggling Git worktrees via [peering](docs/peering.md)
-- Power users who want to collaborate directly with the model on heavy incremental tasks such as large datasets using persistent [code modes](docs/code-modes.md#share-a-repl) and [SQL (DuckDB)](code_modes/sql/README.md)
+- Power users who want to collaborate directly with the model on heavy incremental tasks such as large datasets using persistent [code modes](docs/code-modes.md#share-a-repl) and [SQL](code_modes/sql/README.md)
 - [Windows users](#windows-support) interested in the original Microsoft Freehand concept
 - Harness and LLM researchers
   - Pluggable [code modes](docs/code-mode-protocol.md) allow rapid prototyping with novel runtimes for the agent to operate natively, without modifying the harness
@@ -48,7 +54,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, and `clang_resources/`.
 
-Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL (DuckDB)](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
+Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
 
 #### Windows support
 
@@ -72,9 +78,9 @@ Check installed providers with `freehands code_mode list` or verify auth with `f
 
 ### 3. Start chatting
 
-Describe a task in plain language. In [Auto mode](docs/code-modes.md#auto-mode) (default), Freehands picks the right code mode for each step—running Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) in one conversation with syntax-highlighted source and live resource meters right in the transcript.
+Ask a question such as “Which weather station recorded the strongest wind?” In [Auto mode](docs/code-modes.md#auto-mode), the agent chooses a language for each step. Open a cell to inspect its work, or select **Cells** in the right pane to jump to an earlier step.
 
-![Midnight theme: one Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes inline](docs/images/auto.png)
+To run your own cell between turns, choose a language from **Ask ▾** and press **Enter**. This runs locally without another model request. Use `/notebook` to switch to classic Chat and back without changing the agent’s tools or resetting live bindings.
 
 ### Build from source
 
@@ -100,9 +106,9 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Code Modes
 
-Persistent code modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL (DuckDB)](code_modes/sql/README.md), alongside stateless [Bash](docs/images/bash.png)) use a collaborative notebook model so the model can retain data and build helpers across turns. Open **Code** (`/code`) to switch between every active language tab (`Alt+1`–`6`), inspect live bindings in **Environment**, or run your own cells between turns using the agent's variables and views.
+[OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL](code_modes/sql/README.md) keep their own variables and helpers across turns. [Bash](docs/images/bash.png) starts a fresh shell for each command. Use `/code` for a dedicated worksheet with language tabs, or [run a cell directly in Chat](docs/code-modes.md#inline-notebook).
 
-![Midnight theme: the Code view after the Auto chat above, with all six language tabs active, the agent's OCaml cell and its live files binding in Environment](docs/images/code-auto.png)
+![The optional /code worksheet showing the OCaml tab and its live files binding](docs/images/code-auto.png)
 
 ### View and Edit Context
 

@@ -458,6 +458,7 @@ fn main() -> Result<()> {
                     vec![]
                 };
                 Worker::Completed {
+                    launches: Vec::new(),
                     status,
                     depth,
                     bindings,

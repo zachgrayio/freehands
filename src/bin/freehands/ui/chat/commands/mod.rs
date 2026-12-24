@@ -37,7 +37,7 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
     ) -> Result<bool> {
-        if s != "/copy" {
+        if !matches!(s, "/copy" | "/notebook") {
             self.feed.command(s);
         }
         let raw = s.trim_start_matches('/');
@@ -61,16 +61,17 @@ impl Ui {
             Slash::Peers if arg.is_empty() => return self.browse(Tab::Outbox, a, keys, term).await,
             Slash::Peers if arg == "list" => self.feed.line(a.peers("").await?),
             Slash::Outbox => return self.browse(Tab::Outbox, a, keys, term).await,
-            Slash::Code if arg.is_empty() => {
-                return self.browse(Tab::Notebook, a, keys, term).await;
-            }
-            Slash::Code if arg.starts_with("view ") => {
+            Slash::Notebook if arg.is_empty() => self.toggle_notebook(),
+            Slash::Notebook | Slash::Code if arg.starts_with("view ") => {
                 let mode = arg[5..].trim().parse().map_err(anyhow::Error::msg)?;
                 a.select_notebook(mode)?;
                 self.drafts.selected = Some(mode);
                 return self.browse(Tab::Notebook, a, keys, term).await;
             }
-            Slash::Code => {
+            Slash::Code if arg.is_empty() => {
+                return self.browse(Tab::Notebook, a, keys, term).await;
+            }
+            Slash::Notebook | Slash::Code => {
                 let mode = arg
                     .parse::<freehands::shell::ToolMode>()
                     .map_err(anyhow::Error::msg)?;

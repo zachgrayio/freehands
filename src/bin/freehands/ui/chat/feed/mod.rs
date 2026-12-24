@@ -62,6 +62,9 @@ struct Message {
 #[derive(Default)]
 pub struct Feed {
     folds: Vec<Fold>,
+    notebook: bool,
+    // Stable logical feed rows, in submission order (not completion order).
+    cell_rows: Vec<usize>,
     images: images::Images,
     active_tasks: Option<usize>,
     git_loads: tokio::task::JoinSet<(usize, usize, anyhow::Result<std::sync::Arc<String>>)>,

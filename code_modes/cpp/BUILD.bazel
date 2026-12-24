@@ -61,7 +61,16 @@ _LINUX_RUNTIME = ["libcxx", "libcxxabi", "libunwind"]
 
 cc_binary(
     name = "freehands_cpp",
-    srcs = ["main.cpp", "mingw_jit.h", "output.h", "prelude.inc", "windows_jit.h", "windows_jit_memory.h"],
+    srcs = [
+        "bindings.h",
+        "diagnostics.h",
+        "main.cpp",
+        "mingw_jit.h",
+        "output.h",
+        "prelude.inc",
+        "windows_jit.h",
+        "windows_jit_memory.h",
+    ],
     additional_compiler_inputs = ["jobs.txt", "prompt.txt"],
     additional_linker_inputs = select({
         "@platforms//os:windows": [":runtime_resource"],

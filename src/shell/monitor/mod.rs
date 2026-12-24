@@ -8,6 +8,7 @@ use std::{
 use tokio::sync::watch;
 
 pub(super) mod history;
+pub(super) mod report;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -54,6 +55,26 @@ pub(super) struct Totals {
 #[cfg(windows)]
 pub(super) use windows::{interpreter, notebook_members, totals};
 
+#[derive(Default)]
+struct Members {
+    rows: Vec<serde_json::Value>,
+    // Only query arguments on the first sighting, never on every meter tick.
+    #[cfg(any(windows, target_os = "linux"))]
+    seen: std::collections::HashSet<report::Identity>,
+    commands: Vec<(report::Identity, String)>,
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl Members {
+    fn capture(&mut self, id: report::Identity, command: impl FnOnce() -> Option<String>) {
+        if self.seen.len() < report::MEMBER_LIMIT
+            && self.seen.insert(id)
+            && let Some(line) = command()
+        {
+            self.commands.push((id, report::display_command(&line)));
+        }
+    }
+}
+
 struct Reading {
     // Cumulative CPU seconds divided by the system's logical processor count.
     cpu: f64,
@@ -67,6 +88,9 @@ pub(super) struct Monitor {
     active: Mutex<indexmap::IndexMap<PathBuf, Running>>,
 }
 impl Monitor {
+    pub(super) fn subscribe(&self) -> watch::Receiver<Option<Running>> {
+        self.tx.subscribe()
+    }
     pub(super) fn new(tx: watch::Sender<Option<Running>>) -> Self {
         Self {
             tx,
@@ -161,7 +185,7 @@ async fn sample_loop(
     let mut previous = (Instant::now(), baseline);
     // A short first interval catches compilers and helpers that
     // disappear before the normal sampling cadence.
-    let mut delay = if cfg!(windows) { 35 } else { 400 };
+    let mut delay = if cfg!(windows) { 8 } else { 400 };
     loop {
         tokio::time::sleep(Duration::from_millis(delay)).await;
         delay = (delay * 3).min(400);
@@ -180,8 +204,8 @@ async fn sample_loop(
             job.update(
                 cpu,
                 ram,
-                #[cfg(windows)]
-                &mut sampler.members,
+                &mut sampler.members.rows,
+                &mut sampler.members.commands,
             );
         }
         let Some(active) = &active else { continue };
@@ -198,7 +222,9 @@ async fn sample_loop(
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-struct Sampler;
+struct Sampler {
+    members: Members,
+}
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl Sampler {
     fn new(_: &dyn ChildWrapper) -> Option<Self> {

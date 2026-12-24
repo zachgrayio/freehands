@@ -70,6 +70,10 @@ pub enum Event {
         id: String,
         /// One-line summary including exit code and duration.
         summary: String,
+        /// Host invocation identity for joining the live notebook preview. Absent for help.
+        output_file: Option<std::path::PathBuf>,
+        /// Bounded sample for the local process disclosure. Not a model message.
+        processes: crate::shell::ProcessReport,
         /// Bounded preview of combined command output.
         output: String,
     },

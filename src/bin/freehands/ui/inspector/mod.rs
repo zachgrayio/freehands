@@ -2,7 +2,6 @@
 //! page is visible, no keystrokes or clicks reach the chat behind it.
 mod activity;
 mod data;
-mod editor;
 mod input;
 mod notebook;
 pub(super) use notebook::{Archive, Drafts, Runtimes};
