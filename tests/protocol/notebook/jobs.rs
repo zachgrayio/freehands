@@ -44,6 +44,8 @@ fn tree_fixture() -> Result<()> {
     if std::env::var_os("FREEHANDS_FIXTURE_LEAF").is_some() {
         let file = fs::File::create("leaf-lock")?;
         file.lock()?;
+        #[cfg(windows)]
+        fs::write("leaf-pid", std::process::id().to_string())?;
         fs::write("leaf-ready", b"ready")?;
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
@@ -99,6 +101,35 @@ fn job_events(home: &Path) -> Result<Vec<Value>> {
         }
     }
     Ok(jobs)
+}
+
+// Windows can release file locks asynchronously after process exit. Pin the
+// live leaf before reset so we can check exit immediately, without PID reuse
+// or a grace period. The final lock check still verifies resource cleanup.
+#[cfg(windows)]
+fn watch_leaf(dir: &Path) -> Result<impl Fn() -> Result<bool> + use<>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let pid = fs::read_to_string(dir.join("leaf-pid"))?.parse()?;
+    // SAFETY: request only wait access and take ownership of the handle once.
+    let process = unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        OwnedHandle::from_raw_handle(handle)
+    };
+    Ok(move || {
+        // SAFETY: the captured process handle stays live throughout the query.
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(std::io::Error::last_os_error().into()),
+        }
+    })
 }
 
 async fn tree(mode: &str) -> Result<()> {
@@ -183,37 +214,40 @@ async fn tree(mode: &str) -> Result<()> {
             ensure!(unsafe { libc::kill(pid as i32, libc::SIGINT) } == 0);
         }
         _ => {
-            if matches!(mode, "starlark" | "javascript") {
+            if matches!(mode, "reset" | "starlark" | "javascript") {
+                #[cfg(windows)]
+                let exited = watch_leaf(dir.path())?;
+                #[cfg(windows)]
+                ensure!(!exited()?, "fixture exited before reset");
+                let (tool, wait, fresh, expected) = if mode == "reset" {
+                    ("ocaml", "await build;;", "41+1;;", "int = 42")
+                } else {
+                    (mode, "wait(build)", "41 + 1", "42")
+                };
                 let text = call_mode(
                     &mut ws,
-                    mode,
-                    "job_timeout",
-                    json!({"action":"eval","timeout_s":1,"code":"wait(build)"}),
+                    tool,
+                    "timeout",
+                    json!({"action":"eval","timeout_s":1,"description":"await job","code":wait}),
                 )
                 .await?;
                 ensure!(text.contains("Timeout; notebook reset"), "{text}");
-                ensure!(
-                    lock.try_lock().is_ok(),
-                    "{mode} reset left the tree running"
-                );
-                lock.unlock()?;
+                #[cfg(windows)]
+                ensure!(exited()?, "{mode} reset left the tree running");
+                #[cfg(unix)]
+                {
+                    lock.try_lock()
+                        .with_context(|| format!("{mode} reset left the tree running"))?;
+                    lock.unlock()?;
+                }
                 let text = call_mode(
                     &mut ws,
-                    mode,
+                    tool,
                     "fresh",
-                    json!({"action":"eval","code":"41 + 1"}),
+                    json!({"action":"eval","description":"fresh","code":fresh}),
                 )
                 .await?;
-                ensure!(text.contains("42"), "{text}");
-            } else if mode == "reset" {
-                let text=submit(&mut ws,"timeout",json!({"action":"eval","timeout_s":1,"description":"await with a shorter cell timeout","code":"await build;;"})).await?;
-                ensure!(text.contains("Timeout; notebook reset"), "{text}");
-                ensure!(
-                    lock.try_lock().is_ok(),
-                    "cell reset returned before the tree stopped"
-                );
-                lock.unlock()?;
-                ensure!(eval(&mut ws, "fresh", "41+1;;").await?.contains("int = 42"));
+                ensure!(text.contains(expected), "{text}");
             } else if mode == "cancel" {
                 let text = eval(&mut ws, "kill", "cancel build;;").await?;
                 ensure!(text.contains("unit = ()"), "{text}");

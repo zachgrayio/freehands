@@ -31,8 +31,13 @@ impl Terminal {
         // newly visible text as well as exact bytes (including ConPTY probes).
         let mut visible = self.display.screen().contents().contains(marker);
         let mut screen = Vec::new();
-        let found = timeout(Duration::from_secs(10), async {
-            while let Some(bytes) = self.output.recv().await {
+        // ConPTY can deliver a paste as individual keys, each with a redraw.
+        // Allow a busy Windows runner more time while output is arriving, but
+        // keep the idle limit and bound waits even if a spinner keeps drawing.
+        let idle = Duration::from_secs(10);
+        let limit = if cfg!(windows) { idle * 3 } else { idle };
+        let found = timeout(limit, async {
+            while let Ok(Some(bytes)) = timeout(idle, self.output.recv()).await {
                 let start = screen.len().saturating_sub(marker.len());
                 self.display.process(&bytes);
                 screen.extend(bytes);

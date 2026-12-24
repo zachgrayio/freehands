@@ -34,6 +34,14 @@ pub(super) fn filtered(group: &Workspace, query: &str) -> Vec<SessionEntry> {
         .collect()
 }
 
+// The rail resizes the sidebar on drag; a click without movement still folds it.
+#[derive(Clone, Copy)]
+struct RailDrag {
+    start_x: f32,
+    start_w: f32,
+    moved: RwSignal<bool, LocalStorage>,
+}
+
 // Keep every open session reachable even after selection changes or a
 // generated title moves it below the first five alphabetical rows.
 pub(super) fn preview(rows: &[SessionEntry]) -> impl Iterator<Item = &SessionEntry> {
@@ -47,6 +55,7 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
     let show_leftovers = RwSignal::new(false);
     let filter = RwSignal::new_local(String::new());
     let query = Memo::new(move |_| filter.with(|s| s.trim().to_lowercase()));
+    let rail_drag = RwSignal::new_local(None::<RailDrag>);
     view! {
         Sidebar(label="Workspace") {
             SidebarHeader {
@@ -87,7 +96,36 @@ pub(crate) fn sidebar(nav: Navigation) -> impl IntoView {
                     }
                 }}
             }
-            SidebarRail()
+            SidebarRail(
+                on:pointer_down=move |ev| {
+                    if ev.button!=Some(PointerButton::Primary) {return;}
+                    if SidebarContext::current().is_some_and(|c| !c.is_open()) {return;}
+                    let start_x=ev.position.x.0;
+                    let start_w=nav.sidebar_width.get_untracked();
+                    rail_drag.set(Some(RailDrag{start_x,start_w,moved:RwSignal::new_local(false)}));
+                    ev.capture_pointer();
+                },
+                on:pointer_move=move |ev| {
+                    if let Some(drag)=rail_drag.get_untracked() {
+                        let dx=ev.position.x.0-drag.start_x;
+                        if dx.abs()>=2. {drag.moved.set(true);}
+                        if drag.moved.get_untracked() {
+                            nav.sidebar_width.set(super::sidebar_width(drag.start_w+dx));
+                        }
+                    }
+                },
+                on:pointer_up=move |ev| {
+                    let moved=rail_drag.get_untracked().is_some_and(|d|d.moved.get_untracked());
+                    rail_drag.set(None);
+                    ev.release_pointer();
+                    // A drag is a resize, not a click: stop the release from toggling the rail.
+                    if moved {ev.prevent_default();}
+                },
+                on:pointer_cancel=move |ev| {
+                    rail_drag.set(None);
+                    ev.release_pointer();
+                }
+            )
         }
     }
 }
