@@ -67,6 +67,8 @@ In chat, `/code NAME` opens the same installation dialog as Settings if the prov
 
 In **Settings**, select the pending provider under `tool` or `auto_providers` and choose **Apply**. Review the directory shown in the **Install … via mise?** dialog. Choose **Yes** (`Y`) to download locked tools and verify the worker, or **No** (default) to return to the draft. Use **Cancel** or **Esc** during installation to stop it. A canceled or failed installation does not register that provider or apply the draft. You can retry with **Apply**. Each provider needs separate approval. Completed installs and mise's tool cache survive cancellation. Re-enabling an installed provider does not invoke mise.
 
+**Testing the prompts from a trusted Freehands checkout:** Run the repository skill `/reset-mise-installs` to reset both shipped providers or append `babashka` or `nbb` to reset one. Append `preview` to inspect the changes first. This removes the selected registrations and their settings selections, not shared mise tools. Start a new process with `--tool auto` to see the startup hint and try the installer again. See the [skill instructions](../.agents/skills/reset-mise-installs/SKILL.md) for cold-cache testing.
+
 The CLI defaults to **No**. For unattended installation, use `--yes` after reviewing the files. The legacy `add --mise NAME DIRECTORY` form still explicitly approves installation. Listing providers, opening Settings and starting a session never grant approval or install anything.
 
 The Windows build ships the following files beside `freehands.exe`. On Linux and macOS, `plugin.toml` uses `/bin/sh` instead of the Windows launcher:
