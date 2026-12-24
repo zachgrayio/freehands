@@ -8,5 +8,6 @@
 ## Buildkite pipeline generation only
 
 - Define jobs and conditions declaratively in `tools/ci` with the native `rust_buildkite` DSL (`pipeline!`, `if`, `if_changed`, spreads, and Bazel macros). Keep the Buildkite UI bootstrap and its `.buildkite/pipeline.yml` mirror out of job changes.
+- Write `bazel_build!`, `bazel_test!`, and `bazel_run!` directly in each job’s `commands` list. Use inline `if` and `for` for optional and repeated commands, not wrapper macros or command-vector helpers.
 - Return a typed `Pipeline` and use `.inline_upload().render()` for stdout. Never assemble or patch jobs imperatively, walk the pipeline to change steps, or use Serde, dynamic `Value` trees, or hand-written YAML/JSON in the generator or its tests. Assert against native step types.
 - The [Buildkite generator](.buildkite/README.md) is the Cargo bootstrap exception. Run `cargo test --locked --manifest-path tools/ci/Cargo.toml`.

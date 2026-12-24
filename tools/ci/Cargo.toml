@@ -10,7 +10,7 @@ rust-version = "1.97.1"
 publish = false
 
 [dependencies]
-rust-buildkite = { git = "https://github.com/zachgrayio/rust-buildkite", rev = "14e521d4efb84a40192fb651e8b590028f679783", default-features = false, features = ["bazel"] }
+rust-buildkite = { git = "https://github.com/zachgrayio/rust-buildkite", rev = "eabade1827659e00c46a63617abbf0a7906704fc", default-features = false, features = ["bazel"] }
 
 [lints.rust]
 unsafe_code = "forbid"

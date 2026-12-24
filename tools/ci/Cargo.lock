@@ -2596,7 +2596,7 @@ dependencies = [
 [[package]]
 name = "rust-buildkite"
 version = "0.1.0"
-source = "git+https://github.com/zachgrayio/rust-buildkite?rev=14e521d4efb84a40192fb651e8b590028f679783#14e521d4efb84a40192fb651e8b590028f679783"
+source = "git+https://github.com/zachgrayio/rust-buildkite?rev=eabade1827659e00c46a63617abbf0a7906704fc#eabade1827659e00c46a63617abbf0a7906704fc"
 dependencies = [
  "async-trait",
  "crabtime",
@@ -2626,7 +2626,7 @@ dependencies = [
 [[package]]
 name = "rust-buildkite-bep"
 version = "0.1.0"
-source = "git+https://github.com/zachgrayio/rust-buildkite?rev=14e521d4efb84a40192fb651e8b590028f679783#14e521d4efb84a40192fb651e8b590028f679783"
+source = "git+https://github.com/zachgrayio/rust-buildkite?rev=eabade1827659e00c46a63617abbf0a7906704fc#eabade1827659e00c46a63617abbf0a7906704fc"
 dependencies = [
  "prost",
  "prost-build",
@@ -2637,7 +2637,7 @@ dependencies = [
 [[package]]
 name = "rust-buildkite-macros"
 version = "0.1.0"
-source = "git+https://github.com/zachgrayio/rust-buildkite?rev=14e521d4efb84a40192fb651e8b590028f679783#14e521d4efb84a40192fb651e8b590028f679783"
+source = "git+https://github.com/zachgrayio/rust-buildkite?rev=eabade1827659e00c46a63617abbf0a7906704fc#eabade1827659e00c46a63617abbf0a7906704fc"
 dependencies = [
  "bashrs",
  "proc-macro2",
@@ -2653,7 +2653,7 @@ dependencies = [
 [[package]]
 name = "rust-buildkite-validation"
 version = "0.1.0"
-source = "git+https://github.com/zachgrayio/rust-buildkite?rev=14e521d4efb84a40192fb651e8b590028f679783#14e521d4efb84a40192fb651e8b590028f679783"
+source = "git+https://github.com/zachgrayio/rust-buildkite?rev=eabade1827659e00c46a63617abbf0a7906704fc#eabade1827659e00c46a63617abbf0a7906704fc"
 dependencies = [
  "starlark",
 ]

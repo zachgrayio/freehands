@@ -1,5 +1,5 @@
 //! The UI runs this with Cargo. Only the generated pipeline goes to stdout.
-use rust_buildkite::{Pipeline, bazel_build, bazel_run, bazel_test, pipeline};
+use rust_buildkite::{Pipeline, pipeline};
 use std::env;
 
 fn main() {
@@ -10,59 +10,6 @@ fn main() {
         .to_lowercase();
     let pipeline = generate(&branch, &tag, &message);
     println!("{}", pipeline.inline_upload().render());
-}
-
-fn commands(platform: &str, mode: &str, tagged: bool, benchmark: bool) -> Vec<String> {
-    let config = format!("--config=ci_{platform}");
-    // Multiple invocations per job. BuildBuddy owns the BEP, not the host agent.
-    macro_rules! ci {
-        ($verb:ident ! { $($fields:tt)* }) => {
-            $verb! {
-                use_buildkite_job_invocation_id: false,
-                set_build_event_binary_file_path: false,
-                set_execution_log_compact_file_path: false,
-                config: "ci",
-                flags: [runtime!(&config), runtime!(mode)],
-                $($fields)*
-            }
-        };
-    }
-
-    if platform == "checks" {
-        // Wildcards skip manual targets. Include the Rust helpers but not their runtime data.
-        let targets = "//... //src:headless_core //src/bin:terminal //code_modes/cpp:prelude \
-                       //examples:pilot_plan //tools/distribution:package //tools/worker_bench:protocol \
-                       //tools/worker_bench:inspectors //tools/worker_bench:helpers";
-        return vec![ci!(bazel_build! { target_patterns: runtime!(targets) })];
-    }
-    let tests = ci!(bazel_test! { target_patterns: runtime!("//...") });
-    let stress = (platform != "windows").then(|| ci!(bazel_test! {
-        flags: ["--nocache_test_results", "--test_arg=--ignored", "--test_arg=--exact", "--test_arg=capacity_rollover"],
-        target_patterns: runtime!("//tests:peer_stress")
-    }));
-    let package = if tagged {
-        ci!(bazel_run! { target_patterns: runtime!("//tools/distribution:package") })
-    } else {
-        ci!(
-            bazel_run! { target_patterns: runtime!("//tools/distribution:package"), args: ["--check"] }
-        )
-    };
-    let benchmarks = (platform == "linux" && benchmark).then(|| {
-        let build = ci!(bazel_build! { target_patterns: runtime!("//src/bin:freehands") });
-        let runs = ["protocol", "inspectors", "helpers"].map(|target| {
-            ci!(bazel_run! {
-                target_patterns: runtime!(format!("//tools/worker_bench:{target}")),
-                args: ["--bench"]
-            })
-        });
-        [build].into_iter().chain(runs)
-    });
-    [tests]
-        .into_iter()
-        .chain(stress)
-        .chain([package])
-        .chain(benchmarks.into_iter().flatten())
-        .collect()
 }
 
 fn is_ocaml_sdk_tag(tag: &str) -> bool {
@@ -134,13 +81,38 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
     } else {
         "--compilation_mode=opt"
     };
+    // Wildcards skip manual targets. Check the Rust helpers without their runtime data.
+    // Bazel must resolve headless_core, peer_stress and package: BUILD comprehensions
+    // generate their names, which the bootstrap validator can't see.
+    let check_targets = "//... //src:headless_core //src/bin:terminal //code_modes/cpp:prelude \
+                         //examples:pilot_plan //tools/distribution:package //tools/worker_bench:protocol \
+                         //tools/worker_bench:inspectors //tools/worker_bench:helpers";
+    let linux_flags = ["--config=ci_linux", mode, "--config=ci"];
+    let macos_flags = ["--config=ci_macos", mode, "--config=ci"];
+    let windows_flags = ["--config=ci_windows", mode, "--config=ci"];
+    let stress_flags = [
+        "--nocache_test_results",
+        "--test_arg=--ignored",
+        "--test_arg=--exact",
+        "--test_arg=capacity_rollover",
+    ];
+    let package_args = (!tagged).then_some("--check");
     let benchmark = message.contains("[bench-modes]");
+    let benchmark_targets = [
+        "//tools/worker_bench:protocol",
+        "//tools/worker_bench:inspectors",
+        "//tools/worker_bench:helpers",
+    ];
     let archive = |path: &'static str| tagged.then_some(path);
     let benchmark_artifacts = ((pre_merge || tagged) && benchmark).then_some("criterion/**/*");
 
     pipeline! {
         agents: { queue: "linux-medium" },
         allowed_commands: ["bash", "powershell.exe", "bazel"],
+        // Multiple invocations per job. BuildBuddy owns the BEP, not the host agent.
+        use_buildkite_job_invocation_id: false,
+        set_build_event_binary_file_path: false,
+        set_execution_log_compact_file_path: false,
         env: { RUST_BACKTRACE: "1", GIT_LFS_SKIP_SMUDGE: "1" },
         default_plugins: [
             { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
@@ -172,7 +144,13 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                     key: "checks", label: "Rust checks", agents: { queue: "linux-small" },
                     timeout_in_minutes: 45,
                     cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
-                    commands: runtime!(commands("checks", mode, tagged, benchmark))
+                    commands: [
+                        bazel_build! {
+                            flags: ["--config=ci_checks", runtime!(mode), "--config=ci"],
+                            validate_targets: false,
+                            target_patterns: runtime!(check_targets)
+                        }
+                    ]
                 }
             },
             command {
@@ -181,7 +159,30 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
                 env: { CRITERION_HOME: "/workdir/criterion" },
-                commands: runtime!(commands("linux", mode, tagged, benchmark)),
+                commands: [
+                    bazel_test! { flags: [..linux_flags], target_patterns: "//..." },
+                    bazel_test! {
+                        flags: [..stress_flags, ..linux_flags],
+                        validate_targets: false,
+                        target_patterns: "//tests:peer_stress"
+                    },
+                    bazel_run! {
+                        flags: [..linux_flags],
+                        validate_targets: false,
+                        target_patterns: "//tools/distribution:package",
+                        args: [..package_args]
+                    },
+                    if benchmark {
+                        bazel_build! { flags: [..linux_flags], target_patterns: "//src/bin:freehands" },
+                        for target in benchmark_targets {
+                            bazel_run! {
+                                flags: [..linux_flags],
+                                target_patterns: runtime!(target),
+                                args: ["--bench"]
+                            }
+                        }
+                    }
+                ],
                 artifact_paths: [..archive("freehands-linux-x86_64.tar.gz"), ..benchmark_artifacts]
             },
             command {
@@ -190,7 +191,20 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                 no_default_plugins: true, agents: { queue: "macos-medium" },
                 timeout_in_minutes: 120,
                 cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
-                commands: runtime!(commands("macos", mode, tagged, benchmark)),
+                commands: [
+                    bazel_test! { flags: [..macos_flags], target_patterns: "//..." },
+                    bazel_test! {
+                        flags: [..stress_flags, ..macos_flags],
+                        validate_targets: false,
+                        target_patterns: "//tests:peer_stress"
+                    },
+                    bazel_run! {
+                        flags: [..macos_flags],
+                        validate_targets: false,
+                        target_patterns: "//tools/distribution:package",
+                        args: [..package_args]
+                    }
+                ],
                 artifact_paths: [..archive("freehands-macos-arm64.tar.gz")]
             },
             command {
@@ -198,8 +212,16 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                 key: "windows", label: "Windows", depends_on: [..checks],
                 no_default_plugins: true, agents: { queue: "windows-medium" },
                 timeout_in_minutes: 120,
-                commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
-                           ..commands("windows", mode, tagged, benchmark)],
+                commands: [
+                    cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
+                    bazel_test! { flags: [..windows_flags], target_patterns: "//..." },
+                    bazel_run! {
+                        flags: [..windows_flags],
+                        validate_targets: false,
+                        target_patterns: "//tools/distribution:package",
+                        args: [..package_args]
+                    }
+                ],
                 artifact_paths: [..archive("freehands-windows-x64.zip")]
             },
             command {
@@ -229,10 +251,12 @@ mod tests {
     }
 
     fn scripts(step: &Step) -> &[String] {
-        let Some(CommandStepCommand::Array(commands)) = &command(step).commands else {
-            panic!("expected command list")
-        };
-        commands
+        let step = command(step);
+        match step.commands.as_ref().or(step.command.as_ref()) {
+            Some(CommandStepCommand::Array(commands)) => commands,
+            Some(CommandStepCommand::String(cmd)) => std::slice::from_ref(cmd),
+            None => panic!("expected a command"),
+        }
     }
 
     fn artifacts(step: &Step) -> &[String] {
@@ -322,6 +346,19 @@ mod tests {
                     assert!(artifacts(step).iter().any(|p| p.ends_with(extension)));
                 }
                 let commands = scripts(step);
+                // All three jobs finish their normal checks with packaging. Only Linux
+                // appends a build and three benchmark runs when explicitly requested.
+                let benchmarks = os == "linux" && message.contains("[bench-modes]");
+                assert_eq!(commands.len(), if benchmarks { 7 } else { 3 }, "{os}");
+                if benchmarks {
+                    let [_, _, _, build, protocol, inspectors, helpers] = commands else {
+                        unreachable!()
+                    };
+                    assert!(build.ends_with("//src/bin:freehands"));
+                    assert!(protocol.ends_with("//tools/worker_bench:protocol -- --bench"));
+                    assert!(inspectors.ends_with("//tools/worker_bench:inspectors -- --bench"));
+                    assert!(helpers.ends_with("//tools/worker_bench:helpers -- --bench"));
+                }
                 let stress = commands
                     .iter()
                     .find(|cmd| cmd.ends_with("//tests:peer_stress"));
@@ -333,11 +370,11 @@ mod tests {
                 let bazel = commands.iter().filter(|cmd| cmd.starts_with("bazel "));
                 let test = bazel.clone().next().expect("native test");
                 assert!(test.starts_with("bazel test ") && test.contains("//..."));
-                assert!(commands.iter().any(|cmd| cmd.ends_with(if tag.is_empty() {
+                assert!(commands[2].ends_with(if tag.is_empty() {
                     "//tools/distribution:package -- --check"
                 } else {
                     "//tools/distribution:package"
-                })));
+                }));
                 for cmd in bazel {
                     for config in ["--config=ci".to_owned(), format!("--config=ci_{os}")] {
                         assert_eq!(
