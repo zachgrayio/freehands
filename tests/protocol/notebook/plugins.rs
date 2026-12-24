@@ -76,33 +76,42 @@ if test "$1" = which; then echo "$TEST_TOOL"; fi
     Ok(())
 }
 
-#[tokio::test]
-async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
-    let workspace = tempfile::tempdir()?;
+async fn mise_terminal(
+    workspace: &Path,
+    home: &Path,
+    args: &[&str],
+) -> Result<super::super::pty::Terminal> {
     let bin = home.join("bin");
     fs::create_dir(&bin)?;
     fake_mise(&bin)?;
     let python = std::path::absolute(python_executable()?)?;
-    let worker = include_str!("../../../code_modes/examples/python/worker.py");
-    install(home, worker)?;
-    let config = home.join("config.json");
-    let initial = r#"{"auto_providers":["python"]}"#;
-    fs::write(&config, initial)?;
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     )))?;
     let (_, mut term) = super::super::pty::launch_terminal_env(
-        workspace.path(),
+        workspace,
         home,
-        &[],
+        args,
         &[("PATH", &path), ("TEST_TOOL", python.as_os_str())],
     )
     .await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
-    term.until("Ask anything").await;
+    term.until("Untrusted folder").await;
+    Ok(term)
+}
+
+#[tokio::test]
+async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let workspace = tempfile::tempdir()?;
+    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    install(home, worker)?;
+    let config = home.join("config.json");
+    let initial = r#"{"auto_providers":["python"]}"#;
+    fs::write(&config, initial)?;
+    let mut term = mise_terminal(workspace.path(), home, &[]).await?;
 
     // Drop in a new worker *after* the initial custom registry was loaded.
     let dir = home.join("code_modes/extra");
@@ -342,6 +351,67 @@ fn private_host(dir: &Path) -> Result<std::path::PathBuf> {
     Ok(host)
 }
 
+fn pending_python(dir: &Path) -> Result<()> {
+    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}");
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("plugin.toml"), spec)?;
+    fs::write(
+        dir.join("worker.py"),
+        include_str!("../../../code_modes/examples/python/worker.py"),
+    )?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mise_code_switch_checks_the_current_source_and_requires_approval() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let workspace = tempfile::tempdir()?;
+    let mut term = mise_terminal(workspace.path(), home, &["--tool", "bash"]).await?;
+    let config = freehands::config(home)?;
+
+    // A drop-in may arrive after autocomplete took its startup snapshot.
+    let dir = home.join("code_modes/python");
+    pending_python(&dir)?;
+    let registration = home.join("code_modes/python.toml");
+    term.type_keys("/code python\r");
+    term.until("Install python via mise?").await;
+    term.type_keys("\r"); // default No
+    term.until("Bash · /code auto").await;
+    ensure!(!dir.join("calls").exists() && !registration.exists());
+
+    fs::remove_file(dir.join("mise.lock"))?;
+    term.type_keys("/code python\r");
+    term.until("Install python via mise?").await;
+    term.type_keys("y");
+    term.until("Missing mise.lock").await;
+    term.type_keys("\r");
+    term.until("Bash · /code auto").await;
+    ensure!(!registration.exists());
+
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    term.type_keys("/code python\r");
+    term.until("Install python via mise?").await;
+    term.type_keys("y");
+    term.until("python · /code auto").await;
+    ensure!(registration.is_file());
+    term.type_keys("/code bash\r");
+    term.until("Bash · /code auto").await;
+    term.type_keys("/code python\r");
+    term.until("python · /code auto").await;
+    assert_eq!(freehands::config(home)?, config);
+    assert_eq!(
+        fs::read_to_string(dir.join("calls"))?
+            .lines()
+            .collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    Ok(())
+}
+
 #[test]
 fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -354,20 +424,7 @@ fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()>
     let python = std::path::absolute(python_executable()?)?;
     let shipped = root.join("optional_code_modes/python");
     let manual = home.join("code_modes/python");
-    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
-        .replace("/usr/bin/python3", "{tool:python}");
-    let stage = |dir: &Path| -> Result<()> {
-        fs::create_dir_all(dir)?;
-        fs::write(dir.join("plugin.toml"), &spec)?;
-        fs::write(
-            dir.join("worker.py"),
-            include_str!("../../../code_modes/examples/python/worker.py"),
-        )?;
-        fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
-        fs::write(dir.join("mise.lock"), "fixture")?;
-        Ok(())
-    };
-    stage(&shipped)?;
+    pending_python(&shipped)?;
     let run = |home: &Path, args: &[&str]| -> Result<String> {
         let out = Command::new(&host)
             .env_remove("FREEHANDS_TEST_HOST")
@@ -400,7 +457,7 @@ fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()>
     assert_eq!(run(&root.join("other"), &["list"])?.trim(), pending);
     run(&home, &["remove", "python"])?;
     assert_eq!(run(&home, &["list"])?.trim(), pending);
-    stage(&manual)?;
+    pending_python(&manual)?;
     assert_eq!(run(&home, &["list"])?.trim(), pending);
     run(&home, &["install", "--yes", "python"])?;
     for dir in [&manual, &shipped] {
@@ -931,7 +988,8 @@ async fn cancel_auto_prompt_at_startup_and_on_session_switch() -> Result<()> {
     let (_, mut term) = launch().await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
-    term.until("Ask anything").await;
+    // The composer placeholder can be visible before startup has finished.
+    term.until("Untrusted folder").await;
     fs::write(&config, auto)?;
     term.type_keys("/reset\r");
     timeout(Duration::from_secs(6), cancel(&mut term)).await??;
