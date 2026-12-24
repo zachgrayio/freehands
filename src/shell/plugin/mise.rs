@@ -5,6 +5,20 @@ use crate::shell::command;
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeSet, path::Path, process::Stdio};
 
+// Never let installer output corrupt the TUI. Surface stderr only on failure.
+async fn run(mut cmd: process_wrap::tokio::CommandWrap, label: &str) -> Result<Vec<u8>> {
+    cmd.command_mut().stderr(Stdio::piped());
+    let child = cmd.spawn().with_context(|| format!("Starting {label}"))?;
+    let output = Box::into_pin(child.wait_with_output()).await?;
+    ensure!(
+        output.status.success(),
+        "{label} failed: {} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output.stdout)
+}
+
 impl Plugin {
     // Only substitute complete argv entries. In particular, never interpolate
     // an executable path (which may contain shell syntax) into a shell script.
@@ -35,7 +49,7 @@ impl Plugin {
         let tools = self.tools()?;
         ensure!(
             !tools.is_empty(),
-            "Expected a {{tool:NAME}} placeholder with --mise"
+            "Expected a {{tool:NAME}} placeholder for mise installation"
         );
         for file in ["mise.toml", "mise.lock"] {
             ensure!(
@@ -45,7 +59,7 @@ impl Plugin {
             );
         }
         let mise = which::which("mise").context(
-            "Install mise (https://mise.jdx.dev) and put it on PATH before using --mise",
+            "Install mise (https://mise.jdx.dev) and put it on PATH before installing this provider",
         )?;
         let ceiling =
             std::env::join_paths([dir.parent().context("Expected a provider directory")?])?;
@@ -61,21 +75,12 @@ impl Plugin {
                 .env("MISE_NO_HOOKS", "1")
                 .env("MISE_NO_ENV", "1")
                 .env("MISE_LOCKED", "1")
-                .env("MISE_LOCKED_REQUIRE_CHECKSUM", "1")
-                .stderr(Stdio::inherit());
+                .env("MISE_LOCKED_REQUIRE_CHECKSUM", "1");
             cmd
         };
         let mut install = invoke();
-        install
-            .command_mut()
-            .args(["install", "--locked"])
-            .stdout(Stdio::inherit());
-        let status = install
-            .spawn()
-            .context("Starting mise install")?
-            .wait()
-            .await?;
-        ensure!(status.success(), "mise install --locked failed: {status}");
+        install.command_mut().args(["install", "--locked"]);
+        run(install, "mise install --locked").await?;
 
         let mut resolved = std::collections::BTreeMap::new();
         for name in tools {
@@ -84,14 +89,8 @@ impl Plugin {
                 .command_mut()
                 .args(["which", name])
                 .stdout(Stdio::piped());
-            let child = which.spawn().context("Starting mise which")?;
-            let output = Box::into_pin(child.wait_with_output()).await?;
-            ensure!(
-                output.status.success(),
-                "mise which {name} failed: {}",
-                output.status
-            );
-            let path = std::str::from_utf8(&output.stdout)?.trim_end_matches(['\n', '\r']);
+            let output = run(which, &format!("mise which {name}")).await?;
+            let path = std::str::from_utf8(&output)?.trim_end_matches(['\n', '\r']);
             ensure!(
                 !path.contains(['\n', '\r'])
                     && Path::new(path).is_absolute()
@@ -116,7 +115,7 @@ impl ToolMode {
     /// Install tools from a trusted provider's mise.lock and verify the worker
     /// before publishing its registration. Never called for implicit discovery.
     pub async fn install_with_mise(self, home: &Path, directory: &Path) -> Result<()> {
-        let target = self.install_target(home)?;
+        let target = self.install_target(home, Some(directory))?;
         // Use the physical parent for mise's config ceiling even for a
         // symlinked directory or a relative path containing `..`.
         #[cfg(unix)]
@@ -136,14 +135,11 @@ impl ToolMode {
         check
             .command_mut()
             .env("FREEHANDS_HOME", stage.path())
-            .args(["code_mode", "check", self.name()])
-            .stderr(Stdio::inherit());
-        let status = check
-            .spawn()
-            .context("Starting code mode check")?
-            .wait()
-            .await?;
-        ensure!(status.success(), "Code mode check failed: {status}");
-        plugin.persist(&target)
+            .args(["code_mode", "check", self.name()]);
+        run(check, "Code mode check").await?;
+        let registry = super::Registry::user(home)?;
+        plugin.persist(&target)?;
+        registry.append(self, plugin);
+        Ok(())
     }
 }

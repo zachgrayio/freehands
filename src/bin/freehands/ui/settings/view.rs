@@ -15,6 +15,43 @@ impl Menu {
         let area = buf.area;
         buf.set_style(area, Style::new().fg(p.text).bg(p.base));
         page.hits.clear();
+        if let Focus::Install(mode) = page.focus
+            && self.job.is_none()
+        {
+            let path = clean(&mode.directory(&page.home).display().to_string());
+            let question = Paragraph::new(format!(
+                "Trust and install {}?\n{path}\n\nFreehands will download locked tools with mise and run this worker as your user. Only install code you trust. Installed tools and providers remain if you cancel settings.", mode.name()
+            )).wrap(Wrap { trim: false });
+            let height = question.line_count(area.width);
+            if area.width < 30 || height + 2 > usize::from(area.height) {
+                "Resize to confirm · Esc back".fg(p.warn).render(area, buf);
+                return;
+            }
+            let [text, _, buttons, _] = Layout::vertical([
+                Constraint::Length(height as u16),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(area);
+            question.fg(p.text).render(text, buf);
+            let [back, _, install, _] = Layout::horizontal([
+                Constraint::Length(12),
+                Constraint::Length(2),
+                Constraint::Length(13),
+                Constraint::Fill(1),
+            ])
+            .areas(buttons);
+            " Back · Esc ".fg(p.text).bg(p.panel).render(back, buf);
+            " Install · Y "
+                .bold()
+                .fg(p.base)
+                .bg(p.warn)
+                .render(install, buf);
+            page.hits
+                .extend([(back, Hit::Back), (install, Hit::Install)]);
+            return;
+        }
         let path = clean(&page.home.join("config.json").display().to_string());
         let path = Paragraph::new(path).wrap(Wrap { trim: false }).fg(p.code);
         let height = path.line_count(area.width).min(4) as u16;
@@ -30,7 +67,9 @@ impl Menu {
         let state = if self.committing {
             "Applying…"
         } else if self.job.is_some() {
-            if page.original.is_some() {
+            if matches!(page.focus, Focus::Install(_)) {
+                "Installing…"
+            } else if page.original.is_some() {
                 "Checking providers…"
             } else {
                 "Loading…"
@@ -215,6 +254,14 @@ impl Menu {
         };
         let (s, color) = if self.committing {
             ("Applying settings…", p.muted)
+        } else if let Focus::Install(mode) = page.focus {
+            Line::from(format!(
+                "Installing {} with mise… · Esc cancel",
+                mode.name()
+            ))
+            .fg(p.muted)
+            .render(status, buf);
+            return;
         } else if self.job.is_some() {
             ("Checking providers… · Esc cancel", p.muted)
         } else if page.focus == Focus::Confirm {
@@ -330,7 +377,9 @@ impl Editor {
                 };
                 buf.set_style(row, style);
                 let check = if enabled { "[x]" } else { "[ ]" };
-                let origin = if super::ToolMode::bundled().any(|m| m == *mode) {
+                let origin = if self.pending.contains(mode) {
+                    " · install with mise"
+                } else if super::ToolMode::bundled().any(|m| m == *mode) {
                     ""
                 } else {
                     " · custom"
@@ -350,7 +399,11 @@ impl Editor {
         {
             let n = items.len().min(height);
             let start = area.y + (self.selected - self.top + 1).min(height - n) as u16;
-            let width = area.width.min(24);
+            let width = if self.fields[self.selected].path == ["tool"] {
+                area.width
+            } else {
+                area.width.min(24)
+            };
             for (offset, (i, item)) in items
                 .iter()
                 .enumerate()
@@ -367,8 +420,15 @@ impl Editor {
                     Style::new().bg(p.panel).fg(p.text)
                 };
                 buf.set_style(row, style);
+                let suffix = if self.fields[self.selected].path == ["tool"]
+                    && self.pending.iter().any(|m| item == m.name())
+                {
+                    " · install with mise"
+                } else {
+                    ""
+                };
                 Line::from(format!(
-                    " {} {}",
+                    " {} {}{suffix}",
                     if i == index { "›" } else { " " },
                     text(item)
                 ))

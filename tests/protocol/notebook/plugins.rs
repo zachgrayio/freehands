@@ -44,48 +44,7 @@ fn install(home: &Path, script: &str) -> Result<()> {
 }
 // No network or installed mise needed. Record calls relative to the provider
 // and return a real interpreter so the staged protocol check is not mocked.
-#[test]
-fn mise_provisions_only_on_explicit_add_and_checks_before_publish() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
-    let dir = home.join("trusted plugin");
-    let bin = home.join("bin");
-    fs::create_dir(&dir)?;
-    fs::create_dir(&bin)?;
-    let manifest = include_str!("../../../code_modes/examples/python/plugin.toml")
-        .replace("/usr/bin/python3", "{tool:python}")
-        .replace("worker.py\"]", "worker.py\", \"{tool:python}\"]");
-    fs::write(dir.join("plugin.toml"), &manifest)?;
-    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
-    let reg = home.join("code_modes/python.toml");
-    let calls = dir.join("calls");
-    let python = std::path::absolute(python_executable()?)?;
-    let run = |args: &[&str], tool: &Path| {
-        Command::new(crate::host::executable())
-            .env("FREEHANDS_HOME", home)
-            .env("PATH", &bin)
-            .env("TEST_TOOL", tool)
-            .arg("code_mode")
-            .args(args)
-            .arg(&dir)
-            .output()
-    };
-    let args = ["add", "--mise", "python"];
-    let add = || run(&args, &python);
-    let rejected = |out: std::process::Output, reason: &str| -> Result<()> {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        ensure!(
-            !out.status.success() && stderr.contains(reason),
-            "expected {reason}: {stderr}"
-        );
-        ensure!(!reg.exists(), "published after {reason}");
-        Ok(())
-    };
-    rejected(run(&["add", "python"], &python)?, "--mise")?;
-    rejected(add()?, "mise.lock")?;
-    fs::write(dir.join("mise.lock"), "fixture")?;
-    rejected(add()?, "Install mise")?;
-
+fn fake_mise(bin: &Path) -> Result<()> {
     #[cfg(windows)]
     fs::write(
         bin.join("mise.cmd"),
@@ -101,6 +60,125 @@ fn mise_provisions_only_on_explicit_add_and_checks_before_publish() -> Result<()
         )?;
         fs::set_permissions(mise, fs::Permissions::from_mode(0o755))?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let workspace = tempfile::tempdir()?;
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    fake_mise(&bin)?;
+    let python = std::path::absolute(python_executable()?)?;
+    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    install(home, worker)?;
+    let config = home.join("config.json");
+    let initial = r#"{"auto_providers":["python"]}"#;
+    fs::write(&config, initial)?;
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    let (_, mut term) = super::super::pty::launch_terminal_env(
+        workspace.path(),
+        home,
+        &[],
+        &[("PATH", &path), ("TEST_TOOL", python.as_os_str())],
+    )
+    .await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Ask anything").await;
+
+    // Drop in a new worker *after* the initial custom registry was loaded.
+    let dir = home.join("code_modes/extra");
+    fs::create_dir(&dir)?;
+    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}")
+        .replace("name = \"python\"", "name = \"extra\"");
+    fs::write(dir.join("plugin.toml"), spec)?;
+    fs::write(
+        dir.join("worker.py"),
+        worker.replace("name=\"python\"", "name=\"extra\""),
+    )?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    term.type_keys("/settings\r");
+    term.until("JSON · preview").await;
+    term.type_keys("\t\x01\x1b[200~{\"auto_providers\":[\"python\",\"extra\"]}\x1b[201~");
+    term.until("Modified").await;
+    term.type_keys("\x13");
+    term.until("Trust and install extra?").await;
+    ensure!(!dir.join("calls").exists());
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["python"])
+    );
+    term.type_keys("y");
+    term.until("Auto providers · python, extra").await;
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["python", "extra"])
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("calls"))?
+            .lines()
+            .collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    Ok(())
+}
+
+#[test]
+fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let dir = home.join("trusted plugin");
+    let bin = home.join("bin");
+    fs::create_dir(&dir)?;
+    fs::create_dir(&bin)?;
+    let manifest = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}")
+        .replace("worker.py\"]", "worker.py\", \"{tool:python}\"]");
+    fs::write(dir.join("plugin.toml"), &manifest)?;
+    fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+    let reg = home.join("code_modes/python.toml");
+    let calls = dir.join("calls");
+    let python = std::path::absolute(python_executable()?)?;
+    let invoke = |args: &[&str], tool: &Path, directory: Option<&Path>| {
+        Command::new(crate::host::executable())
+            .env("FREEHANDS_HOME", home)
+            .env("PATH", &bin)
+            .env("TEST_TOOL", tool)
+            .arg("code_mode")
+            .args(args)
+            .args(directory)
+            .output()
+    };
+    let run = |args: &[&str], tool: &Path| invoke(args, tool, Some(&dir));
+    let args = ["add", "--mise", "python"];
+    let add = || run(&args, &python);
+    let rejected = |out: std::process::Output, reason: &str| -> Result<()> {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        ensure!(
+            !out.status.success() && stderr.contains(reason),
+            "expected {reason}: {stderr}"
+        );
+        ensure!(!reg.exists(), "published after {reason}");
+        Ok(())
+    };
+    rejected(run(&["add", "python"], &python)?, "--yes")?;
+    rejected(run(&["add"], &python)?, "--yes")?;
+    rejected(
+        run(&["add", "--yes", "other"], &python)?,
+        "Wrong plugin name",
+    )?;
+    rejected(add()?, "mise.lock")?;
+    fs::write(dir.join("mise.lock"), "fixture")?;
+    rejected(add()?, "Install mise")?;
+
+    fake_mise(&bin)?;
     fs::write(
         dir.join("plugin.toml"),
         manifest.replace("{tool:python}", "{tool:--help}"),
@@ -121,7 +199,7 @@ fn mise_provisions_only_on_explicit_add_and_checks_before_publish() -> Result<()
     rejected(add()?, "registration mismatch")?;
     fs::remove_file(&calls)?;
     fs::write(dir.join("worker.py"), worker)?;
-    let out = add()?;
+    let out = run(&["add", "--yes"], &python)?;
     ensure!(
         out.status.success(),
         "{}",
@@ -135,6 +213,33 @@ fn mise_provisions_only_on_explicit_add_and_checks_before_publish() -> Result<()
         fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
         ["install --locked", "which python"]
     );
+    cli(home, &["remove", "python"])?;
+    let manual = home.join("code_modes/python");
+    fs::rename(&dir, &manual)?;
+    let calls = manual.join("calls");
+    fs::remove_file(&calls)?;
+    let launch = |args: &[&str]| invoke(args, &python, None);
+    let list = launch(&["list"])?;
+    ensure!(list.status.success() && list.stderr.is_empty(), "{list:?}");
+    ensure!(String::from_utf8(list.stdout)?.contains("python (pending"));
+    rejected(launch(&["check", "python"])?, "code_mode install python")?;
+    rejected(launch(&["install", "python"])?, "--yes")?;
+    ensure!(!calls.exists());
+    let installed = launch(&["install", "--yes", "python"])?;
+    ensure!(installed.status.success(), "{installed:?}");
+    let list = launch(&["list"])?;
+    ensure!(list.status.success() && list.stderr.is_empty(), "{list:?}");
+    assert_eq!(String::from_utf8(list.stdout)?.matches("python").count(), 1);
+    cli(home, &["check", "python"])?;
+    assert_eq!(
+        fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
+        ["install --locked", "which python"]
+    );
+    cli(home, &["remove", "python"])?;
+    ensure!(cli(home, &["list"])?.contains("python (pending"));
+    fs::rename(&manual, &dir)?;
+    let out = add()?;
+    ensure!(out.status.success(), "{out:?}");
     fs::remove_dir_all(bin)?;
     fs::remove_file(dir.join("mise.toml"))?;
     fs::remove_file(dir.join("mise.lock"))?;
@@ -733,6 +838,21 @@ async fn inspector_counts_successes_without_optional_depth() -> Result<()> {
     }
     term.until("2 cells").await;
     send(&mut ws, done("end", say("done"))).await;
+    Ok(())
+}
+
+#[test]
+fn directory_add_reads_the_manifest_without_running_the_worker() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("different name");
+    fs::create_dir(&dir)?;
+    let executable = serde_json::to_string(&std::path::absolute(python_executable()?)?)?;
+    fs::write(
+        dir.join("plugin.toml"),
+        format!("name='custom'\nprotocol=1\ncommand={executable}\nargs=['-c','exit(1)']\n"),
+    )?;
+    cli(home.path(), &["add", dir.to_str().context("plugin path")?])?;
+    ensure!(home.path().join("code_modes/custom.toml").is_file());
     Ok(())
 }
 

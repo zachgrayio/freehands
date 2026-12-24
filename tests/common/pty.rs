@@ -107,6 +107,15 @@ pub(crate) async fn launch_terminal(
     home: &Path,
     args: &[&str],
 ) -> anyhow::Result<(TcpListener, Terminal)> {
+    launch_terminal_env(dir, home, args, &[]).await
+}
+
+pub(crate) async fn launch_terminal_env(
+    dir: &Path,
+    home: &Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> anyhow::Result<(TcpListener, Terminal)> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let size = PtySize {
         rows: 30,
@@ -121,6 +130,9 @@ pub(crate) async fn launch_terminal(
     }
     cmd.args(args);
     cmd.cwd(dir);
+    for &(key, value) in env {
+        cmd.env(key, value);
+    }
     cmd.env_remove("FREEHANDS_PEERING");
     cmd.env_remove("FREEHANDS_TOOL");
     cmd.env_remove("FREEHANDS_AUTO_PROVIDERS");

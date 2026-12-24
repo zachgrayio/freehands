@@ -30,12 +30,14 @@ flowchart LR
 Copy the [Python example](../code_modes/examples/python) to a trusted directory. Set `command` in `plugin.toml` to the absolute path of Python 3.8 or later. From the parent of the copied `python/` directory:
 
 ```sh
-freehands code_mode add python ./python
+freehands code_mode add ./python
 freehands code_mode list           # Reads manifests only
 freehands code_mode check python   # Starts the worker, but does not evaluate a cell
 ```
 
 In a separate project, start `freehands --tool python`. Open **Code** and run `x = 21`, then `print(x * 2)` in the next cell. A persistent worker prints `42`.
+
+`add DIRECTORY` reads the provider name from `plugin.toml`. Without runtime placeholders it only registers metadata. The older `add NAME DIRECTORY` form also checks that `NAME` matches the manifest.
 
 `add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
 
@@ -45,7 +47,37 @@ For manual installation, place `plugin.toml` and the worker in `$FREEHANDS_HOME/
 
 If a trusted provider needs an external runtime, it can ship `mise.toml` and `mise.lock` next to `plugin.toml`. Install [mise](https://mise.jdx.dev/) on `PATH` yourself. Freehands does not ship mise or install it automatically.
 
-**Review the provider and its mise configuration before using `--mise`.** This option permits downloads and runs programs as your user, including the worker. A lockfile pins dependencies; it is not a sandbox. Plain `add` never runs mise, even if a `mise.toml` is present.
+**Review the worker, launchers and mise configuration before approving installation.** Installation permits downloads and runs programs as your user. A lockfile pins dependencies; it is not a sandbox.
+
+### Use an existing provider
+
+Freehands detects mise when a provider has `mise.toml` and uses `{tool:NAME}` in its command or arguments. Choose one location:
+
+- **Provider directory outside Freehands:** run `freehands code_mode add ./path/to/provider`. Freehands reads the name from `plugin.toml` and asks before installing tools.
+- **Inside Freehands:** put the files in `$FREEHANDS_HOME/code_modes/NAME/`, where `NAME` matches the manifest. `freehands code_mode list` shows the provider as pending. Run `freehands code_mode install NAME`, or select it under `tool` or `auto_providers` in **Settings**, then choose **Apply**. Review the path and confirm each provider separately. Back returns to the draft. Canceling settings does not undo an installation you already approved.
+
+The CLI defaults to **No**. For unattended installation, use `--yes` after reviewing the files. The legacy `add --mise NAME DIRECTORY` form still explicitly approves installation. Listing providers, opening Settings and starting a session never grant approval or install anything.
+
+For example, a Windows Babashka provider can ship this layout:
+
+```text
+~/.freehands/code_modes/babashka/
+    plugin.toml
+    mise.toml
+    mise.lock
+    worker.clj
+    bb-launcher.exe
+```
+
+With that layout, run `freehands code_mode install babashka`. The provider supplies the launcher; mise supplies `bb`. The relevant fields in the Windows `plugin.toml` are:
+
+```toml
+name = "babashka"
+command = "./bb-launcher.exe"
+args = ["{tool:bb}", "{plugin}/worker.clj"]
+```
+
+### Author a provider
 
 For example, to use mise with the [Python example](../code_modes/examples/python), work in a trusted copy outside the workspace. Change the `command` in `plugin.toml` and leave its other fields in place:
 
@@ -66,11 +98,11 @@ As the provider author, run `mise lock` there and distribute the resulting `mise
 From the directory containing the provider folder:
 
 ```sh
-freehands code_mode add --mise python ./python
+freehands code_mode add ./python
 freehands --tool python
 ```
 
-`add --mise` runs `mise install --locked` in the provider directory, then `mise which NAME` once per distinct executable name. Use the **binary name** in `{tool:NAME}`, not necessarily the mise package name. For example, `babashka` provides `{tool:bb}`. A placeholder must be the entire `command` or a separate `args` element. For a launcher, pass the resolved path as an argument rather than embedding it in shell source:
+After approval, Freehands runs `mise install --locked` in the provider directory, then `mise which NAME` once per distinct executable name. Use the **binary name** in `{tool:NAME}`, not necessarily the mise package name. For example, `babashka` provides `{tool:bb}`. A placeholder must be the entire `command` or a separate `args` element. For a launcher, pass the resolved path as an argument rather than embedding it in shell source:
 
 ```toml
 command = "/bin/sh"
@@ -79,7 +111,7 @@ args = ["{plugin}/launch.sh", "{tool:bb}", "{plugin}/worker.clj"]
 
 Freehands checks the worker as in `code_mode check` before publishing the registration. Failure leaves no new registration, but mise may have cached tools. The saved manifest contains absolute paths. Startup, Auto, and cell execution do not invoke mise or load `mise.toml`. This installs tools, not project dependencies like `node_modules`, and does not activate a mise shell or export `[env]` to the worker.
 
-Keep the provider files and installed tools in place. If you move them or change the pinned tools, remove and add the provider again. `code_mode remove` does not uninstall shared tools. As with other user providers, opt into Auto explicitly.
+Keep the provider files and installed tools in place. If you move them or change the pinned tools, remove the registration and install again. `code_mode remove` does not uninstall shared tools or delete source files. A provider left under `code_modes/NAME/` becomes pending again. As with other user providers, opt into Auto explicitly.
 
 ## Manifest
 
@@ -108,8 +140,8 @@ diagnostics = true
 |---|---|
 | `name` | Match the registration ID. Use 1-64 lowercase ASCII letters, digits, `-` or `_`. Bundled IDs take precedence. |
 | `protocol` | Set to `1`. |
-| `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH` for the worker. `add --mise` can resolve a whole `{tool:NAME}` placeholder. |
-| `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. `add --mise` can resolve a separate `{tool:NAME}` argument. The evaluation working directory is the workspace. |
+| `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH` for the worker. Installation with mise can resolve a whole `{tool:NAME}` placeholder. |
+| `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. Installation with mise can resolve a separate `{tool:NAME}` argument. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
 | `auto_description` | Optional tool summary for auto mode (1-1,024 bytes, not blank). Describe when to choose the provider and give a short example. Defaults to the usual tool description. The editor example is not sent to the model. |
 | `prewarm_inspect` | Opt in to speculative initialization for slow inspectors (default false). Initialization must be side-effect free and must not cache workspace contents. After a response ending in unreserved inspections, the host prepares up to that many workers, subject to the read limit and a process-wide budget of four. Each runs at most one inspection. Startup failure disables speculation for the rest of the turn, not on-demand execution. |

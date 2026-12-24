@@ -308,3 +308,43 @@ async fn keyboard_does_not_allow_an_empty_auto_list() -> Result<()> {
     assert_eq!(value.as_array().expect("list").len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn mise_approval_is_explicit_and_failed_installs_keep_the_draft() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let source = home.join("code_modes/custom");
+    std::fs::create_dir_all(&source)?;
+    std::fs::write(
+        source.join("plugin.toml"),
+        "name='custom'\nprotocol=1\ncommand='{tool:bb}'\n",
+    )?;
+    std::fs::write(source.join("mise.toml"), "[tools]\n")?;
+    assert!(
+        !ToolMode::installed(home)
+            .iter()
+            .any(|m| m.name() == "custom")
+    );
+    let mut menu = open(home).await;
+    click(&mut menu, "auto_providers");
+    click(&mut menu, "[ ] custom · install with mise");
+    click(&mut menu, "Apply");
+    press(&mut menu, Key::Char('y')); // No approval before the question is visible.
+    assert!(menu.job.is_none());
+    assert!(render(&mut menu, 108, 34).contains("Trust and install custom?"));
+    press(&mut menu, Key::Enter);
+    ctrl(&mut menu, 's');
+    assert!(menu.job.is_none());
+    click(&mut menu, "Back");
+    press(&mut menu, Key::Tab);
+    ctrl(&mut menu, 'a');
+    menu.input(Event::Paste(r#"{"tool":"custom"}"#.into()));
+    ctrl(&mut menu, 's');
+    click(&mut menu, "Install · Y");
+    assert!(menu.changed().await.is_none());
+    assert!(render(&mut menu, 108, 34).contains("Missing mise.lock"));
+    assert_eq!(menu.page.as_ref().expect("draft").data["tool"], "custom");
+    assert!(!home.join("config.json").exists());
+    assert!(!home.join("code_modes/custom.toml").exists());
+    Ok(())
+}

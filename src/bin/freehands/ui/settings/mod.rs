@@ -53,7 +53,8 @@ pub(super) struct Applied {
 }
 
 enum Completion {
-    Loaded(Value, Vec<ToolMode>),
+    Loaded(Value, Vec<ToolMode>, Vec<ToolMode>),
+    Installed(ToolMode),
     Prepared(freehands::agent::PreparedCodeMode),
     Applied(Applied),
 }
@@ -82,9 +83,12 @@ impl Menu {
         let home = home.to_owned();
         self.page = Some(Box::new(Editor::new(home.clone(), scope)));
         self.job = Some(tokio::task::spawn_blocking(move || {
+            let (mut plugins, pending) = ToolMode::catalog(&home, |_| {})?;
+            plugins.extend(&pending);
             Ok(Completion::Loaded(
                 freehands::config(&home)?,
-                ToolMode::installed(&home),
+                plugins,
+                pending,
             ))
         }));
     }
@@ -112,20 +116,55 @@ impl Menu {
         self.committing = false;
         let page = self.page.as_mut()?;
         match result {
-            Ok(Completion::Loaded(value, plugins)) => {
+            Ok(Completion::Loaded(value, plugins, pending)) => {
                 page.plugins = plugins;
+                page.pending = pending;
                 page.original = Some(value.clone());
                 page.data = value;
                 page.sync_text();
+            }
+            Ok(Completion::Installed(mode)) => {
+                page.pending.retain(|id| *id != mode);
+                page.focus = Focus::Form;
+                self.start_apply();
             }
             Ok(Completion::Prepared(providers)) => self.commit(Some(providers)),
             Ok(Completion::Applied(applied)) => {
                 self.page = None;
                 return Some(applied);
             }
-            Err(e) => page.message = clean(&format!("{e:#}")),
+            Err(e) => {
+                page.focus = Focus::Form;
+                page.message = clean(&format!("{e:#}"));
+            }
         }
         None
+    }
+    // Ask separately for every pending worker, including selections made in
+    // the JSON editor. Never prepare live Auto or save an unresolved draft.
+    fn start_apply(&mut self) {
+        let Some(page) = &mut self.page else { return };
+        let providers = page.configured_providers();
+        if let Some(&mode) = page
+            .pending
+            .iter()
+            .find(|m| page.data["tool"] == m.name() || providers.contains(m))
+        {
+            page.focus = Focus::Install(mode);
+            page.hits.clear();
+            return;
+        }
+        if page.scope == Scope::Live && page.providers_changed() {
+            let providers = (!page.data["auto_providers"].is_null()).then_some(providers);
+            let home = page.home.clone();
+            self.job = Some(tokio::spawn(async move {
+                freehands::agent::PreparedCodeMode::auto(&home, providers)
+                    .await
+                    .map(Completion::Prepared)
+            }));
+        } else {
+            self.commit(None);
+        }
     }
     pub fn input(&mut self, event: Event) {
         if self.committing || matches!(event, Event::Key(k) if k.kind == KeyEventKind::Release) {
@@ -154,19 +193,14 @@ impl Menu {
         }
         match page.input(event) {
             Ok(Action::Close) => self.page = None,
-            Ok(Action::Apply) => {
-                if page.scope == Scope::Live && page.providers_changed() {
-                    let providers = (!page.data["auto_providers"].is_null())
-                        .then(|| page.configured_providers());
-                    let home = page.home.clone();
-                    self.job = Some(tokio::spawn(async move {
-                        freehands::agent::PreparedCodeMode::auto(&home, providers)
-                            .await
-                            .map(Completion::Prepared)
-                    }));
-                } else {
-                    self.commit(None);
-                }
+            Ok(Action::Apply) => self.start_apply(),
+            Ok(Action::Install(mode)) => {
+                let home = page.home.clone();
+                self.job = Some(tokio::spawn(async move {
+                    mode.install_with_mise(&home, &mode.directory(&home))
+                        .await?;
+                    Ok(Completion::Installed(mode))
+                }));
             }
             Err(e) => page.message = clean(&format!("{e:#}")),
             _ => (),
@@ -178,6 +212,7 @@ enum Action {
     None,
     Close,
     Apply,
+    Install(ToolMode),
 }
 #[derive(PartialEq)]
 enum Focus {
@@ -186,12 +221,14 @@ enum Focus {
     Entry,
     Choice(usize),
     Providers(usize),
+    Install(ToolMode),
     Confirm,
 }
 #[derive(Clone, Copy)]
 enum Hit {
     Row(usize),
     Option(usize),
+    Install,
     Json,
     Edit,
     Apply,
@@ -207,6 +244,7 @@ struct Editor {
     data: Value,
     fields: Vec<Field>,
     plugins: Vec<ToolMode>,
+    pending: Vec<ToolMode>,
     providers: Vec<ToolMode>,
     selected: usize,
     top: usize,
@@ -237,6 +275,7 @@ impl Editor {
             data: json!({}),
             fields: Vec::new(),
             plugins: Vec::new(),
+            pending: Vec::new(),
             providers: Vec::new(),
             selected: 0,
             top: 0,
@@ -457,6 +496,17 @@ impl Editor {
             });
         }
         self.message.clear();
+        if let Focus::Install(mode) = self.focus {
+            if matches!(hit, Some(Hit::Back)) || matches!(key, Some(Key::Esc | Key::Char('n'))) {
+                self.focus = Focus::Form;
+            } else if matches!(hit, Some(Hit::Install))
+                || (matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == Key::Char('y') && k.modifiers.is_empty())
+                    && self.hits.iter().any(|(_, hit)| matches!(hit, Hit::Install)))
+            {
+                return Ok(Action::Install(mode));
+            }
+            return Ok(Action::None);
+        }
         let apply = matches!(hit, Some(Hit::Apply)) || (ctrl && key == Some(Key::Char('s')));
         if self.focus == Focus::Confirm && !apply {
             if key == Some(Key::Enter) {
@@ -605,7 +655,7 @@ impl Editor {
                     }
                 }
             }
-            Focus::Confirm => (),
+            Focus::Confirm | Focus::Install(_) => (),
         }
         Ok(Action::None)
     }
