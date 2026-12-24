@@ -2,7 +2,7 @@
 use super::Meta;
 use anyhow::{Context, Result, ensure};
 use async_openai::types::responses::{ReasoningContext, Verbosity};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, num::NonZeroU64, sync::LazyLock};
 
@@ -54,6 +54,7 @@ struct Override {
     verbosity: Option<VerbosityPreference>,
     #[schemars(default, schema_with = "reasoning_schema")]
     reasoning_context: Option<ReasoningContext>,
+    prompt_cache_ttl: Option<CacheTtl>,
 }
 
 fn empty_overrides() -> Value {
@@ -74,6 +75,15 @@ enum VerbosityPreference {
     Low,
     Medium,
     High,
+}
+
+/// How long the provider should keep a cached prompt. Longer entries cost more to write.
+#[derive(Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
+pub(crate) enum CacheTtl {
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
 }
 
 impl Meta {
@@ -119,6 +129,11 @@ impl Meta {
             .or(default)
             .filter(|v| **v != ReasoningContext::Auto)
             .cloned()
+    }
+
+    // No global setting: lifetimes and write prices differ between providers.
+    pub(crate) fn prompt_cache_ttl(&self) -> Option<CacheTtl> {
+        self.limits()?.prompt_cache_ttl
     }
 
     fn limits(&self) -> Option<&Override> {

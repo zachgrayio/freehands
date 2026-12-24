@@ -22,6 +22,7 @@ pub use discovery::{
 pub use events::LogEvent;
 pub(crate) use input::ModelInput;
 pub use metadata::{Meta, Mode};
+pub(crate) use models::CacheTtl;
 pub use models::{ContextLimits, Models};
 
 use anyhow::Result;

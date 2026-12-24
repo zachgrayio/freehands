@@ -116,6 +116,9 @@ impl<R: shell::Runner> Agent<R> {
         );
         if self.settings.base != crate::auth::BASE && s.meta.model.contains("claude") {
             body.history.late_developer_as_user();
+            if let Some(ttl) = s.meta.prompt_cache_ttl() {
+                body.history.cache_for(ttl);
+            }
         }
         body
     }
