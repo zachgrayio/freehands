@@ -148,7 +148,6 @@ pub(crate) async fn launch_terminal(
             }
         }
     });
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut term = Terminal {
         input: pair.master.take_writer()?,
         child: pair.slave.spawn_command(cmd)?,
@@ -156,6 +155,13 @@ pub(crate) async fn launch_terminal(
         display: vt100::Parser::new(size.rows, size.cols, 0),
         _pair: pair,
     };
+    #[cfg(unix)]
+    {
+        // Simulate a legacy terminal: answer the device attributes request
+        // without claiming support for extended keyboard events.
+        term.until("\x1b[?u\x1b[c").await;
+        term.type_keys("\x1b[?1;2c");
+    }
     #[cfg(windows)]
     {
         // ConPTY asks the terminal emulator for its initial cursor position.

@@ -258,7 +258,12 @@ impl Ui {
                         KeyCode::Char('g' | 'G') if k.modifiers == KeyModifiers::CONTROL => {
                             return self.submit_prompt(!idle);
                         }
-                        KeyCode::Enter => return self.submit_prompt(!idle),
+                        KeyCode::Enter => {
+                            // A delivered modified key is stronger evidence than
+                            // startup negotiation (e.g. a custom terminal mapping).
+                            self.composer.show_ctrl_g = false;
+                            return self.submit_prompt(!idle);
+                        }
                         KeyCode::Char('a' | 'A') => {
                             ui.toast = None;
                             self.prompt.close();
