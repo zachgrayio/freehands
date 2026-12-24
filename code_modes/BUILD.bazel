@@ -4,7 +4,13 @@ exports_files([
     "bundle.rs",
     "examples/python/plugin.toml",
     "examples/python/worker.py",
+    "optional/babashka/mise.lock",
+    "optional/babashka/plugin.toml",
+    "optional/babashka/plugin.windows.toml",
     "optional/babashka/worker.clj",
+    "optional/nbb/mise.lock",
+    "optional/nbb/plugin.toml",
+    "optional/nbb/.mise/locks/npm-nbb/1.6.215/aube-lock.yaml",
 ])
 
 # Std-only launcher for the Babashka provider on Windows. It has no crate dependencies.

@@ -1136,6 +1136,88 @@ fn mise_babashka_and_nbb_are_pending_without_setup() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn mise_shipped_manifests_and_locks_stay_in_sync() -> Result<()> {
+    let bb_unix: toml::Table = toml::from_str(include_str!(
+        "../../../code_modes/optional/babashka/plugin.toml"
+    ))?;
+    let bb_win: toml::Table = toml::from_str(include_str!(
+        "../../../code_modes/optional/babashka/plugin.windows.toml"
+    ))?;
+    // Keep platform launcher manifests identical everywhere except command/args.
+    for key in [
+        "name",
+        "label",
+        "protocol",
+        "description",
+        "auto_description",
+        "editor",
+        "capabilities",
+    ] {
+        assert_eq!(bb_unix.get(key), bb_win.get(key), "babashka.{key} drifted");
+    }
+    assert_eq!(bb_win["command"].as_str(), Some("bb-launcher"));
+    assert_eq!(
+        bb_win["args"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str()),
+        Some("{tool:bb}")
+    );
+    let nbb: toml::Table =
+        toml::from_str(include_str!("../../../code_modes/optional/nbb/plugin.toml"))?;
+    assert_eq!(nbb["command"].as_str(), Some("{tool:node}"));
+    assert_eq!(
+        nbb["args"]
+            .as_array()
+            .and_then(|a| a.get(1))
+            .and_then(|v| v.as_str()),
+        Some("{tool:nbb}")
+    );
+    for (id, lock_src, tool_key) in [
+        (
+            "babashka",
+            include_str!("../../../code_modes/optional/babashka/mise.lock"),
+            "babashka",
+        ),
+        (
+            "nbb",
+            include_str!("../../../code_modes/optional/nbb/mise.lock"),
+            "node",
+        ),
+    ] {
+        let lock: toml::Table = toml::from_str(lock_src)?;
+        assert_eq!(lock["lockfile_version"].as_integer(), Some(5), "{id} lock");
+        let entry = lock["tools"][tool_key]
+            .as_array()
+            .and_then(|a| a.first())
+            .context("locked tool entry")?;
+        for platform in [
+            "platforms.linux-x64",
+            "platforms.macos-arm64",
+            "platforms.windows-x64",
+        ] {
+            let plat = entry
+                .get(platform)
+                .with_context(|| format!("{id} missing {platform}"))?;
+            let checksum = plat["checksum"].as_str().unwrap_or_default();
+            ensure!(
+                checksum.starts_with("sha256:"),
+                "{id} {platform}: {checksum}"
+            );
+            ensure!(
+                plat["url"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("https://"))
+            );
+        }
+    }
+    let aube =
+        include_str!("../../../code_modes/optional/nbb/.mise/locks/npm-nbb/1.6.215/aube-lock.yaml");
+    ensure!(aube.contains("nbb@1.6.215:") && aube.contains("integrity: sha512-"));
+    Ok(())
+}
+
 fn bb_launcher() -> String {
     crate::host::resolve(env!("FREEHANDS_BB_LAUNCHER"))
 }
