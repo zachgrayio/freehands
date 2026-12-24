@@ -138,83 +138,78 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
     let archive = |path: &'static str| tagged.then_some(path);
     let benchmark_artifacts = ((pre_merge || tagged) && benchmark).then_some("criterion/**/*");
 
-    // The DSL accepts literal if_changed globs. Share the optional field across
-    // the gate and platform jobs: a skipped dependency doesn't skip its children.
-    macro_rules! app_pipeline {
-        ($(if_changed: $paths:tt)?) => {
-            pipeline! {
-                agents: { queue: "linux-medium" },
-                allowed_commands: ["bash", "powershell.exe", "bazel"],
-                env: { RUST_BACKTRACE: "1", GIT_LFS_SKIP_SMUDGE: "1" },
-                default_plugins: [
-                    { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
-                    { "docker-login#v3.1.0": {
-                        server: "packages.buildkite.com/zachgray/freehands-ci",
-                        username: "buildkite", "password-env": "DOCKER_LOGIN_PASSWORD"
-                    } },
-                    { "docker#v5.14.0": {
-                        image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3",
-                        chown: true, "mount-buildkite-agent": false,
-                        "security-opts": ["seccomp=tools/ci/seccomp.json"], "shm-size": "1g",
-                        environment: ["CRITERION_HOME", "RUST_BACKTRACE"],
-                        volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
-                    } }
-                ],
-                steps: [
-                    if pre_merge {
-                        command {
-                            $(if_changed: $paths,)?
-                            key: "checks", label: "Rust checks", agents: { queue: "linux-small" },
-                            timeout_in_minutes: 45,
-                            cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
-                            commands: runtime!(commands("checks", mode, tagged, benchmark))
-                        }
-                    },
-                    command {
-                        $(if_changed: $paths,)?
-                        key: "linux", label: "Linux", depends_on: [..checks],
-                        timeout_in_minutes: 120,
-                        cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
-                        env: { CRITERION_HOME: "/workdir/criterion" },
-                        commands: runtime!(commands("linux", mode, tagged, benchmark)),
-                        artifact_paths: [..archive("freehands-linux-x86_64.tar.gz"), ..benchmark_artifacts]
-                    },
-                    command {
-                        $(if_changed: $paths,)?
-                        key: "macos", label: "macOS", depends_on: [..checks],
-                        no_default_plugins: true, agents: { queue: "macos-medium" },
-                        timeout_in_minutes: 120,
-                        cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
-                        commands: runtime!(commands("macos", mode, tagged, benchmark)),
-                        artifact_paths: [..archive("freehands-macos-arm64.tar.gz")]
-                    },
-                    command {
-                        $(if_changed: $paths,)?
-                        key: "windows", label: "Windows", depends_on: [..checks],
-                        no_default_plugins: true, agents: { queue: "windows-medium" },
-                        timeout_in_minutes: 120,
-                        commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
-                                   ..commands("windows", mode, tagged, benchmark)],
-                        artifact_paths: [..archive("freehands-windows-x64.zip")]
-                    },
-                    command {
-                        key: "release", label: "Draft release", no_default_plugins: true,
-                        depends_on: ["linux", "macos", "windows"],
-                        r#if: r#"build.tag =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/"#,
-                        timeout_in_minutes: 15,
-                        commands: [cmd!("bash tools/ci/github-release.sh")]
-                    }
-                ]
+    pipeline! {
+        agents: { queue: "linux-medium" },
+        allowed_commands: ["bash", "powershell.exe", "bazel"],
+        env: { RUST_BACKTRACE: "1", GIT_LFS_SKIP_SMUDGE: "1" },
+        default_plugins: [
+            { "secrets#v2.7.0": { variables: { DOCKER_LOGIN_PASSWORD: "PACKAGES_TOKEN" } } },
+            { "docker-login#v3.1.0": {
+                server: "packages.buildkite.com/zachgray/freehands-ci",
+                username: "buildkite", "password-env": "DOCKER_LOGIN_PASSWORD"
+            } },
+            { "docker#v5.14.0": {
+                image: "packages.buildkite.com/zachgray/freehands-ci/toolchain:1.100.1-r3",
+                chown: true, "mount-buildkite-agent": false,
+                "security-opts": ["seccomp=tools/ci/seccomp.json"], "shm-size": "1g",
+                environment: ["CRITERION_HOME", "RUST_BACKTRACE"],
+                volumes: ["/tmp/freehands-repos:/cache/bkcache/bazel/repos"]
+            } }
+        ],
+        presets: {
+            verification: {
+                if_changed: {
+                    when: pre_merge && !benchmark,
+                    include: "**",
+                    exclude: ["README.md", "docs/**"]
+                }
             }
-        };
-    }
-
-    if pre_merge && !benchmark {
-        app_pipeline! {
-            if_changed: { include: "**", exclude: ["README.md", "**/README.md", "docs/**"] }
-        }
-    } else {
-        app_pipeline! {}
+        },
+        steps: [
+            if pre_merge {
+                command {
+                    preset: "verification",
+                    key: "checks", label: "Rust checks", agents: { queue: "linux-small" },
+                    timeout_in_minutes: 45,
+                    cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
+                    commands: runtime!(commands("checks", mode, tagged, benchmark))
+                }
+            },
+            command {
+                preset: "verification",
+                key: "linux", label: "Linux", depends_on: [..checks],
+                timeout_in_minutes: 120,
+                cache: { name: "freehands-linux-repos", paths: ["/tmp/freehands-repos"], size: "30g" },
+                env: { CRITERION_HOME: "/workdir/criterion" },
+                commands: runtime!(commands("linux", mode, tagged, benchmark)),
+                artifact_paths: [..archive("freehands-linux-x86_64.tar.gz"), ..benchmark_artifacts]
+            },
+            command {
+                preset: "verification",
+                key: "macos", label: "macOS", depends_on: [..checks],
+                no_default_plugins: true, agents: { queue: "macos-medium" },
+                timeout_in_minutes: 120,
+                cache: { name: "freehands-macos-repos", paths: ["/Users/Shared/freehands-repos"], size: "20g" },
+                commands: runtime!(commands("macos", mode, tagged, benchmark)),
+                artifact_paths: [..archive("freehands-macos-arm64.tar.gz")]
+            },
+            command {
+                preset: "verification",
+                key: "windows", label: "Windows", depends_on: [..checks],
+                no_default_plugins: true, agents: { queue: "windows-medium" },
+                timeout_in_minutes: 120,
+                commands: [cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
+                           ..commands("windows", mode, tagged, benchmark)],
+                artifact_paths: [..archive("freehands-windows-x64.zip")]
+            },
+            command {
+                key: "release", label: "Draft release", no_default_plugins: true,
+                depends_on: ["linux", "macos", "windows"],
+                r#if: r#"build.tag =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$/"#,
+                timeout_in_minutes: 15,
+                commands: [cmd!("bash tools/ci/github-release.sh")]
+            }
+        ]
     }
 }
 
@@ -383,7 +378,7 @@ mod tests {
                         panic!("missing filter on {}", key(step))
                     };
                     assert_eq!(include, &["**"]);
-                    assert_eq!(exclude, &["README.md", "**/README.md", "docs/**"]);
+                    assert_eq!(exclude, &["README.md", "docs/**"]);
                 } else {
                     assert!(filter.is_none(), "unexpected filter on {}", key(step));
                 }

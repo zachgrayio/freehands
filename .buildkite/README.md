@@ -17,7 +17,7 @@ cargo run --locked -q --manifest-path tools/ci/Cargo.toml --bin gen_ci_pipeline
 
 ## Documentation-only changes
 
-For pre-merge builds, Buildkite evaluates `if_changed` at pipeline upload. If all changes are under `docs/` or are `README.md` files at any depth, only the generator runs. Any other path triggers the normal Rust checks and three native jobs. This includes packaged license notices, even though they are Markdown. Explicit `[bench-modes]` runs, `main` and tags bypass the filter.
+The `verification` preset applies the same `if_changed` rule to Rust checks and all three native jobs. On pre-merge builds, only the generator runs if all changes are to the root `README.md` or files under `docs/`. Any other path triggers the normal Rust checks and three native jobs. This includes packaged license notices, even though they are Markdown. Explicit `[bench-modes]` runs, `main` and tags bypass the filter.
 
 ## Releases
 
