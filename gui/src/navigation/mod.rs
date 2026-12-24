@@ -160,6 +160,17 @@ fn tokens(id: &str) -> (ColorScheme, Theme) {
     )
 }
 
+/// The workspace sidebar's default width in CSS pixels. A drag on the rail
+/// adjusts it between the bounds below.
+pub(super) const SIDEBAR_WIDTH: f32 = 268.;
+pub(super) const SIDEBAR_MIN_WIDTH: f32 = 160.;
+pub(super) const SIDEBAR_MAX_WIDTH: f32 = 640.;
+
+/// Clamps a drag result to the allowed sidebar width range.
+pub(super) fn sidebar_width(raw: f32) -> f32 {
+    raw.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Navigation {
     state: RwSignal<Chrome>,
@@ -176,6 +187,7 @@ pub(super) struct Navigation {
     pub face: RwSignal<Face>,
     pub theme: RwSignal<Theme, LocalStorage>,
     pub scheme: RwSignal<ColorScheme, LocalStorage>,
+    pub sidebar_width: RwSignal<f32>,
 }
 impl Navigation {
     pub fn new(tx: mpsc::Sender<Action>, mut rx: watch::Receiver<Chrome>, focus: NodeRef) -> Self {
@@ -192,6 +204,7 @@ impl Navigation {
             face: RwSignal::new(Face::initial()),
             theme: RwSignal::new_local(theme),
             scheme: RwSignal::new_local(scheme),
+            sidebar_width: RwSignal::new(SIDEBAR_WIDTH),
             actions: RwSignal::new(tx),
             action_error: RwSignal::new(None),
 

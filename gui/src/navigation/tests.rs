@@ -149,3 +149,13 @@ fn heading_can_reveal_leftover_folders_without_duplicate_workspace_rows() {
         leftovers
     );
 }
+
+#[test]
+fn sidebar_drag_width_is_clamped() {
+    use super::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, sidebar_width};
+    assert_eq!(sidebar_width(SIDEBAR_WIDTH), 268.);
+    assert_eq!(sidebar_width(0.), SIDEBAR_MIN_WIDTH);
+    assert_eq!(sidebar_width(-100.), SIDEBAR_MIN_WIDTH);
+    assert_eq!(sidebar_width(10_000.), SIDEBAR_MAX_WIDTH);
+    assert_eq!(sidebar_width(333.), 333.);
+}

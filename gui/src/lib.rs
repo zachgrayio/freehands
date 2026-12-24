@@ -236,7 +236,8 @@ fn workspace(
         ThemeProvider(
             light = theme, dark = theme, scheme = scheme
         ) {
-            SidebarProvider(class="workspace",collapse=SidebarCollapse::Offcanvas,shortcut=false) {
+            SidebarProvider(class="workspace",collapse=SidebarCollapse::Offcanvas,shortcut=false,
+                var:--zui-sidebar-width=move || Some(format!("{}px",nav.sidebar_width.get()))) {
                 {navigation::sidebar(nav)}
                 {navigation::confirm_delete(nav)}
                 {navigation::confirm_cleanup(nav)}
@@ -385,7 +386,7 @@ const STYLE: &str = css!("
     color:var(--zui-color-foreground); background-color:var(--zui-color-background);
     font-family:var(--zui-type-family-sans); font-size:14px;
 }
-.workspace .zui-sidebar {--zui-sidebar-width:268px;}
+.workspace {--zui-sidebar-width:268px;}
 .brand {padding:12px 8px 18px;}
 .brand-icon {width:96px;height:48px;border-radius:7px;}
 .hidden {display:none;}
