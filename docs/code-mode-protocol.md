@@ -215,7 +215,7 @@ For host-side regression coverage, see the [plugin integration tests](../tests/p
 
 ## Protocol benchmarks
 
-Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wire latencies are Criterion medians (and median verified calls/s over 5 closed-loop trials for throughput); SQL (DuckDB) was measured with the same 64 KiB `fixture.txt` wire-protocol workload.
+Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wire latencies are Criterion medians (and median verified calls/s over 5 closed-loop trials for throughput); SQL was measured with the same 64 KiB `fixture.txt` wire-protocol workload.
 
 ### Wire-protocol latency and throughput
 
@@ -224,7 +224,7 @@ Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wi
 | **Starlark** | 5.40 ms | **208 µs** | **409 µs** | 5.85 ms | 322 µs | 1,078/s |
 | **JavaScript (V8)** | 7.12 ms | **265 µs** | 1.82 ms | 9.02 ms | 378 µs | 1,090/s |
 | **OCaml** | 140 ms | **929 µs** | 960 µs | 146 ms | 1.25 ms | 261/s |
-| **SQL (DuckDB)** | 23.4 ms | **14.6 ms** | — | 28.2 ms | 15.1 ms | — |
+| **SQL** | 23.4 ms | **14.6 ms** | — | 28.2 ms | 15.1 ms | — |
 | **C++ (Clang ORC JIT)** | 403 ms | **15.0 ms** | 13.5 ms | 414 ms | 52.2 ms | 64.9/s |
 | **Bash (Git Bash)** | 2.99 ms | 20.7 ms | — | 23.2 ms | 31.9 ms | 48.3/s |
 

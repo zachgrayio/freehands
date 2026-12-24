@@ -1,4 +1,4 @@
-# SQL (DuckDB)
+# SQL
 
 SQL ships with every [Freehands build](../../docs/getting-started.md#install). Run `freehands --tool sql` or switch between turns with `/code sql`. No database server or external DuckDB installation is required.
 

@@ -48,7 +48,7 @@ Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal
 | Fork a session by unique ID prefix | `freehands fork 1bc123` |
 | Use only JavaScript | `freehands --tool javascript` |
 | Limit Auto to SQL and Bash for one run | `freehands --auto-providers sql,bash` |
-| Analyze local data with [SQL (DuckDB)](../code_modes/sql/README.md) | `freehands --tool sql` |
+| Analyze local data with [SQL](../code_modes/sql/README.md) | `freehands --tool sql` |
 | Run one task and exit | `freehands exec "Run the tests"` |
 | Read a task from a file and return JSON | `freehands exec --json - < task.txt` |
 

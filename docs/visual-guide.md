@@ -137,7 +137,7 @@ Every Freehands release bundles all six workers alongside `freehands` (staged by
 A key architectural pattern across the modes is **how prelude helpers execute**:
 - **Starlark, JavaScript, and C++** share one Rust library (`freehands_code_mode::worker` in [`code_modes/protocol/src/worker.rs`](../code_modes/protocol/src/worker.rs) and [`batch.rs`](../code_modes/protocol/src/worker/batch.rs)) implementing UTF-8 file I/O (16 MiB text limit), exact single-match replacement, 4 MiB pipe capture, `freehands rg` fallback resolution, `parallel`/`parallel_capture` (waves of 8), and the `JobClient` RPC driver—all running **in-process in native Rust**.
 - **OCaml** runs its prelude directly in OCaml bytecode (`Base` + `Shexp_process`) with `notebook_rpc` injected into the toplevel table for managed jobs.
-- **SQL (DuckDB)** uses DuckDB's native file/table readers (`glob`, `read_csv`, `read_parquet`, `read_json`, `read_text`), and **Bash** prepends [`rg.bash`](../code_modes/protocol/rg.bash) before each fresh shell.
+- **SQL** uses DuckDB's native file/table readers (`glob`, `read_csv`, `read_parquet`, `read_json`, `read_text`), and **Bash** prepends [`rg.bash`](../code_modes/protocol/rg.bash) before each fresh shell.
 
 ### Deep Dive: Zero-SDK C++20 LLVM ORC JIT & Rust Prelude Bridge
 

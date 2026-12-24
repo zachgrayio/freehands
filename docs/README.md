@@ -4,7 +4,7 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 
 ## Work with the agent
 
-- [Code modes](code-modes.md): choose a language or let Auto pick per step; persistent modes use a collaborative notebook model where you can follow the agent's cells and run your own. See [OCaml](ocaml.md), [C++](../code_modes/cpp/README.md) or [SQL (DuckDB)](../code_modes/sql/README.md) for provider details.
+- [Code modes](code-modes.md): choose a language or let Auto pick per step; persistent modes use a collaborative notebook model where you can follow the agent's cells and run your own. See [OCaml](ocaml.md), [C++](../code_modes/cpp/README.md) or [SQL](../code_modes/sql/README.md) for provider details.
 - [Working context](getting-started.md#shared-context): review and remove items from the model's next request without changing chat history. See [model settings](models.md) for reasoning effort and context budgets.
 - [Peering](peering.md): coordinate overlapping edits in one checkout and understand how Freehands detects stale writes.
 - [Desktop](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
