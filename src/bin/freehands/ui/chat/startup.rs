@@ -281,6 +281,9 @@ impl Ui {
                 m.context.saturating_mul(100) / a.context_window(),
             )
         }
+        if let Some(warning) = a.peering_warning() {
+            feed.line(warning);
+        }
         self.attach_peers(a);
         self.providers_pinned = a.settings.auto_providers_override.is_some();
         self.pending_auto = None;

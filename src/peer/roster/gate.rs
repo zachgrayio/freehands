@@ -181,6 +181,8 @@ pub(super) struct Participant {
     health: recovery::Health,
     view: View<Roster>,
     board: Board,
+    #[cfg(unix)]
+    owner: crate::shell::writers::Owner,
     node: Node<Ipc>,
 }
 
@@ -196,14 +198,16 @@ impl Participant {
             ..Member::default()
         };
         let state = PeerState::idle(workspace, me.session, me.instance, 0);
+        let name = format!("{scope}/roster").as_str().try_into()?;
+        // Preserve Windows preflight even when the descriptor itself is gone.
         #[cfg(windows)]
-        recovery::recover_last_owner(&node, &scope, home, resolved)
+        let vacant = recovery::recover_last_owner(&node, &scope, home, resolved)
             .context("Checking previous Windows roster owner")?;
-        let board = open_roster(
-            &node,
-            &format!("{scope}/roster").as_str().try_into()?,
-            workspace,
-        )?;
+        #[cfg(windows)]
+        let recover = || Ok(vacant);
+        #[cfg(unix)]
+        let recover = || recovery::recover_last_owner(&node, &scope, home, resolved);
+        let board = open_roster(&node, &name, workspace, recover)?;
         let view = board.reader_builder().create()?.entry::<Roster>(&0)?;
         let mut this = Self {
             scope,
@@ -217,6 +221,8 @@ impl Participant {
             health: recovery::Health::default(),
             view,
             board,
+            #[cfg(unix)]
+            owner: crate::shell::writers::Owner::new(me.instance)?,
             node,
         };
         // Keep the old state boards pinned through explicit crash cleanup,
@@ -259,6 +265,8 @@ impl Participant {
     }
 
     fn publish(&mut self, state: PeerState) {
+        #[cfg(unix)]
+        self.owner.publish(state.command());
         self.output
             .as_ref()
             .expect("registered participant")

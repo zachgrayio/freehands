@@ -81,6 +81,55 @@ impl Drop for Mapping {
     }
 }
 
+// The Windows session job is independent of the roster. On Unix keep an
+// equivalent lookup from the physical node to its one admitted command,
+// outside iceoryx. It survives SIGKILL, but not reboot. Use a separate tag
+// from the random command IDs so cleanup can never unlink a command slot.
+pub(crate) struct Owner {
+    key: u64,
+    map: Mapping,
+}
+impl Owner {
+    fn key(instance: [u8; 16]) -> u64 {
+        use sha2::{Digest, Sha256};
+        let bytes = Sha256::digest(instance);
+        0xf200_0000_0000_0000
+            | (u64::from_be_bytes(bytes[..8].try_into().expect("SHA-256 prefix")) & super::MASK)
+    }
+    pub(crate) fn new(instance: [u8; 16]) -> io::Result<Self> {
+        let key = Self::key(instance);
+        Ok(Self {
+            key,
+            map: Mapping::open(key, true)?,
+        })
+    }
+    pub(crate) fn publish(&self, command: u64) {
+        self.map.command().store(command, Ordering::Release);
+    }
+    pub(crate) fn command(instance: [u8; 16]) -> io::Result<Option<u64>> {
+        match Mapping::open(Self::key(instance), false) {
+            Ok(map) => Ok(Some(map.command().load(Ordering::Acquire))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    pub(crate) fn retire(instance: [u8; 16]) {
+        retire(Self::key(instance));
+    }
+}
+impl Mapping {
+    fn command(&self) -> &std::sync::atomic::AtomicU64 {
+        // SAFETY: page aligned, length checked; owner mappings only ever
+        // access this first word, not the child slots used by commands.
+        unsafe { &*(self.0 as *const std::sync::atomic::AtomicU64) }
+    }
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        retire(self.key);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Group {
     id: u64,
