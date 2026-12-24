@@ -136,7 +136,7 @@ impl Feed {
                 }
                 continue;
             }
-            if depth == 1
+            if depth >= 1
                 && let Event::Start(Tag::Image { dest_url, .. }) = &event
                 && let Some(image) = self.images.file(
                     dest_url,

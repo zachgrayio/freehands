@@ -362,3 +362,20 @@ async fn sixel_skips_unchanged_frames_but_repaints_after_occlusion_and_scroll() 
     feed.scroll(Scroll::Lines(-1));
     assert!(paint(&mut feed, false).symbol().contains("\x1bP"));
 }
+
+#[tokio::test]
+async fn markdown_images_inside_lists_preview_inline() {
+    let dir = tempfile::tempdir().expect("workspace");
+    image::RgbImage::from_pixel(40, 20, image::Rgb([10, 200, 90]))
+        .save(dir.path().join("plot.png"))
+        .expect("write PNG");
+    let mut feed = feed(dir.path(), ProtocolType::Halfblocks);
+    feed.markdown("- ![Plot](plot.png)");
+    draw(&mut feed, 40, 10);
+    load(&mut feed).await;
+    assert!(
+        feed.lines
+            .iter()
+            .any(|row| matches!(&row.kind, Kind::Image(img) if img.height > 0))
+    );
+}

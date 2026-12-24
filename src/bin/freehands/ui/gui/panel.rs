@@ -19,6 +19,7 @@ impl Panel {
         let area = buffer.area;
         let frame = Arc::new(GridFrame {
             buffer: std::mem::take(buffer),
+            base: graphics.base,
             images: graphics.images,
             hints: graphics.hints,
         });

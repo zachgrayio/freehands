@@ -41,6 +41,7 @@ impl GridSize {
 #[derive(Default)]
 pub struct GridFrame {
     pub buffer: Grid,
+    pub base: Option<ratatui::style::Color>,
     pub images: Vec<Placement>,
     /// Hit areas in grid cells. Pointer motion stays local to the window.
     pub hints: Vec<(Rect, &'static str)>,
