@@ -127,6 +127,8 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ("ocaml", "1;; 2;;", false),
         ("ocaml", "let x = 3", false),
         ("blood", r#"write("not-run", "test")"#, true),
+        ("blood", r#"shell("echo unexpected > not-run")"#, true),
+        ("blood", "let s: String = \"bad\"", false),
         ("blood", r#"let x = "π" + )"#, false),
         (
             "blood",
@@ -182,6 +184,9 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
                 source.get(e.start..e.end).is_some() && !e.message.is_empty(),
                 "{source}: {e:?}"
             );
+            if mode == "blood" && source.contains("String") {
+                assert!(e.message.contains("Use str"));
+            }
             if source == "let x = ;;" {
                 assert_eq!(e.start, 8);
             }
@@ -1576,6 +1581,37 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
             "42",
         ),
         ("eval", "double(numbers[0]) + answer", "62"),
+        (
+            "eval",
+            r#""$file: $answer (${answer > 0})""#,
+            "example.txt: 42 (true)",
+        ),
+        (
+            "eval",
+            r###"r##"id = "#search-index""##"###,
+            r##"id = "#search-index""##,
+        ),
+        (
+            "eval",
+            r##"parallel(r#"[["rg","\."]]"#)"##,
+            "Expected JSON argv lists",
+        ),
+        ("eval", r##"run(r#"["oops]"#)"##, "Expected JSON argv"),
+        ("eval", r#"shell("exit 17")"#, "exit 17"),
+        #[cfg(unix)]
+        (
+            "eval",
+            r##"shell(r#"v='a\b'
+printf '%s' "$v" | cat"#)"##,
+            r"a\b",
+        ),
+        #[cfg(windows)]
+        (
+            "eval",
+            r##"shell(r#"$v='a\b'
+Write-Output $v"#)"##,
+            r"a\b",
+        ),
         ("inspect", "answer", "unbound_name"),
         (
             "eval",

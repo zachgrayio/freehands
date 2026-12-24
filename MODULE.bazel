@@ -60,8 +60,8 @@ http_file(
 )
 http_file(
     name = "blood_source",
-    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/64da3ad77979dabd45e99804b4373d4028bbf2c0"],
-    sha256 = "9679645bc6af4f87932023c15aa78563562c5fc8b3adbbca6f5e7dea4b5c3c11",
+    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/b857df6d5c0f903c274da59105c011252ea0ca4a"],
+    sha256 = "9b7d0fa486ef14e0964ad369c2ecbaf6494f91961efb67d6f462a29e49d22e38",
 )
 
 bazel_dep(name = "rules_rs", version = "0.2.7")

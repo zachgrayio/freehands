@@ -15,7 +15,9 @@ include `blood` in [auto_providers](../../docs/code-modes.md#auto-mode).
 
 Run this example as one cell. Separate statements with newlines or semicolons.
 Strings have type `str`. Use `r#"..."#` for literal source text, including
-newlines, quotes, backslashes and `$` without interpolation.
+newlines, quotes, backslashes and `$` without interpolation. Use `r##"..."##`
+when the text contains `"#`. Ordinary strings interpolate `str`, `bool` and
+`u64` without imports: `let n = 42; "answer: $n"`.
 
 ```blood
 let numbers = [10u64, 20u64, 30u64]
@@ -44,7 +46,7 @@ std.text.join(words, ",")
 The first import loads the embedded sources into a private, in-memory compiler
 store. Allow several seconds once per worker. Ordinary cells and the helpers below
 do not require that load. The worker does not load workspace packages or run
-native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/64da3ad77979dabd45e99804b4373d4028bbf2c0/docs/repl.md)
+native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/b857df6d5c0f903c274da59105c011252ea0ca4a/docs/repl.md)
 describes the supported language subset.
 
 ## Host helpers
@@ -59,6 +61,9 @@ inspection is a scheduling convention, not a sandbox.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use
   a JSON array, e.g. `run(r#"["git","diff","--","my file.txt"]"#)`.
+- `shell(script)` passes a complete script to Bash on Unix or PowerShell on
+  Windows without JSON encoding. Like `run`, it returns stdout or fails on a
+  nonzero exit. Use it for shell syntax, not for untrusted arguments.
 - `parallel(r#"[["git","status"],["git","diff"]]"#)` returns labeled output.
   `parallel_capture` takes the same JSON text and returns a JSON list of captures.
 - In an unpeered live eval without edits, `let id = spawn("git status")` returns

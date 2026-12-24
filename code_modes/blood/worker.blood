@@ -82,7 +82,7 @@ priv fn check(code: str) {
                 if start > code.len { start = code.len }
                 if end > code.len { end = code.len }
             }
-            blood.drive_core.render_why_human(blood.drive.Why.Rejected { diags })
+            diagnose(move diags).message
         }
     }
     provide { Bridge } { Bridge.checked(start, end, message) }
@@ -91,7 +91,7 @@ priv fn check(code: str) {
 priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error } {
     let s = blood.repl.Session.new()?
     let host = Host {}
-    for name in ["read", "fh_field", "fh_write", "fh_replace", "run", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
+    for name in ["read", "fh_field", "fh_write", "fh_replace", "run", "shell", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
         s.bind_host(name)?
     }
     // TextHost has one string argument. Encode each leading field as a checked

@@ -36,12 +36,39 @@ fn send(frame: Worker) -> Result<()> {
 
 fn command(s: &str) -> Result<Vec<String>> {
     let args: Vec<String> = if s.trim_start().starts_with('[') {
-        serde_json::from_str(s)?
+        serde_json::from_str(s).context(
+            r#"Expected JSON argv like ["git","status"]; use shell(script) for shell syntax"#,
+        )?
     } else {
         s.split_whitespace().map(String::from).collect()
     };
     ensure!(!args.is_empty(), "Expected a command");
     Ok(args)
+}
+
+fn commands(s: &str) -> Result<Vec<Vec<String>>> {
+    serde_json::from_str(s).context(
+        r#"Expected JSON argv lists like [["git","status"],["ls"]]; escape backslashes as \\ and newlines as \n"#,
+    )
+}
+
+// Pass the complete script as one argument, never as interpolated JSON.
+#[cfg(unix)]
+fn shell(script: &str) -> Vec<String> {
+    vec!["bash".into(), "-c".into(), script.into()]
+}
+
+#[cfg(windows)]
+fn shell(script: &str) -> Vec<String> {
+    [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ]
+    .map(String::from)
+    .into()
 }
 
 impl Notebook {
@@ -121,8 +148,12 @@ impl Notebook {
                 let (new, text) = rest.split_once('\0').context("Expected replacement")?;
                 worker::replace_once(text, old, new)
             }
-            "run" => {
-                let mut argv = command(arg)?;
+            "run" | "shell" => {
+                let mut argv = if op == "shell" {
+                    shell(arg)
+                } else {
+                    command(arg)?
+                };
                 let (status, out, err) = worker::run(&argv.remove(0), argv, &self.env)?;
                 ensure!(status == 0, "exit {status}: {out}{err}");
                 Ok(out)
@@ -133,11 +164,11 @@ impl Notebook {
             }
             "parallel" => {
                 let mut out = Vec::new();
-                worker::parallel(serde_json::from_str(arg)?, &self.env, &mut out)?;
+                worker::parallel(commands(arg)?, &self.env, &mut out)?;
                 Ok(String::from_utf8(out)?)
             }
             "parallel_capture" => Ok(serde_json::to_string(&worker::parallel_capture(
-                serde_json::from_str(arg)?,
+                commands(arg)?,
                 &self.env,
             )?)?),
             "spawn" | "fh_spawn_for" => {
