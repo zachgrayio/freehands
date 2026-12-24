@@ -11,6 +11,8 @@ use std::{
 use tokio::{task::JoinHandle, time::Instant};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+const MAX_UNCHANGED_POLLS: u8 = 15;
+
 /// Scan at startup and after turns. While the user is completing a path,
 /// refresh immediately if stale, then at most once every two seconds. A
 /// select! cancellation (e.g. a keystroke) must not restart an active walk.
@@ -18,6 +20,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 pub struct FileIndex {
     previous: Option<(Instant, Arc<Files>)>,
     scan: Option<(DropGuard, JoinHandle<Arc<Files>>)>,
+    unchanged: u8,
 }
 
 impl FileIndex {
@@ -26,10 +29,13 @@ impl FileIndex {
         root: &Path,
         mentioning: bool,
     ) -> Result<Arc<Files>, tokio::task::JoinError> {
+        if !mentioning {
+            self.unchanged = 0;
+        }
         if self.scan.is_none()
             && let Some((next, _)) = &self.previous
         {
-            if !mentioning {
+            if !mentioning || self.unchanged >= MAX_UNCHANGED_POLLS {
                 return std::future::pending().await;
             }
             tokio::time::sleep_until(*next).await;
@@ -53,8 +59,29 @@ impl FileIndex {
         });
         let result = job.await;
         self.scan = None;
-        let files = result?;
-        self.previous = Some((Instant::now() + Duration::from_secs(2), Arc::clone(&files)));
+        let next = Instant::now() + Duration::from_secs(2);
+        let files = match result {
+            Ok(files) => files,
+            Err(error) => {
+                // Back off on panic so callers using non-fatal handling don't spin.
+                if let Some((deadline, _)) = &mut self.previous {
+                    *deadline = next;
+                } else {
+                    self.previous = Some((next, Arc::default()));
+                }
+                return Err(error);
+            }
+        };
+        let same = self
+            .previous
+            .as_ref()
+            .is_some_and(|(_, prev)| Arc::ptr_eq(prev, &files));
+        self.unchanged = if same && mentioning {
+            self.unchanged.saturating_add(1)
+        } else {
+            0
+        };
+        self.previous = Some((next, Arc::clone(&files)));
         Ok(files)
     }
 }
@@ -65,6 +92,7 @@ impl FileIndex {
 pub struct Files {
     pub root: PathBuf,
     prefix: String,
+    canonical_prefix: Option<String>,
     candidates: Vec<Candidate>,
     paths: HashMap<String, usize>,
     names: HashMap<String, Option<usize>>,
@@ -82,14 +110,52 @@ fn normalized(text: &str) -> Cow<'_, str> {
     name
 }
 
+fn with_normalized<T>(text: &str, f: impl FnOnce(&str) -> T) -> T {
+    let needs_slash = text.contains('\\');
+    let needs_case = cfg!(windows) && text.bytes().any(|b| b.is_ascii_uppercase());
+    if !needs_slash && !needs_case {
+        return f(text);
+    }
+    if text.len() <= 256 && text.is_ascii() {
+        let mut buf = [0u8; 256];
+        for (dst, &src) in buf.iter_mut().zip(text.as_bytes()) {
+            let b = if src == b'\\' { b'/' } else { src };
+            *dst = if cfg!(windows) {
+                b.to_ascii_lowercase()
+            } else {
+                b
+            };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..text.len()]) {
+            return f(s);
+        }
+    }
+    f(&normalized(text))
+}
+
+fn root_prefix(root: &Path) -> String {
+    let raw = root.to_string_lossy();
+    let norm = normalized(&raw);
+    let stripped = if cfg!(windows) {
+        norm.strip_prefix("//?/").unwrap_or(&norm)
+    } else {
+        &norm
+    };
+    format!("{}/", stripped.trim_end_matches('/'))
+}
+
 impl Files {
     pub fn new(root: &Path, paths: Vec<String>) -> Self {
+        let prefix = root_prefix(root);
+        let canonical_prefix = root
+            .canonicalize()
+            .ok()
+            .map(|c| root_prefix(&c))
+            .filter(|p| *p != prefix);
         let mut files = Self {
             root: root.to_owned(),
-            prefix: format!(
-                "{}/",
-                normalized(&root.to_string_lossy()).trim_end_matches('/')
-            ),
+            prefix,
+            canonical_prefix,
             ..Self::default()
         };
         for (id, path) in paths.into_iter().enumerate() {
@@ -114,14 +180,39 @@ impl Files {
         self.candidates.get(id).map(|c| c.path.as_str())
     }
 
-    pub fn find(&self, token: &str) -> Option<usize> {
-        let path = normalized(token);
-        if !path.contains('/') {
-            // Never guess between different files with the same basename.
-            return self.names.get(path.as_ref()).copied().flatten();
+    pub fn find(&self, token: &str, allow_extensionless: bool) -> Option<usize> {
+        if !allow_extensionless && !token.contains(['/', '\\', '.']) {
+            return None;
         }
-        let relative = path.strip_prefix(&self.prefix).unwrap_or(&path);
-        self.paths.get(relative.trim_start_matches("./")).copied()
+        with_normalized(token, |path| {
+            let path = if cfg!(windows) {
+                path.strip_prefix("//?/").unwrap_or(path)
+            } else {
+                path
+            };
+            if !path.contains('/') {
+                // Never guess between different files with the same basename.
+                return self.names.get(path).copied().flatten();
+            }
+            let relative = path
+                .strip_prefix(&self.prefix)
+                .or_else(|| {
+                    self.canonical_prefix
+                        .as_deref()
+                        .and_then(|p| path.strip_prefix(p))
+                })
+                .unwrap_or(path);
+            self.paths.get(relative.trim_start_matches("./")).copied()
+        })
+    }
+
+    pub fn find_exact(&self, token: &str) -> Option<usize> {
+        if token.contains(['/', '\\', '.']) {
+            return self.find(token, true);
+        }
+        let id = self.find(token, true)?;
+        let actual = self.path(id)?.rsplit('/').next()?;
+        (actual == token).then_some(id)
     }
 
     pub(super) fn top(&self, query: &str) -> Vec<String> {

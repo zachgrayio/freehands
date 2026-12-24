@@ -109,12 +109,16 @@ impl Feed {
                     && let Some(preview) = self.images.svg(&source)
                 {
                     self.markdown_events(pending.drain(..), start);
-                    self.push(Kind::Rail, "");
+                    if self.document.is_none() {
+                        self.push(Kind::Rail, "");
+                    }
                     self.push(Kind::Image(Box::new(preview)), "");
                 } else if end < range.end && language(info, "mermaid") && supported(&source) {
                     self.markdown_events(pending.drain(..), start);
                     let first = self.lines.len() == start;
-                    self.push(Kind::Rail, "");
+                    if self.document.is_none() {
+                        self.push(Kind::Rail, "");
+                    }
                     self.push(
                         Kind::Diagram(Box::new(Diagram {
                             source,
@@ -134,7 +138,10 @@ impl Feed {
             }
             if depth == 1
                 && let Event::Start(Tag::Image { dest_url, .. }) = &event
-                && let Some(image) = self.images.file(dest_url, self.document.as_deref())
+                && let Some(image) = self.images.file(
+                    dest_url,
+                    Some(self.document.as_deref().unwrap_or(std::path::Path::new(""))),
+                )
             {
                 previews.push(image);
             }

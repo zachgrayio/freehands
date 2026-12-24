@@ -202,3 +202,115 @@ fn project_links_resolve_precise_paths_and_ignore_ambiguous_or_unknown_names() {
         None
     );
 }
+
+#[tokio::test]
+async fn markdown_starting_with_empty_alt_image_opens_as_document_not_fullscreen_image() {
+    let dir = tempfile::tempdir().expect("workspace");
+    fs::create_dir(dir.path().join("docs")).expect("docs");
+    image::RgbImage::from_pixel(64, 32, image::Rgb([0, 128, 255]))
+        .save(dir.path().join("banner.png"))
+        .expect("banner");
+    fs::write(
+        dir.path().join("docs/guide.md"),
+        "![](../banner.png)\n\n# Guide Title\n\nBody paragraph below banner.",
+    )
+    .expect("guide");
+    let mut ui = Ui::default();
+    ui.feed.configure_images(
+        Some(ImageTarget::Console(
+            ratatui_image::picker::Picker::halfblocks(),
+        )),
+        dir.path(),
+        true,
+    );
+    ui.open_link("docs/guide.md".into());
+    loaded(&mut ui).await;
+    let s = snapshot(&mut ui, 64, 20);
+    assert!(
+        s.contains("Guide Title") && s.contains("Body paragraph below banner."),
+        "{s}"
+    );
+    assert!(s.contains("↑↓ scroll"), "expected document viewer: {s}");
+    assert!(
+        !s.contains('│'),
+        "document viewer should not draw chat rails: {s}"
+    );
+}
+
+#[tokio::test]
+async fn viewer_resolves_percent_encoded_absolute_paths_and_forwards_ctrl_q() {
+    let dir = tempfile::tempdir().expect("workspace");
+    fs::create_dir(dir.path().join("docs")).expect("docs");
+    let file = dir.path().join("docs/my guide.md");
+    fs::write(&file, "# Spaced Heading").expect("guide");
+    let encoded = file.to_string_lossy().replace(' ', "%20");
+    let mut ui = Ui::default();
+    ui.feed.configure_images(None, dir.path(), true);
+    ui.open_link(format!("{encoded}#top"));
+    loaded(&mut ui).await;
+    let s = snapshot(&mut ui, 64, 12);
+    assert!(s.contains("Spaced Heading"), "{s}");
+    let quit = InputEvent::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+    assert!(matches!(ui.handle(quit, true), Input::Quit));
+    assert!(ui.viewer.is_none());
+}
+
+#[test]
+fn project_links_skip_extensionless_prose_code_blocks_and_apostrophes() {
+    use crate::ui::chat::prompt::Files;
+    let root = std::path::Path::new(if cfg!(windows) {
+        r"C:\work tree"
+    } else {
+        "/work tree"
+    });
+    let mut ui = Ui::default();
+    ui.feed.configure_images(None, root, true);
+    ui.prompt.files = Files::new(
+        root,
+        vec![
+            "LICENSE".into(),
+            "src/unique.rs".into(),
+            "src/main.rs".into(),
+        ],
+    )
+    .into();
+    ui.feed
+        .line("Under the MIT license, don't assume it's a file; see @LICENSE and ./LICENSE");
+    ui.feed
+        .markdown("Inline `LICENSE` vs `license`.\n\n```rust\nlet license = \"unique.rs\";\n```");
+    let screen = snapshot(&mut ui, 120, 24);
+    let lines: Vec<&str> = screen.lines().collect();
+    let col_of = |row: usize, needle: &str| {
+        let idx = lines[row].find(needle).unwrap_or_else(|| {
+            panic!("missing {needle:?} in row {row}: {:?}", lines[row]);
+        });
+        lines[row][..idx].chars().count() as u16
+    };
+    let find = |row: usize, needle: &str| {
+        ui.feed.link_at(
+            Position::new(col_of(row, needle), row as u16),
+            ui.theme.palette(),
+        )
+    };
+    assert_eq!(find(0, "license"), None);
+    assert_eq!(find(0, "don't"), None);
+    assert_eq!(find(0, "@LICENSE"), None, "'@' prefix itself is not linked");
+    let at_lic = col_of(0, "@LICENSE") + 1;
+    assert_eq!(
+        ui.feed
+            .link_at(Position::new(at_lic, 0), ui.theme.palette()),
+        Some("LICENSE")
+    );
+    assert_eq!(find(0, "./LICENSE"), Some("LICENSE"));
+    let inline_row = lines
+        .iter()
+        .position(|l| l.contains("Inline LICENSE"))
+        .expect("inline row");
+    assert_eq!(find(inline_row, "LICENSE"), Some("LICENSE"));
+    assert_eq!(find(inline_row, "license"), None);
+    let code_row = lines
+        .iter()
+        .position(|l| l.contains("let license"))
+        .expect("code row");
+    assert_eq!(find(code_row, "unique.rs"), None);
+}

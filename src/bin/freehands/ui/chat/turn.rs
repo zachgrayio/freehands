@@ -208,6 +208,7 @@ impl Ui {
                 changes,
                 result,
             } = loop {
+                let mentioning = self.mentioning_active();
                 tokio::select! {
                     applied=self.preferences.changed()=>{
                         if let Some(applied)=applied {self.applied(applied, true);}
@@ -218,13 +219,21 @@ impl Ui {
                         next = tokio::time::Instant::now();
                         scheduled = true;
                     }
-                    Ok(files)=self.file_index.changed(&cwd, self.prompt.mentioning)=>{
-                        self.prompt.replace_files(files);
-                        next=tokio::time::Instant::now();scheduled=true;
+                    files = self.file_index.changed(&cwd, mentioning) => {
+                        if let Ok(files) = files {
+                            self.prompt.replace_files(files);
+                            next = tokio::time::Instant::now();
+                            scheduled = true;
+                        }
                     }
                     ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=super::feed::viewer::loaded(&mut self.viewer)=>{next=tokio::time::Instant::now();scheduled=true;},
+                    error = super::feed::viewer::browser_error(&mut self.browser) => {
+                        self.interaction.notify(format!("Cannot open browser: {error}"));
+                        next = tokio::time::Instant::now();
+                        scheduled = true;
+                    }
                     ()=self.feed.content_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=super::branch::BranchWatch::changed(&mut self.branch)=>{
                         self.show_workspace(&cwd);

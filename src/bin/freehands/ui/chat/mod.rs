@@ -59,6 +59,7 @@ pub(super) struct Ui {
     code_options: crate::preferences::CodeOptions,
     feed: Feed,
     viewer: Option<Box<feed::viewer::Viewer>>,
+    browser: tokio::task::JoinSet<Option<String>>,
     notebook: notebook::Notebook,
     drawer: drawer::Drawer,
     warnings: warnings::Warnings,
@@ -141,6 +142,12 @@ impl Ui {
             self.providers_pinned,
         );
         self.preferences.open(home, scope);
+    }
+    fn mentioning_active(&self) -> bool {
+        self.prompt.mentioning
+            && self.viewer.is_none()
+            && !self.preferences.active()
+            && !self.warnings.open
     }
     fn set_appearance(&mut self, appearance: theme::Appearance) {
         self.theme = appearance.theme;
@@ -263,6 +270,10 @@ impl Ui {
                 biased;
                 result = &mut work => return result.map(Some),
                 ()=feed::viewer::loaded(&mut self.viewer)=>tick.reset_immediately(),
+                error = feed::viewer::browser_error(&mut self.browser) => {
+                    self.interaction.notify(format!("Cannot open browser: {error}"));
+                    tick.reset_immediately();
+                }
                 _ = tick.tick() => {
                     self.feed.phase = format!("{} {phase}", spinner(start.elapsed()));
                     self.draw(term, Some(Activity { start, control: None }))?;
@@ -300,6 +311,7 @@ impl Ui {
             self.apply_auto(&mut a, term).await;
             self.draw(term, None)?;
             let initial = initial_prompt.is_some();
+            let mentioning = self.mentioning_active();
             let input = tokio::select! {
                 _ = std::future::ready(()), if initial => {
                     Input::Submit(initial_prompt.take().expect("initial prompt"))
@@ -326,6 +338,10 @@ impl Ui {
                 ()=self.drawer.changed()=>continue,
                 ()=self.feed.content_loaded()=>continue,
                 ()=feed::viewer::loaded(&mut self.viewer)=>continue,
+                error = feed::viewer::browser_error(&mut self.browser) => {
+                    self.interaction.notify(format!("Cannot open browser: {error}"));
+                    continue;
+                }
                 Some(note) = table_report(&mut self.table_reports) => { self.feed.line(note); continue; }
                 ()=branch::BranchWatch::changed(&mut self.branch)=>{
                     self.show_workspace(&cwd);
@@ -340,7 +356,7 @@ impl Ui {
                     self.feed.peer_diff(&title, feed::plain_patch(patch));
                     continue;
                 }
-                files = self.file_index.changed(&cwd, self.prompt.mentioning) => {
+                files = self.file_index.changed(&cwd, mentioning) => {
                     self.prompt.replace_files(files?);
                     continue;
                 }

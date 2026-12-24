@@ -5,15 +5,18 @@ use crate::ui::{
     chat::{Input, Ui, theme::Palette},
     shared::syntax::Cell,
 };
-use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton::Left, MouseEventKind as Mouse};
+use crossterm::event::{
+    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton::Left, MouseEventKind as Mouse,
+};
 use ratatui::prelude::*;
 use std::path::Path;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_DOCUMENT: u64 = 1 << 20;
 
 pub(in crate::ui::chat) struct Viewer {
     name: String,
+    image: bool,
     pub(in crate::ui::chat) feed: Feed,
     loading: Option<JoinHandle<Option<Feed>>>,
 }
@@ -26,15 +29,57 @@ fn web_url(link: &str) -> Option<reqwest::Url> {
     reqwest::Url::parse(link).ok().filter(|url| url.has_host())
 }
 
+#[cfg(all(not(test), target_os = "linux"))]
+fn has_graphical_browser_display() -> bool {
+    [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "WSL_DISTRO_NAME",
+        "WSL_INTEROP",
+    ]
+    .iter()
+    .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
+}
+
+fn launch_browser(url: String) -> Option<String> {
+    #[cfg(test)]
+    {
+        let _ = url;
+        None
+    }
+    #[cfg(not(test))]
+    {
+        #[cfg(target_os = "linux")]
+        if !has_graphical_browser_display() {
+            return Some("No graphical display available".into());
+        }
+        let mut options = webbrowser::BrowserOptions::new();
+        options.with_suppress_output(true);
+        webbrowser::open_browser_with_options(webbrowser::Browser::Default, &url, &options)
+            .err()
+            .map(|error| clean(&error.to_string()))
+    }
+}
+
+pub(in crate::ui::chat) async fn browser_error(jobs: &mut JoinSet<Option<String>>) -> String {
+    loop {
+        if jobs.is_empty() {
+            return std::future::pending().await;
+        }
+        match jobs.join_next().await {
+            Some(Ok(Some(error))) => return error,
+            Some(Ok(None)) => continue,
+            Some(Err(error)) => return clean(&error.to_string()),
+            None => return std::future::pending().await,
+        }
+    }
+}
+
 impl Ui {
     pub(in crate::ui::chat) fn open_link(&mut self, link: String) {
         if let Some(url) = web_url(&link) {
-            if let Err(error) = webbrowser::open(url.as_str()) {
-                self.interaction.notify(format!(
-                    "Cannot open browser: {}",
-                    clean(&error.to_string())
-                ));
-            }
+            let url = url.to_string();
+            self.browser.spawn_blocking(move || launch_browser(url));
             return;
         }
         let source = self
@@ -58,7 +103,12 @@ impl Ui {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 selection.cancel();
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let movement = match key.code {
+                    KeyCode::Char('q' | 'c' | 'C') if ctrl => {
+                        self.viewer = None;
+                        return self.prompt.input(event);
+                    }
                     KeyCode::Esc => {
                         self.viewer = None;
                         return Input::None;
@@ -120,6 +170,7 @@ impl Viewer {
             feed.push(Kind::Image(Box::new(image)), "");
             return Ok(Self {
                 name,
+                image: true,
                 feed,
                 loading: None,
             });
@@ -140,7 +191,8 @@ impl Viewer {
             }
             feed.document = Some(path.parent()?.to_owned());
             if matches!(extension.as_str(), "md" | "markdown" | "mdx") {
-                feed.markdown(text);
+                let raw = clean(text);
+                feed.markdown_rows(&raw, 0);
             } else {
                 let language = match extension.as_str() {
                     "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => "js",
@@ -156,6 +208,7 @@ impl Viewer {
         });
         Ok(Self {
             name,
+            image: false,
             feed: Feed::default(),
             loading: Some(loading),
         })
@@ -179,7 +232,9 @@ impl Viewer {
             self.feed.images.begin_frame();
             f.render_widget("  Loading…".fg(p.muted), body);
             " Esc close"
-        } else if let Some(Kind::Image(image)) = self.feed.lines.first().map(|row| &row.kind) {
+        } else if self.image
+            && let Some(Kind::Image(image)) = self.feed.lines.first().map(|row| &row.kind)
+        {
             self.feed.images.begin_frame();
             self.feed.images.fullscreen(f, body, image, p);
             " Esc close"

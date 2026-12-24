@@ -47,7 +47,7 @@ fn banner_mark(row: usize, p: Palette, width: u16) -> Line<'static> {
 
 impl Row {
     fn view(&self, p: Palette, width: u16) -> (Line<'static>, Paragraph<'_>) {
-        self.layout(p, width, false, None)
+        self.layout(p, width, false, None, true)
     }
     fn layout(
         &self,
@@ -55,6 +55,7 @@ impl Row {
         width: u16,
         link_mask: bool,
         files: Option<&Files>,
+        rail: bool,
     ) -> (Line<'static>, Paragraph<'_>) {
         let mut text = Line::default().style(self.line.style);
         text.alignment = self.line.alignment;
@@ -71,6 +72,7 @@ impl Row {
             if let Some(files) = files
                 && !matches!(self.kind, Kind::Banner(_) | Kind::Resume)
                 && source.style.bg.is_none()
+                && !matches!(source.style.fg, Some(Color::Rgb(..)))
             {
                 super::links::project_links(
                     &mut text,
@@ -129,16 +131,23 @@ impl Row {
             Kind::User => " ▸ ",
             Kind::Continuation => "   ",
             Kind::Image(ref image) => {
+                let prefix = if rail { " │  " } else { "  " };
                 return (
-                    Line::from(" │  ".fg(p.edge)),
+                    Line::from(prefix.fg(p.edge)),
                     Paragraph::new(image.fallback())
                         .fg(p.code)
                         .wrap(Wrap { trim: false }),
                 );
             }
             Kind::Diagram(ref diagram) => {
-                let prefix = if diagram.first { " │─ " } else { " │  " };
-                let body = diagram.text(width.saturating_sub(4));
+                let prefix = if !rail {
+                    "  "
+                } else if diagram.first {
+                    " │─ "
+                } else {
+                    " │  "
+                };
+                let body = diagram.text(width.saturating_sub(if rail { 4 } else { 2 }));
                 return (
                     Line::from(prefix.fg(p.edge)),
                     Paragraph::new(body).fg(p.code).wrap(Wrap { trim: false }),
@@ -208,17 +217,20 @@ impl Row {
         cut: usize,
         p: Palette,
         files: Option<&Files>,
+        rail: bool,
     ) -> u16 {
         let Rect { y, height, .. } = area;
-        let (prefix, body) = self.layout(p, area.width, false, files);
+        let (prefix, body) = self.layout(p, area.width, false, files, rail);
         let indent = (prefix.width() as u16).min(area.width);
         if matches!(self.kind, Kind::User | Kind::Continuation) {
             f.buffer_mut().set_style(area, Style::new().bg(p.panel));
         }
-        if matches!(
-            self.kind,
-            Kind::Branch | Kind::Rail | Kind::Diagram(_) | Kind::Image(_)
-        ) {
+        if rail
+            && matches!(
+                self.kind,
+                Kind::Branch | Kind::Rail | Kind::Diagram(_) | Kind::Image(_)
+            )
+        {
             for dy in 0..height {
                 f.render_widget(" │".fg(p.edge), Rect::new(area.x, y + dy, indent, 1));
             }
@@ -255,7 +267,8 @@ impl Feed {
         let segment = view.visible.iter().find(|s| y < s.offset + s.height)?;
         let row = self.lines.get(segment.index)?;
         if let Kind::Image(image) = &row.kind {
-            let column = (pos.x - view.area.x).checked_sub(4)?;
+            let indent = if self.document.is_some() { 2 } else { 4 };
+            let column = (pos.x - view.area.x).checked_sub(indent)?;
             return image
                 .link
                 .as_deref()
@@ -270,7 +283,13 @@ impl Feed {
         }
         // Let Paragraph do the exact same word wrapping as paint(), including
         // wide glyphs, clipped rows and whitespace. No hit map on hot redraws.
-        let (prefix, body) = row.layout(p, view.area.width, true, self.files.as_deref());
+        let (prefix, body) = row.layout(
+            p,
+            view.area.width,
+            true,
+            self.files.as_deref(),
+            self.document.is_none(),
+        );
         let indent = prefix.width() as u16;
         let x = (pos.x - view.area.x).checked_sub(indent)?;
         let rect = Rect::new(0, 0, view.area.width - indent, 1);
@@ -424,13 +443,14 @@ impl Feed {
                 self.folds[id].draw(f, rect, cut, p);
                 continue;
             }
+            let rail = self.document.is_none();
             if let Kind::Image(image) = &row.kind {
-                let indent = rect.width.min(4);
+                let indent = rect.width.min(if rail { 4 } else { 2 });
                 let body = Rect::new(rect.x + indent, y, rect.width - indent, height);
                 self.images.request(index, image, body, cut, false);
                 if image.height == 0 {
-                    row.paint(f, rect, cut, p, None);
-                } else {
+                    row.paint(f, rect, cut, p, None, rail);
+                } else if rail {
                     for line in rect.rows() {
                         f.render_widget(" │".fg(p.edge), line);
                     }
@@ -439,10 +459,10 @@ impl Feed {
             }
             let indent = if cache {
                 view.cache.paint(f, rect, index, cut, |f| {
-                    row.paint(f, rect, cut, p, self.files.as_deref())
+                    row.paint(f, rect, cut, p, self.files.as_deref(), rail)
                 })
             } else {
-                row.paint(f, rect, cut, p, self.files.as_deref())
+                row.paint(f, rect, cut, p, self.files.as_deref(), rail)
             };
             if let Some(highlight) = &mut highlight {
                 let body = Rect::new(area.x + indent, y, area.width - indent, height);

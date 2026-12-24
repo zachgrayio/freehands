@@ -3,7 +3,7 @@
 use super::{Feed, FlatMarkdown};
 use crate::ui::chat::prompt::Files;
 use ratatui::prelude::*;
-use std::sync::atomic::Ordering;
+use std::{collections::HashMap, sync::atomic::Ordering};
 use tui_markdown::pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 // The upper half of the mask is reserved for the current workspace scan.
@@ -11,17 +11,29 @@ use tui_markdown::pulldown_cmark::{Event, Parser, Tag, TagEnd};
 const FILE: usize = 1 << 23;
 
 #[derive(Default)]
-pub(super) struct Links(Vec<String>);
+pub(super) struct Links {
+    urls: Vec<String>,
+    index: HashMap<String, u32>,
+}
 
 impl Links {
     // Background RGB is unused in the feed's unthemed, underlined spans.
     // Store a one-based ID there; Row::view removes it before painting.
     fn add(&mut self, url: &str) -> u32 {
-        if self.0.len() >= FILE - 1 || url.is_empty() || url.chars().any(char::is_control) {
+        if url.is_empty() || url.chars().any(char::is_control) {
             return 0;
         }
-        self.0.push(url.to_owned());
-        self.0.len() as u32
+        if let Some(&id) = self.index.get(url) {
+            return id;
+        }
+        if self.urls.len() >= FILE - 1 {
+            return 0;
+        }
+        let owned = url.to_owned();
+        self.urls.push(owned.clone());
+        let id = self.urls.len() as u32;
+        self.index.insert(owned, id);
+        id
     }
 
     pub fn get<'a>(&'a self, color: Color, files: Option<&'a Files>) -> Option<&'a str> {
@@ -32,7 +44,7 @@ impl Links {
         if id >= FILE {
             return files?.path(id - FILE);
         }
-        self.0.get(id.checked_sub(1)?).map(String::as_str)
+        self.urls.get(id.checked_sub(1)?).map(String::as_str)
     }
 
     // Preserve the original text in user bubbles, including Markdown syntax.
@@ -46,11 +58,14 @@ impl Links {
             if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event
                 && range.start >= from
             {
+                let id = self.add(&dest_url);
+                if id == 0 {
+                    continue;
+                }
                 if range.start > from {
                     line.push_span(text[from..range.start].to_owned());
                 }
                 from = range.end;
-                let id = self.add(&dest_url);
                 line.push_span(
                     text[range]
                         .to_owned()
@@ -95,10 +110,13 @@ impl Links {
                 if url.len() <= colon + 3 - start {
                     continue;
                 }
+                let id = self.add(url);
+                if id == 0 {
+                    continue;
+                }
                 if start > from {
                     line.push_span(Span::styled(text[from..start].to_owned(), span.style));
                 }
-                let id = self.add(url);
                 line.push_span(Span::styled(
                     url.to_owned(),
                     span.style.blue().underlined().bg(Color::from_u32(id)),
@@ -148,7 +166,8 @@ impl Feed {
         let mut stack = Vec::new();
         let events = events.inspect(|event| {
             // tui-markdown asks for the link style on both the opening tag
-            // (label) and the closing tag (printed destination).
+            // (label) and the closing tag (printed destination). Restore the
+            // enclosing link (or 0) as soon as the next event arrives.
             let id = match event {
                 Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                     let id = self.links.add(dest_url);
@@ -156,7 +175,7 @@ impl Feed {
                     id
                 }
                 Event::End(TagEnd::Link | TagEnd::Image) => stack.pop().unwrap_or_default(),
-                _ => return,
+                _ => stack.last().copied().unwrap_or_default(),
             };
             current.store(id, Ordering::Relaxed);
         });
@@ -184,7 +203,7 @@ pub(super) fn project_links<'a>(
         }
     };
     // Inline code often contains a single path with spaces or punctuation.
-    if let Some(id) = files.find(text) {
+    if let Some(id) = files.find_exact(text) {
         line.push_span(Span::styled(text, marked(id)));
         return;
     }
@@ -193,9 +212,11 @@ pub(super) fn project_links<'a>(
     let delimiter = |c: char| c.is_whitespace() || r#""'`()[]{}<>,;=|"#.contains(c);
     while cursor < text.len() {
         let rest = &text[cursor..];
-        if let Some(quote @ ('"' | '\'' | '`')) = rest.chars().next()
+        let at_boundary = cursor == 0 || text[..cursor].chars().next_back().is_none_or(delimiter);
+        if at_boundary
+            && let Some(quote @ ('"' | '\'' | '`')) = rest.chars().next()
             && let Some((quoted, _)) = rest[1..].split_once(quote)
-            && let Some(id) = files.find(quoted)
+            && let Some(id) = files.find_exact(quoted)
         {
             line.push_span(Span::styled(&text[from..cursor + 1], style));
             line.push_span(Span::styled(quoted, marked(id)));
@@ -212,11 +233,13 @@ pub(super) fn project_links<'a>(
         let token = rest.split(delimiter).next().unwrap_or_default();
         let start = cursor;
         cursor += token.len();
+        let explicit = token.starts_with('@');
         let path = file_token(token);
         if !path.is_empty()
-            && let Some(id) = files.find(path)
+            && (explicit || path.contains(['/', '\\', '.']))
+            && let Some(id) = files.find(path, explicit)
         {
-            let begin = start + usize::from(token.starts_with('@'));
+            let begin = start + usize::from(explicit);
             if begin > from {
                 line.push_span(Span::styled(&text[from..begin], style));
             }

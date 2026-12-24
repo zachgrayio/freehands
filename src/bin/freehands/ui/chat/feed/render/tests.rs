@@ -98,7 +98,7 @@ fn cached_cells_and_clipping_match_eager_rendering() {
                     let area = f.area();
                     f.render_widget(Block::new().bg(p.base).fg(p.text), area);
                     for (rect, &(index, cut)) in area.rows().zip(&rows[top..]) {
-                        feed.lines[index].paint(f, rect, cut, p, None);
+                        feed.lines[index].paint(f, rect, cut, p, None, true);
                     }
                 })
                 .unwrap();
@@ -323,4 +323,33 @@ fn bare_links_keep_queries_and_balanced_parentheses_not_punctuation() {
     assert_eq!(at(40, 0), None);
     assert_eq!(at(9, 2), Some("HTTP://localhost:8080/a"));
     assert_eq!(at(5, 4), Some("docs/help.md"));
+}
+
+#[test]
+fn nested_image_inside_link_restores_outer_target_and_ignores_empty_urls() {
+    let mut feed = Feed::default();
+    feed.markdown("[![badge](badge.png) docs](https://example.org) after");
+    feed.user("[empty]()");
+    let mut term = screen(100, 6);
+    paint(&mut feed, &mut term, Theme::Slate);
+    let buf = term.backend().buffer();
+    let row_text =
+        |y: u16| -> String { (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>() };
+    let col = |row: &str, needle: &str| {
+        let idx = row.find(needle).expect(needle);
+        row[..idx].chars().count() as u16
+    };
+    let line = row_text(1);
+    let at = |x, y| feed.link_at(Position::new(x, y), Theme::Slate.palette());
+    assert_eq!(at(col(&line, "badge"), 1), Some("badge.png"));
+    assert_eq!(at(col(&line, "docs"), 1), Some("https://example.org"));
+    assert_eq!(at(col(&line, "after"), 1), None);
+    let user_line = row_text(3);
+    let empty_col = col(&user_line, "empty");
+    assert_eq!(
+        at(empty_col, 3),
+        None,
+        "empty link destination should not look or act clickable"
+    );
+    assert!(!buf[(empty_col, 3)].modifier.contains(Modifier::UNDERLINED));
 }
