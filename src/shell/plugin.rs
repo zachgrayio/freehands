@@ -246,8 +246,9 @@ fn discover_with(
             Ok(None) => (),
             Ok(Some((id, _))) if found.iter().any(|(existing, _)| *existing == id) => {
                 warn(anyhow::anyhow!(
-                    "Duplicate registration: {}",
-                    file.display()
+                    "Duplicate registration: ignoring {}; using {}",
+                    file.display(),
+                    directory.join(id.name()).join("plugin.toml").display()
                 ));
             }
             Ok(Some(provider)) => found.push(provider),

@@ -1,26 +1,42 @@
 //! Install-time only. The saved plugin is an ordinary v1 manifest: neither
 //! discovery nor execution needs to load a mise config or run a shim.
 use super::{PendingProvider, Plugin, Registry, ToolMode, host_executable};
-use crate::shell::command;
+use crate::shell::{command, drain_stderr};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     process::Stdio,
 };
+use tokio::io::AsyncReadExt;
 
 // Never let installer output corrupt the TUI. Surface stderr only on failure.
 async fn run(mut cmd: process_wrap::tokio::CommandWrap, label: &str) -> Result<Vec<u8>> {
     cmd.command_mut().stderr(Stdio::piped());
-    let child = cmd.spawn().with_context(|| format!("Starting {label}"))?;
-    let output = Box::into_pin(child.wait_with_output()).await?;
+    let mut child = cmd.spawn().with_context(|| format!("Starting {label}"))?;
+    let stderr = child.stderr().take().context("Missing installer stderr")?;
+    let stdout = child.stdout().take();
+    let mut tail = Vec::new();
+    let read_path = async {
+        // Only `mise which` pipes stdout. Never accept a truncated path.
+        const LIMIT: u64 = 128 * 1024;
+        let mut bytes = Vec::new();
+        if let Some(pipe) = stdout {
+            pipe.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+            if bytes.len() as u64 > LIMIT {
+                return Err(std::io::Error::other("mise which output too large"));
+            }
+        }
+        Ok(bytes)
+    };
+    let (status, (), path) =
+        tokio::try_join!(child.wait(), drain_stderr(stderr, &mut tail), read_path)?;
     ensure!(
-        output.status.success(),
-        "{label} failed: {} {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        status.success(),
+        "{label} failed: {status} {}",
+        freehands_code_mode::clean(&String::from_utf8_lossy(&tail)).trim()
     );
-    Ok(output.stdout)
+    Ok(path)
 }
 
 impl Plugin {
@@ -73,6 +89,10 @@ impl Plugin {
             // or the configs of an ancestor of the provider directory.
             cmd.command_mut()
                 .current_dir(dir)
+                .env_remove("MISE_ENV")
+                .env_remove("MISE_PROFILE")
+                .env_remove("MISE_CONFIG_FILE")
+                .env_remove("MISE_TRUSTED_CONFIG_PATHS")
                 .env("MISE_CEILING_PATHS", &ceiling)
                 .env("MISE_GLOBAL_CONFIG_FILE", stage.join("global.toml"))
                 .env("MISE_SYSTEM_CONFIG_FILE", stage.join("system.toml"))

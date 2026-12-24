@@ -48,7 +48,7 @@ fn fake_mise(bin: &Path) -> Result<()> {
     #[cfg(windows)]
     fs::write(
         bin.join("mise.cmd"),
-        "@echo off\r\n>>calls echo %~1 %~2\r\nif exist fail exit /b 1\r\nif exist wait.py \"%TEST_TOOL%\" -I wait.py\r\nif \"%~1\"==\"which\" echo %TEST_TOOL%\r\n",
+        "@echo off\r\n>>calls echo %~1 %~2\r\nif exist override.py \"%TEST_TOOL%\" -I override.py %~1\r\nif exist override.py exit /b %errorlevel%\r\nif \"%~1\"==\"which\" echo %TEST_TOOL%\r\n",
     )?;
     #[cfg(unix)]
     {
@@ -56,7 +56,7 @@ fn fake_mise(bin: &Path) -> Result<()> {
         let mise = bin.join("mise");
         fs::write(
             &mise,
-            "#!/bin/sh\necho \"$*\" >> calls\nif test -f fail; then exit 1; fi\nif test -f wait.py; then exec \"$TEST_TOOL\" -I wait.py; fi\nif test \"$1\" = which; then echo \"$TEST_TOOL\"; fi\n",
+            "#!/bin/sh\necho \"$*\" >> calls\nif test -f override.py; then exec \"$TEST_TOOL\" -I override.py \"$1\"; fi\nif test \"$1\" = which; then echo \"$TEST_TOOL\"; fi\n",
         )?;
         fs::set_permissions(mise, fs::Permissions::from_mode(0o755))?;
     }
@@ -118,7 +118,7 @@ async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
     // Stall the installer on a real socket. Cancel must stop the process,
     // leave the draft available, and never publish a late registration.
     let control = TcpListener::bind("127.0.0.1:0").await?;
-    let wait = dir.join("wait.py");
+    let wait = dir.join("override.py");
     fs::write(
         &wait,
         format!(
@@ -177,6 +177,10 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
             .env("FREEHANDS_HOME", home)
             .env("PATH", &bin)
             .env("TEST_TOOL", tool)
+            .env("MISE_ENV", "dev")
+            .env("MISE_PROFILE", "dev")
+            .env("MISE_CONFIG_FILE", home.join("other.toml"))
+            .env("MISE_TRUSTED_CONFIG_PATHS", home)
             .arg("code_mode")
             .args(args)
             .args(directory)
@@ -212,9 +216,35 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
     rejected(add()?, "Invalid tool name")?;
     ensure!(!calls.exists());
     fs::write(dir.join("plugin.toml"), manifest)?;
-    fs::write(dir.join("fail"), "")?;
-    rejected(add()?, "mise install --locked failed")?;
-    fs::remove_file(dir.join("fail"))?;
+    // Exceed the pipe capacity. Only a terminal-safe tail should reach the CLI.
+    let script = dir.join("override.py");
+    fs::write(
+        &script,
+        r#"import os, sys
+assert not {'MISE_ENV', 'MISE_PROFILE', 'MISE_CONFIG_FILE', 'MISE_TRUSTED_CONFIG_PATHS'}.intersection(os.environ)
+assert os.environ['MISE_LOCKED'] == '1'
+sys.stderr.buffer.write(b'first line\n' + b'x' * 262144 + b'\x1b[31mlast line\x1b[0m\x07\r\n')
+sys.exit(1)
+"#,
+    )?;
+    let failure = add()?;
+    let message = String::from_utf8_lossy(&failure.stderr);
+    ensure!(message.len() < 9 * 1024, "unbounded installer stderr");
+    ensure!(
+        message.contains("last line") && !message.contains("first line"),
+        "{message}"
+    );
+    ensure!(
+        !message.contains(['\x1b', '\x07', '\r']),
+        "raw terminal controls"
+    );
+    rejected(failure, "mise install --locked failed")?;
+    fs::write(
+        &script,
+        "import sys\nif sys.argv[1] == 'which': print('x' * 262144)\n",
+    )?;
+    rejected(add()?, "mise which output too large")?;
+    fs::remove_file(script)?;
     rejected(run(&args, Path::new("plugin.toml"))?, "absolute path")?;
     // A valid prompt is insufficient: the handshake must match the manifest.
     let worker = include_str!("../../../code_modes/examples/python/worker.py");
@@ -261,6 +291,19 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
         fs::read_to_string(&calls)?.lines().collect::<Vec<_>>(),
         ["install --locked", "which python"]
     );
+    // A ready drop-in wins over an older managed registration of the same name.
+    let source = manual.join("plugin.toml");
+    let pending = fs::read_to_string(&source)?;
+    fs::copy(&reg, &source)?;
+    let list = launch(&["list"])?;
+    ensure!(list.status.success());
+    assert_eq!(String::from_utf8(list.stdout)?.matches("python").count(), 1);
+    let warning = String::from_utf8(list.stderr)?;
+    ensure!(
+        warning.contains("using") && warning.contains("plugin.toml"),
+        "{warning}"
+    );
+    fs::write(source, pending)?;
     cli(home, &["remove", "python"])?;
     ensure!(cli(home, &["list"])?.contains("python (pending"));
     fs::rename(&manual, &dir)?;

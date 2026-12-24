@@ -187,6 +187,23 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
     cmd
 }
 
+// Keep draining even after the limit: the child may need to write more before
+// it can exit. The caller can also use a partial tail if cleanup times out.
+async fn drain_stderr(
+    mut stderr: tokio::process::ChildStderr,
+    tail: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let mut chunk = [0; 4096];
+    loop {
+        let n = stderr.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        tail.drain(..(tail.len() + n).saturating_sub(8192));
+        tail.extend_from_slice(&chunk[..n]);
+    }
+}
+
 // A Unix job supervisor must survive the runner long enough to kill and
 // reap its descendants. Its stdin lease replaces KillOnDrop.
 fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> CommandWrap {
