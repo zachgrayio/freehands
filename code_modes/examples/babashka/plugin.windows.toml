@@ -1,6 +1,7 @@
 name = "babashka"
 label = "Babashka"
 protocol = 1
+auto_description = 'Persistent Clojure in Babashka for EDN, sequences and file edits. Use hyphens: parallel-capture, read-many, replace-once. Example: (spit p (replace-once (slurp p) old replacement))'
 description = "Evaluate Clojure in a persistent Babashka interpreter."
 # The launcher owns the protocol pipes, not the interpreter or its children.
 command = "bb-launcher"
@@ -9,7 +10,7 @@ args = ["{tool:bb}", "{plugin}/worker.clj"]
 [editor]
 extension = "clj"
 example = "(def x 21)"
-keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref slurp spit run read-lines read-many parallel parallel-capture count-matches replace-once"
+keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref slurp spit run read-lines read-many parallel parallel-capture count-matches replace-once spawn poll wait-job cancel"
 
 [capabilities]
 persistent = true
@@ -18,3 +19,4 @@ diagnostics = true
 inspect = true
 stack = true
 pop = true
+managed_jobs = true

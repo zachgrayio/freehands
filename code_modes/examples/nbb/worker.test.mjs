@@ -14,7 +14,7 @@ function frame(message) {
   return Buffer.concat([header, data]);
 }
 
-function run(t, code) {
+function run(t, code, jobs = []) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nbb-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const output = path.join(cwd, 'output');
@@ -26,6 +26,7 @@ function run(t, code) {
   const input = Buffer.concat([
     frame({ type: 'initialize', protocol: 1 }),
     frame({ type: 'execute', action: 'eval', code, description: 'test', output, env: [] }),
+    ...jobs.map(([, result]) => frame({ type: 'job_result', result })),
     frame({ type: 'execute', action: 'stack', code: '', description: '', output: output + '.stack', env: [] }),
   ]);
   const { status, stdout, stderr } = spawnSync(process.execPath, [worker], { cwd, input, timeout: 10000 });
@@ -40,7 +41,10 @@ function run(t, code) {
     return JSON.parse(body.toString());
   }
   const text = fs.readFileSync(output, 'utf8');
-  assert.equal(reply().type, 'ready');
+  const ready = reply();
+  assert.equal(ready.type, 'ready');
+  assert.equal(ready.capabilities.managed_jobs, true);
+  for (const [request] of jobs) assert.deepEqual(reply(), { type: 'job', request });
   assert.equal(reply().status, 0, text);
   assert.equal(reply().status, 0);
   assert.equal(offset, stdout.length);
@@ -77,4 +81,22 @@ test('cross-mapped descriptors cannot write to the protocol or raw stderr', (t) 
 
 test('multi-chunk UTF-8 frame followed by a second request', (t) => {
   assert.match(run(t, `(count "${'λ'.repeat(500000)}")`), /500000/);
+});
+
+test('concurrent job calls preserve reply order across a host refusal', (t) => {
+  const text = run(t, `
+    (def results (await (js/Promise.all #js [(.catch (poll 1) #(.-message %)) (poll 2)])))
+    (prn (js->clj results))
+    (wait-job 2)`, [
+    [{ op: 'poll', id: 1 }, { error: 'collected' }],
+    [{ op: 'poll', id: 2 }, true],
+    [{ op: 'await', id: 2 }, { code: 7, output: 'combined\n' }],
+  ]);
+  assert.match(text, /\["collected" true\]\s+combined\s+7/);
+});
+
+test('a job promise saved without await cannot consume the next cell request', (t) => {
+  run(t, `(def pending (spawn "git" ["status"]))`, [
+    [{ op: 'spawn', program: 'git', args: ['status'], timeout_s: 120 }, 3],
+  ]);
 });

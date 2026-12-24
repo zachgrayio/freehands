@@ -6,7 +6,8 @@
 ;; On Windows, plugin.windows.toml launches it through bb-launcher, which keeps
 ;; the pipes and bridges them over a loopback socket.
 (ns freehands.worker
-  (:require [babashka.process :as p]
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
             [edamame.core :as edamame])
@@ -33,6 +34,8 @@
 
 (defn send! [message]
   (let [data (.getBytes (json/generate-string message) "UTF-8")]
+    ;; Reject oversized arguments before a partial job frame resets the notebook.
+    (when (> (count data) 2000000) (throw (ex-info "Worker frame exceeds 2 MB" {})))
     (.writeInt sink (count data))
     (.write sink data)
     (.flush sink)))
@@ -46,31 +49,85 @@
       (json/parse-string (String. data "UTF-8") true))))
 
 (def capabilities
-  {:persistent true :bindings true :diagnostics true :inspect true :stack true :pop true})
+  {:persistent true :bindings true :diagnostics true :inspect true :stack true :pop true :managed_jobs true})
+
+(def jobs
+  "Overlap slow builds or tests with independent work. Start a job in a live `eval` without edits:
+`(def build (spawn \"cargo\" [\"test\"] 600))`
+Pass a vector of string arguments. The optional timeout defaults to 120 seconds. Call job helpers on the evaluation thread, not in a future.
+
+In a later cell, `(wait-job build)` prints combined output and returns the exit code. `(poll build)` reports completion. Do not poll in a loop. Use `(cancel build)` to stop and collect the job instead.
+
+Collect or cancel each job in this notebook during this turn. You can have up to eight outstanding jobs. Turn completion, interruption or reset stops the remaining jobs.")
 
 (def instructions
   "## Babashka notebook
 
-Your only tool is `babashka`. Submit Clojure source with `eval`; it runs in Babashka (SCI), a persistent Clojure interpreter in namespace `user`. Forms are read and evaluated in order. The value of the last form is printed unless it is nil or a var. Use `println` or `prn` for other output.
+Use `babashka` to evaluate Clojure in a persistent Babashka (SCI) notebook in namespace `user`. Forms are read and evaluated in order. The value of the last form is printed unless it is nil or a var. Use `println` or `prn` for other output.
 
-Only successful cells keep their definitions; a failed cell restores the namespace's previous vars and aliases. `stack` lists cells and `pop` restores the definitions before the last cell. Mutations of atoms and other references, files and processes persist regardless. A restart or interrupted live cell resets the notebook.
+Only successful cells keep their definitions. A failed cell restores the namespace's previous vars and aliases. `stack` lists cells and `pop` restores the definitions before the last cell. Mutations of atoms and other references, files and processes persist regardless. A restart or interrupted live cell resets the notebook.
 
-Built-in namespaces include `clojure.string` (`str`), `clojure.set`, `clojure.walk`, `clojure.edn`, `babashka.fs` (`fs`), `babashka.process`, `cheshire.core` (`json`) and `clojure.java.io` (`io`). Require more with `(require '[babashka.fs :as fs])`. `slurp` and `spit` read and write UTF-8 files. The reader feature is `:bb` and `:clj`.
+Use `eval` for edits and shared state. Batch independent read-only `inspect` calls in one response. Each inspection runs in a fresh worker without notebook bindings. Do not leave unmanaged processes running.
+
+Explore source, tests and configuration together. Define helpers and use them in the same cell. Search for one short literal at a time. The command helpers use `freehands rg` if `rg` is missing from PATH. For example:
+```clojure
+(defn search [term] [\"rg\" \"-nF\" term \"src\" \"tests\"])
+(parallel [(search \"RetryPolicy\") [\"git\" \"status\"]])
+```
+Read small files in full with `read-many`. Keep large results in bindings and print only relevant excerpts. For a focused change, edit the file and run a check in the same cell when practical.
+
+Built-in namespaces include `clojure.string` (`str`), `clojure.set`, `clojure.walk`, `clojure.edn`, `babashka.fs` (`fs`), `babashka.process` (`process`), `cheshire.core` (`json`) and `clojure.java.io` (`io`). `slurp` and `spit` read and write UTF-8 files. Reader features are `:bb` and `:clj`.
 
 Helpers are referred into `user`:
-- `(run program & args)` returns `{:exit n :out s :err s}`. Pass literal arguments; use `(run \"bash\" \"-c\" script)` only for shell syntax.
+- `(run program & args)` returns `{:exit n :out s :err s}`. Pass literal arguments. Use `(run \"bash\" \"-c\" script)` only for shell syntax.
 - `(read-lines path start count)` returns the 1-based line range as text. `(read-many paths)` prints labeled files.
 - `(parallel [[\"git\" \"status\"] [\"git\" \"diff\"]])` prints exit codes and combined output in input order, up to eight commands at once. `parallel-capture` returns `[exit output]` pairs instead.
-- `(count-matches text pattern)` counts non-overlapping literal matches. `(replace-once text pattern replacement)` returns the edited string or throws unless exactly one match exists, counting overlaps.
+- `(count-matches text pattern)` counts non-overlapping literal matches. `(replace-once text pattern replacement)` returns the edited string or throws unless exactly one match exists, counting overlaps. Error positions use 1-based line:byte.
 
-`babashka.process/shell` writes to the cell output by default. Environment overrides for a call apply to child processes, not `System/getenv`. Use `rg` for ripgrep.
-
-Batch independent read-only `inspect` calls in one response. Each uses a fresh worker without notebook bindings. Use `eval` for shared state or edits. Do not leave unmanaged processes running.")
+`babashka.process/shell` writes to the cell output by default. Environment overrides for a call apply to child processes, not `System/getenv`.")
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers available to cells.
 
-(def ^:dynamic *cell-env* {})
+(defn- resolve-command [[program & args :as cmd]]
+  (if (= "rg" program)
+    (if-let [rg (fs/which "rg")]
+      (into [(str rg) "--no-require-git"] args)
+      (into [(System/getenv "FREEHANDS_EXE") "rg"] args))
+    (vec cmd)))
+
+;; Only the evaluation thread may use the control stream, never a future.
+(def ^:private worker-thread (Thread/currentThread))
+
+(defn- job! [request]
+  (when-not (identical? worker-thread (Thread/currentThread))
+    (throw (ex-info "Call job helpers on the evaluation thread" {})))
+  (send! {:type "job" :request request})
+  (let [{:keys [type result]} (receive)]
+    (when-not (= type "job_result") (throw (ex-info "Expected job_result" {})))
+    (when-let [error (:error result)] (throw (ex-info error {})))
+    result))
+
+(defn spawn
+  ([program args] (spawn program args 120))
+  ([program args timeout-s]
+   (when-not (and (string? program) (vector? args) (every? string? args)
+                  (integer? timeout-s) (<= 1 timeout-s 86400))
+     (throw (ex-info "Pass a program, a vector of string arguments and an optional timeout of 1 to 86400 seconds" {})))
+   (let [[exe & argv] (resolve-command (cons program args))]
+     (job! {:op "spawn" :program exe :args (vec argv) :timeout_s timeout-s}))))
+
+(defn- job-by-id [op id]
+  (when-not (pos-int? id) (throw (ex-info "Expected a positive job ID" {})))
+  (job! {:op op :id id}))
+
+(defn poll [id] (job-by-id "poll" id))
+(defn cancel [id] (job-by-id "cancel" id))
+(defn wait-job [id]
+  (let [{:keys [code output]} (job-by-id "await" id)]
+    (print output)
+    (flush)
+    code))
 
 (defn- with-cell-io [opts]
   (merge {:out *out* :err *err*} opts))
@@ -86,7 +143,7 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
                         (apply shell (with-cell-io {}) args))))))
 
 (defn run [program & args]
-  (let [{:keys [exit out err]} (apply p/sh (vec (cons program args)))]
+  (let [{:keys [exit out err]} (p/sh (resolve-command (cons program args)))]
     {:exit exit :out out :err err}))
 
 (defn read-lines [path start n]
@@ -100,7 +157,7 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
        (partition-all 8)
        (mapcat (fn [chunk]
                  (->> chunk
-                      (mapv #(apply p/process {:err :out :out :string} %))
+                      (mapv #(p/process (resolve-command %) {:err :out :out :string}))
                       (mapv (fn [proc] (let [{:keys [exit out]} @proc] [exit out]))))))
        vec))
 
@@ -134,7 +191,7 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
                            (str/join ", " (map #(position text %) (take 8 hits))))
                       {})))))
 
-(def helpers '[run read-lines read-many parallel parallel-capture count-matches replace-once])
+(def helpers '[run spawn poll wait-job cancel read-lines read-many parallel parallel-capture count-matches replace-once])
 
 ;; ---------------------------------------------------------------------------
 ;; Notebook state.
@@ -285,7 +342,7 @@ Batch independent read-only `inspect` calls in one response. Each uses a fresh w
   (when-let [request (receive)]
     (case (:type request)
       "prompt"
-      (send! {:type "prompt" :protocol 1 :name "babashka" :instructions instructions})
+      (send! {:type "prompt" :protocol 1 :name "babashka" :instructions instructions :jobs jobs})
       "initialize"
       (do (send! {:type "ready" :protocol 1 :name "babashka"
                   :pid (.pid (java.lang.ProcessHandle/current))

@@ -39,7 +39,7 @@ In a separate project, start `freehands --tool python`. Open **Code** and run `x
 
 `add DIRECTORY` reads the provider name from `plugin.toml`. Without runtime placeholders it only registers metadata. The older `add NAME DIRECTORY` form also checks that `NAME` matches the manifest.
 
-Freehands already ships [Babashka](../code_modes/examples/babashka/README.md) and [nbb](../code_modes/examples/nbb/README.md) as optional providers. Select them in Settings instead of copying files or running `add`. Both implement `inspect`, `stack` and `pop`.
+Freehands already ships [Babashka](../code_modes/examples/babashka/README.md) and [nbb](../code_modes/examples/nbb/README.md) as optional providers. Select them in Settings instead of copying files or running `add`. Both implement `inspect`, `stack`, `pop` and [managed jobs](#managed-jobs).
 
 `add` saves a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml` (default home `~/.freehands`). It does not copy the worker. `freehands code_mode remove python` deletes only the registration. To change the manifest, remove it, add it again and restart Freehands.
 

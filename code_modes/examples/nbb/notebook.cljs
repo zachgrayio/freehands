@@ -1,6 +1,7 @@
 (ns freehands.notebook
   "Notebook state and helpers for the nbb worker. Loaded once by worker.mjs."
-  (:require ["node:child_process" :as cp]
+  (:require ["freehands" :as host]
+            ["node:child_process" :as cp]
             ["node:fs" :as fs]
             [clojure.string :as str]
             [edamame.core :as edamame]))
@@ -8,8 +9,34 @@
 ;; ---------------------------------------------------------------------------
 ;; Helpers referred into `user`.
 
+(defn- resolve-command [[program & args :as cmd]]
+  (if (= "rg" program)
+    (if-let [rg (host/findRg)]
+      (into [rg "--no-require-git"] args)
+      (into [js/process.env.FREEHANDS_EXE "rg"] args))
+    cmd))
+
+(defn spawn
+  ([program args] (spawn program args 120))
+  ([program args timeout-s]
+   (when-not (and (string? program) (vector? args) (every? string? args)
+                  (integer? timeout-s) (<= 1 timeout-s 86400))
+     (throw (ex-info "Pass a program, a vector of string arguments and an optional timeout of 1 to 86400 seconds" {})))
+   (let [[exe & argv] (resolve-command (cons program args))]
+     (host/job #js {:op "spawn" :program exe :args (clj->js (vec argv)) :timeout_s timeout-s}))))
+
+(defn- job-by-id [op id]
+  (when-not (and (js/Number.isSafeInteger id) (pos? id))
+    (throw (ex-info "Expected a positive job ID" {})))
+  (host/job #js {:op op :id id}))
+
+(defn poll [id] (job-by-id "poll" id))
+(defn cancel [id] (job-by-id "cancel" id))
+(defn wait-job [id] (job-by-id "await" id))
+
 (defn run [program & args]
-  (let [r (cp/spawnSync program (clj->js (vec args)) #js {:encoding "utf8" :stdio #js ["ignore" "pipe" "pipe"]})]
+  (let [[program & args] (resolve-command (cons program args))
+        r (cp/spawnSync program (clj->js (vec args)) #js {:encoding "utf8" :stdio #js ["ignore" "pipe" "pipe"]})]
     (when (.-error r) (throw (.-error r)))
     {:exit (.-status r) :out (.-stdout r) :err (.-stderr r)}))
 
@@ -19,10 +46,11 @@
 (defn read-many [paths]
   (doseq [p paths] (println "---" p "---") (print (str (fs/readFileSync p "utf8")))))
 
-(defn- capture-one [[program & args]]
+(defn- capture-one [cmd]
   (js/Promise.
    (fn [resolve _]
-     (let [child (cp/spawn program (clj->js (vec args)) #js {:stdio #js ["ignore" "pipe" "pipe"]})
+     (let [[program & args] (resolve-command cmd)
+           child (cp/spawn program (clj->js (vec args)) #js {:stdio #js ["ignore" "pipe" "pipe"]})
            chunks #js []]
        (.on (.-stdout child) "data" #(.push chunks %))
        (.on (.-stderr child) "data" #(.push chunks %))
@@ -74,7 +102,8 @@
 ;; Checkpoints of `user`: mappings, var roots and aliases.
 
 (ns user
-  (:require [freehands.notebook :refer [run read-lines read-many parallel parallel-capture
+  (:require [freehands.notebook :refer [run spawn poll wait-job cancel
+                                        read-lines read-many parallel parallel-capture
                                         count-matches replace-once]]
             [nbb.core :refer [await]]
             [clojure.string :as str]

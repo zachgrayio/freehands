@@ -1142,9 +1142,9 @@ fn bb_launcher() -> String {
 
 // echo is a cmd built-in on Windows, not an executable on PATH.
 #[cfg(windows)]
-const BB_SHELL: &str = r#"(process/shell "cmd.exe" "/d" "/c" "echo" "from-shell")"#;
+const BB_SHELL: &str = r#"(process/shell (System/getenv "ComSpec") "/d" "/c" "echo" "from-shell")"#;
 #[cfg(unix)]
-const BB_SHELL: &str = r#"(process/shell "echo" "from-shell")"#;
+const BB_SHELL: &str = r#"(process/shell "/bin/echo" "from-shell")"#;
 
 fn babashka() -> Option<std::path::PathBuf> {
     let bb = std::env::var_os("BB")
@@ -1156,6 +1156,49 @@ fn babashka() -> Option<std::path::PathBuf> {
     bb
 }
 
+// Both examples use the host supervisor. Their sessions have an empty PATH
+// so run, parallel and managed jobs must all use the bundled ripgrep.
+async fn check_clojure_jobs(ws: &mut Socket, mode: &str) -> Result<()> {
+    let bind = |name: &str, expr: &str| {
+        if mode == "nbb" {
+            format!("(def {name} (await {expr}))")
+        } else {
+            format!("(def {name} {expr})")
+        }
+    };
+    let spawn = bind("build", r#"(spawn "rg" ["--version"] 30)"#);
+    let start = format!("{spawn} (prn (number? build))");
+    let poll = format!("{} (prn (boolean? ready))", bind("ready", "(poll build)"));
+    let cancel = format!("{} (prn (nil? stopped))", bind("stopped", "(cancel build)"));
+    for (i, (action, code, expected)) in [
+        ("eval", r#"(:out (run "rg" "--version"))"#, "ripgrep"),
+        ("eval", r#"(parallel [["rg" "--version"]])"#, "ripgrep"),
+        ("inspect", spawn.as_str(), "spawn needs an unpeered eval"),
+        ("eval", start.as_str(), "true"),
+        ("eval", poll.as_str(), "true"),
+        ("eval", "(wait-job build)", "ripgrep"),
+        ("eval", "(poll build)", "Unknown or collected job"),
+        ("eval", start.as_str(), "true"),
+        ("eval", cancel.as_str(), "true"),
+        ("eval", "(wait-job build)", "Unknown or collected job"),
+        ("eval", "(poll \"invalid\")", "Expected a positive job ID"),
+        ("eval", "(twice x)", "42"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            ws,
+            mode,
+            &format!("job{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{mode} {action} {code}: {text}");
+    }
+    Ok(())
+}
+
 // Runs the Babashka example end to end when `bb` is installed (or set `BB`).
 // Unix launches it through /bin/sh and Windows through bb-launcher.
 #[tokio::test]
@@ -1165,7 +1208,7 @@ async fn babashka_example_worker() -> Result<()> {
     };
     let home = tempfile::tempdir()?;
     install_shipped(home.path(), "babashka", &bb, None)?;
-    let (_dir, _home, mut child, mut ws) = start_session("babashka", home).await?;
+    let (_dir, _home, mut child, mut ws) = start_exec("babashka", home, true, &[]).await?;
     for (i, (action, code, expected)) in [
         (
             "eval",
@@ -1194,6 +1237,7 @@ async fn babashka_example_worker() -> Result<()> {
         .await?;
         ensure!(text.contains(expected), "{action} {code}: {text}");
     }
+    check_clojure_jobs(&mut ws, "babashka").await?;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())
@@ -1332,7 +1376,7 @@ async fn nbb_example_worker() -> Result<()> {
     };
     let home = tempfile::tempdir()?;
     install_shipped(home.path(), "nbb", &node, Some(&modules.join(".bin/nbb")))?;
-    let (_dir, _home, mut child, mut ws) = start_session("nbb", home).await?;
+    let (_dir, _home, mut child, mut ws) = start_exec("nbb", home, true, &[]).await?;
     for (i, (action, code, expected)) in [
         (
             "eval",
@@ -1366,6 +1410,7 @@ async fn nbb_example_worker() -> Result<()> {
         .await?;
         ensure!(text.contains(expected), "{action} {code}: {text}");
     }
+    check_clojure_jobs(&mut ws, "nbb").await?;
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(
         timeout(Duration::from_secs(5), child.wait())

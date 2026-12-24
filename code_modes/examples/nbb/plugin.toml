@@ -1,6 +1,7 @@
 name = "nbb"
 label = "nbb"
 protocol = 1
+auto_description = 'Persistent ClojureScript on Node.js for JS interop and async work. Use hyphens: read-many, replace-once, parallel-capture. Example: (def results (await (parallel-capture [["git" "status"] ["git" "diff"]])))'
 description = "Evaluate ClojureScript in a persistent nbb (Node.js) interpreter."
 command = "{tool:node}"
 args = ["{plugin}/worker.mjs", "{tool:nbb}"]
@@ -9,7 +10,7 @@ startup_timeout_s = 20
 [editor]
 extension = "clj"
 example = "(def x 21)"
-keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref await clj->js js->clj run read-lines read-many parallel parallel-capture count-matches replace-once"
+keywords = "def defn defmacro let fn if when cond case do loop recur doseq for map filter reduce into assoc update get str println prn require ns atom swap! deref await clj->js js->clj run read-lines read-many parallel parallel-capture count-matches replace-once spawn poll wait-job cancel"
 
 [capabilities]
 persistent = true
@@ -18,3 +19,4 @@ diagnostics = true
 inspect = true
 stack = true
 pop = true
+managed_jobs = true

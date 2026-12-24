@@ -43,8 +43,24 @@ For standalone worker development only, run `npm install` and `node --test worke
 - **Helpers:** `run` (sync), `read-lines`, `read-many`, `count-matches` and `replace-once` match the bundled modes. `parallel` and `parallel-capture` return promises.
 - [prompt.md](prompt.md) holds the model instructions.
 
+`run`, `parallel`, `parallel-capture` and `spawn` use `freehands rg` when `rg` is not on `PATH`.
+
+## Managed jobs
+
+The job helpers return promises. Use `await` in a top-level `def` to save the job ID, not the promise. The notebook waits for the final promise in a cell.
+
+```clojure
+(def build (await (spawn "cargo" ["test"] 600)))
+;; Later cell:
+(wait-job build)
+```
+
+`spawn` takes a program, a vector of string arguments and an optional timeout in seconds (default 120). `poll` reports completion. `wait-job` prints combined output and returns the exit code. `cancel` stops and collects the job instead. Use the same notebook and turn for all calls.
+
+The [host supervisor](../../../docs/code-mode-protocol.md#managed-jobs) allows up to eight outstanding jobs. Start jobs only in unpeered `eval` calls without edits. Turn completion, interruption or notebook reset stops uncollected jobs.
+
 ## Performance
 
 nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops. See the [Babashka example](../babashka/README.md#protocol-benchmarks) for the full comparison.
 
-Not implemented: managed jobs. Code that writes directly to fd 1 (for example `fs.writeSync(1, ...)`) bypasses the redirection and corrupts the stream. Workers are unsandboxed; only run trusted code.
+Code that writes directly to fd 1 (for example `fs.writeSync(1, ...)`) bypasses the redirection and corrupts the stream. Workers are unsandboxed; only run trusted code.

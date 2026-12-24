@@ -42,6 +42,22 @@ The launcher cannot replace `/bin/sh` on macOS or Linux: there the host requires
 - **Draft checks:** parsed with the bundled `edamame` reader. Only the first syntax error is reported.
 - **Helpers:** `run`, `read-lines`, `read-many`, `parallel`, `parallel-capture`, `count-matches` and `replace-once` match the bundled modes. `babashka.process/shell` writes to the cell output, and per-call `env` applies to child processes, since the JVM cannot change its own environment.
 
+`run`, `parallel`, `parallel-capture` and `spawn` use `freehands rg` when `rg` is not on `PATH`.
+
+## Managed jobs
+
+Call the helpers on the evaluation thread, not in a future. Start a build in one cell and collect it after independent work:
+
+```clojure
+(def build (spawn "cargo" ["test"] 600))
+;; Later cell:
+(wait-job build)
+```
+
+`spawn` takes a program, a vector of string arguments and an optional timeout in seconds (default 120). `poll` reports completion. `wait-job` prints combined output and returns the exit code. `cancel` stops and collects the job instead. Use the same notebook and turn for all calls.
+
+The [host supervisor](../../../docs/code-mode-protocol.md#managed-jobs) allows up to eight outstanding jobs. Start jobs only in unpeered `eval` calls without edits. Turn completion, interruption or notebook reset stops uncollected jobs.
+
 ## Protocol benchmarks
 
 The examples ship `benchmarks.json` fixtures for the [protocol benchmark](../../../docs/code-mode-protocol.md#protocol-benchmarks). It only scans `code_modes/*/`, so point it at a scratch root that holds copies of the fixtures and executable wrappers named `freehands_babashka` and `freehands_nbb` (for Babashka, the wrapper runs the same `exec bb worker.clj 3<&0 4>&1 </dev/null >/dev/null` as `plugin.toml`):
@@ -79,4 +95,4 @@ Verified replies per second, median of five closed-loop trials:
 
 Babashka starts in about 27 ms (a native SCI image) and evaluates each cell in about 1 ms, which includes checkpointing the `user` namespace. nbb pays about 135 ms to boot Node and nbb, so speculative inspection workers matter more. Its Criterion eval latency (about 4 ms) is higher than its closed-loop throughput suggests (about 0.8 ms per reply); Node's event-loop and GC scheduling differ between the two loops.
 
-Not implemented: managed jobs. Windows support is experimental (see above). For ClojureScript, see the [nbb example](../nbb/README.md). Workers are unsandboxed; only run trusted code.
+Windows support is experimental (see above). For ClojureScript, see the [nbb example](../nbb/README.md). Workers are unsandboxed; only run trusted code.

@@ -1,6 +1,7 @@
 // Small trusted, unsandboxed protocol v1 worker for nbb (ClojureScript on Node.js).
 // Framing, output redirection and child-process stdio live here; notebook
 // semantics live in notebook.cljs. Works on macOS, Linux and Windows.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import module from 'node:module';
@@ -11,9 +12,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // Resolve from mise's nbb binary, not from the user's project. Direct source
 // tests omit this argument and use the example's local node_modules instead.
 const require = createRequire(process.argv[2] ?? import.meta.url);
-const { loadString } = await import(pathToFileURL(require.resolve('nbb')).href);
+const { loadString, registerModule } = await import(pathToFileURL(require.resolve('nbb')).href);
 const NAME = 'nbb';
-const CAPABILITIES = { persistent: true, bindings: true, diagnostics: true, inspect: true, stack: true, pop: true };
+const CAPABILITIES = { persistent: true, bindings: true, diagnostics: true, inspect: true, stack: true, pop: true, managed_jobs: true };
+const JOBS = [
+  'Overlap slow builds or tests with independent work. Start a job in a live `eval` without edits:',
+  '`(def build (await (spawn "cargo" ["test"] 600)))`',
+  'Pass a vector of string arguments. The optional timeout defaults to 120 seconds. All job helpers return promises.',
+  '',
+  'In a later cell, end with `(wait-job build)` to print combined output and return the exit code.',
+  '`(poll build)` reports completion. Do not poll in a loop. Use `(cancel build)` to stop and collect the job instead.',
+  '',
+  'Collect or cancel each job in this notebook during this turn. You can have up to eight outstanding jobs.',
+  'Turn completion, interruption or reset stops the remaining jobs.',
+].join('\n');
 
 // --- Control frames. Writes bypass process.stdout so cell output can never
 // interleave with them.
@@ -30,6 +42,7 @@ function writeAll(fd, buf) {
 }
 function send(message) {
   const body = Buffer.from(JSON.stringify(message), 'utf8');
+  if (body.length > 2_000_000) throw new Error('Worker frame exceeds 2 MB');
   const header = Buffer.alloc(4);
   header.writeUInt32BE(body.length);
   writeAll(1, Buffer.concat([header, body]));
@@ -112,7 +125,45 @@ for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'e
 }
 module.syncBuiltinESMExports();
 
+// The host sends a job_result before the next request. Serialize calls, even
+// from Promise.all, and drain them before returning control to the main loop.
+const input = requests();
+const evaluations = new AsyncLocalStorage();
+function job(request) {
+  const cell = evaluations.getStore();
+  if (!cell?.active) throw new Error('Job request outside the active cell');
+  const reply = cell.pending.then(async () => {
+    send({ type: 'job', request });
+    const { value } = await input.next();
+    if (value?.type !== 'job_result') throw new Error('Expected job_result');
+    const result = value.result;
+    if (result?.error) throw new Error(result.error);
+    if (request.op === 'await') {
+      process.stdout.write(result.output);
+      return result.code;
+    }
+    return result;
+  });
+  // Keep the queue usable after a host refusal. The caller gets the rejection.
+  cell.pending = reply.catch(() => {});
+  return reply;
+}
+
+function findRg() {
+  const name = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const file = path.resolve(dir, name);
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      if (fs.statSync(file).isFile()) return file;
+    } catch { /* Not executable here; try the next PATH entry. */ }
+  }
+  return null;
+}
+
 // --- Notebook.
+registerModule({ job, findRg }, 'freehands');
 const nb = await loadString(fs.readFileSync(path.join(here, 'notebook.cljs'), 'utf8'), { file: 'notebook.cljs' });
 const cwd = process.cwd();
 const cells = []; // [title, checkpoint before]
@@ -145,14 +196,18 @@ async function execute({ action, code, description, output, env }) {
     }
     for (const [k, v] of env) process.env[k] = v;
     const before = nb.checkpoint();
+    const cell = { active: true, pending: Promise.resolve() };
     try {
-      nb.show(await loadString(code, {}));
+      nb.show(await evaluations.run(cell, () => loadString(code, {})));
       cells.push([description || code.trim().slice(0, 80), before]);
       return 0;
     } catch (e) {
       print(nb.describe_error(e));
       nb.restore(before);
       return 1;
+    } finally {
+      cell.active = false;
+      await cell.pending;
     }
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in baseline)) delete process.env[k];
@@ -163,9 +218,9 @@ async function execute({ action, code, description, output, env }) {
   }
 }
 
-for await (const request of requests()) {
+for await (const request of input) {
   if (request.type === 'prompt') {
-    send({ type: 'prompt', protocol: 1, name: NAME, instructions: fs.readFileSync(path.join(here, 'prompt.md'), 'utf8') });
+    send({ type: 'prompt', protocol: 1, name: NAME, jobs: JOBS, instructions: fs.readFileSync(path.join(here, 'prompt.md'), 'utf8') });
     break;
   } else if (request.type === 'initialize') {
     send({ type: 'ready', protocol: 1, name: NAME, pid: process.pid, capabilities: CAPABILITIES });
