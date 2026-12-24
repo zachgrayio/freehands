@@ -189,8 +189,8 @@ impl Dispatcher {
                 self.busy.insert(sid.to_owned(), cancel.clone());
                 let window = lane.context_window();
                 let budget = lane.session.meta.working_budget(window).unwrap_or(window);
-                let updates = lane.runner().updates.observer(budget);
                 let notices = self.notices.is_some();
+                let updates = lane.runner().updates.observer(budget, notices);
                 self.jobs.spawn(async move {
                     let control = Control::observed(cancel, updates);
                     let result = turn(&mut lane, request, &control, notices).await;

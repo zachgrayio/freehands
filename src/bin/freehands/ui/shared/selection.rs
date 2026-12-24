@@ -111,15 +111,16 @@ impl Selection {
             Err(e) => format!("Clipboard unavailable: {}", clean(&e.to_string())),
         }
     }
-    pub(in crate::ui) fn pane_drag(&mut self, event: &Event, areas: &[Rect], area: &mut Rect) {
+    /// Return the pane where a new drag started, for multi-pane views.
+    pub(in crate::ui) fn pane_drag(&mut self, event: &Event, areas: &[Rect]) -> Option<Rect> {
         if let Event::Mouse(m) = event {
             let pos = Position::new(m.column, m.row);
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     self.cancel();
                     if let Some(pane) = areas.iter().find(|a| a.contains(pos)) {
-                        *area = *pane;
                         self.begin(pos);
+                        return Some(*pane);
                     }
                 }
                 MouseEventKind::Drag(MouseButton::Left) => self.extend(pos),
@@ -132,6 +133,7 @@ impl Selection {
         } else {
             self.drag = None;
         }
+        None
     }
     pub(in crate::ui) fn paint_selection(
         &mut self,

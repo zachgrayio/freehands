@@ -21,6 +21,10 @@ fn event(ident: usize, filter: i16, fflags: u32) -> libc::kevent {
 }
 
 pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
+    wait_events(pid, deadline, false)
+}
+
+pub(super) fn wait_events(pid: i32, deadline: Option<Instant>, control: bool) -> io::Result<bool> {
     // SAFETY: take ownership of the new descriptor exactly once.
     let fd = unsafe { libc::kqueue() };
     if fd < 0 {
@@ -36,7 +40,11 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         event(libc::SIGINT as usize, libc::EVFILT_SIGNAL, 0),
         event(libc::SIGTERM as usize, libc::EVFILT_SIGNAL, 0),
         event(libc::SIGHUP as usize, libc::EVFILT_SIGNAL, 0),
+        event(libc::STDERR_FILENO as usize, libc::EVFILT_READ, 0),
     ];
+    // Only non-probe workers use a private socket for the PID handshake.
+    // Never consume a job's stderr or a probe's diagnostics.
+    let registered = changes.len() - usize::from(!control);
     // Register before testing the interrupt flag. Otherwise a signal
     // between the flag check and kevent could leave an idle worker asleep.
     // SAFETY: no output events requested; changes remains live throughout.
@@ -44,7 +52,7 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
         libc::kevent(
             queue.as_raw_fd(),
             changes.as_ptr(),
-            changes.len() as _,
+            registered as _,
             std::ptr::null_mut(),
             0,
             std::ptr::null(),
@@ -79,7 +87,7 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
             tv_nsec: delay.subsec_nanos() as _,
         };
         let mut events = changes;
-        // SAFETY: both arrays have five entries, timeout lives through call.
+        // SAFETY: events has the supplied capacity, timeout lives through call.
         let n = unsafe {
             libc::kevent(
                 queue.as_raw_fd(),
@@ -104,6 +112,14 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
                 }
                 return Err(io::Error::from_raw_os_error(ev.data as i32));
             }
+            if control
+                && ev.filter == libc::EVFILT_READ
+                && ev.ident == libc::STDERR_FILENO as usize
+                && ev.flags & libc::EV_EOF == 0
+            {
+                drain_request(pid)?;
+                continue;
+            }
             if ev.filter == libc::EVFILT_SIGNAL
                 || ev.flags & libc::EV_EOF != 0
                 || (ev.filter == libc::EVFILT_PROC
@@ -114,6 +130,22 @@ pub(super) fn wait(pid: i32, deadline: Option<Instant>) -> io::Result<bool> {
             }
         }
     }
+}
+
+// This socket belongs to the supervisor only. The worker's stdin/stdout
+// remain exclusively for provider frames and its stderr is /dev/null.
+fn drain_request(pid: i32) -> io::Result<()> {
+    use std::{io::Read, os::fd::AsFd};
+    let mut socket = std::fs::File::from(io::stderr().as_fd().try_clone_to_owned()?);
+    let mut request = [0];
+    socket.read_exact(&mut request)?;
+    if request != *b"D" {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let result = stop_helpers(pid, true);
+    signal(pid, libc::SIGCONT)?;
+    result?;
+    socket.write_all(b"D")
 }
 
 // Fetch actual bytes, not the padded size estimate returned by a null
@@ -179,28 +211,37 @@ pub(super) fn drain_group(pid: i32) -> io::Result<()> {
 // Do not waitid(WNOWAIT) for a stop notification on Darwin. A stopped
 // child may keep a pending stop event until it resumes. Query its state
 // directly instead of going through the exit/reaping path during the census.
-fn stopped(pid: i32) -> bool {
+fn bsd_info(pid: i32) -> io::Result<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: the unreaped leader pins pid. Read only a complete record.
+    // SAFETY: writable buffer; read only a complete kernel record.
     unsafe {
-        libc::proc_pidinfo(
+        let n = libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
             0,
             info.as_mut_ptr().cast(),
             size,
-        ) == size
-            && info.assume_init().pbi_status == libc::SSTOP
+        );
+        if n <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n != size {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(info.assume_init())
     }
 }
 
+fn stopped(pid: i32) -> bool {
+    bsd_info(pid).is_ok_and(|info| info.pbi_status == libc::SSTOP)
+}
+
 /// Freeze the interpreter so it cannot fork or reap during the census.
-/// The caller must still drain the group even if the census fails.
-pub(super) fn stop_helpers(pid: i32) {
-    if signal(pid, libc::SIGSTOP).is_err() {
-        return;
-    }
+/// Between cells leave the group to the worker's normal TERM and reap.
+/// At teardown, try every child even if an earlier signal failed.
+pub(super) fn stop_helpers(pid: i32, detached_only: bool) -> io::Result<()> {
+    signal(pid, libc::SIGSTOP)?;
     for _ in 0..100 {
         if stopped(pid) {
             let mut children = vec![0i32; 256];
@@ -214,7 +255,10 @@ pub(super) fn stop_helpers(pid: i32) {
                     )
                 };
                 if n < 0 {
-                    return;
+                    return Err(io::Error::last_os_error());
+                }
+                if detached_only && n as usize >= 65536 {
+                    return Err(io::Error::other("Incomplete child census"));
                 }
                 if (n as usize) < children.len() || children.len() >= 65536 {
                     children.truncate(n as usize);
@@ -223,13 +267,32 @@ pub(super) fn stop_helpers(pid: i32) {
                 children.resize(children.len() * 2, 0);
             }
             for child in children.into_iter().filter(|&c| c > 1) {
-                if !stopped(pid) {
-                    return;
+                if detached_only {
+                    let info = match bsd_info(child) {
+                        Ok(info) => info,
+                        // Exited children may already be waiting to be reaped.
+                        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    if info.pbi_ppid != pid as u32 {
+                        return Err(io::Error::other("Worker child changed parent"));
+                    }
+                    if info.pbi_pgid == pid as u32 {
+                        continue;
+                    }
                 }
-                let _ = signal(child, libc::SIGKILL);
+                if !stopped(pid) {
+                    return Err(io::Error::other("Worker resumed during cleanup"));
+                }
+                if let Err(e) = signal(child, libc::SIGKILL)
+                    && detached_only
+                {
+                    return Err(e);
+                }
             }
-            return;
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    Err(io::ErrorKind::TimedOut.into())
 }

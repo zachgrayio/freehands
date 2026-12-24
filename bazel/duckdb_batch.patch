@@ -24,7 +24,7 @@
  
          // Execute all intermediate statements
          for i in 0..num_stmts - 1 {
-@@ -266,6 +270,24 @@
+@@ -266,6 +270,31 @@
      }
  }
  
@@ -35,6 +35,13 @@
 +        let (guard, count) = self.db.borrow().extract(sql)?;
 +        // Capture the owning guard, not just its Copy pointer.
 +        Ok((0..count as usize).map(move |index| guard.prepare(self, index)))
++    }
++}
++
++impl Statement<'_> {
++    /// Check the prepared statement type, not whether it returns rows.
++    pub fn is_select(&self) -> bool {
++        self.stmt.is_select()
 +    }
 +}
 +
@@ -51,9 +58,14 @@
  impl Drop for ExtractedStatementsGuard {
 --- a/src/raw_statement.rs
 +++ b/src/raw_statement.rs
-@@ -140,7 +140,7 @@
+@@ -140,7 +140,12 @@
      }
  
++    pub(crate) fn is_select(&self) -> bool {
++        // SAFETY: self owns the prepared statement for the duration of this call.
++        unsafe { ffi::duckdb_prepared_statement_type(self.ptr) == ffi::duckdb_statement_type_DUCKDB_STATEMENT_TYPE_SELECT }
++    }
++
      #[inline]
 -    fn executed(&self) -> &ExecutedResult {
 +    pub(crate) fn executed(&self) -> &ExecutedResult {

@@ -42,44 +42,122 @@ module Json = Yojson.Safe
 module Sexp = Sexplib0.Sexp
 open Sexplib0.Sexp_conv
 open Ppx_compare_lib.Builtin
-let read path = In_channel.with_open_bin path In_channel.input_all
-let write path text = Out_channel.with_open_bin path (fun out -> output_string out text)
+let check_text_size size =
+  if size > 16 * 1024 * 1024 then failwith "Text exceeds 16 MiB"
+let read path = In_channel.with_open_bin path (fun input ->
+  let chunk = Bytes.create 65536 and buf = Buffer.create 4096 in
+  let rec loop () =
+    match In_channel.input input chunk 0 (Bytes.length chunk) with
+    | 0 -> Buffer.contents buf
+    | n -> check_text_size (Buffer.length buf + n); Buffer.add_subbytes buf chunk 0 n; loop ()
+  in loop ())
+let write path text =
+  check_text_size (String.length text);
+  Out_channel.with_open_bin path (fun out -> output_string out text)
 let read_lines ~start ~count path =
   if start < 1 || count < 0 then invalid_arg "read_lines: start >= 1 and count >= 0";
   In_channel.with_open_bin path (fun input ->
+    (* A negative size is a full buffer without a newline. Never use input_line:
+       a single line can be larger than the entire text budget. *)
+    let module Line = struct
+      external scan : in_channel -> int = "caml_ml_input_scan_line"
+    end in
     let buf = Buffer.create 256 in
-    let rec loop line left =
-      if left > 0 then match input_line input with
-        | exception End_of_file -> ()
-        | _ when line < start -> loop (line + 1) left
-        | s -> Buffer.add_string buf s; Buffer.add_char buf '\n'; loop (line + 1) (left - 1)
-    in loop 1 count; Buffer.contents buf)
-let count_matches text ~pattern =
-  if pattern = "" then invalid_arg "count_matches: empty pattern";
-  List.length (Base.String.substr_index_all text ~pattern ~may_overlap:false)
-let replace_once text ~pattern ~with_ =
-  if pattern = "" then invalid_arg "replace_once: empty pattern";
-  let fail reason =
-    (* Bound and escape only the search term, never the input or replacement. *)
-    let preview = Base.String.prefix pattern 80 in
-    invalid_arg (Printf.sprintf "replace_once: %s for %S%s" reason preview
-      (if String.length pattern > 80 then "..." else "")) in
-  match Base.String.substr_index text ~pattern with
-  | None -> fail "no match"
-  | Some i ->
-    (* Even overlapping occurrences make a replacement ambiguous. *)
-    match Base.String.substr_index text ~pos:(i + 1) ~pattern with
-    | None -> Base.String.substr_replace_first text ~pattern ~with_
-    | Some j ->
-      let line = ref 1 and start = ref 0 in
-      let position from offset =
-        for k = from to offset - 1 do
-          if text.[k] = '\n' then (incr line; start := k + 1)
-        done;
-        Printf.sprintf "%d:%d" !line (offset - !start + 1) in
-      let first = position 0 i in
-      fail (Printf.sprintf "multiple matches (first two at %s and %s, line:byte)"
-        first (position i j))
+    let rec loop scratch skip left =
+      if left > 0 then (
+        let n = Line.scan input in
+        if n <> 0 then (
+          let size = abs n in
+          let scratch = if size <= Bytes.length scratch then scratch else Bytes.create size in
+          really_input input scratch 0 size;
+          if skip > 0 then loop scratch (if n > 0 then skip - 1 else skip) left
+          else (
+            check_text_size (Buffer.length buf + size);
+            Buffer.add_subbytes buf scratch 0 size;
+            loop scratch 0 (if n > 0 then left - 1 else left)
+          )
+        )
+      )
+    in loop Bytes.empty (start - 1) count;
+    let len = Buffer.length buf in
+    if len > 0 && Buffer.nth buf (len - 1) <> '\n' then (
+      check_text_size (len + 1); Buffer.add_char buf '\n');
+    Buffer.contents buf)
+let count_matches, replace_once =
+  (* KMP: keep a prefix table, not a list of every match. The returned
+     search starts at a byte offset and returns -1 if there is no match. *)
+  let search text pattern =
+    let len = String.length pattern in
+    if len > String.length text then fun _ -> -1 else
+    let prefix = Array.make len 0 in
+    let rec advance matched byte =
+      if pattern.[matched] = byte then matched + 1
+      else if matched = 0 then 0
+      else advance prefix.(matched - 1) byte
+    in
+    for i = 1 to len - 1 do
+      prefix.(i) <- advance prefix.(i - 1) pattern.[i]
+    done;
+    let rec find pos matched =
+      if pos = String.length text then -1
+      else
+        let matched = advance matched text.[pos] in
+        if matched = len then pos + 1 - len else find (pos + 1) matched
+    in
+    fun pos -> find pos 0
+  in
+  let count_matches text ~pattern =
+    if pattern = "" then invalid_arg "count_matches: empty pattern";
+    if String.length pattern = 1 then (
+      let byte = pattern.[0] and n = ref 0 in
+      for i = 0 to String.length text - 1 do
+        if text.[i] = byte then incr n
+      done;
+      !n
+    ) else (
+      let find = search text pattern in
+      let rec count pos n =
+        match find pos with
+        | -1 -> n
+        | i -> count (i + String.length pattern) (n + 1)
+      in count 0 0
+    )
+  in
+  let replace_once text ~pattern ~with_ =
+    if pattern = "" then invalid_arg "replace_once: empty pattern";
+    let fail reason =
+      (* Bound and escape only the search term, never the input or replacement. *)
+      let preview = Base.String.prefix pattern 80 in
+      invalid_arg (Printf.sprintf "replace_once: %s for %S%s" reason preview
+        (if String.length pattern > 80 then "..." else "")) in
+    let find = search text pattern in
+    match find 0 with
+    | -1 -> fail "no match"
+    | i ->
+      (* Even overlapping occurrences make a replacement ambiguous. *)
+      match find (i + 1) with
+      | -1 ->
+        let after = i + String.length pattern in
+        let suffix = String.length text - after in
+        let next = i + String.length with_ in
+        let result = Bytes.create (next + suffix) in
+        Bytes.blit_string text 0 result 0 i;
+        Bytes.blit_string with_ 0 result i (String.length with_);
+        Bytes.blit_string text after result next suffix;
+        (* The fresh buffer never escapes as mutable bytes. *)
+        Bytes.unsafe_to_string result
+      | j ->
+        let line = ref 1 and start = ref 0 in
+        let position from offset =
+          for k = from to offset - 1 do
+            if text.[k] = '\n' then (incr line; start := k + 1)
+          done;
+          Printf.sprintf "%d:%d" !line (offset - !start + 1) in
+        let first = position 0 i in
+        fail (Printf.sprintf "multiple matches (first two at %s and %s, line:byte)"
+          first (position i j))
+  in
+  count_matches, replace_once
 let read_many paths =
   List.iter (fun path ->
     Printf.printf "--- %s ---\n" path;
@@ -113,7 +191,15 @@ let ( |- ) a b = Sh.pipe a b
 let run program args =
   let program, args = resolve_command program args in
   Sh.eval (Sh.run_exit_code program args)
-let capture pipeline = Sh.eval (Sh.capture_unit [Sh.Std_io.Stdout] pipeline)
+(* Shexp's capture buffers until EOF, even for a single unterminated line. *)
+let capture_command ~combined pipeline =
+  capture_output (fun stdout ->
+    let stderr = if combined then stdout else Unix.stderr in
+    let context = Sh.Context.create ~stdout ~stderr () in
+    Fun.protect ~finally:(fun () -> Sh.Context.dispose context)
+      (fun () -> Sh.eval ~context pipeline))
+let capture pipeline =
+  let (), output = capture_command ~combined:false pipeline in output
 (* Keep each command's output together, even when a search has no matches. *)
 let parallel_batch batch =
   let job = function
@@ -122,11 +208,15 @@ let parallel_batch batch =
       let prog, args = resolve_command prog args in
       Sh.bind (Sh.find_executable prog) ~f:(function
         | None -> Sh.return (127, prog ^ ": command not found\n")
-        | Some _ -> Sh.capture Sh.Std_io.[Stdout; Stderr] (Sh.run_exit_code prog args))
+        | Some _ -> Sh.return (capture_command ~combined:true (Sh.run_exit_code prog args)))
   in
   Sh.eval (Sh.fork_all (List.map job batch))
 let parallel_capture commands =
-  Base.List.chunks_of commands ~length:8 |> List.concat_map parallel_batch
+  let total = ref 0 in
+  Base.List.chunks_of commands ~length:8 |> List.concat_map (fun batch ->
+    let results = parallel_batch batch in
+    List.iter (fun (_, text) -> total := !total + String.length text; check_text_size !total) results;
+    results)
 let parallel commands =
   (* Release each batch's captured output before launching the next. *)
   let index = ref 0 in

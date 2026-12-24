@@ -202,14 +202,15 @@ fn batch_stops_at_first_execution_error_and_recovers() -> Result<()> {
 }
 
 #[test]
-fn locked_workers_never_spill_and_drafts_use_one_thread() -> Result<()> {
+fn locked_workers_bound_both_thread_pools_and_never_spill() -> Result<()> {
     for (check_only, threads) in [(true, 1), (false, 4)] {
         let db = Database::open(check_only)?;
         assert_eq!(
             db.preview(
-                "SELECT current_setting('temp_directory') AS spill, current_setting('threads') AS n"
+                "SELECT current_setting('temp_directory') AS spill, current_setting('threads') AS n,
+                        current_setting('async_threads') AS io"
             )?,
-            format!("spill\tn\n\t{threads}\n")
+            format!("spill\tn\tio\n\t{threads}\t{threads}\n")
         );
         assert!(db.preview("SET temp_directory='.tmp'").is_err());
         assert!(db.preview("SET memory_limit='1GB'").is_err());
@@ -248,5 +249,28 @@ fn catalog_prioritizes_tables_and_distinguishes_attached_databases() -> Result<(
     );
     let (_, table) = db.query("SELECT chr(27)||'[31mabc'||chr(27)||'[0m' AS note", true)?;
     assert_eq!(table.context("ANSI text")?.widths, [3]);
+    Ok(())
+}
+
+#[cfg(duckdb_batch)]
+#[test]
+fn only_select_batches_reuse_bindings() -> Result<()> {
+    let mut db = Database::open(false)?;
+    db.preview("CREATE TEMP MACRO twice(n) AS n*2; SELECT twice(1)")?;
+    let before = db.bindings();
+    assert!(before.iter().any(|(_, name, _)| name == "twice"));
+    db.preview("SELECT '; DROP MACRO twice'; /* SET */ FROM range(2)")?;
+    assert!(!db.catalog_dirty.get());
+    assert_eq!(db.bindings(), before);
+
+    db.preview("SELECT 1; SET VARIABLE x=42; SELECT 2")?;
+    assert!(db.bindings().iter().any(|(_, name, _)| name == "x"));
+    assert!(
+        db.preview("DROP MACRO twice; SELECT error('late')")
+            .is_err()
+    );
+    assert!(!db.bindings().iter().any(|(_, name, _)| name == "twice"));
+    db.preview("RESET VARIABLE x")?;
+    assert!(db.bindings().is_empty());
     Ok(())
 }

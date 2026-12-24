@@ -506,7 +506,19 @@ async fn unreserved_reads_neither_block_writers_nor_refresh_stale_edits() -> Res
             .is_some_and(|s| s.contains("new contents"))
     }));
     // A read with no snapshot isn't a workspace-wide change by A.
-    writer.claim(&file, &control).await?.complete(None).await?;
+    let edit = writer.claim(&file, &control).await?;
+    // Unlike an unreserved read, an unverified writer invalidates even b.txt.
+    writer.complete(edit, None).await?;
+    let reader = a.peer.as_mut().context("reader")?;
+    let rejection = reader
+        .claim(&["b.txt".into()], &control)
+        .await
+        .err()
+        .context("expected workspace invalidation")?;
+    assert_eq!(
+        rejection.downcast_ref::<crate::peer::Rejection>(),
+        Some(&crate::peer::Rejection::OverlappingChange)
+    );
     Ok(())
 }
 

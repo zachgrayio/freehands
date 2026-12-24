@@ -39,7 +39,8 @@
 
 (defn receive []
   (when-let [size (try (.readInt source) (catch java.io.EOFException _ nil))]
-    (when (> size (* 16 1024 1024)) (throw (ex-info "oversized frame" {})))
+    (when (or (neg? size) (> size (* 16 1024 1024)))
+      (throw (ex-info "invalid frame size" {:size size})))
     (let [data (byte-array size)]
       (.readFully source data)
       (json/parse-string (String. data "UTF-8") true))))

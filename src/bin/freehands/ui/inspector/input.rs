@@ -51,8 +51,9 @@ impl Inspector {
         } else {
             [self.list, self.info, self.body]
         };
-        self.interaction
-            .pane_drag(&event, &panes, &mut self.selection);
+        if let Some(pane) = self.interaction.pane_drag(&event, &panes) {
+            self.selection = pane;
+        }
         if self.tab == Tab::Processes {
             return self.process_input(event);
         }

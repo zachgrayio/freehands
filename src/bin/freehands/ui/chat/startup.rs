@@ -133,6 +133,11 @@ pub(super) async fn project(
     let trusted = if let Some(t) = project.trusted {
         t
     } else {
+        match term {
+            Terminal::Console(console, _) => view::status::trust(console.backend_mut()),
+            #[cfg(feature = "gui")]
+            Terminal::Native { .. } => {}
+        }
         loop {
             term.draw(|f| {
                 view::trust(
@@ -214,10 +219,12 @@ impl Ui {
         let model = super::ModelLabel::new(&s.meta.model, &s.meta.effort);
         let stop = tokio_util::sync::CancellationToken::new();
         let _guard = stop.clone().drop_guard();
+        let target = term.image_target();
         let (mut feed, archive) = self
             .wait(keys, term, async move {
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut feed = Feed::default();
+                    feed.configure_images(target, &cwd, trusted);
                     feed.banner(model, &cwd.display().to_string(), trusted);
                     let archive = if resume {
                         super::history::replay(&mut feed, &dir, &stop)?

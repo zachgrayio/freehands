@@ -56,7 +56,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
-| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 interpreter. See [bundled SDK](../code_modes/cpp/README.md#bundled-sdk). | — |
+| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).
@@ -99,7 +99,7 @@ Each live interpreter starts on first use. The model can request full provider i
 
 ## Execution and settings
 
-The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved inspections for providers with `prewarm_inspect` enabled (C++, OCaml, JavaScript and Starlark), Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings.
+The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved inspections for providers with `prewarm_inspect` enabled (C++, OCaml, JavaScript and Starlark), Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings. See [protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) for cold vs. prewarmed timings.
 
 Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and finally auto, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
 

@@ -679,15 +679,23 @@ async fn interrupted_upgrade_retries_before_the_only_submission() -> Result<()> 
 
 #[tokio::test]
 async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Result<()> {
-    for (model, base, rewritten) in [
-        ("claude-opus-5-5", "http://127.0.0.1:8317/v1", true),
-        ("m", "http://127.0.0.1:8317/v1", false),
-        ("claude-opus-5-5", BASE, false),
+    let bridge = "http://127.0.0.1:8317/v1";
+    for (model, base, rewritten, ttl) in [
+        ("claude-opus-5-5", bridge, true, None),
+        ("claude-opus-5-5", bridge, true, Some("5m")),
+        ("claude-opus-5-5", bridge, true, Some("1h")),
+        ("m", bridge, false, Some("1h")),
+        ("claude-opus-5-5", BASE, false, Some("1h")),
     ] {
         for incremental in [false, true] {
-            let (_dir, listener, mut agent) = setup(incremental).await?;
+            let (dir, listener, mut agent) = setup(incremental).await?;
             agent.settings.base = base.into();
-            agent.session.meta.model = model.into();
+            crate::atomic(
+                &dir.path().join("config.json"),
+                &json!({"model_overrides": {model: {"prompt_cache_ttl": ttl}}}),
+            )?;
+            let (home, effort) = (dir.path(), "low".into());
+            agent.session = Session::open(home, home, Mode::Local, model.into(), effort, None)?;
             let role = if rewritten { "user" } else { "developer" };
             let server = async {
                 let mut ws = accept_async(listener.accept().await?.0).await?;
@@ -708,12 +716,38 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
             assert_eq!(meter["role"], role);
             assert_eq!(second.get("previous_response_id").is_some(), incremental);
             if !incremental {
+                // Markers move forward. They are not part of the cached content.
+                let plain = |items: &[Value]| {
+                    let mut items = items.to_vec();
+                    for part in items.iter_mut().filter_map(|v| v["content"].get_mut(0)) {
+                        part.as_object_mut().expect("part").remove("cache_control");
+                    }
+                    items
+                };
                 let before = first["input"].as_array().context("input")?;
-                assert_eq!(&input[..before.len()], before.as_slice());
+                assert_eq!(plain(&input[..before.len()]), plain(before));
                 let instructions =
                     |items: &[Value]| items.iter().filter(|v| v["role"] == "developer").count();
                 assert_eq!(instructions(input) == instructions(before), rewritten);
             }
+            let marks = |items: &[Value]| -> Vec<(usize, Value)> {
+                let mark = |v: &Value| v["content"][0].get("cache_control").cloned();
+                items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| Some((i, mark(v)?)))
+                    .collect()
+            };
+            let marked = marks(input);
+            if let Some(ttl) = ttl.filter(|_| rewritten) {
+                let expected = json!({"type":"ephemeral","ttl":ttl});
+                assert!(marked.iter().all(|(_, v)| *v == expected));
+                assert_eq!(marked.last().context("mark")?.0, input.len() - 1);
+                assert_eq!(marked.len(), if incremental { 1 } else { 2 });
+            } else {
+                assert!(marked.is_empty());
+            }
+            assert!(!serde_json::to_string(agent.session.items())?.contains("cache_control"));
             // The transcript keeps the original role.
             assert!(agent.session.items().iter().any(|v| {
                 v["role"] == "developer" && v.to_string().contains("[harness] turn 1")

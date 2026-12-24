@@ -98,7 +98,13 @@ impl Views {
         start: Instant,
     ) -> anyhow::Result<()> {
         let Some(browser) = &mut self.browser else {
-            return ui.draw(term, Some((control, start)));
+            return ui.draw(
+                term,
+                Some(super::Activity {
+                    start,
+                    control: Some(control),
+                }),
+            );
         };
         if self.refresh.is_some_and(|at| Instant::now() >= at) {
             self.meta.context = ui.context.used;
