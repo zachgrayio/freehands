@@ -163,6 +163,14 @@ async fn run_with_index(
         git.arg("--git-dir").arg(&s.git).arg("--work-tree").arg(dir);
     }
     git.args(args);
+    // The private repo is serialized by freehand.lock. Never clean up a
+    // different index (project, temporary, or a pre-existing writer's).
+    let private_lock = repo
+        .filter(|_| {
+            index.is_none() && matches!(args.first(), Some(&"add" | &"commit" | &"update-index"))
+        })
+        .map(|s| s.git.join("index.lock"))
+        .filter(|path| matches!(path.try_exists(), Ok(false)));
     let mut child = tokio::task::spawn_blocking(move || cmd.spawn()).await??;
     let mut stdout = child.stdout().take().context("Missing git stdout pipe")?;
     let mut stderr = child.stderr().take().context("Missing git stderr pipe")?;
@@ -189,13 +197,10 @@ async fn run_with_index(
     if read.is_err() {
         let _ = child.start_kill();
         let stopped = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-        // Only the private repo runner holds freehand.lock. Never remove a
-        // project lock or an index lock still in use by a running process.
         if matches!(stopped, Ok(Ok(_)))
-            && cfg!(unix)
-            && let Some(s) = repo
+            && let Some(path) = private_lock
         {
-            let _ = fs::remove_file(s.git.join("index.lock"));
+            remove_private_lock(&path);
         }
     }
     let (_, _, status) = read.context(if project {
@@ -216,6 +221,25 @@ async fn run_with_index(
     Ok(out)
 }
 
+// Called only while holding freehand.lock. On Windows an older client may
+// not participate in that lock. Use a single exclusive delete-on-close open,
+// not a probe followed by an unlink that could race a replacement writer.
+fn remove_private_lock(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let _ = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path);
+    }
+    #[cfg(unix)]
+    let _ = fs::remove_file(path);
+}
+
 fn vanished_during_add(message: &str) -> bool {
     message.starts_with("git add: ")
         && message.lines().any(|line| {
@@ -231,10 +255,21 @@ impl Snapshots {
         let path = self.git.join("freehand.lock");
         loop {
             if let Some(file) = storage::try_lock(&path)? {
-                // Python's POSIX flock uses this same lock. Its Windows
-                // implementation doesn't lock, so don't remove an active index.
-                #[cfg(unix)]
-                let _ = fs::remove_file(self.git.join("index.lock"));
+                let index_lock = self.git.join("index.lock");
+                // POSIX clients share our flock. On Windows also allow a grace
+                // period for legacy Git writers between close and rename.
+                if cfg!(unix)
+                    || index_lock.symlink_metadata().is_ok_and(|meta| {
+                        meta.is_file()
+                            && meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.elapsed().ok())
+                                .is_some_and(|age| age >= TIMEOUT * 2)
+                    })
+                {
+                    remove_private_lock(&index_lock);
+                }
                 return Ok(storage::LockGuard(file));
             }
             ensure!(start.elapsed() < TIMEOUT, "Snapshot repository is busy");
