@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 pub(super) struct Cell {
     pub(super) mode: ToolMode,
-    pub(super) user_label: Option<Box<str>>,
+    pub(super) user: bool,
     pub(super) syntax: OnceLock<syntax::Cell>,
     pub(super) number: Option<usize>,
     pub(super) grid: Option<InlineGrid>,
@@ -19,31 +19,16 @@ pub(super) struct Cell {
     result: Preview,
 }
 
-// Keep user code local to the feed, never in tab or peer titles.
-fn user_label(code: &str) -> Box<str> {
-    let code = code.trim();
-    if code.is_empty() {
-        return "You".into();
-    }
-    let preview: String = code.chars().take(120).take_while(|&c| c != '\n').collect();
-    let suffix = if preview.len() < code.len() {
-        "…"
-    } else {
-        ""
-    };
-    format!("You · {preview}{suffix}").into()
-}
-
 impl Cell {
-    pub(super) fn new(mode: ToolMode, user_code: Option<&str>) -> Self {
+    pub(super) fn new(mode: ToolMode, user: bool) -> Self {
         Self {
             mode,
-            user_label: user_code.map(user_label),
+            user,
             syntax: OnceLock::new(),
             number: None,
             grid: None,
             tree: None,
-            collapsed: true,
+            collapsed: !user,
             source_all: false,
             result_all: false,
             source: Preview::default(),
@@ -230,7 +215,7 @@ impl Fold {
                 }
                 if *titled || cell.collapsed {
                     line.push_span("  ");
-                    preview_line(&mut line, self.label(cell), width, p.muted);
+                    preview_line(&mut line, self.label(), width, p.muted);
                 }
                 f.render_widget(line, Rect { width, ..row });
                 continue;

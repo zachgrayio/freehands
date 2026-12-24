@@ -211,14 +211,13 @@ impl Fold {
         let (command, output, titled, status, compact) = match &self.content {
             Content::Tasks { count, .. } => {
                 let arrow = if self.open { "▾" } else { "▸" };
-                let mut line = Line::from(" │  ".fg(p.edge));
-                if self.title == "Tasks" {
-                    line.push_span(format!("{arrow} Tasks ({count})").fg(p.accent).bold());
-                } else {
-                    line.push_span(format!("{arrow} ").fg(p.accent));
-                    preview_line(&mut line, &self.title, rect.width, p.muted);
-                }
-                f.render_widget(line, rect);
+                f.render_widget(
+                    Line::from(vec![
+                        " │  ".fg(p.edge),
+                        format!("{arrow} Tasks ({count})").fg(p.accent).bold(),
+                    ]),
+                    rect,
+                );
                 return;
             }
             Content::Diff(diff) => return diff.draw(f, rect, cut, p, &self.title),
