@@ -215,8 +215,7 @@ impl Ui {
                 ("Tab", "Complete"),
                 ("↑ ↓", "Select"),
                 ("Enter", "Send / queue"),
-                ("Ctrl+G", "Steer / step"),
-                ("Ctrl+Enter", "Steer / step"),
+                (self.composer.priority_key(), "Steer / step"),
                 ("Alt+Enter", "New line"),
                 ("Esc", "Cancel"),
                 ("Alt+↑", "Recall queued"),
@@ -237,8 +236,8 @@ impl Ui {
             for group in keys.chunks(columns) {
                 let mut line = Line::default();
                 for &(key, hint) in group {
-                    line.push_span(format!(" {key:<10}").fg(p.accent));
-                    line.push_span(format!("{hint:<15}").fg(p.muted));
+                    line.push_span(format!(" {key:<10} ").fg(p.accent));
+                    line.push_span(format!("{hint:<14}").fg(p.muted));
                 }
                 rows.push(line);
             }

@@ -53,6 +53,7 @@ pub(in crate::ui) async fn drive(
         ..Default::default()
     };
     ui.feed.set_notebook(options.notebook.unwrap_or(true));
+    ui.composer.show_ctrl_g = !keys.modified_enter;
     let prepare = async {
         (settings.tool, settings.max_parallel_reads) = code_options
             .resolve(&settings.home, session.meta.code_mode)

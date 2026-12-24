@@ -296,6 +296,31 @@ fn busy_enter_queues_and_ctrl_enter_steers() {
 }
 
 #[test]
+fn steering_hint_uses_one_shortcut_and_learns_from_modified_enter() {
+    use crate::ui::chat::Input;
+    let mut ui = sample();
+    let (key, modifier) = if cfg!(target_os = "macos") {
+        ("Cmd+Enter", KeyModifiers::SUPER)
+    } else {
+        ("Ctrl+Enter", KeyModifiers::CONTROL)
+    };
+    let help = |ui: &mut Ui, expected: &str, omitted: &str| {
+        ui.prompt.help = true;
+        let text = snapshot(ui, 100, 36);
+        assert_eq!(text.matches("Steer / step").count(), 1);
+        assert!(text.contains(expected) && !text.contains(omitted));
+        ui.prompt.help = false;
+    };
+    help(&mut ui, key, "Ctrl+G");
+    ui.composer.show_ctrl_g = true;
+    help(&mut ui, "Ctrl+G", key);
+    ui.prompt.set("now");
+    let priority = InputEvent::Key(KeyEvent::new(KeyCode::Enter, modifier));
+    assert!(matches!(ui.handle(priority,false),Input::Steer(s) if s=="now"));
+    help(&mut ui, key, "Ctrl+G");
+}
+
+#[test]
 fn portable_priority_shortcut_respects_idle_search_and_multiline() {
     use crate::ui::chat::Input;
     let mut ui = sample();
