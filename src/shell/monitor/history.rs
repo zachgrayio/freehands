@@ -2,7 +2,7 @@
 //! output file, not the (potentially reused) PID or command string.
 use super::{
     Instant, Mutex, Path,
-    report::{Details, Identity, ProcessReport, Usage},
+    report::{Details, Identity, MEMBER_LIMIT, ProcessReport, Usage},
 };
 use serde_json::{Value, json};
 use std::{
@@ -171,7 +171,10 @@ impl Job {
         // and distinguish a reused PID by the process creation timestamp.
         for row in members.drain(..) {
             if let (Some(pid), Some(created)) = (row["pid"].as_u64(), row["created"].as_u64()) {
-                j.members.insert((pid, created), row);
+                let id = (pid, created);
+                if j.members.len() < MEMBER_LIMIT || j.members.contains_key(&id) {
+                    j.members.insert(id, row);
+                }
             }
         }
         if let Some(tx) = self.display.get() {
@@ -233,4 +236,22 @@ fn process_arguments_do_not_enter_resource_logs() {
         Some("app --example=private")
     );
     assert!(!job.snapshot(path).to_string().contains("private"));
+}
+
+#[test]
+fn member_history_caps_new_identities_but_refreshes_known_ones() {
+    let path = Path::new("bounded-member-history");
+    let _tracking = track(path, "test", None);
+    let job = lookup(path).expect("active job");
+    let row = |pid: usize| json!({"pid":pid,"created":1,"running":true});
+    let mut rows = (1..=MEMBER_LIMIT).map(row).collect();
+    job.update(None, None, &mut rows, &mut Vec::new());
+    rows.extend([row(MEMBER_LIMIT + 1), row(1)]);
+    job.update(None, None, &mut rows, &mut Vec::new());
+    let snapshot = job.snapshot(path);
+    let members = snapshot["members"].as_array().expect("members");
+    assert_eq!(members.len(), MEMBER_LIMIT);
+    assert_eq!(members[0]["running"], true);
+    assert_eq!(members[1]["running"], false);
+    assert!(rows.is_empty());
 }

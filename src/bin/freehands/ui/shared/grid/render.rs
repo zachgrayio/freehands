@@ -295,7 +295,7 @@ pub(super) fn render_page(
     } else {
         format!("{} rows{page}", grid.total_rows)
     };
-    if !preview || start > 0 || end < grid.total_columns {
+    if start < end && (!preview || start > 0 || end < grid.total_columns) {
         actions.push_span(format!(" {}–{end}/{} cols", start + 1, grid.total_columns).fg(p.muted));
     }
     let footer = vec![

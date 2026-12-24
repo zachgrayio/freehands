@@ -39,9 +39,11 @@ impl Cell {
 
 impl Fold {
     pub(super) fn label(&self) -> &str {
-        self.title
+        let title = self
+            .title
             .rsplit_once(" · exit ")
-            .map_or(&self.title, |(title, _)| title)
+            .map_or(self.title.as_str(), |(title, _)| title);
+        if title == "User REPL" { "You" } else { title }
     }
 }
 

@@ -476,3 +476,16 @@ fn notebook_replay_preserves_process_names_but_not_argument_text() -> anyhow::Re
     );
     Ok(())
 }
+
+#[test]
+fn user_cell_label_matches_in_feed_and_outline() {
+    let mut ui = Ui::default();
+    ui.toggle_notebook();
+    let view = freehands::shell::NotebookView::empty("sql".parse().expect("provider"));
+    ui.feed.user_start(&view, "SELECT 42", None);
+    let s = snapshot(&mut ui, 120, 38);
+    click(&mut ui, &s, "Cells");
+    let s = snapshot(&mut ui, 120, 38);
+    assert_eq!(s.matches("SQL  You").count(), 2, "{s}");
+    assert!(!s.contains("User REPL"));
+}

@@ -83,6 +83,8 @@ fn sorted_columns_reuse_rows_reserve_header_space_and_never_invert_ranges() {
     assert!(!page.same_rows(sorted));
     let empty = render(&grid, page, Some(&[]), 40, p);
     assert!(empty.footer[0].to_string().starts_with("0 rows"));
+    let empty = render(&TablePreview::default(), Page::default(), None, 40, p);
+    assert!(!empty.footer[1].to_string().contains("cols"));
 }
 
 #[test]

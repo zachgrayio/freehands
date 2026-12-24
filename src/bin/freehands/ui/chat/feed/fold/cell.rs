@@ -213,12 +213,7 @@ impl Fold {
                 }
                 if *titled || cell.collapsed {
                     line.push_span("  ");
-                    let label = if self.label() == "User REPL" {
-                        "You"
-                    } else {
-                        self.label()
-                    };
-                    preview_line(&mut line, label, width, p.muted);
+                    preview_line(&mut line, self.label(), width, p.muted);
                 }
                 f.render_widget(line, Rect { width, ..row });
                 continue;

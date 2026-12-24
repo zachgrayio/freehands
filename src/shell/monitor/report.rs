@@ -44,12 +44,23 @@ pub(super) fn display_command(raw: &str) -> String {
     let lower = raw
         .to_ascii_lowercase()
         .replace(|c: char| c.is_control() || matches!(c, '\'' | '"'), " ");
-    // Recognize attached, quoted and = forms without confusing -h with -H.
+    // Only exempt an exact, known boolean switch immediately after the program.
+    // Keep checking every other argument, including nested or attached flags.
+    let program = raw.split_whitespace().next().unwrap_or_default();
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let harmless = match name.strip_suffix(".exe").unwrap_or(name) {
+        "mkdir" | "cp" => Some("-p"),
+        "python" | "python3" | "sort" => Some("-u"),
+        _ => None,
+    };
     let sensitive_arg = raw
-        .split(|c: char| {
-            c.is_whitespace()
-                || c.is_control()
-                || matches!(c, '\'' | '"' | '=' | ':' | ';' | '|' | '&')
+        .split_whitespace()
+        .enumerate()
+        .filter(|&(index, arg)| index != 1 || Some(arg) != harmless)
+        .flat_map(|(_, arg)| {
+            arg.split(|c: char| {
+                c.is_control() || matches!(c, '\'' | '"' | '=' | ':' | ';' | '|' | '&')
+            })
         })
         .any(|arg| {
             [
@@ -95,12 +106,13 @@ pub(super) fn display_command(raw: &str) -> String {
     {
         return "[arguments hidden]".into();
     }
-    let mut s = raw
-        .chars()
+    let mut chars = raw.chars();
+    let mut s = chars
+        .by_ref()
         .take(2048)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
-    if raw.len() > s.len() {
+    if chars.next().is_some() {
         s.push('…');
     }
     s
@@ -180,6 +192,11 @@ mod tests {
             "mysql -pExample",
             "mysql -p example",
             "helper -P value",
+            "helper -u value",
+            "helper -p value",
+            "mkdir -p=example",
+            "python -u script.py -p example",
+            "sort -u file && curl -u example:value",
             "curl -u example:value",
             "curl --user example:value",
             "curl -H value",
@@ -202,6 +219,12 @@ mod tests {
     #[test]
     fn human_readable_flags_are_visible() {
         for cmd in [
+            "mkdir -p output",
+            "cp -p input output",
+            "python -u script.py",
+            "sort -u names",
+            "/bin/mkdir -p dir",
+            "python.exe -u -V",
             "df -h /",
             "ls -h file",
             "grep -h word file",
@@ -210,6 +233,13 @@ mod tests {
         ] {
             assert_eq!(display_command(cmd), cmd);
         }
+    }
+    #[test]
+    fn ellipsis_requires_truncated_characters() {
+        assert_eq!(display_command("app a\u{85}b"), "app a b");
+        let full = "界".repeat(2048);
+        assert_eq!(display_command(&full), full);
+        assert_eq!(display_command(&format!("{full}x")), format!("{full}…"));
     }
     #[test]
     fn matches_launches_once_and_keeps_reused_pids_distinct() {

@@ -35,10 +35,13 @@ struct Drag {
 impl Split {
     pub fn toggle(&mut self) {
         self.drag = None;
-        if self.narrow() {
-            self.overlay = self.pane.is_empty();
-        } else {
-            self.hidden = !self.pane.is_empty();
+        // Before layout the drawer could be either a dock or an overlay.
+        // Toggle the logical state, not the geometry from the previous paint.
+        if self.area.width == 0 || self.narrow() {
+            self.overlay = !self.overlay;
+        }
+        if self.area.width == 0 || !self.narrow() {
+            self.hidden = !self.hidden;
         }
     }
     pub fn cancel(&mut self) {
@@ -179,5 +182,19 @@ impl Split {
             _ => return false,
         }
         true
+    }
+}
+
+#[test]
+fn toggle_before_first_layout_inverts_the_default_for_each_width() {
+    for width in [60, 120] {
+        let mut split = Split::default();
+        let area = Rect::new(0, 0, width, 30);
+        split.toggle();
+        split.layout(area);
+        assert_eq!(split.pane.is_empty(), width == 120);
+        split.toggle();
+        split.layout(area);
+        assert_eq!(split.pane.is_empty(), width == 60);
     }
 }
