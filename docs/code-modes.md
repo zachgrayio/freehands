@@ -48,6 +48,8 @@ Ask the agent to save the measurements as `routes` and the records over 100 ms a
 
 ## Choose a mode
 
+The chat composer shows the active code mode. Click its label with an empty prompt to see the `/code` choices. New sessions use Auto unless you set another default. Resuming a session keeps its saved mode unless you override it at launch.
+
 Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching modes saves your choice for this session and resets the interpreter.
 
 | Mode | Switch in chat | Behavior | Screenshot |
@@ -64,6 +66,8 @@ Run `freehands code_mode list` to see installed modes. To add one, see the [prov
 ## Auto mode
 
 New sessions default to **auto**. Enter `/code auto` between turns to switch back from a single provider. The agent chooses a provider for each operation, not for the repository language. It can reuse one notebook or call several providers in one response. For example, it can inspect files with Bash while running a JavaScript inspection, build a table in SQL, edit a file with OCaml and query the same SQL table later. All providers see the same workspace files. Bindings, jobs and interpreter resets belong to individual providers.
+
+The Auto label shows how many providers are ready out of those requested. For example, if you selected two providers and both are available, it shows **Auto · 2/2**. If Auto skips a provider, press **F5** to see its name and the reason. Providers you left out of your list do not count as failures.
 
 ![Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes in one session](images/auto.png)
 

@@ -6,6 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
+    Mode,
     Send,
     Queue,
     Priority,
@@ -17,6 +18,7 @@ pub(super) enum Action {
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) show_ctrl_g: bool,
+    pub(super) mode: String,
     hits: Vec<(Rect, Action)>,
     pressed: Option<Action>,
 }
@@ -40,6 +42,7 @@ impl Controls {
                 (
                     rect,
                     match action {
+                        Action::Mode => "Choose code mode · /code",
                         Action::Send => "Send message · Enter",
                         Action::Queue => "Send after this turn · Enter",
                         Action::Priority if cfg!(target_os = "macos") => {
@@ -109,6 +112,7 @@ impl Controls {
         let mut row = Rect::new(area.x + 3, area.bottom() - 1, area.width - 5, 1);
         if !busy {
             self.button(f, &mut row, Action::Send, " ↑ Send ", p);
+            self.mode_label(f, row, false, p);
             return;
         }
         let compact = area.width < 32;
@@ -132,6 +136,33 @@ impl Controls {
             if compact { " + " } else { " Queue " },
             p,
         );
+        self.mode_label(f, row, true, p);
+    }
+
+    fn mode_label(&mut self, f: &mut Frame, mut row: Rect, busy: bool, p: Palette) {
+        if self.mode.is_empty() {
+            return;
+        }
+        let room = usize::from(row.width);
+        let compact = self
+            .mode
+            .split_once(" · ")
+            .map_or(self.mode.as_str(), |(mode, _)| mode);
+        let text = if self.mode.width() <= room {
+            &self.mode
+        } else {
+            compact
+        };
+        if text.width() > room {
+            return;
+        }
+        row.width = text.width() as u16;
+        if busy {
+            f.render_widget(text.fg(p.muted), row);
+        } else {
+            f.render_widget(text.fg(p.accent).bold(), row);
+            self.hits.push((row, Action::Mode));
+        }
     }
 
     pub(super) fn queue(
@@ -208,6 +239,16 @@ impl Ui {
 
     pub(super) fn composer_action(&mut self, action: Action, idle: bool) -> Input {
         match action {
+            Action::Mode if idle => {
+                if self.prompt.area.lines() == [""] {
+                    self.prompt.set("/code ");
+                    self.prompt.suggest();
+                } else {
+                    self.interaction
+                        .notify("Use /code NAME in an empty prompt to switch modes");
+                }
+                Input::None
+            }
             Action::Send if idle => self.submit_prompt(false),
             Action::Queue if !idle => self.submit_prompt(false),
             Action::Priority if !idle => self.submit_prompt(true),

@@ -73,14 +73,18 @@ pub struct Agent<R = shell::Local> {
 }
 /// A provider validated without modifying the current notebook.
 #[derive(Clone)]
-pub struct PreparedCodeMode(shell::ToolMode, Vec<shell::ToolMode>);
+pub struct PreparedCodeMode(shell::ToolMode, shell::AutoProviders);
 
 impl PreparedCodeMode {
-    /// Validate an explicit settings draft before saving it or modifying live slots.
-    pub async fn auto(home: &std::path::Path, providers: Vec<shell::ToolMode>) -> Result<Self> {
+    /// Validate a settings draft before saving it or modifying live slots.
+    /// Pass None to reset to the bundled providers.
+    pub async fn auto(
+        home: &std::path::Path,
+        providers: impl Into<Option<Vec<shell::ToolMode>>>,
+    ) -> Result<Self> {
         Ok(Self(
             shell::ToolMode::auto(),
-            shell::ToolMode::auto_providers(home, providers, true).await?,
+            shell::ToolMode::auto_providers(home, providers.into(), true).await?,
         ))
     }
 }
@@ -98,7 +102,7 @@ impl Agent {
         }
         mode.register(&self.settings.home).await?;
         shell::check_worker(mode).await?;
-        Ok(PreparedCodeMode(mode, vec![]))
+        Ok(PreparedCodeMode(mode, Default::default()))
     }
 
     /// Opt in to live local resource usage. Not part of the tool protocol or journal.
@@ -108,7 +112,7 @@ impl Agent {
 
     /// All enabled auto-mode Code tabs, including stateless commands.
     pub fn auto_notebooks(&self) -> impl Iterator<Item = shell::ToolMode> + '_ {
-        self.settings.auto_tools.iter().copied()
+        self.settings.auto.enabled.iter().copied()
     }
     /// Select the user REPL without changing the tools available to the model.
     pub fn select_notebook(&mut self, mode: shell::ToolMode) -> Result<()> {
@@ -157,30 +161,34 @@ impl Agent {
             mode.is_auto() && self.settings.tool.is_auto(),
             "Not an Auto session"
         );
-        if providers != self.settings.auto_tools {
-            self.runner.reload_auto(&providers).await?;
+        if providers.enabled == self.settings.auto.enabled {
+            self.settings.auto.failures = providers.failures;
+        } else {
+            self.runner.reload_auto(&providers.enabled).await?;
             let removed: Vec<_> = self
                 .settings
-                .auto_tools
+                .auto
+                .enabled
                 .iter()
-                .filter(|m| !providers.contains(m))
+                .filter(|m| !providers.enabled.contains(m))
                 .map(shell::ToolMode::name)
                 .collect();
             if !removed.is_empty() {
                 self.notes.push(format!("[harness] Disabled Auto providers: {}. Their bindings are gone. Other notebooks are unchanged.", removed.join(", ")));
             }
-            self.settings.auto_tools = providers;
+            self.settings.auto = providers;
             if !self
                 .selected_notebook
-                .is_some_and(|m| self.settings.auto_tools.contains(&m))
+                .is_some_and(|m| self.settings.auto.enabled.contains(&m))
             {
                 self.selected_notebook = self
                     .settings
-                    .auto_tools
+                    .auto
+                    .enabled
                     .iter()
                     .copied()
                     .find(|m| m.is_notebook())
-                    .or_else(|| self.settings.auto_tools.first().copied());
+                    .or_else(|| self.settings.auto.enabled.first().copied());
             }
             // Rebuild tool schemas on the next request, including SELF continuations.
             self.transport = Transport::default();
@@ -222,16 +230,17 @@ impl Agent {
         }
         self.settings.tool = mode;
         self.settings.max_parallel_reads = reads;
-        self.settings.auto_tools = providers;
+        self.settings.auto = providers;
         self.selected_notebook = self
             .settings
-            .auto_tools
+            .auto
+            .enabled
             .iter()
             .copied()
             .find(|m| m.is_notebook())
-            .or_else(|| self.settings.auto_tools.first().copied());
+            .or_else(|| self.settings.auto.enabled.first().copied());
         self.runner = shell::Local::new(reads);
-        shell::Runner::configure_auto(&mut self.runner, &self.settings.auto_tools);
+        shell::Runner::configure_auto(&mut self.runner, &self.settings.auto.enabled);
         self.context = context;
         self.transport = Transport::default();
         self.notes.push(format!(

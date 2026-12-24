@@ -1,6 +1,7 @@
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("//bazel:host_test.bzl", "host_test")
+load("//code_modes:providers.bzl", "MODES")
 
 filegroup(
     name = "request_templates",
@@ -11,6 +12,7 @@ filegroup(
 [rust_library(
     name = name,
     crate_name = "freehands",
+    rustc_env = {"FREEHANDS_BUNDLED_MODES": ",".join(MODES)},
     srcs = glob(["**/*.rs"]),
     compile_data = [":request_templates", "session/models.json"],
     crate_features = [] if headless else crate_data()["crate_features"],

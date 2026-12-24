@@ -279,7 +279,7 @@ impl Ui {
         self.recovery = None;
         self.connection = Default::default();
         self.prompt.models.clear();
-        self.prompt.notebooks = a.auto_notebooks().collect();
+        self.sync_code_mode(a);
         self.prompt.code_modes = freehands::shell::ToolMode::installed(&a.settings.home);
         self.status(a).await
     }
