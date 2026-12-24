@@ -14,6 +14,8 @@ include `blood` in [auto_providers](../../docs/code-modes.md#auto-mode).
 ## Cells
 
 Submit each line as a separate cell. A declaration can span multiple lines.
+Strings have type `str`. Use `r#"..."#` for literal source text, including
+newlines, quotes, backslashes and `$` without interpolation.
 
 ```blood
 let numbers = [10u64, 20u64, 30u64]
@@ -55,8 +57,8 @@ inspection is a scheduling convention, not a sandbox.
 - `run("git status --short")` returns stdout or fails on nonzero exit.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use
-  a JSON array, e.g. `run("[\"git\",\"diff\",\"--\",\"my file.txt\"]")`.
-- `parallel("[[\"git\",\"status\"],[\"git\",\"diff\"]]")` returns labeled output.
+  a JSON array, e.g. `run(r#"["git","diff","--","my file.txt"]"#)`.
+- `parallel(r#"[["git","status"],["git","diff"]]"#)` returns labeled output.
   `parallel_capture` takes the same JSON text and returns a JSON list of captures.
 - In an unpeered live eval without edits, `let id = spawn("git status")` returns
   a string job ID. The default timeout is 120 seconds. Set a timeout with

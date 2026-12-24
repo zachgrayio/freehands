@@ -1566,10 +1566,16 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
         ),
         ("eval", "answer + 1", "43"),
         ("eval", r#"read("example.txt")"#, "after"),
+        (
+            "eval",
+            "fn subst(s: str) -> str { replace_once(s, \"old\", \"new\") }",
+            "subst",
+        ),
+        ("eval", r##"subst(r#"$name = "old""#)"##, r#"$name = "new""#),
         ("eval", r#"run("git --version")"#, "git version"),
         (
             "eval",
-            r#"parallel_capture("[[\"git\",\"--version\"]]")"#,
+            r##"parallel_capture(r#"[["git","--version"]]"#)"##,
             "git version",
         ),
         ("eval", r#"let job = spawn_for("git --version", "30")"#, "1"),
