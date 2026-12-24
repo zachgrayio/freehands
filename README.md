@@ -62,13 +62,13 @@ freehands                    # Launch the TUI in the current project directory
 freehands --gui              # Launch the native desktop GUI instead
 ```
 
-Check installed providers with `freehands code_mode list` or verify auth with `freehands doctor`.
+Run `freehands code_mode list` to see installed and pending [code mode providers](#install-a-code-mode-provider), or `freehands doctor` to verify auth.
 
 - **TUI (`freehands`):** Runs directly inside your terminal emulator, one session per process—ideal for terminal workflows, multiplexers and SSH.
 - **Desktop GUI (`freehands --gui`):** Opens a native GPU-rendered window (no terminal spawned) with a workspace chooser and sidebar that hosts multiple concurrent sessions inside one process ([desktop guide](gui/README.md)). Both frontends share the same agent loop, notebooks, context editor and peering.
 - **ACP editors (`freehands acp`):** Connect JetBrains AI Chat or other [Agent Client Protocol editors](docs/acp.md).
 
-**Tools run as your user, without a sandbox or confirmation.** Only run Freehands in environments you trust.
+**Once enabled, tools run as your user without a sandbox or per-call confirmation.** Only run Freehands in environments you trust.
 
 ### 3. Start chatting
 
@@ -90,7 +90,62 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ### Pluggable Code Mode Protocol
 
-Each bundled language runs as an isolated worker executable talking framed JSON over pipes. Add your own runtime without touching the host—start from the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands. To write one, start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+
+#### Install a code mode provider
+
+**The six bundled modes work without mise or extra setup.** For a third-party mode, review the worker, launchers and dependencies first. Keep them outside workspaces the agent edits. Freehands does not search project folders for providers.
+
+**Option 1: Drop the provider into Freehands home.** Put the files under `$FREEHANDS_HOME/code_modes/NAME/` (default `~/.freehands/code_modes/NAME/`). The folder name must match `name` in `plugin.toml`. **No `add` command is needed.** If the manifest points directly to an available executable and uses no tool placeholders, the provider is ready to select.
+
+For example, a Windows Babashka provider that uses [mise](https://mise.jdx.dev/) for its `bb` runtime would look like this:
+
+```text
+~/.freehands/code_modes/babashka/
+    plugin.toml
+    worker.clj
+    bb-launcher.exe    # Supplied by the provider, not by mise
+    mise.toml          # Runtime requirements
+    mise.lock          # Versions and checksums supplied by the provider
+```
+
+```sh
+freehands code_mode list                # Read manifests only; show pending providers
+freehands code_mode install babashka    # Approve installation of locked tools and a worker check
+```
+
+Alternatively, open `/settings` in the terminal or **Settings** on the desktop. Select the pending provider under `tool` or `auto_providers`, choose **Apply**, then review the path and approve each installation. Opening Settings or starting a session never installs dependencies. Canceling Settings does not undo installations you already approved.
+
+**Option 2: Keep the provider elsewhere.** Use `add` for an existing checkout or an externally managed directory. The directory can have any name. Freehands reads the provider ID from `plugin.toml` and asks before installing runtime tools.
+
+```sh
+freehands code_mode add ~/repos/freehands-babashka
+```
+
+**What gets written?** `add` and `install` save a resolved manifest at `$FREEHANDS_HOME/code_modes/NAME.toml`. Neither command copies the worker, edits `config.json`, or enables the provider in Auto. Keep the original files in place. A drop-in provider that needs no installation uses its `plugin.toml` directly.
+
+**When is mise needed?** Only for providers with `mise.toml` and a `{tool:NAME}` placeholder in the command or arguments. Install mise on `PATH` and make sure the provider includes `mise.lock` alongside `mise.toml`. After approval, Freehands runs `mise install --locked`, resolves executable paths with `mise which`, and checks the worker before saving the registration. A failed check leaves no new registration. Normal execution uses the resolved paths directly, without invoking mise. See [locked runtime tools](docs/code-mode-protocol.md#install-locked-runtime-tools-with-mise) for manifest and lockfile examples.
+
+For unattended installation, pass `--yes` to `add` or `install` **only after reviewing the provider**. The older `add NAME DIRECTORY` syntax still works; `add --mise NAME DIRECTORY` explicitly approves installation.
+
+#### Select, update or remove a provider
+
+```sh
+freehands code_mode check babashka       # Start the worker and verify its handshake
+freehands --tool babashka                # Use only this provider for one session
+freehands --auto-providers bash,babashka # Use exactly these two providers in Auto
+```
+
+[Auto](docs/code-modes.md#auto-mode) uses only bundled providers by default. To persist your selection, choose `auto_providers` in Settings and click **Apply**, or merge these fields into `$FREEHANDS_HOME/config.json`:
+
+```json
+{"tool": "auto", "auto_providers": ["bash", "babashka"]}
+```
+
+The list replaces the default set. **Apply** updates a live Auto session between turns unless `--auto-providers` or `FREEHANDS_AUTO_PROVIDERS` pins the list. After editing the file directly, run `/code auto` to reload it.
+
+- **Remove:** First deselect the provider in Settings. `freehands code_mode remove babashka` deletes only the managed `babashka.toml`, not the worker or shared mise tools. A drop-in provider left in place remains discoverable. Move its folder out of `code_modes/` to stop discovery.
+- **Update:** If you move a registered provider or change its manifest or locked tools, remove the registration, repeat `add` or `install`, and restart Freehands.
 
 ### Peering
 
