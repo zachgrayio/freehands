@@ -75,7 +75,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
-| [Blood](../code_modes/blood/README.md) | `/code blood` | Opt-in on Windows x64. Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
+| [Blood](../code_modes/blood/README.md) | `/code blood` | Opt-in. Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 Run `freehands code_mode list` to see installed modes. To add one, see the [provider protocol](code-mode-protocol.md).

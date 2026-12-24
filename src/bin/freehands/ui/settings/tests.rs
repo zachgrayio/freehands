@@ -225,7 +225,6 @@ async fn auto_checkboxes_preserve_order_trust_and_implicit_defaults() -> Result<
         screen.contains("[x] bash") && screen.contains("[ ] custom"),
         "{screen}"
     );
-    #[cfg(all(windows, target_arch = "x86_64"))]
     assert!(screen.contains("[ ] blood"), "{screen}");
     click(&mut menu, "[ ] custom");
     press(&mut menu, Key::Esc);

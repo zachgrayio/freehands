@@ -126,9 +126,7 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ("ocaml", r"let x = '\π';;", false),
         ("ocaml", "1;; 2;;", false),
         ("ocaml", "let x = 3", false),
-        #[cfg(all(windows, target_arch = "x86_64"))]
         ("blood", r#"write("not-run", "test")"#, true),
-        #[cfg(all(windows, target_arch = "x86_64"))]
         ("blood", r#"let x = "π" + )"#, false),
         ("starlark", r#"write("not-run", "test")"#, true),
         ("starlark", "for i in range(4):\n    print(i)", true),
@@ -1504,7 +1502,6 @@ print(status, out.strip())"#;
 
 // The first import ingests the embedded library. Exercise it via the Code
 // view rather than imposing the mock model server's per-message deadline.
-#[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test]
 async fn blood_embedded_library_and_typed_bindings() -> Result<()> {
     let (_root, _listener, mut agent) = setup(Mode::Api).await;
@@ -1532,7 +1529,6 @@ async fn blood_embedded_library_and_typed_bindings() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test]
 async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("blood").await?;

@@ -6,15 +6,25 @@ load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 # Default bundle: also used by the host for missing Auto provider warnings.
 MODES = ["bash", "cpp", "javascript", "ocaml", "sql", "starlark"]
 
-# The Blood stage-0 compiler and its COFF archiver run on Windows x64 only.
-BLOOD_HOST = "@platforms//os:windows" in HOST_CONSTRAINTS and "@platforms//cpu:x86_64" in HOST_CONSTRAINTS
+# The bootstrap compiler must match both the build host and target.
+def _blood_platform():
+    if "@platforms//cpu:x86_64" in HOST_CONSTRAINTS:
+        if "@platforms//os:windows" in HOST_CONSTRAINTS:
+            return "//bazel:windows_x86_64"
+        if "@platforms//os:linux" in HOST_CONSTRAINTS:
+            return "//bazel:linux_x86_64"
+    if "@platforms//os:osx" in HOST_CONSTRAINTS and "@platforms//cpu:aarch64" in HOST_CONSTRAINTS:
+        return "//bazel:macos_aarch64"
+    return None
+
+BLOOD_PLATFORM = _blood_platform()
 
 def with_blood(enabled, disabled):
-    """Select the native Windows x64 bundle, not a cross-compiled target."""
-    if not BLOOD_HOST:
+    """Include the worker only in supported native builds."""
+    if not BLOOD_PLATFORM:
         return disabled
     return select({
-        "//bazel:windows_x86_64": enabled,
+        BLOOD_PLATFORM: enabled,
         "//conditions:default": disabled,
     })
 
@@ -24,9 +34,9 @@ def _workers(modes):
 def _manifests(modes):
     return ["//code_modes/%s:plugin.toml" % m for m in modes]
 
-_WINDOWS_MODES = MODES + ["blood"]
-WORKERS = with_blood(_workers(_WINDOWS_MODES), _workers(MODES))
-MANIFESTS = with_blood(_manifests(_WINDOWS_MODES), _manifests(MODES))
+_NATIVE_MODES = MODES + ["blood"]
+WORKERS = with_blood(_workers(_NATIVE_MODES), _workers(MODES))
+MANIFESTS = with_blood(_manifests(_NATIVE_MODES), _manifests(MODES))
 
 def _environment(common, modes, notices):
     return common | {
@@ -40,7 +50,7 @@ def _environment(common, modes, notices):
 def distribution_env(common, notices, blood_notices):
     """Pass the same providers to the release packager as to the CLI."""
     return with_blood(
-        _environment(common, _WINDOWS_MODES, notices + blood_notices),
+        _environment(common, _NATIVE_MODES, notices + blood_notices),
         _environment(common, MODES, notices),
     )
 

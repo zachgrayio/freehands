@@ -1,6 +1,7 @@
-# Blood notebook (Windows x64)
+# Blood notebook
 
-Build on Windows x64 with `bazel build //:freehands`. Use `freehands --tool blood`,
+Build natively on Windows x64, Linux x64 or macOS arm64 (15+) with
+`bazel build //:freehands`. Use `freehands --tool blood`,
 select `/code blood`, or launch from source:
 
 ```powershell
@@ -65,16 +66,20 @@ inspection is a scheduling convention, not a sandbox.
 
 ## Build and validation
 
-[MODULE.bazel](../../MODULE.bazel) pins the fork source, stage-0 compiler and
-LLVM-MinGW tools by SHA-256. The bootstrap runs offline in disposable Bazel
-scratch space. Its link driver archives Blood's COFF objects with LLVM's
-archiver. Bazel links them with the Rust protocol bridge into one worker.
+[MODULE.bazel](../../MODULE.bazel) pins the fork source and each stage-0 compiler
+by SHA-256. The bootstrap runs offline in disposable Bazel scratch space. Linux
+and macOS use Blood's native static-library output with Bazel's LLVM compiler.
+Blood uses LLVM's archiver on Linux and the Xcode toolchain's libtool on macOS.
+Windows uses a link driver to archive COFF objects with pinned LLVM-MinGW.
+Bazel links the archive and Rust protocol bridge into one worker.
 Only the worker, manifest and notices ship; the standard library is embedded.
 No Blood install, compiler CLI, project store or SDK is required at runtime.
 Other platforms and cross builds omit the provider.
 
-```powershell
-bazel test //tests:protocol_windows --test_arg=blood --test_arg=inspector_parser
+On Windows, use `//tests:protocol_windows` instead of `//tests:protocol`.
+
+```sh
+bazel test //tests:protocol --test_arg=blood --test_arg=inspector_parser
 bazel build //:freehands
 bazel run //tools/worker_bench:protocol -- --test blood
 ```

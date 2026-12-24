@@ -74,6 +74,11 @@ impl Notebook {
                         capabilities: CAPS,
                     })?;
                 }
+                #[cfg(unix)]
+                Host::Drain if self.initialized && !self.check_only => {
+                    worker::drain_helpers()?;
+                    send(Worker::Drained)?;
+                }
                 Host::Check { code } if self.check_only => {
                     self.text = code.into_owned();
                     return Ok(self.text.len() + 1);

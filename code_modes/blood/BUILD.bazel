@@ -3,12 +3,17 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
-load("//code_modes:providers.bzl", "BLOOD_HOST")
+load("//code_modes:providers.bzl", "BLOOD_PLATFORM", "with_blood")
 
-_WINDOWS = select({
-    "//bazel:windows_x86_64": [] if BLOOD_HOST else ["@platforms//:incompatible"],
-    "//conditions:default": ["@platforms//:incompatible"],
-})
+_NATIVE = with_blood([], ["@platforms//:incompatible"])
+_WINDOWS = BLOOD_PLATFORM == "//bazel:windows_x86_64"
+_SDK = {
+    "//bazel:windows_x86_64": "@blood_bootstrap_windows//file",
+    "//bazel:linux_x86_64": "@blood_bootstrap_linux//file",
+    "//bazel:macos_aarch64": "@blood_bootstrap_macos//file",
+}.get(BLOOD_PLATFORM, "@blood_bootstrap_linux//file")
+_CLANG = "@cpp_mingw//:bin/clang.exe" if _WINDOWS else "@llvm//tools:clang"
+_ENTRY = "driver.c" if _WINDOWS else "entry.blood"
 
 py_binary(
     name = "bootstrap",
@@ -16,28 +21,22 @@ py_binary(
     tags = ["manual"],
 )
 
+_BUILD = "$(execpath :bootstrap) $(execpath @blood_source//file) $(execpath %s) $(execpath %s) $(execpath worker.blood) $(execpath %s) $@" % (_SDK, _CLANG, _ENTRY)
+
 genrule(
     name = "archive",
-    srcs = [
-        "worker.blood",
-        "driver.c",
-        "@blood_source//file",
-        "@blood_bootstrap_windows//file",
-    ],
-    outs = ["blood_vm.lib"],
-    cmd_bat = "$(execpath :bootstrap) $(execpath @blood_source//file) $(execpath @blood_bootstrap_windows//file) $(execpath @cpp_mingw//:bin/clang.exe) $(execpath worker.blood) $(execpath driver.c) $@",
-    target_compatible_with = _WINDOWS,
-    tools = [
-        ":bootstrap",
-        "@cpp_mingw//:bin/clang.exe",
-        "@cpp_mingw//:blood_link_tools",
-    ],
+    srcs = ["worker.blood", _ENTRY, "@blood_source//file", _SDK],
+    outs = ["blood_vm.lib" if _WINDOWS else "libblood_vm.a"],
+    cmd_bat = _BUILD if _WINDOWS else None,
+    cmd_bash = None if _WINDOWS else _BUILD,
+    target_compatible_with = _NATIVE,
+    tools = [":bootstrap", _CLANG] + (["@cpp_mingw//:blood_link_tools"] if _WINDOWS else ["@llvm//tools:llvm-ar"]),
 )
 
 cc_import(
     name = "vm",
     static_library = ":archive",
-    target_compatible_with = _WINDOWS,
+    target_compatible_with = _NATIVE,
 )
 
 py_binary(
@@ -51,8 +50,9 @@ genrule(
     srcs = ["@blood_source//file"],
     outs = ["std.pack"],
     cmd_bat = "$(execpath :pack) $< $@",
+    cmd_bash = "$(execpath :pack) $< $@",
     tools = [":pack"],
-    target_compatible_with = _WINDOWS,
+    target_compatible_with = _NATIVE,
 )
 
 rust_static_library(
@@ -62,23 +62,28 @@ rust_static_library(
     compile_data = ["prompt.txt", "jobs.txt", ":library"],
     edition = "2024",
     deps = ["//code_modes/protocol"] + all_crate_deps(normal = True),
-    target_compatible_with = _WINDOWS,
+    target_compatible_with = _NATIVE,
 )
 
 cc_binary(
     name = "freehands_blood",
-    srcs = ["stdio.c"],
+    srcs = ["stdio.c" if _WINDOWS else "entry.c"],
     deps = [":vm", ":host"],
-    linkopts = [
-        "/STACK:16777216",
-        "/DEFAULTLIB:synchronization.lib",
-        "/DEFAULTLIB:bcrypt.lib",
-        "/DEFAULTLIB:ws2_32.lib",
-        "/DEFAULTLIB:ntdll.lib",
-        "/DEFAULTLIB:userenv.lib",
-        "/alternatename:printf=blood_report",
-    ],
-    target_compatible_with = _WINDOWS,
+    linkopts = select({
+        "@platforms//os:windows": [
+            "/STACK:16777216",
+            "/DEFAULTLIB:synchronization.lib",
+            "/DEFAULTLIB:bcrypt.lib",
+            "/DEFAULTLIB:ws2_32.lib",
+            "/DEFAULTLIB:ntdll.lib",
+            "/DEFAULTLIB:userenv.lib",
+            "/alternatename:printf=blood_report",
+        ],
+        "@platforms//os:linux": ["-lm", "-lpthread", "-ldl"],
+        "@platforms//os:macos": ["-Wl,-stack_size,0x1000000"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = _NATIVE,
     visibility = ["//visibility:public"],
 )
 

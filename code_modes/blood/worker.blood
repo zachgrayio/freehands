@@ -137,7 +137,9 @@ priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error }
     }
 }
 
-pub fn main() -> u8 {
+pub fn main() -> u8 { worker_main() }
+
+pub fn worker_main() -> u8 {
     provide { std.sim.SimDisk } {
         provide { std.sys.SimFs, std.sys.Process.Test } {
             try { serve()?; 0 } catch {

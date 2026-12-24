@@ -11,11 +11,18 @@ import zipfile
 
 
 def main():
-    source, sdk, clang, repl, driver, output = map(Path.absolute, map(Path, sys.argv[1:]))
+    source, sdk, clang, repl, entry, output = map(Path.absolute, map(Path, sys.argv[1:]))
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         root = Path(temp)
-        with zipfile.ZipFile(sdk) as archive:
-            archive.extractall(root)
+        windows = sys.platform == "win32"
+        if windows:
+            with zipfile.ZipFile(sdk) as archive:
+                archive.extractall(root)
+            blood = root / "bin/blood.exe"
+        else:
+            with tarfile.open(sdk) as archive:
+                archive.extract("blood", root, filter="data")
+            blood = root / "blood"
         with tarfile.open(source) as archive:
             prefix = archive.next().name.split('/')[0]
             archive.extractall(root, filter="data")
@@ -26,17 +33,13 @@ def main():
             'Workspace { members: ["std", "compiler", "pkg/core", "pkg/binfmt", "pkg/diff", "pkg/verify"] }\n'
         )
         shutil.copyfile(repl, work / "compiler/repl/freehands.blood")
-        shutil.copyfile(driver, work / "driver.c")
         home = root / "home"
         home.mkdir()
         env = {key: str(home) for key in (
-            "HOME", "USERPROFILE", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA",
+            "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "LOCALAPPDATA", "APPDATA",
             "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
         )}
         env.update(
-            SYSTEMROOT=os.environ["SYSTEMROOT"], REPL_CLANG=str(clang),
-            REPL_AR=str(clang.with_name("llvm-ar.exe")),
-            BLOOD_CC=str(root / "cc.exe"), BLOOD_WIN_DIRECT_LLD="off",
             BLOOD_STD_STORE="0", BLOOD_OBJ_CACHE="off", BLOOD_JOBSERVER="off",
             BLOOD_TOOLCHAIN="local", BLOOD_TOOLCHAIN_AUTO="0", BLOOD_OFFLINE="1",
             BLOOD_DAEMON="0", BLOOD_CALLS="off",
@@ -45,11 +48,23 @@ def main():
         def run(*args):
             subprocess.run(args, cwd=work, env=env, check=True)
 
-        run(clang, "driver.c", "-o", "../cc.exe")
-        blood = root / "bin/blood.exe"
+        if windows:
+            env.update(
+                SYSTEMROOT=os.environ["SYSTEMROOT"], REPL_CLANG=str(clang),
+                REPL_AR=str(clang.with_name("llvm-ar.exe")),
+                BLOOD_CC=str(root / "cc.exe"), BLOOD_WIN_DIRECT_LLD="off",
+            )
+            shutil.copyfile(entry, work / "driver.c")
+            run(clang, "driver.c", "-o", "../cc.exe")
+            args = ["blood.repl.main"]
+        else:
+            env.update(BLOOD_CC=str(clang), BLOOD_LLVM_BIN=str(clang.parent))
+            shutil.copyfile(entry, work / "compiler/repl/freehands_entry.blood")
+            args = ["--emit", "staticlib", "blood.repl.fh_blood_main"]
+
         run(blood, "load", ".")
-        run(blood, "build", "--dev", "blood.repl.main", "-o", "../worker.lib")
-        shutil.copyfile(root / "worker.lib", output)
+        run(blood, "build", "--dev", *args, "-o", "../" + output.name)
+        shutil.copyfile(root / output.name, output)
 
 
 if __name__ == "__main__":

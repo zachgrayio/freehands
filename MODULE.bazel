@@ -49,6 +49,16 @@ http_file(
     sha256 = "14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664",
 )
 http_file(
+    name = "blood_bootstrap_linux",
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-linux-x86_64.tar.gz"],
+    sha256 = "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c",
+)
+http_file(
+    name = "blood_bootstrap_macos",
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-macos-arm64.tar.gz"],
+    sha256 = "6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a",
+)
+http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/a69a31be5a9ab6423b3dcbaa2f6f415926968ff1"],
     sha256 = "52c26d736cd2801653c637aceff75a4ef81a5ec8c7853f105ce93524ce94ba81",
