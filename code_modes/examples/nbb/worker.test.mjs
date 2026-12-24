@@ -100,3 +100,23 @@ test('a job promise saved without await cannot consume the next cell request', (
     [{ op: 'spawn', program: 'git', args: ['status'], timeout_s: 120 }, 3],
   ]);
 });
+
+test('standalone rg reports the missing fallback executable', (t) => {
+  const text = run(t, `
+    (aset js/process.env "PATH" "")
+    (js-delete js/process.env "FREEHANDS_EXE")
+    (try (run "rg" "--version") (catch :default e (println (ex-message e))))`);
+  assert.match(text, /Missing FREEHANDS_EXE/);
+});
+
+test('rg resolves a quoted Windows PATH entry', { skip: process.platform !== 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rg bin '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const program = path.join(dir, 'rg.exe');
+  fs.writeFileSync(program, ''); // Only the mock host sees the resolved command.
+  run(t, `
+    (aset js/process.env "PATH" ${JSON.stringify(`"${dir}"`)})
+    (spawn "rg" ["--version"])`, [
+    [{ op: 'spawn', program, args: ['--no-require-git', '--version'], timeout_s: 120 }, 1],
+  ]);
+});

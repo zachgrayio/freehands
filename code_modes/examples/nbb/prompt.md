@@ -6,7 +6,7 @@ Only successful cells keep their definitions. A failed cell restores the namespa
 
 Use `eval` for edits and shared state. Batch independent read-only `inspect` calls in one response. Each inspection runs in a fresh worker without notebook bindings. Do not leave unmanaged processes running.
 
-Explore source, tests and configuration together. Define helpers and use them in the same cell. Search for one short literal at a time. The command helpers use `freehands rg` if `rg` is missing from PATH. For example:
+Explore source, tests and configuration together. Define helpers and use them in the same cell. Search for one short literal at a time. If `rg` is missing from PATH, pass `rg` directly to `run`, `parallel` or `parallel-capture` to use `freehands rg`. This fallback does not apply inside shell scripts. For example:
 ```clojure
 (defn search [term] ["rg" "-nF" term "src" "tests"])
 (def results (await (parallel-capture [(search "RetryPolicy") ["git" "status"]])))

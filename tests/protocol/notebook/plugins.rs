@@ -1302,6 +1302,8 @@ fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
     let mut child = Command::new(bb_launcher())
         .arg(bb)
         .arg(&worker)
+        .env("PATH", dir.path())
+        .env_remove("FREEHANDS_EXE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()?;
@@ -1328,6 +1330,7 @@ fn babashka_launcher_bridges_protocol_frames() -> Result<()> {
         // The cell cannot reach the protocol stream through stdout or stdin.
         ("(.println System/out \"raw\") (prn (read-line))", 0, "nil"),
         (BB_SHELL, 0, "from-shell"),
+        (r#"(run "rg" "--version")"#, 1, "Missing FREEHANDS_EXE"),
         ("(throw (ex-info \"boom\" {}))", 1, "boom"),
         (
             "(println (apply str (repeat 300000 \"λ\")))",

@@ -13,7 +13,10 @@
   (if (= "rg" program)
     (if-let [rg (host/findRg)]
       (into [rg "--no-require-git"] args)
-      (into [js/process.env.FREEHANDS_EXE "rg"] args))
+      (let [exe js/process.env.FREEHANDS_EXE]
+        (when (str/blank? exe)
+          (throw (ex-info "Missing FREEHANDS_EXE: rg is not on PATH" {})))
+        (into [exe "rg"] args)))
     cmd))
 
 (defn spawn

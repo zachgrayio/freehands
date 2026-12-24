@@ -151,7 +151,8 @@ function job(request) {
 
 function findRg() {
   const name = process.platform === 'win32' ? 'rg.exe' : 'rg';
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+    const dir = process.platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
     if (!dir) continue;
     const file = path.resolve(dir, name);
     try {

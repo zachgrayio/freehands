@@ -69,7 +69,7 @@ Only successful cells keep their definitions. A failed cell restores the namespa
 
 Use `eval` for edits and shared state. Batch independent read-only `inspect` calls in one response. Each inspection runs in a fresh worker without notebook bindings. Do not leave unmanaged processes running.
 
-Explore source, tests and configuration together. Define helpers and use them in the same cell. Search for one short literal at a time. The command helpers use `freehands rg` if `rg` is missing from PATH. For example:
+Explore source, tests and configuration together. Define helpers and use them in the same cell. Search for one short literal at a time. If `rg` is missing from PATH, pass `rg` directly to `run`, `parallel` or `parallel-capture` to use `freehands rg`. This fallback does not apply inside shell scripts or to `process/shell`. For example:
 ```clojure
 (defn search [term] [\"rg\" \"-nF\" term \"src\" \"tests\"])
 (parallel [(search \"RetryPolicy\") [\"git\" \"status\"]])
@@ -93,7 +93,10 @@ Helpers are referred into `user`:
   (if (= "rg" program)
     (if-let [rg (fs/which "rg")]
       (into [(str rg) "--no-require-git"] args)
-      (into [(System/getenv "FREEHANDS_EXE") "rg"] args))
+      (let [exe (System/getenv "FREEHANDS_EXE")]
+        (when (str/blank? exe)
+          (throw (ex-info "Missing FREEHANDS_EXE: rg is not on PATH" {})))
+        (into [exe "rg"] args)))
     (vec cmd)))
 
 ;; Only the evaluation thread may use the control stream, never a future.
