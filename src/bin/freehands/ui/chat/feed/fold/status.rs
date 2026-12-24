@@ -18,11 +18,41 @@ impl Status {
         }
     }
 
-    pub(super) fn has_sample(&self) -> bool {
-        let (cpu, ram) = match self {
+    fn usage(&self) -> Sample {
+        match self {
             Self::Live(_, rx) => *rx.borrow(),
             Self::Frozen(sample) => *sample,
-        };
+        }
+    }
+    pub(super) fn compact(&self, width: usize, p: Palette) -> Line<'static> {
+        let mut line = Line::default();
+        let (cpu, ram) = self.usage();
+        let live = matches!(self, Self::Live(..));
+        for (label, value, ink) in [("CPU", cpu, p.warn), ("RAM", ram, p.good)] {
+            let Some(value) = value else { continue };
+            let color = if live { ink } else { gray(p.muted) };
+            line.push_span(format!("{label} ").fg(color));
+            if width >= 38 {
+                let used =
+                    ((value.clamp(0., 100.) * 0.05).round() as usize).max(usize::from(value > 0.));
+                line.push_span("━".repeat(used).fg(color));
+                line.push_span(
+                    "━"
+                        .repeat(5 - used)
+                        .fg(if live { p.edge } else { gray(p.edge) }),
+                );
+                line.push_span(" ");
+            }
+            line.push_span(format!("{:>5}  ", percent(value)).fg(color));
+        }
+        if line.width() > width {
+            Line::default()
+        } else {
+            line
+        }
+    }
+    pub(super) fn has_sample(&self) -> bool {
+        let (cpu, ram) = self.usage();
         cpu.is_some() || ram.is_some()
     }
 
@@ -65,11 +95,7 @@ impl Status {
         let color = if live { color } else { gray(p.muted) };
         let used = ((cells as f64 * pct.clamp(0., 100.) / 100.).round() as usize)
             .max(usize::from(pct > 0.));
-        let text = match pct {
-            v if v > 0. && v < 0.05 => "<0.1%".into(),
-            v if v < 99.95 => format!("{v:.1}%"),
-            _ => "100%".into(),
-        };
+        let text = percent(pct);
         let meter = Line::from(vec![
             label.fg(color),
             "━".repeat(used).fg(color),
@@ -82,6 +108,13 @@ impl Status {
         let x = row.right() - 1 - width;
         row.width -= width + 3;
         f.render_widget(meter, Rect { x, width, ..*row });
+    }
+}
+
+fn percent(value: f64) -> String {
+    match value {
+        v if v < 99.95 => format!("{v:.1}%"),
+        _ => "100%".into(),
     }
 }
 

@@ -1,22 +1,39 @@
 //! Local editing only. The debounced parser never shares a process with a notebook.
-use super::{Buffer, JoinSet, Modifier, Palette, Rect, Syntax, TextArea};
-use freehands::shell::{NotebookState, ToolMode};
+use crate::ui::shared::{
+    syntax::{Cell as Syntax, extension},
+    theme::Palette,
+};
+use freehands::shell::ToolMode;
 use freehands_code_mode::Diagnostic;
+use ratatui::prelude::{Buffer, Modifier, Rect};
+use ratatui_textarea::TextArea;
 use std::time::Duration;
+use tokio::task::JoinSet;
 
 const MAX_DRAFT: usize = 32 * 1024;
 #[derive(Default)]
-pub(super) struct Draft {
+pub(in crate::ui) struct Draft {
     syntax: Option<Syntax>,
     mode: Option<ToolMode>,
-    checks: JoinSet<Vec<Diagnostic>>,
+    checks: JoinSet<Option<Vec<Diagnostic>>>,
+    pub status: Status,
     errors: Vec<Diagnostic>,
+}
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Status {
+    #[default]
+    Unchecked,
+    Checking,
+    Valid,
+    Invalid,
+    Unavailable,
 }
 impl Draft {
     pub fn update(&mut self, source: &str, mode: ToolMode) {
         if source.is_empty() || source.len() > MAX_DRAFT {
-            if self.syntax.is_some() {
-                *self = Self::default();
+            *self = Self::default();
+            if source.len() > MAX_DRAFT && mode.capabilities().diagnostics {
+                self.status = Status::Unavailable;
             }
             return;
         }
@@ -24,13 +41,15 @@ impl Draft {
             return;
         }
         self.checks = JoinSet::new();
+        self.status = Status::Unchecked;
         self.errors.clear();
         self.mode = Some(mode);
-        self.syntax = Some(Syntax::syntax(
-            source.to_owned(),
-            crate::ui::shared::syntax::extension(mode),
-        ));
-        if mode.capabilities().diagnostics && !cfg!(test) && !source.trim().is_empty() {
+        self.syntax = Some(Syntax::syntax(source.to_owned(), extension(mode)));
+        if mode.capabilities().diagnostics
+            && !source.trim().is_empty()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            self.status = Status::Checking;
             let draft = source.to_owned();
             self.checks.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
@@ -41,20 +60,32 @@ impl Draft {
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .unwrap_or_default()
             });
         }
     }
     pub fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> bool {
         if let std::task::Poll::Ready(Some(result)) = self.checks.poll_join_next(cx) {
-            self.errors = result.unwrap_or_default();
+            if let Ok(Some(errors)) = result {
+                self.status = if errors.is_empty() {
+                    Status::Valid
+                } else {
+                    Status::Invalid
+                };
+                self.errors = errors;
+            } else {
+                self.status = Status::Unavailable;
+            }
             true
         } else {
             false
         }
     }
     pub fn message(&self) -> Option<&str> {
-        self.errors.first().map(|e| e.message.as_str())
+        if self.status == Status::Unavailable {
+            Some("Draft check unavailable")
+        } else {
+            self.errors.first().map(|e| e.message.as_str())
+        }
     }
     pub fn paint(&self, field: &TextArea<'_>, area: Rect, buf: &mut Buffer, p: Palette) {
         let Some(syntax) = &self.syntax else { return };
@@ -123,53 +154,11 @@ impl Draft {
     }
 }
 
-fn prefix<'a>(field: &'a TextArea<'_>) -> &'a str {
-    let cursor = field.cursor();
-    let line = &field.lines()[cursor.0];
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '.');
-    let next = line.char_indices().nth(cursor.1);
-    if field.is_selecting() || next.is_some_and(|(_, c)| word(c)) {
-        return "";
-    }
-    line[..next.map_or(line.len(), |(i, _)| i)]
-        .rsplit(|c| !word(c))
-        .next()
-        .unwrap_or_default()
-}
-pub(super) fn suggestions<'a>(
-    field: &TextArea<'_>,
-    state: &'a NotebookState,
-    mode: ToolMode,
-) -> Vec<&'a str> {
-    let prefix = prefix(field);
-    if prefix.is_empty() {
-        return vec![];
-    }
-    let words = &mode.editor().keywords;
-    let mut choices: Vec<_> = state
-        .bindings
-        .iter()
-        .map(|(_, name, _)| name.as_str())
-        .chain(words.split_whitespace())
-        .filter(|name| name.starts_with(prefix) && *name != prefix)
-        .collect();
-    choices.sort_unstable();
-    choices.dedup();
-    choices
-}
-
-pub(super) fn accept(field: &mut TextArea<'_>, state: &NotebookState, mode: ToolMode) -> bool {
-    let choices = suggestions(field, state, mode);
-    let Some(choice) = choices.first() else {
-        return false;
-    };
-    field.insert_str(&choice[prefix(field).len()..]);
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::shared::editor::accept;
+    use freehands::shell::NotebookState;
     use ratatui::prelude::Widget;
     #[test]
     fn completes_runtime_identifiers_and_marks_syntax_without_editing_source() {

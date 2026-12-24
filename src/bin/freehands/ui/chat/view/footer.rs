@@ -67,7 +67,13 @@ impl Ui {
         } else {
             ["self-managed context 🧠", "self 🧠"]
         };
-        let keys = "F4 search";
+        let keys = if self.notebook.composer.active() {
+            "Enter run · Tab complete · Esc ask"
+        } else if self.feed.notebook() {
+            "F4 search · Alt+↓ input"
+        } else {
+            "F4 search"
+        };
         let pct = self.percent.min(100);
         let percent = format!("{pct}%");
         let suffix = cost.width() + 1 + percent.len();

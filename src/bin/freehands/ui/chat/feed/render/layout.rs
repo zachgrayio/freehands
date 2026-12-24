@@ -66,6 +66,10 @@ impl Viewport {
             self.heights[slot] = None;
         }
     }
+    pub(in crate::ui::chat::feed) fn reflow(&mut self) {
+        self.heights.clear();
+        self.visible.clear();
+    }
     pub(super) fn pin(&mut self) {
         self.window.top = self.visible.first().map(|s| Anchor {
             row: s.index,

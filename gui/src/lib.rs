@@ -2,6 +2,9 @@
 #![recursion_limit = "512"]
 mod grid;
 pub use grid::{Bitmap, GridFrame, GridSize, Placement};
+
+/// Workspace sidebar width in whole grid columns at the default zoom.
+pub const SIDEBAR_COLUMNS: u16 = (navigation::SIDEBAR_WIDTH / grid::CELL + 0.5) as u16;
 use zgui::reactive::RenderEffect;
 mod input;
 mod model;

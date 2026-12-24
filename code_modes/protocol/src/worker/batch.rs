@@ -125,14 +125,15 @@ type Captured = (i32, String);
 
 pub fn run(program: &str, args: Vec<String>, env: &Env) -> Result<(i32, String, String)> {
     let (program, args) = super::resolve(program, args)?;
-    let mut child = Command::new(&program)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("Cannot run {program}"))?;
+    let mut child = super::launch(
+        Command::new(&program)
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .with_context(|| format!("Cannot run {program}"))?;
     let stdout = child.stdout.take().context("Missing stdout")?;
     let stderr = child.stderr.take().context("Missing stderr")?;
     let (stdout, stderr) = std::thread::scope(|s| {
@@ -155,14 +156,14 @@ fn capture(argv: Vec<String>, env: &Env) -> Result<Captured> {
     // Merge at the source to preserve interleaving. Drop both parent writers
     // before reading, then reap the child even if reading fails.
     let (reader, writer) = io::pipe()?;
-    let mut child = match Command::new(&program)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer)
-        .spawn()
-    {
+    let mut child = match super::launch(
+        Command::new(&program)
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone()?)
+            .stderr(writer),
+    ) {
         Ok(child) => child,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok((127, format!("{program}: command not found\n")));

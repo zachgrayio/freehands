@@ -31,8 +31,11 @@ pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
 mod monitor;
 pub(crate) mod writers;
 pub use monitor::Running;
-pub use monitor::history::active_processes;
 pub(crate) use monitor::history::track;
+pub use monitor::{
+    history::active_processes,
+    report::{ProcessInfo, ProcessReport},
+};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -312,6 +315,11 @@ impl Local {
         total
     }
     pub(crate) fn watch_process(&mut self) -> watch::Receiver<Option<Running>> {
+        // Direct execution also subscribes for history. Do not disconnect
+        // the composer that is already listening for live samples.
+        if let Some(monitor) = &self.monitor {
+            return monitor.subscribe();
+        }
         let (tx, rx) = watch::channel(None);
         self.monitor = Some(monitor::Monitor::new(tx));
         rx

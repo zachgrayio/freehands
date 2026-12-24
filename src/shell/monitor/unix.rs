@@ -2,6 +2,7 @@ use super::{ChildWrapper, Reading};
 
 pub(super) struct Sampler {
     leader: u32,
+    pub(super) members: super::Members,
     cpus: f64,
     #[cfg(target_os = "macos")]
     previous: std::collections::HashMap<i32, u64>,
@@ -16,6 +17,7 @@ impl Sampler {
     pub(super) fn for_leader(leader: u32) -> Option<Self> {
         Some(Self {
             leader,
+            members: Default::default(),
             cpus: sysconf(libc::_SC_NPROCESSORS_ONLN)? as f64,
             #[cfg(target_os = "macos")]
             previous: Default::default(),
@@ -36,7 +38,9 @@ impl Sampler {
     pub(super) async fn sample(&mut self) -> Option<Reading> {
         let leader = self.leader;
         let cpus = self.cpus;
-        tokio::task::spawn_blocking(move || {
+        let mut members = std::mem::take(&mut self.members);
+        members.rows.clear();
+        let (reading, members) = tokio::task::spawn_blocking(move || {
             let mut ticks = 0u64;
             let mut pages = 0u64;
             // Each worker/job has a dedicated subreaper. Walk its children,
@@ -52,10 +56,12 @@ impl Sampler {
                 }
                 // Processes can exit or move between reads. Check the parent
                 // again before following a possibly stale children entry.
-                if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
-                    && let Some((time, rss)) = child_stat(&stat, parent)
+                let path = std::path::PathBuf::from(format!("/proc/{pid}"));
+                if let Ok(stat) = std::fs::read(path.join("stat"))
+                    && let Some((time, rss, created)) = child_stat(&stat, parent)
                 {
                     seen.insert(pid);
+                    capture(&mut members, parent, pid, &path, created, rss);
                     ticks += time;
                     pages += rss;
                     children(pid, &mut pending);
@@ -64,13 +70,18 @@ impl Sampler {
             if seen.is_empty() {
                 return None;
             }
-            Some(Reading {
-                cpu: ticks as f64 / sysconf(libc::_SC_CLK_TCK)? as f64 / cpus,
-                ram: sysconf(libc::_SC_PHYS_PAGES).map(|all| 100.0 * pages as f64 / all as f64),
-            })
+            Some((
+                Reading {
+                    cpu: ticks as f64 / sysconf(libc::_SC_CLK_TCK)? as f64 / cpus,
+                    ram: sysconf(libc::_SC_PHYS_PAGES).map(|all| 100.0 * pages as f64 / all as f64),
+                },
+                members,
+            ))
         })
         .await
-        .ok()?
+        .ok()??;
+        self.members = members;
+        Some(reading)
     }
 }
 
@@ -93,26 +104,73 @@ fn children(pid: u32, pending: &mut Vec<(u32, u32)>) {
 }
 
 #[cfg(target_os = "linux")]
-fn child_stat(stat: &[u8], parent: u32) -> Option<(u64, u64)> {
+fn child_stat(stat: &[u8], parent: u32) -> Option<(u64, u64, u64)> {
     // The comm field can include ')' and need not be UTF-8.
     let tail = &stat[stat.iter().rposition(|&b| b == b')')? + 1..];
     let mut fields = std::str::from_utf8(tail).ok()?.split_ascii_whitespace();
     if matches!(fields.next()?, "Z" | "X") || fields.next()?.parse::<u32>().ok()? != parent {
         return None;
     }
-    // 14..17: user, kernel and reaped child times. 24: resident pages.
+    // 14..17: user, kernel and reaped child times. 22: start time. 24: RSS.
     let ticks = fields.nth(9)?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?;
-    Some((ticks, fields.nth(6)?.parse().ok()?))
+    let created = fields.nth(4)?.parse().ok()?;
+    Some((ticks, fields.nth(1)?.parse().ok()?, created))
+}
+
+#[cfg(target_os = "linux")]
+fn capture(
+    members: &mut super::Members,
+    parent: u32,
+    pid: u32,
+    path: &std::path::Path,
+    created: u64,
+    rss: u64,
+) {
+    use std::io::Read;
+    let image = std::fs::read_link(path.join("exe")).ok();
+    let mut command = None;
+    let id = (u64::from(pid), created);
+    if members.seen.len() < super::report::MEMBER_LIMIT
+        && !members.seen.contains(&id)
+        && let Ok(file) = std::fs::File::open(path.join("cmdline"))
+    {
+        let mut raw = Vec::new();
+        if file.take(16385).read_to_end(&mut raw).is_ok() && raw.len() <= 16384 {
+            command = Some(
+                String::from_utf8_lossy(&raw)
+                    .trim_end_matches('\0')
+                    .replace('\0', " "),
+            );
+        }
+    }
+    // Recheck creation time and parent before publishing any data read
+    // via this PID, which might have been reused since the previous stat.
+    if let Ok(check) = std::fs::read(path.join("stat"))
+        && child_stat(&check, parent).is_some_and(|(_, _, start)| start == created)
+    {
+        members.capture(id, || command);
+        members.rows.push(serde_json::json!({
+            "pid":pid,"parent":parent,"created":created,
+            "image":image.as_deref().map(|p|p.to_string_lossy()),
+            "running":true,"bytes":rss*sysconf(libc::_SC_PAGESIZE).unwrap_or(0)
+        }));
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl Sampler {
     pub(super) async fn sample(&mut self) -> Option<Reading> {
         let leader = self.leader as i32;
-        let (times, ram, seconds_per_tick) = tokio::task::spawn_blocking(move || group(leader))
+        self.members.rows.clear();
+        let Census {
+            times,
+            ram,
+            seconds_per_tick,
+            rows,
+        } = tokio::task::spawn_blocking(move || group(leader))
             .await
             .ok()??;
         // A PID disappearing from the process group must not subtract the
@@ -121,6 +179,7 @@ impl Sampler {
             self.ticks += ticks.saturating_sub(self.previous.get(pid).copied().unwrap_or(0));
         }
         self.previous = times;
+        self.members.rows = rows;
         Some(Reading {
             cpu: self.ticks as f64 * seconds_per_tick / self.cpus,
             ram,
@@ -129,8 +188,16 @@ impl Sampler {
 }
 
 #[cfg(target_os = "macos")]
+struct Census {
+    times: std::collections::HashMap<i32, u64>,
+    ram: Option<f64>,
+    seconds_per_tick: f64,
+    rows: Vec<serde_json::Value>,
+}
+
+#[cfg(target_os = "macos")]
 #[allow(deprecated)] // Mach timebase is needed for proc_taskinfo on Apple silicon.
-fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64>, f64)> {
+fn group(leader: i32) -> Option<Census> {
     // Keep group members even if their parent exited (Darwin has no
     // subreaper). Also follow live children across setpgid/setsid. This
     // best-effort snapshot is never used for signalling or cleanup.
@@ -162,6 +229,7 @@ fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64
     };
     enqueue(None, &mut pending);
     let mut times = std::collections::HashMap::new();
+    let mut rows = Vec::new();
     let mut rss = 0;
     while let Some((pid, parent)) = pending.pop() {
         if pid <= 0 || times.contains_key(&pid) {
@@ -191,6 +259,25 @@ fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64
         if !member || info.pbsd.pbi_status == libc::SZOMB {
             continue;
         }
+        // Reuse the verified kernel record, including for setsid descendants.
+        // Argument hints come from worker launches, not the process environment.
+        let bsd = &info.pbsd;
+        let name = if bsd.pbi_name[0] == 0 {
+            &bsd.pbi_comm[..]
+        } else {
+            &bsd.pbi_name[..]
+        };
+        let bytes: Vec<u8> = name
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as u8)
+            .collect();
+        rows.push(serde_json::json!({
+            "pid":pid, "parent":bsd.pbi_ppid,
+            "created":bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec,
+            "image":String::from_utf8_lossy(&bytes),
+            "running":true, "bytes":info.ptinfo.pti_resident_size,
+        }));
         rss += info.ptinfo.pti_resident_size;
         times.insert(
             pid,
@@ -206,7 +293,12 @@ fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64
     let ram = sysconf(libc::_SC_PHYS_PAGES)
         .zip(sysconf(libc::_SC_PAGESIZE))
         .map(|(pages, size)| 100.0 * rss as f64 / (pages * size) as f64);
-    Some((times, ram, scale.numer as f64 / scale.denom as f64 / 1e9))
+    Some(Census {
+        times,
+        ram,
+        seconds_per_tick: scale.numer as f64 / scale.denom as f64 / 1e9,
+        rows,
+    })
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -237,8 +329,15 @@ fn samples_child_in_another_session_without_following_its_parent() -> std::io::R
     // wait closes stdin before reaping the child, even if a sample failed.
     let status = child.wait()?;
     assert!(status.success());
-    let (outer, _, _) = outer.expect("test process group");
-    let (inner, _, _) = inner.expect("child process group");
+    let outer = outer.expect("test process group");
+    assert!(
+        outer
+            .rows
+            .iter()
+            .any(|r| r["pid"] == pid && r["parent"] == std::process::id())
+    );
+    let outer = outer.times;
+    let inner = inner.expect("child process group").times;
     assert_ne!(group_id, pid);
     assert!(outer.contains_key(&pid), "setsid child missing: {outer:?}");
     assert!(inner.contains_key(&pid));
@@ -250,7 +349,7 @@ fn samples_child_in_another_session_without_following_its_parent() -> std::io::R
 #[test]
 fn matches_parent_across_sessions_and_counts_reaped_children() {
     let stat = b"44 (child ) \xff) S 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 77";
-    assert_eq!(child_stat(stat, 40), Some((14, 77)));
+    assert_eq!(child_stat(stat, 40), Some((14, 77, 22)));
     assert_eq!(child_stat(stat, 41), None);
     assert_eq!(child_stat(stat, 42), None);
     // A final tick between exit and reap must not replace the last live RSS.

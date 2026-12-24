@@ -2,9 +2,25 @@
 
 A code mode is a language runtime the model invokes directly as its tool. New sessions default to [Auto mode](#auto-mode), letting the model pick the right code mode for each step rather than forcing every task through a shell.
 
-Persistent code modes (`persistent = true` in the [provider protocol](code-mode-protocol.md#handshake)—OCaml, JavaScript, Starlark, C++ and SQL) use a **collaborative notebook model**: keeping a live interpreter across turns empowers the model to hold data in memory and build up reusable helpers and abstractions throughout a session, while letting you follow its cells or run your own in **Code** (`/code`) without a model request. Non-persistent modes like Bash start fresh on each call.
+Persistent code modes (OCaml, JavaScript, Starlark, C++ and SQL) keep live interpreters across turns. You and the agent can reuse variables and helpers in the same session, either [inline in Chat](#inline-notebook) or in the dedicated worksheet (`/code`). Bash starts a fresh shell for each call.
 
 **Code runs as your user, without a sandbox.** Only use trusted projects and providers.
+
+## Inline notebook
+
+Chat opens in notebook mode in both `freehands` and `freehands --gui`. Use `/notebook` to switch between notebook and classic layouts, even during a turn, or start with `--notebook=false` for classic Chat. This changes only the display. It does not restart interpreters or change the tools available to the agent. Use `/code` for the dedicated worksheet.
+
+![Default Chat with six collapsed cells and live provider bindings](images/notebook/default.png)
+
+[All cells expanded, including a four-column weather table](images/notebook/overview.png) · [Bash](images/notebook/bash.png) · [JavaScript](images/notebook/javascript.png) · [Starlark](images/notebook/starlark.png) · [OCaml](images/notebook/ocaml.png) · [C++](images/notebook/cpp.png) · SQL ([compact](images/notebook/sql-compact.png) / [expanded](images/notebook/sql.png)).
+
+- **Read the document.** Cells start collapsed. Click a heading to show or hide its code, output and process tree. Long source and output previews expand independently. Cell numbers belong to each persistent runtime. An isolated inspection does not add bindings. Markdown examples never execute.
+- **Inspect a run.** Each cell shows CPU and RAM when sampled. These are percentages of machine capacity; completed cells keep the last sample, not the peak. Click **Processes** below the result to see observed PIDs, programs and arguments. Bash shells and JavaScript/Starlark helpers report direct launches. Other descendants are sampled on Windows, Linux and macOS, so short-lived processes may be missing. On macOS the sampler reports process names and parent links; arguments come from direct launches. The tree shows up to 128 processes. Arguments may be clipped or hidden and are not added to saved process records. The original cell source still goes into session history. Resuming shows sampled names and available parent links, not captured arguments.
+- **Inspect the session.** Click the divider or drag it right to close the pane. Click the remaining tab to restore its width. On narrow screens the pane opens over the feed. Environment shows current bindings by provider, not historical snapshots. Filter by name or click a provider to fold it. Click **Cells** to see the outline, then click a cell to expand it in the document.
+- **Choose an input.** The composer starts in **Ask ▾**. Click the label or press **Alt+↓** to select an enabled provider. Each input keeps its draft. **Tab** accepts the grey completion for a live binding or keyword. **Shift+Enter** or **Alt+Enter** inserts a newline.
+- **Run a cell between turns.** **Enter** and **Run cell** run the code locally without a model request. The border is grey during a syntax check, green on success, and red for a failed check. If you press Enter during a check, the cell runs only after the check passes. Editing cancels that pending run. **Ctrl+Enter** bypasses the check. **Esc** stops a running cell or returns from editing to Ask.
+- **Check scope.** Checks parse unsent code without executing it. A green border does not guarantee that names exist or execution will succeed. Providers without diagnostics keep the ordinary border and allow Enter without checking.
+- **Explore a table.** Click a header to sort. Use the arrows to page through the table, or click **Show more** to expand the six-row page to the full inline preview (up to 50 rows). **Show less** returns to the first page without losing your sort. For more cached rows and CSV export, open **Code**. Resuming a session shows saved text rather than live grids and never reruns the code.
 
 ## Share a REPL
 
@@ -18,7 +34,7 @@ slow.map(r => r.path)
 // ["/search", "/export"]
 ```
 
-How far over budget was `/export`? In **Code**, run this cell with **Ctrl+Enter** or **Run cell**:
+How far over budget was `/export`? Between turns, select **JavaScript** from **Ask ▾** in Chat, enter this cell and press **Enter**. In the dedicated `/code` worksheet, use **Ctrl+Enter** or **Run cell** instead:
 
 ```js
 // You
@@ -48,7 +64,7 @@ Ask the agent to save the measurements as `routes` and the records over 100 ms a
 
 ## Choose a mode
 
-The chat composer shows the active code mode. Click its label with an empty prompt to see the `/code` choices. New sessions use Auto unless you set another default. Resuming a session keeps its saved mode unless you override it at launch.
+In Ask mode, the bottom edge of the composer shows the agent’s active code mode. Click that label with an empty prompt to see the `/code` choices. The **Ask** dropdown only changes how you submit your own input. New sessions use Auto unless you set another default. Resuming a session keeps its saved mode unless you override it at launch.
 
 Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching modes saves your choice for this session and resets the interpreter.
 
@@ -57,7 +73,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [OCaml](ocaml.md) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
-| [SQL (DuckDB)](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
+| [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
@@ -69,9 +85,9 @@ New sessions default to **auto**. Enter `/code auto` between turns to switch bac
 
 The Auto label shows how many providers are ready out of those requested. For example, if you selected two providers and both are available, it shows **Auto · 2/2**. If Auto skips a provider, press **F5** to see its name and the reason. Providers you left out of your list do not count as failures.
 
-![Auto chat executing Bash, OCaml, JavaScript, Starlark, C++ and SQL (DuckDB) code modes in one session](images/auto.png)
+[See all six providers in the expanded notebook](images/notebook/overview.png).
 
-![Code view after that Auto chat showing all six live language tabs, the OCaml cell and its files binding in Environment](images/code-auto.png)
+![The optional /code worksheet with all six language tabs and a live OCaml binding](images/code-auto.png)
 
 `freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 

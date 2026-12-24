@@ -1,13 +1,15 @@
 //! Per-invocation samples for command rows and the process inspector. Key by
 //! output file, not the (potentially reused) PID or command string.
-use super::{Instant, Mutex, Path};
+use super::{
+    Instant, Mutex, Path,
+    report::{Details, Identity, MEMBER_LIMIT, ProcessReport, Usage},
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, OnceLock},
 };
 
-type Usage = (Option<f64>, Option<f64>);
 pub(super) struct Job {
     command: String,
     log: Option<crate::session::EventLog>,
@@ -19,7 +21,8 @@ pub(super) struct Job {
 struct Samples {
     cpu: Option<f64>,
     ram: Option<f64>,
-    members: indexmap::IndexMap<(u64, u64), Value>,
+    members: indexmap::IndexMap<Identity, Value>,
+    details: Details,
 }
 static JOBS: LazyLock<Mutex<HashMap<Arc<Path>, Arc<Job>>>> = LazyLock::new(Default::default);
 
@@ -77,6 +80,19 @@ pub(crate) fn track<'a>(
         finished: false,
     }
 }
+pub(in crate::shell) fn launches(
+    path: &Path,
+    parent: Option<u32>,
+    records: Vec<freehands_code_mode::Launch>,
+) {
+    if let Some(job) = lookup(path) {
+        job.samples
+            .lock()
+            .expect("process samples")
+            .details
+            .add_launches(parent, records);
+    }
+}
 pub(in crate::shell) fn job_log(path: &Path) -> Option<crate::session::EventLog> {
     lookup(path)?.log.clone()
 }
@@ -116,17 +132,23 @@ impl Track<'_> {
             .subscribe()
     }
 
-    pub(crate) async fn finish(mut self, s: &crate::session::Session) {
+    pub(crate) async fn finish(mut self, s: &crate::session::Session) -> ProcessReport {
         let job = jobs().remove(self.path);
         self.finished = true;
-        if let Some(job) = job
-            && job.has_samples()
-        {
-            let _ = s.log("resources", job.snapshot(self.path)).await;
+        if let Some(job) = job {
+            if job.has_samples() {
+                let _ = s.log("resources", job.snapshot(self.path)).await;
+            }
+            return job.report();
         }
+        ProcessReport::default()
     }
 }
 impl Job {
+    fn report(&self) -> ProcessReport {
+        let s = self.samples.lock().expect("process samples");
+        s.details.report((s.cpu, s.ram), &s.members)
+    }
     fn has_samples(&self) -> bool {
         let j = self.samples.lock().expect("process samples");
         j.cpu.is_some() || j.ram.is_some() || !j.members.is_empty()
@@ -135,21 +157,23 @@ impl Job {
         &self,
         cpu: Option<f64>,
         ram: Option<f64>,
-        #[cfg(windows)] members: &mut Vec<Value>,
+        members: &mut Vec<Value>,
+        commands: &mut Vec<(Identity, String)>,
     ) {
         let mut j = self.samples.lock().expect("process samples");
         j.cpu = cpu.or(j.cpu);
         j.ram = ram.or(j.ram);
-        #[cfg(windows)]
-        {
-            for old in j.members.values_mut() {
-                old["running"] = Value::Bool(false);
-            }
-            // Drain rather than cloning JSON. Keep the sampler's vector allocation
-            // and distinguish a reused PID by the process creation timestamp.
-            for row in members.drain(..) {
-                if let (Some(pid), Some(created)) = (row["pid"].as_u64(), row["created"].as_u64()) {
-                    j.members.insert((pid, created), row);
+        j.details.add_commands(commands);
+        for old in j.members.values_mut() {
+            old["running"] = Value::Bool(false);
+        }
+        // Drain rather than cloning JSON. Keep the sampler's vector allocation
+        // and distinguish a reused PID by the process creation timestamp.
+        for row in members.drain(..) {
+            if let (Some(pid), Some(created)) = (row["pid"].as_u64(), row["created"].as_u64()) {
+                let id = (pid, created);
+                if j.members.len() < MEMBER_LIMIT || j.members.contains_key(&id) {
+                    j.members.insert(id, row);
                 }
             }
         }
@@ -168,19 +192,11 @@ fn cached_sampler_cannot_update_a_replacement_job() {
     drop(first);
     let next = track(path, "next", None);
     let display = next.watch();
-    old.update(
-        Some(1.0),
-        None,
-        #[cfg(windows)]
-        &mut Vec::new(),
-    );
+    old.update(Some(1.0), None, &mut Vec::new(), &mut Vec::new());
     assert_eq!(*display.borrow(), (None, None));
-    lookup(path).expect("next sampler").update(
-        Some(2.0),
-        None,
-        #[cfg(windows)]
-        &mut Vec::new(),
-    );
+    lookup(path)
+        .expect("next sampler")
+        .update(Some(2.0), None, &mut Vec::new(), &mut Vec::new());
     assert_eq!(*display.borrow(), (Some(2.0), None));
 }
 
@@ -192,12 +208,12 @@ fn member_updates_move_rows_and_distinguish_reused_pids() {
     let job = lookup(path).expect("registered job");
     let row = |created, bytes| json!({"pid":7,"created":created,"bytes":bytes,"running":true});
     let mut rows = vec![row(1, 10)];
-    job.update(None, None, &mut rows);
+    job.update(None, None, &mut rows, &mut Vec::new());
     assert!(rows.is_empty());
     rows.push(row(1, 20));
-    job.update(None, None, &mut rows);
+    job.update(None, None, &mut rows, &mut Vec::new());
     rows.push(row(2, 30));
-    job.update(None, None, &mut rows);
+    job.update(None, None, &mut rows, &mut Vec::new());
     let snapshot = job.snapshot(path);
     assert_eq!(snapshot["members"].as_array().expect("members").len(), 2);
     assert_eq!(snapshot["members"][0]["bytes"], 20);
@@ -205,4 +221,37 @@ fn member_updates_move_rows_and_distinguish_reused_pids() {
     assert_eq!(snapshot["members"][1], row(2, 30));
     drop(tracking);
     assert!(!jobs().contains_key(path));
+}
+
+#[test]
+fn process_arguments_do_not_enter_resource_logs() {
+    let path = Path::new("process-arguments");
+    let _tracking = track(path, "cell", None);
+    let job = lookup(path).expect("active job");
+    let mut rows = vec![json!({"pid":1,"created":1,"image":"app"})];
+    let mut commands = vec![((1, 1), "app --example=private".to_owned())];
+    job.update(None, None, &mut rows, &mut commands);
+    assert_eq!(
+        job.report().members[0].command.as_deref(),
+        Some("app --example=private")
+    );
+    assert!(!job.snapshot(path).to_string().contains("private"));
+}
+
+#[test]
+fn member_history_caps_new_identities_but_refreshes_known_ones() {
+    let path = Path::new("bounded-member-history");
+    let _tracking = track(path, "test", None);
+    let job = lookup(path).expect("active job");
+    let row = |pid: usize| json!({"pid":pid,"created":1,"running":true});
+    let mut rows = (1..=MEMBER_LIMIT).map(row).collect();
+    job.update(None, None, &mut rows, &mut Vec::new());
+    rows.extend([row(MEMBER_LIMIT + 1), row(1)]);
+    job.update(None, None, &mut rows, &mut Vec::new());
+    let snapshot = job.snapshot(path);
+    let members = snapshot["members"].as_array().expect("members");
+    assert_eq!(members.len(), MEMBER_LIMIT);
+    assert_eq!(members[0]["running"], true);
+    assert_eq!(members[1]["running"], false);
+    assert!(rows.is_empty());
 }

@@ -1,10 +1,10 @@
 use super::*;
 #[test]
-fn code_is_the_canonical_notebook_command() {
+fn notebook_presentation_and_code_view_are_distinct() {
     for name in ["code", "notebook"] {
         assert_eq!(
             Slash::from_str(name, false).expect("code command").name(),
-            "code"
+            name
         );
     }
 }

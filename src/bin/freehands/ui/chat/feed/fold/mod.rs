@@ -1,5 +1,8 @@
 //! One logical feed row per disclosure. Cache byte offsets, not styled rows.
+mod cell;
 mod diff;
+mod notebook;
+mod processes;
 mod status;
 use status::Status;
 mod updates;
@@ -14,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub(super) struct Fold {
+    notebook: bool,
     title: String,
     open: bool,
     content: Content,
@@ -48,12 +52,7 @@ struct Output {
 struct Section {
     text: String,
     // Keep collapsed cells cheap, including on long journal replays.
-    notebook: Option<
-        Box<(
-            freehands::shell::ToolMode,
-            std::sync::OnceLock<syntax::Cell>,
-        )>,
-    >,
+    notebook: Option<Box<cell::Cell>>,
     starts: Vec<usize>,
     full: bool,
     omitted: usize,
@@ -66,14 +65,23 @@ fn command_row(compact: bool) -> usize {
 
 impl Fold {
     pub(super) fn meter_layout_changed(&self) -> bool {
-        matches!(&self.content, Content::Tool { titled: false, compact, status, .. }
+        !self.notebook
+            && matches!(&self.content, Content::Tool { titled: false, compact, status, .. }
             if *compact == status.has_sample())
     }
     pub(super) fn is_group(&self) -> bool {
         matches!(self.content, Content::Tasks { .. })
     }
     pub(super) fn layout(&mut self, width: u16) -> usize {
-        if self.hidden {
+        if self.notebook {
+            match &mut self.content {
+                Content::Tasks { .. } => return 0,
+                Content::Tool {
+                    command, output, ..
+                } => return cell::layout(command, output.as_mut(), width),
+                Content::Diff(_) => (),
+            }
+        } else if self.hidden {
             return match &self.content {
                 Content::Diff(diff) => diff.peer_notices().count(),
                 _ => 0,
@@ -120,7 +128,7 @@ impl Fold {
     }
 
     pub(super) fn action(&self, row: usize, x: u16, width: u16) -> Option<(&Action, bool)> {
-        if self.hidden {
+        if self.hidden && !self.notebook {
             return None;
         }
         let Content::Diff(diff) = &self.content else {
@@ -144,7 +152,7 @@ impl Fold {
     }
     // Return the header to keep in sight, relative to the top of the fold.
     pub(super) fn toggle(&mut self, offset: usize, x: u16, width: u16) -> Option<usize> {
-        if self.hidden {
+        if self.hidden && !self.notebook {
             return None;
         }
         match &mut self.content {
@@ -156,6 +164,9 @@ impl Fold {
                 compact,
                 ..
             } => {
+                if self.notebook {
+                    return cell::toggle(command, offset, x, width);
+                }
                 let header = command_row(*compact);
                 if !self.open || offset <= header {
                     command.full = false;
@@ -182,7 +193,11 @@ impl Fold {
     }
 
     pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
+        if self.notebook && matches!(self.content, Content::Tool { .. }) {
+            return self.draw_cell(f, rect, cut, p);
+        }
         if self.hidden
+            && !self.notebook
             && let Content::Diff(diff) = &self.content
         {
             for (notice, row) in diff.peer_notices().skip(cut).zip(rect.rows()) {
@@ -245,7 +260,7 @@ impl Fold {
                 let label = if titled {
                     title
                 } else if let Some(cell) = &command.notebook {
-                    cell.0.label()
+                    cell.mode.label()
                 } else {
                     "Code"
                 };
@@ -294,11 +309,11 @@ impl Section {
     fn layout(&mut self, width: u16, preview: usize) {
         self.starts.clear();
         if let Some(cell) = &self.notebook
-            && cell.0.is_notebook()
+            && cell.mode.is_notebook()
         {
             let cell = cell
-                .1
-                .get_or_init(|| syntax::Cell::notebook(&self.text, cell.0));
+                .syntax
+                .get_or_init(|| syntax::Cell::notebook(&self.text, cell.mode));
             wrap(&cell.text, width, &mut self.starts, usize::MAX);
             self.full = true;
             return;
@@ -327,7 +342,7 @@ impl Section {
                 format!("▸ +{} {noun} · Show all", self.omitted)
             };
             line.push_span(action.fg(p.accent).underlined());
-        } else if let Some(cell) = self.notebook.as_ref().and_then(|c| c.1.get()) {
+        } else if let Some(cell) = self.notebook.as_ref().and_then(|c| c.syntax.get()) {
             let text = segment(&cell.text, &self.starts, i);
             cell.draw(line, self.starts[i], text.len(), p);
         } else {

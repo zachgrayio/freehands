@@ -1,4 +1,4 @@
-# SQL (DuckDB)
+# SQL
 
 SQL ships with every [Freehands build](../../docs/getting-started.md#install). Run `freehands --tool sql` or switch between turns with `/code sql`. No database server or external DuckDB installation is required.
 
@@ -36,7 +36,7 @@ Run a cell with **Ctrl+Enter** in **Code** (`/code`). DuckDB syntax-checks draft
 - **Browse and sort:** Use **▲ ▼** / **◀ ▶** (or **Alt+arrows**, **Alt+Home/End**) to page rows and columns; click a column heading to cycle ascending, descending, and original order (nulls stay last).
 - **Export CSV:** Click **CSV** or press **Alt+E** to save cached rows in the current sort order to Downloads (or home). Paging, sorting and exporting read the temporary row cache without rerunning SQL.
 - **Limits:** The live cache holds up to 16 MiB of encoded rows, 500,000 fields, 64 columns and 64 KiB per field (**CSV preview** marks a truncated cache; use `COPY (SELECT …) TO 'results.csv' (FORMAT CSV, HEADER true);` for full exports). Each text preview caps at 50 rows and 64 columns within 64 KiB per cell.
-- **History & schema:** **F6** opens text history; **F7** toggles the filterable Environment pane (tables, views, variables and macros). Use `DESCRIBE name;` for full schemas.
+- **History & schema:** **F6** opens text history; click **Environment** to toggle the filterable pane (tables, views, variables and macros). Use `DESCRIBE name;` for full schemas.
 
 ## Example notebook
 

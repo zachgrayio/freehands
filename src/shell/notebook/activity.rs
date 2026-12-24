@@ -74,6 +74,7 @@ impl Inspection<'_> {
             title: args.description.chars().take(256).collect(),
             code: preview(&args.command),
             output,
+            output_file: None,
             table: None,
             table_file: None,
             failed,
