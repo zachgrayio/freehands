@@ -23,7 +23,7 @@ pub(super) enum Command {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Install a trusted provider from $FREEHANDS_HOME/code_modes/NAME/.
+    /// Install a pending user or optional distribution provider by name.
     Install {
         name: ToolMode,
         /// Approve runtime installation and worker verification without prompting.
@@ -44,7 +44,8 @@ impl Command {
                 for mode in installed {
                     println!("{}", mode.name());
                 }
-                for mode in pending {
+                for provider in pending {
+                    let mode = provider.mode;
                     println!(
                         "{} (pending: code_mode install {})",
                         mode.name(),
@@ -78,7 +79,17 @@ impl Command {
                     name.install(home, &dir)?;
                 }
             }
-            Self::Install { name, yes } => install(home, name, &name.directory(home), yes).await?,
+            Self::Install { name, yes } => {
+                let (installed, pending) =
+                    ToolMode::catalog(home, |e| eprintln!("Warning: {e:#}"))?;
+                ensure!(
+                    !installed.contains(&name),
+                    "{} is already installed",
+                    name.name()
+                );
+                let provider = pending.iter().find(|p| p.mode == name).with_context(|| format!("No pending provider named {}. Run code_mode list to see available providers.", name.name()))?;
+                install(home, name, &provider.directory, yes).await?;
+            }
             Self::Remove { name } => name.uninstall(home)?,
             Self::Check { name } => {
                 name.register(home).await?;

@@ -13,12 +13,15 @@ use anyhow::{Result, ensure};
 use crossterm::event::{
     Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseButton, MouseEventKind as Mouse,
 };
-use freehands::shell::ToolMode;
+use freehands::shell::{PendingProvider, ToolMode, VerifiedInstall};
 use ratatui::layout::{Position, Rect};
 use ratatui_textarea::{CursorMove, TextArea};
 use schema::{Field, Kind};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 use tokio::task::JoinHandle;
 
 #[derive(Default)]
@@ -53,8 +56,8 @@ pub(super) struct Applied {
 }
 
 enum Completion {
-    Loaded(Value, Vec<ToolMode>, Vec<ToolMode>),
-    Installed(ToolMode),
+    Loaded(Value, Vec<ToolMode>, Vec<PendingProvider>),
+    Verified(Box<VerifiedInstall>),
     Prepared(freehands::agent::PreparedCodeMode),
     Applied(Applied),
 }
@@ -72,6 +75,16 @@ fn save(home: &Path, original: &Value, draft: &Value) -> Result<Theme> {
     Ok(theme)
 }
 
+impl Drop for Menu {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job
+            && !self.committing
+        {
+            job.abort();
+        }
+    }
+}
+
 impl Menu {
     pub fn active(&self) -> bool {
         self.page.is_some()
@@ -84,7 +97,7 @@ impl Menu {
         self.page = Some(Box::new(Editor::new(home.clone(), scope)));
         self.job = Some(tokio::task::spawn_blocking(move || {
             let (mut plugins, pending) = ToolMode::catalog(&home, |_| {})?;
-            plugins.extend(&pending);
+            plugins.extend(pending.iter().map(|p| p.mode));
             Ok(Completion::Loaded(
                 freehands::config(&home)?,
                 plugins,
@@ -111,7 +124,15 @@ impl Menu {
         let Some(job) = &mut self.job else {
             return std::future::pending().await;
         };
-        let result = job.await.map_err(anyhow::Error::from).and_then(|r| r);
+        // An idle terminal has no redraw timer. Wake it only while installing.
+        let installing = self
+            .page
+            .as_ref()
+            .is_some_and(|page| matches!(page.focus, Focus::Install(_, Install::Running(_))));
+        let result = tokio::select! {
+            done = job => done.map_err(anyhow::Error::from).and_then(|r| r),
+            () = tokio::time::sleep(super::chat::SPINNER_TICK), if installing => return None,
+        };
         self.job = None;
         self.committing = false;
         let page = self.page.as_mut()?;
@@ -123,20 +144,24 @@ impl Menu {
                 page.data = value;
                 page.sync_text();
             }
-            Ok(Completion::Installed(mode)) => {
-                page.pending.retain(|id| *id != mode);
-                page.focus = Focus::Form;
-                self.start_apply();
+            Ok(Completion::Verified(install)) => {
+                // No await between accepting a completed job and publishing it.
+                // Cancel drops the job's result instead, even if it just finished.
+                match install.publish() {
+                    Ok(mode) => {
+                        page.pending.retain(|p| p.mode != mode);
+                        page.focus = Focus::Form;
+                        self.start_apply();
+                    }
+                    Err(e) => page.failed(e),
+                }
             }
             Ok(Completion::Prepared(providers)) => self.commit(Some(providers)),
             Ok(Completion::Applied(applied)) => {
                 self.page = None;
                 return Some(applied);
             }
-            Err(e) => {
-                page.focus = Focus::Form;
-                page.message = clean(&format!("{e:#}"));
-            }
+            Err(e) => page.failed(e),
         }
         None
     }
@@ -145,12 +170,12 @@ impl Menu {
     fn start_apply(&mut self) {
         let Some(page) = &mut self.page else { return };
         let providers = page.configured_providers();
-        if let Some(&mode) = page
+        if let Some(index) = page
             .pending
             .iter()
-            .find(|m| page.data["tool"] == m.name() || providers.contains(m))
+            .position(|p| page.data["tool"] == p.mode.name() || providers.contains(&p.mode))
         {
-            page.focus = Focus::Install(mode);
+            page.focus = Focus::Install(index, Install::Confirm(false));
             page.hits.clear();
             return;
         }
@@ -187,19 +212,28 @@ impl Menu {
             if cancel {
                 job.abort();
                 self.job = None;
-                self.page = None;
+                if matches!(page.focus, Focus::Install(_, Install::Running(_))) {
+                    page.focus = Focus::Form;
+                    page.hits.clear();
+                    page.message = "Installation canceled. Settings not applied.".into();
+                } else {
+                    self.page = None;
+                }
             }
             return;
         }
         match page.input(event) {
             Ok(Action::Close) => self.page = None,
             Ok(Action::Apply) => self.start_apply(),
-            Ok(Action::Install(mode)) => {
+            Ok(Action::Install(index)) => {
                 let home = page.home.clone();
+                let provider = page.pending[index].clone();
+                page.focus = Focus::Install(index, Install::Running(Instant::now()));
+                page.hits.clear();
                 self.job = Some(tokio::spawn(async move {
-                    mode.install_with_mise(&home, &mode.directory(&home))
-                        .await?;
-                    Ok(Completion::Installed(mode))
+                    Ok(Completion::Verified(Box::new(
+                        provider.verify(&home).await?,
+                    )))
                 }));
             }
             Err(e) => page.message = clean(&format!("{e:#}")),
@@ -212,7 +246,13 @@ enum Action {
     None,
     Close,
     Apply,
-    Install(ToolMode),
+    Install(usize),
+}
+#[derive(PartialEq)]
+enum Install {
+    Confirm(bool),
+    Running(Instant),
+    Failed,
 }
 #[derive(PartialEq)]
 enum Focus {
@@ -221,7 +261,7 @@ enum Focus {
     Entry,
     Choice(usize),
     Providers(usize),
-    Install(ToolMode),
+    Install(usize, Install),
     Confirm,
 }
 #[derive(Clone, Copy)]
@@ -244,7 +284,7 @@ struct Editor {
     data: Value,
     fields: Vec<Field>,
     plugins: Vec<ToolMode>,
-    pending: Vec<ToolMode>,
+    pending: Vec<PendingProvider>,
     providers: Vec<ToolMode>,
     selected: usize,
     top: usize,
@@ -288,6 +328,14 @@ impl Editor {
             hits: Vec::new(),
             form: Rect::default(),
             json: Rect::default(),
+        }
+    }
+    fn failed(&mut self, e: anyhow::Error) {
+        self.message = clean(&format!("{e:#}"));
+        if let Focus::Install(i, _) = self.focus {
+            self.focus = Focus::Install(i, Install::Failed);
+        } else {
+            self.focus = Focus::Form;
         }
     }
     fn sync_text(&mut self) {
@@ -495,18 +543,46 @@ impl Editor {
                 Action::None
             });
         }
-        self.message.clear();
-        if let Focus::Install(mode) = self.focus {
-            if matches!(hit, Some(Hit::Back)) || matches!(key, Some(Key::Esc | Key::Char('n'))) {
-                self.focus = Focus::Form;
-            } else if matches!(hit, Some(Hit::Install))
-                || (matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == Key::Char('y') && k.modifiers.is_empty())
-                    && self.hits.iter().any(|(_, hit)| matches!(hit, Hit::Install)))
+        if let Focus::Install(index, ref mut state) = self.focus {
+            let press = match event {
+                Event::Key(k)
+                    if k.kind == KeyEventKind::Press && (k.modifiers - Mod::SHIFT).is_empty() =>
+                {
+                    Some(k.code)
+                }
+                _ => None,
+            };
+            if matches!(hit, Some(Hit::Back))
+                || matches!(press, Some(Key::Esc | Key::Char('n' | 'N')))
             {
-                return Ok(Action::Install(mode));
+                self.focus = Focus::Form;
+            } else if let Install::Confirm(yes) = state {
+                // Don't approve from typeahead or a terminal too small to show the prompt.
+                if self.hits.iter().any(|(_, hit)| matches!(hit, Hit::Install)) {
+                    match press {
+                        Some(Key::Tab | Key::BackTab) => *yes = !*yes,
+                        Some(Key::Right) => *yes = true,
+                        Some(Key::Left) => *yes = false,
+                        Some(Key::Enter) if !*yes => self.focus = Focus::Form,
+                        Some(Key::Char('y' | 'Y') | Key::Enter) => {
+                            return Ok(Action::Install(index));
+                        }
+                        _ if matches!(hit, Some(Hit::Install)) => {
+                            return Ok(Action::Install(index));
+                        }
+                        _ => (),
+                    }
+                }
+            } else if press == Some(Key::Enter) {
+                self.focus = Focus::Form;
+            }
+            if self.focus == Focus::Form {
+                self.hits.clear();
+                self.message.clear();
             }
             return Ok(Action::None);
         }
+        self.message.clear();
         let apply = matches!(hit, Some(Hit::Apply)) || (ctrl && key == Some(Key::Char('s')));
         if self.focus == Focus::Confirm && !apply {
             if key == Some(Key::Enter) {
@@ -655,7 +731,7 @@ impl Editor {
                     }
                 }
             }
-            Focus::Confirm | Focus::Install(_) => (),
+            Focus::Confirm | Focus::Install(..) => (),
         }
         Ok(Action::None)
     }

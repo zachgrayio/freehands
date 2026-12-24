@@ -63,7 +63,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 
 Run `freehands code_mode list` to see installed and pending modes. Register a trusted directory with `freehands code_mode add DIRECTORY`. Freehands reads its name from `plugin.toml`.
 
-For [providers with locked mise tools](code-mode-protocol.md#install-locked-runtime-tools-with-mise), you can also put the provider in `$FREEHANDS_HOME/code_modes/NAME/`. Run `freehands code_mode install NAME` or select the pending provider in `/settings` and choose **Apply**. Review the files before approving: installation downloads tools and runs the worker as your user.
+Freehands discovers [providers with locked mise tools](code-mode-protocol.md#install-locked-runtime-tools-with-mise) in `$FREEHANDS_HOME/code_modes/NAME/` and in `optional_code_modes/NAME/` beside the executable. For a pending provider, run `freehands code_mode install NAME` or select it in `/settings` and choose **Apply**. Review the source before choosing **Yes**: installation downloads tools and runs the worker as your user. **Cancel** or **Esc** stops installation without applying your draft.
 
 ## Auto mode
 

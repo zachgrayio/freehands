@@ -17,7 +17,7 @@ pub use notebook::{
 
 mod plugin;
 pub(crate) use plugin::AutoProviders;
-pub use plugin::ToolMode;
+pub use plugin::{PendingProvider, ToolMode, VerifiedInstall};
 pub(crate) fn notebook_mcp(mode: ToolMode, exe: &str) -> String {
     format!(
         "Use {} to invoke {exe:?} mcp tools SERVER or {exe:?} mcp call SERVER TOOL JSON.",

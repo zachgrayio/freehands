@@ -48,7 +48,7 @@ fn fake_mise(bin: &Path) -> Result<()> {
     #[cfg(windows)]
     fs::write(
         bin.join("mise.cmd"),
-        "@echo off\r\n>>calls echo %~1 %~2\r\nif exist fail exit /b 1\r\nif \"%~1\"==\"which\" echo %TEST_TOOL%\r\n",
+        "@echo off\r\n>>calls echo %~1 %~2\r\nif exist fail exit /b 1\r\nif exist wait.py \"%TEST_TOOL%\" -I wait.py\r\nif \"%~1\"==\"which\" echo %TEST_TOOL%\r\n",
     )?;
     #[cfg(unix)]
     {
@@ -56,7 +56,7 @@ fn fake_mise(bin: &Path) -> Result<()> {
         let mise = bin.join("mise");
         fs::write(
             &mise,
-            "#!/bin/sh\necho \"$*\" >> calls\nif test -f fail; then exit 1; fi\nif test \"$1\" = which; then echo \"$TEST_TOOL\"; fi\n",
+            "#!/bin/sh\necho \"$*\" >> calls\nif test -f fail; then exit 1; fi\nif test -f wait.py; then exec \"$TEST_TOOL\" -I wait.py; fi\nif test \"$1\" = which; then echo \"$TEST_TOOL\"; fi\n",
         )?;
         fs::set_permissions(mise, fs::Permissions::from_mode(0o755))?;
     }
@@ -109,12 +109,38 @@ async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
     term.type_keys("\t\x01\x1b[200~{\"auto_providers\":[\"python\",\"extra\"]}\x1b[201~");
     term.until("Modified").await;
     term.type_keys("\x13");
-    term.until("Trust and install extra?").await;
+    term.until("Install extra via mise?").await;
     ensure!(!dir.join("calls").exists());
     assert_eq!(
         freehands::config(home)?["auto_providers"],
         json!(["python"])
     );
+    // Stall the installer on a real socket. Cancel must stop the process,
+    // leave the draft available, and never publish a late registration.
+    let control = TcpListener::bind("127.0.0.1:0").await?;
+    let wait = dir.join("wait.py");
+    fs::write(
+        &wait,
+        format!(
+            "import socket\nsocket.create_connection(('127.0.0.1', {}), 30).recv(1)\n",
+            control.local_addr()?.port()
+        ),
+    )?;
+    term.type_keys("y");
+    term.until("Installing extra").await;
+    let (stream, _) = timeout(Duration::from_secs(10), control.accept()).await??;
+    term.type_keys("\x1b");
+    term.until("Installation canceled").await;
+    reaped(stream).await?;
+    ensure!(!home.join("code_modes/extra.toml").exists());
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["python"])
+    );
+    fs::remove_file(wait)?;
+    fs::remove_file(dir.join("calls"))?;
+    term.type_keys("\x13");
+    term.until("Install extra via mise?").await;
     term.type_keys("y");
     term.until("Auto providers · python, extra").await;
     assert_eq!(
@@ -249,6 +275,89 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
     Ok(())
 }
 
+fn private_host(dir: &Path) -> Result<std::path::PathBuf> {
+    let host = dir.join(format!("freehands{}", std::env::consts::EXE_SUFFIX));
+    // Hard-link the binary, not the runfiles symlink: current_exe determines
+    // where the host looks for bundled manifests.
+    let source = fs::canonicalize(crate::host::executable())?;
+    if fs::hard_link(&source, &host).is_err() {
+        fs::copy(source, &host)?;
+    }
+    Ok(host)
+}
+
+#[test]
+fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let host = private_host(root)?;
+    let home = root.join("home");
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    fake_mise(&bin)?;
+    let python = std::path::absolute(python_executable()?)?;
+    let shipped = root.join("optional_code_modes/python");
+    let manual = home.join("code_modes/python");
+    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+        .replace("/usr/bin/python3", "{tool:python}");
+    let stage = |dir: &Path| -> Result<()> {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join("plugin.toml"), &spec)?;
+        fs::write(
+            dir.join("worker.py"),
+            include_str!("../../../code_modes/examples/python/worker.py"),
+        )?;
+        fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
+        fs::write(dir.join("mise.lock"), "fixture")?;
+        Ok(())
+    };
+    stage(&shipped)?;
+    let run = |home: &Path, args: &[&str]| -> Result<String> {
+        let out = Command::new(&host)
+            .env_remove("FREEHANDS_TEST_HOST")
+            .env("FREEHANDS_HOME", home)
+            .env("PATH", &bin)
+            .env("TEST_TOOL", &python)
+            .arg("code_mode")
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let pending = "python (pending: code_mode install python)";
+    assert_eq!(run(&home, &["list"])?.trim(), pending);
+    let err = run(&home, &["check", "python"]).expect_err("not installed yet");
+    ensure!(
+        err.to_string().contains("code_mode install python"),
+        "{err}"
+    );
+    ensure!(!shipped.join("calls").exists());
+    run(&home, &["install", "--yes", "python"])?;
+    assert_eq!(run(&home, &["list"])?.trim(), "python");
+    run(&home, &["check", "python"])?;
+    assert!(home.join("code_modes/python.toml").is_file());
+    assert!(!home.join("config.json").exists());
+    assert_eq!(run(&root.join("other"), &["list"])?.trim(), pending);
+    run(&home, &["remove", "python"])?;
+    assert_eq!(run(&home, &["list"])?.trim(), pending);
+    stage(&manual)?;
+    assert_eq!(run(&home, &["list"])?.trim(), pending);
+    run(&home, &["install", "--yes", "python"])?;
+    for dir in [&manual, &shipped] {
+        assert_eq!(
+            fs::read_to_string(dir.join("calls"))?
+                .lines()
+                .collect::<Vec<_>>(),
+            ["install --locked", "which python"]
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
     // Stage a private bundle so this works both with and without a system SDK.
@@ -272,15 +381,7 @@ async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
             serde_json::to_string(&provider("bash"))?
         ),
     )?;
-    let host = dir
-        .path()
-        .join(format!("freehands{}", std::env::consts::EXE_SUFFIX));
-    // Hard-link the binary, not the runfiles symlink: current_exe determines
-    // where the host looks for bundled manifests.
-    let source = fs::canonicalize(crate::host::executable())?;
-    if fs::hard_link(&source, &host).is_err() {
-        fs::copy(source, &host)?;
-    }
+    let host = private_host(dir.path())?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut child = tokio::process::Command::new(&host)
         .env_remove("FREEHANDS_TEST_HOST")

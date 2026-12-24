@@ -1,9 +1,13 @@
 //! Install-time only. The saved plugin is an ordinary v1 manifest: neither
 //! discovery nor execution needs to load a mise config or run a shim.
-use super::{Plugin, ToolMode, host_executable};
+use super::{PendingProvider, Plugin, Registry, ToolMode, host_executable};
 use crate::shell::command;
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeSet, path::Path, process::Stdio};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 
 // Never let installer output corrupt the TUI. Surface stderr only on failure.
 async fn run(mut cmd: process_wrap::tokio::CommandWrap, label: &str) -> Result<Vec<u8>> {
@@ -111,10 +115,39 @@ impl Plugin {
     }
 }
 
+/// A checked worker. Dropping it before publication leaves no registration.
+pub struct VerifiedInstall {
+    mode: ToolMode,
+    plugin: Plugin,
+    target: PathBuf,
+    registry: &'static Registry,
+}
+
+impl VerifiedInstall {
+    /// Publish only after the UI has accepted the result of the cancellable job.
+    pub fn publish(self) -> Result<ToolMode> {
+        self.plugin.persist(&self.target)?;
+        self.registry.append(self.mode, self.plugin);
+        Ok(self.mode)
+    }
+}
+
+impl PendingProvider {
+    /// Provision and check this provider after the user approves its source.
+    pub async fn verify(self, home: &Path) -> Result<VerifiedInstall> {
+        self.mode.verify_mise(home, &self.directory).await
+    }
+}
+
 impl ToolMode {
     /// Install tools from a trusted provider's mise.lock and verify the worker
     /// before publishing its registration. Never called for implicit discovery.
     pub async fn install_with_mise(self, home: &Path, directory: &Path) -> Result<()> {
+        self.verify_mise(home, directory).await?.publish()?;
+        Ok(())
+    }
+
+    async fn verify_mise(self, home: &Path, directory: &Path) -> Result<VerifiedInstall> {
         let target = self.install_target(home, Some(directory))?;
         // Use the physical parent for mise's config ceiling even for a
         // symlinked directory or a relative path containing `..`.
@@ -137,9 +170,11 @@ impl ToolMode {
             .env("FREEHANDS_HOME", stage.path())
             .args(["code_mode", "check", self.name()]);
         run(check, "Code mode check").await?;
-        let registry = super::Registry::user(home)?;
-        plugin.persist(&target)?;
-        registry.append(self, plugin);
-        Ok(())
+        Ok(VerifiedInstall {
+            mode: self,
+            plugin,
+            target,
+            registry: Registry::user(home)?,
+        })
     }
 }

@@ -51,10 +51,17 @@ If a trusted provider needs an external runtime, it can ship `mise.toml` and `mi
 
 ### Use an existing provider
 
-Freehands detects mise when a provider has `mise.toml` and uses `{tool:NAME}` in its command or arguments. Choose one location:
+Freehands detects mise when a provider has `mise.toml` and uses `{tool:NAME}` in its command or arguments. `freehands code_mode list` shows installed and pending providers. The source determines how to install one:
 
-- **Provider directory outside Freehands:** run `freehands code_mode add ./path/to/provider`. Freehands reads the name from `plugin.toml` and asks before installing tools.
-- **Inside Freehands:** put the files in `$FREEHANDS_HOME/code_modes/NAME/`, where `NAME` matches the manifest. `freehands code_mode list` shows the provider as pending. Run `freehands code_mode install NAME`, or select it under `tool` or `auto_providers` in **Settings**, then choose **Apply**. Review the path and confirm each provider separately. Back returns to the draft. Canceling settings does not undo an installation you already approved.
+| Source | Installation |
+|---|---|
+| `optional_code_modes/NAME/` beside the Freehands executable | Already discoverable. Use Settings or `freehands code_mode install NAME`. |
+| `$FREEHANDS_HOME/code_modes/NAME/` | Use Settings or `freehands code_mode install NAME`. This directory takes precedence over a shipped definition with the same ID. |
+| Another trusted directory | Run `freehands code_mode add ./path/to/provider`. Freehands reads the ID from `plugin.toml` and asks before installing tools. |
+
+In both discovery directories, `NAME` must match the manifest. A shipped optional definition is not an installed worker: it never joins the default Auto list. Installation saves a per-user registration, not a change to the distribution. Removing that registration makes the definition pending again.
+
+In **Settings**, select the pending provider under `tool` or `auto_providers` and choose **Apply**. Review the directory shown in the **Install … via mise?** dialog. Choose **Yes** (`Y`) to download locked tools and verify the worker, or **No** (default) to return to the draft. Use **Cancel** or **Esc** during installation to stop it. A canceled or failed installation does not register that provider or apply the draft. You can retry with **Apply**. Each provider needs separate approval. Completed installs and mise's tool cache survive cancellation. Re-enabling an installed provider does not invoke mise.
 
 The CLI defaults to **No**. For unattended installation, use `--yes` after reviewing the files. The legacy `add --mise NAME DIRECTORY` form still explicitly approves installation. Listing providers, opening Settings and starting a session never grant approval or install anything.
 

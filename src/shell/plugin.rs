@@ -1,6 +1,7 @@
 //! Discovery reads manifests without executing code. Sessions select providers
 //! independently; only immutable metadata and negotiated prompts are shared.
 mod mise;
+pub use mise::VerifiedInstall;
 
 use anyhow::{Context, Result, ensure};
 use arrayvec::ArrayString;
@@ -89,6 +90,19 @@ struct Plugin {
     #[serde(default)]
     editor: freehands_code_mode::Editor,
 }
+/// A provider awaiting explicit approval. Keep the displayed source and the
+/// installation path together, even if another provider appears meanwhile.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct PendingProvider {
+    /// Manifest ID, also the name of the directory.
+    pub mode: ToolMode,
+    /// Display name for the approval dialog.
+    pub label: String,
+    /// The trusted user or distribution directory containing plugin.toml.
+    pub directory: PathBuf,
+}
+
 struct Prompt {
     instructions: String,
     with_jobs: Option<String>,
@@ -171,17 +185,16 @@ static BUNDLED: std::sync::LazyLock<Vec<(ToolMode, Plugin)>> = std::sync::LazyLo
     plugins
 });
 fn discover(root: &Path) -> Vec<(ToolMode, Plugin)> {
-    discover_with(root, &mut Vec::new(), |_| {})
+    discover_with(&root.join("code_modes"), &mut Vec::new(), |_| {})
 }
 
 fn discover_with(
-    root: &Path,
-    pending: &mut Vec<ToolMode>,
+    directory: &Path,
+    pending: &mut Vec<PendingProvider>,
     mut warn: impl FnMut(anyhow::Error),
 ) -> Vec<(ToolMode, Plugin)> {
     let mut found = Vec::new();
-    let directory = root.join("code_modes");
-    let entries = match std::fs::read_dir(&directory) {
+    let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
@@ -217,7 +230,14 @@ fn discover_with(
                 .map_err(anyhow::Error::msg)?;
             let plugin = Plugin::parse(&file, id.name())?;
             if manual && plugin.needs_mise(&path)? {
-                pending.push(id);
+                pending.push(PendingProvider {
+                    mode: id,
+                    label: plugin
+                        .label
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| id.name().to_owned()),
+                    directory: path.clone(),
+                });
                 return Ok(None);
             }
             Ok(Some((id, plugin.ready(&file)?)))
@@ -498,14 +518,26 @@ impl ToolMode {
     pub fn catalog(
         home: &Path,
         mut warn: impl FnMut(anyhow::Error),
-    ) -> Result<(Vec<Self>, Vec<Self>)> {
-        let bundled = discover_with(&binary_dir()?, &mut Vec::new(), &mut warn);
+    ) -> Result<(Vec<Self>, Vec<PendingProvider>)> {
+        let bin = binary_dir()?;
+        let bundled = discover_with(&bin.join("code_modes"), &mut Vec::new(), &mut warn);
         let mut pending = Vec::new();
-        let user = discover_with(home, &mut pending, warn);
+        let user = discover_with(&home.join("code_modes"), &mut pending, &mut warn);
         let mut modes: Vec<_> = bundled.into_iter().chain(user).map(|(id, _)| id).collect();
         modes.sort_by_key(|m| m.0);
         modes.dedup();
-        pending.retain(|mode| !modes.contains(mode));
+
+        // Optional definitions are never bundled workers. Only list and Settings
+        // scan them; startup, Auto and cell execution cannot launch them.
+        let mut optional = Vec::new();
+        discover_with(&bin.join("optional_code_modes"), &mut optional, warn);
+        for provider in optional {
+            // Never silently fall back to another source for a user-defined ID.
+            if !provider.mode.directory(home).try_exists()? {
+                pending.push(provider);
+            }
+        }
+        pending.retain(|p| !modes.contains(&p.mode));
         Ok((modes, pending))
     }
     /// Read a provider ID and whether its tool placeholders require mise.
@@ -541,6 +573,19 @@ impl ToolMode {
             if !file.exists() || plugin.tools()?.is_empty() {
                 return plugin.ready(&manual);
             }
+        }
+        if !file.exists()
+            && binary_dir()?
+                .join("optional_code_modes")
+                .join(self.name())
+                .join("plugin.toml")
+                .is_file()
+        {
+            anyhow::bail!(
+                "{} is not installed. Review the provider, then use code_mode install {}",
+                self.name(),
+                self.name()
+            );
         }
         Plugin::read(&file, self.name())
     }

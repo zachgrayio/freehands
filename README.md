@@ -96,9 +96,11 @@ Each code mode is a worker process that exchanges framed JSON with Freehands ove
 
 **The six bundled modes work without mise or extra setup.** For a third-party mode, review the worker, launchers and dependencies first. Keep them outside workspaces the agent edits. Freehands does not search project folders for providers.
 
-**Option 1: Drop the provider into Freehands home.** Put the files under `$FREEHANDS_HOME/code_modes/NAME/` (default `~/.freehands/code_modes/NAME/`). The folder name must match `name` in `plugin.toml`. **No `add` command is needed.** If the manifest points directly to an available executable and uses no tool placeholders, the provider is ready to select.
+**Check `freehands code_mode list` first.** If the provider is already listed as pending, select it in Settings or run `freehands code_mode install NAME`. No download of provider files or `add` command is needed. Freehands discovers optional definitions under `optional_code_modes/NAME/` beside its executable. Unlike the six bundled modes, these are not enabled in Auto by default.
 
-For example, a Windows Babashka provider that uses [mise](https://mise.jdx.dev/) for its `bb` runtime would look like this:
+**Not listed? Drop the provider into Freehands home.** Put the files under `$FREEHANDS_HOME/code_modes/NAME/` (default `~/.freehands/code_modes/NAME/`). The folder name must match `name` in `plugin.toml`. **No `add` command is needed.** If the manifest points directly to an available executable and uses no tool placeholders, the provider is ready to select.
+
+For example, a separately supplied Windows Babashka provider that uses [mise](https://mise.jdx.dev/) for its `bb` runtime would look like this:
 
 ```text
 ~/.freehands/code_modes/babashka/
@@ -114,9 +116,9 @@ freehands code_mode list                # Read manifests only; show pending prov
 freehands code_mode install babashka    # Approve installation of locked tools and a worker check
 ```
 
-Alternatively, open `/settings` in the terminal or **Settings** on the desktop. Select the pending provider under `tool` or `auto_providers`, choose **Apply**, then review the path and approve each installation. Opening Settings or starting a session never installs dependencies. Canceling Settings does not undo installations you already approved.
+**Install from Settings:** Open `/settings` in the terminal or **Settings** on the desktop. Select the pending provider under `tool` or `auto_providers` and choose **Apply**. Review the source path in **Install Babashka via mise?** and choose **Yes** to proceed. **No** is the default. During installation, **Cancel** or **Esc** stops the current install and returns to your draft without applying it. Already completed installations remain available. Re-enabling an installed provider does not reinstall it.
 
-**Option 2: Keep the provider elsewhere.** Use `add` for an existing checkout or an externally managed directory. The directory can have any name. Freehands reads the provider ID from `plugin.toml` and asks before installing runtime tools.
+**Prefer to keep the provider elsewhere?** Use `add` for an existing checkout or an externally managed directory. The directory can have any name. Freehands reads the provider ID from `plugin.toml` and asks before installing runtime tools.
 
 ```sh
 freehands code_mode add ~/repos/freehands-babashka
@@ -144,7 +146,7 @@ freehands --auto-providers bash,babashka # Use exactly these two providers in Au
 
 The list replaces the default set. **Apply** updates a live Auto session between turns unless `--auto-providers` or `FREEHANDS_AUTO_PROVIDERS` pins the list. After editing the file directly, run `/code auto` to reload it.
 
-- **Remove:** First deselect the provider in Settings. `freehands code_mode remove babashka` deletes only the managed `babashka.toml`, not the worker or shared mise tools. A drop-in provider left in place remains discoverable. Move its folder out of `code_modes/` to stop discovery.
+- **Remove:** First deselect the provider in Settings. `freehands code_mode remove babashka` deletes only the managed `babashka.toml`, not the worker or shared mise tools. An optional provider or a drop-in provider left in place becomes pending again. Move a drop-in folder out of `code_modes/` to stop discovery.
 - **Update:** If you move a registered provider or change its manifest or locked tools, remove the registration, repeat `add` or `install`, and restart Freehands.
 
 ### Peering

@@ -37,9 +37,9 @@ pub(super) use view::status::clear as clear_status;
 
 const DOT: char = '•';
 const EMPTY_DOT: char = '◦';
-const SPINNER_TICK: Duration = Duration::from_millis(80);
+pub(super) const SPINNER_TICK: Duration = Duration::from_millis(80);
 
-fn spinner(elapsed: Duration) -> &'static str {
+pub(super) fn spinner(elapsed: Duration) -> &'static str {
     const DOTS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     DOTS[(elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize % DOTS.len()]
 }
