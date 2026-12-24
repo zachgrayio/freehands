@@ -28,6 +28,18 @@ Run `freehands` in your project directory for the terminal UI (one session per p
 
 Try asking, "Where does this application start?" Open **Code** (`/code`) to follow the agent's work or [run a cell yourself](code-modes.md#share-a-repl).
 
+Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` block to see an [inline diagram drawn with text characters](images/mermaid-chat.png). Put the fence at the top level, outside lists and quotes. If the diagram is unsupported, too large or too wide for the window, chat shows its source. Copying the whole reply preserves the Markdown.
+
+In a **trusted folder**, both chat UIs also preview top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs. If an SVG exceeds the preview limits or uses turbulence or convolution filters, chat keeps the source or the Markdown caption instead.
+
+Both UIs shrink PNG, JPEG and WebP images to fit, but never enlarge them beyond their original pixel dimensions. Desktop chat renders SVGs at display resolution and renders them again when you resize the window or zoom.
+
+![Desktop chat showing an inline SVG chart of request latency](images/gui-svg.png)
+
+[Terminal chat](images/tui-svg.png) checks for Kitty, Sixel or iTerm2 graphics at startup. Other terminals use colored half-blocks. Set `FREEHANDS_IMAGES=blocks` to force that fallback. Over SSH, chat uses half-blocks without probing so delayed replies cannot reach the prompt. Set `FREEHANDS_IMAGES=probe` to opt into detection over SSH. On the Linux virtual console and under tmux or GNU Screen, chat keeps the text representation.
+
+Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal graphics check.
+
 | Goal | Command |
 |---|---|
 | Choose a project in the desktop app | `freehands --gui` |
@@ -43,6 +55,8 @@ Try asking, "Where does this application start?" Open **Code** (`/code`) to foll
 `exec` saves a session and prints the final answer. `--json` includes the session ID, usage and tool counts. Failures exit nonzero. Use `freehands --help` for CLI commands, `/help` in chat, or see [editor setup](acp.md).
 
 Interactive sessions in the same directory [coordinate edits](peering.md#try-it). To opt in for a one-shot task, use `freehands exec --peer`.
+
+The terminal interface reports whether it is working, finished, failed or waiting for folder trust with the [program status protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501). Terminals that support it, such as Rex, can show this on background tabs.
 
 With `freehands --tool bash exec`, each command runs in a fresh shell. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
 
@@ -114,7 +128,14 @@ For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDE
 
 ## Steering and request reuse
 
-Enter queues a follow-up. Ctrl+Enter steers the current turn when supported. If steering is rejected, the message waits for the next step. ChatGPT login defaults to WebSockets and can fall back to HTTP/2 before submission, never after sending a WebSocket request. `--chatgpt-websocket=false` selects HTTP/2 and queues messages for the next step.
+Press **Enter** to send. While the agent works, choose when it should receive your message:
+
+- **Queue** (Enter) waits for the turn to finish. Click **↗** on a queued message to prioritize it or **×** to remove it. Alt+Up recalls the latest pending message into the composer.
+- **Steer** (Ctrl+G or Ctrl+Enter, also Cmd+Enter on macOS) tries to reach the active response. The same button reads **Next step** when live steering is unavailable, including during tool execution. If steering is rejected, the message waits for the next step. If the turn finishes first, it becomes a follow-up.
+
+Use Ctrl+G if your terminal treats Ctrl+Enter as Enter. Shift+Enter or Alt+Enter inserts a newline where supported. **Stop** (Esc) interrupts the turn; prioritizing a message does not stop a running command.
+
+ChatGPT login defaults to WebSockets and can fall back to HTTP/2 before submission, never after sending a WebSocket request. `--chatgpt-websocket=false` selects HTTP/2 and uses **Next step** instead of **Steer**.
 
 SELF uses `store: false`. On the same live WebSocket it can send just new input. Editing earlier history or reconnecting sends full history again. Use `--self-continuation=false` to always send full history without disabling steering. Non-loopback custom providers require `--self-continuation=true` to opt in.
 

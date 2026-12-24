@@ -126,6 +126,8 @@ struct Worker {
     ready: bool,
     #[cfg(target_os = "macos")]
     idle: bool,
+    #[cfg(target_os = "macos")]
+    control: Option<tokio::net::UnixStream>,
     #[cfg(unix)]
     leader: u32,
     #[cfg(windows)]
@@ -197,6 +199,19 @@ impl Worker {
             })
             .arg(program)
             .stderr(Stdio::piped());
+        // On Darwin the supervisor's private PID pipe is duplex: a busy
+        // census can request cleanup before the worker is asked to reap.
+        // Probes keep their normal diagnostic stderr pipe.
+        #[cfg(target_os = "macos")]
+        let control = if probe {
+            None
+        } else {
+            let (host, supervisor) = std::os::unix::net::UnixStream::pair()?;
+            host.set_nonblocking(true)?;
+            cmd.command_mut()
+                .stderr(std::os::fd::OwnedFd::from(supervisor));
+            Some(tokio::net::UnixStream::from_std(host)?)
+        };
         #[cfg(windows)]
         if probe {
             cmd.command_mut().stderr(Stdio::piped());
@@ -228,6 +243,8 @@ impl Worker {
             ready: false,
             #[cfg(target_os = "macos")]
             idle: false,
+            #[cfg(target_os = "macos")]
+            control,
             #[cfg(windows)]
             stopped: false,
             #[cfg(windows)]
@@ -238,6 +255,12 @@ impl Worker {
         if !probe {
             let leader = stop
                 .run_until_cancelled(async {
+                    #[cfg(target_os = "macos")]
+                    let pipe = worker
+                        .control
+                        .as_mut()
+                        .context("Missing worker supervisor")?;
+                    #[cfg(not(target_os = "macos"))]
                     let pipe = worker
                         .child
                         .stderr()
@@ -516,6 +539,14 @@ impl Worker {
         // Only the worker can safely signal its own group without risking
         // PID reuse. Require a fresh census even after acknowledgement.
         let ack = tokio::time::timeout(Duration::from_secs(1), async {
+            #[cfg(target_os = "macos")]
+            {
+                // The supervisor pins the interpreter PID. Only it can
+                // freeze the worker and safely target detached children.
+                let control = self.control.as_mut().context("Missing worker supervisor")?;
+                control.write_u8(b'D').await?;
+                ensure!(control.read_u8().await? == b'D', "Supervisor drain failed");
+            }
             self.send(&Host::Drain).await?;
             self.receive().await
         })
@@ -900,7 +931,7 @@ impl Notebook {
                 path,
                 &args.command,
                 &*worker.child,
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
                 Some(worker.leader),
                 fresh,
             );

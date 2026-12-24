@@ -4,6 +4,15 @@ use crossterm::terminal::SetTitle;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub(super) fn gnu_screen() -> bool {
+    static SCREEN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("STY").is_some()
+            || (std::env::var_os("TMUX").is_none()
+                && std::env::var("TERM").is_ok_and(|term| term.starts_with("screen")))
+    });
+    *SCREEN
+}
+
 impl Ui {
     pub(super) fn update_title(
         &mut self,
@@ -12,12 +21,7 @@ impl Ui {
     ) {
         // GNU Screen can reduce Unicode OSC payloads to their low bytes,
         // including control bytes. Keep its title strictly printable ASCII.
-        static SCREEN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-            std::env::var_os("STY").is_some()
-                || (std::env::var_os("TMUX").is_none()
-                    && std::env::var("TERM").is_ok_and(|term| term.starts_with("screen")))
-        });
-        let title = self.tab_title(elapsed, *SCREEN);
+        let title = self.tab_title(elapsed, gnu_screen());
         if title != self.last_title {
             // Ratatui flushes the backend immediately after this. A terminal that
             // cannot set its title should still be able to display the chat.
@@ -66,7 +70,7 @@ impl Ui {
 }
 
 // OSC payloads must not contain escape sequences, terminators or bidi overrides.
-fn short(text: &str, limit: usize) -> String {
+pub(super) fn short(text: &str, limit: usize) -> String {
     let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     text.retain(|c| !c.is_control() && !matches!(c, '|' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'));
     let text = text.trim();

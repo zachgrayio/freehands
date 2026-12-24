@@ -1,6 +1,7 @@
 mod footer;
+pub(in crate::ui) mod status;
 mod title;
-use super::{DOT, Ui, theme::Palette};
+use super::{Activity, DOT, Ui, theme::Palette};
 use freehands::agent::Control;
 use ratatui::{
     prelude::*,
@@ -69,7 +70,7 @@ impl Ui {
     pub fn draw(
         &mut self,
         terminal: &mut super::Terminal,
-        busy: Option<(&Control, Instant)>,
+        busy: Option<Activity<'_>>,
     ) -> anyhow::Result<()> {
         // Busy workers repaint on a timer but never poll idle_signal. Apply
         // appearance changes without accepting idle-only agent requests.
@@ -80,17 +81,42 @@ impl Ui {
             self.theme = theme;
         }
         match terminal {
-            super::Terminal::Console(term) => {
-                self.update_title(term.backend_mut(), busy.map(|(_, start)| start.elapsed()))
+            super::Terminal::Console(term, _) => {
+                self.update_title(term.backend_mut(), busy.map(|a| a.start.elapsed()));
+                self.update_status(term.backend_mut(), busy.is_some());
             }
             #[cfg(feature = "gui")]
             super::Terminal::Native { .. } => {}
         }
-        terminal.draw(|f| self.render(f, busy))?;
+        self.draw_overlaid(terminal, busy, |_, _| {})?;
         self.draw_rate.0.push_back(Instant::now());
         Ok(())
     }
-    pub(super) fn render(&mut self, f: &mut Frame, busy: Option<(&Control, Instant)>) {
+    pub(super) fn draw_overlaid(
+        &mut self,
+        terminal: &mut super::Terminal,
+        busy: Option<Activity<'_>>,
+        overlay: impl FnOnce(&mut Frame, Palette),
+    ) -> std::io::Result<()> {
+        terminal.draw_with_images(|f, graphics| {
+            #[cfg(feature = "gui")]
+            if let Some(size) = graphics.size {
+                self.feed.image_size(size);
+            }
+            self.render(f, busy);
+            #[cfg(feature = "gui")]
+            if graphics.size.is_some() {
+                graphics.hints = self.composer.hints();
+            }
+            let p = self.theme.palette();
+            overlay(f, p);
+            // Selection reads plain cells. Even modal dialogs must finish
+            // painting before we decide whether the preview is unobscured.
+            self.feed.paint_images(f, p, graphics);
+        })
+    }
+    pub(super) fn render(&mut self, f: &mut Frame, busy: Option<Activity<'_>>) {
+        self.composer.begin_frame();
         let p = self.theme.palette();
         if self.preferences.active() {
             self.preferences.draw(f.buffer_mut(), p);
@@ -100,6 +126,7 @@ impl Ui {
         f.render_widget(Block::new().bg(p.base).fg(p.text), screen);
         if self.warnings.open {
             self.warnings.draw(f, p);
+            self.overlay(f, p, self.warnings.body);
             return;
         }
         let mut area = screen.inner(Margin::new(if screen.width >= 60 { 2 } else { 0 }, 0));
@@ -119,20 +146,20 @@ impl Ui {
             self.prompt.rows(input_width)
         };
         let h = rows.clamp(1, 8.min((area.height as usize / 3).max(1))) as u16;
-        let queued = self.queued(busy, p);
+        let control = busy.and_then(|a| a.control);
+        let queued = self.queued(control);
+        let queue_height = queued.len() as u16 + u16::from(!queued.is_empty());
         // The two-column /help sheet and its prompt need 18 rows at 80×24.
         let reserve = if self.feed.showing_help() { 18 } else { 10 };
-        let spare = area
-            .height
-            .saturating_sub(h + 4 + queued.len() as u16 + reserve);
+        let spare = area.height.saturating_sub(h + 4 + queue_height + reserve);
         let inset = u16::from(spare >= 3);
         let gap = (spare - 2 * inset).min(2);
         let input_height = h + 2 + 2 * inset;
-        let reserved = input_height + gap + queued.len() as u16 + 2;
+        let reserved = input_height + gap + queue_height + 2;
         let options = self.options(p, area.width, area.height.saturating_sub(reserved + 2));
         let [body, queue, _, input, menu, footer, project] = Layout::vertical([
             Constraint::Min(0),
-            Constraint::Length(queued.len() as u16),
+            Constraint::Length(queue_height),
             Constraint::Length(gap),
             Constraint::Length(input_height),
             Constraint::Length(options.len() as u16),
@@ -142,13 +169,12 @@ impl Ui {
         .areas(area);
         let body = self.drawer.draw(f, body, p);
         self.feed.draw(f, body, p);
-        f.render_widget(Paragraph::new(queued), queue);
         let border = composer_border(p);
         let inner = border.inner(input).inner(Margin::new(padding, inset));
         f.render_widget(border, input);
         let left = self.connection_badge(f, input, p);
-        if let Some((_, start)) = busy {
-            self.activity(f, left, start, p);
+        if let Some(a) = busy {
+            self.activity(f, left, a.start, p);
         }
         let [caret, editor] =
             Layout::horizontal([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
@@ -160,10 +186,15 @@ impl Ui {
         f.render_widget(marker.fg(p.accent).bold(), caret);
         style_composer(field, p, picking);
         f.render_widget(&*field, editor);
+        if !searching && !picking && (busy.is_none() || control.is_some()) {
+            let live = control.is_some_and(Control::can_steer);
+            self.composer.queue(f, queue, queued, live, p);
+            self.composer.buttons(f, input, control.is_some(), live, p);
+        }
         f.render_widget(Paragraph::new(options), menu);
         let inset = Margin::new(1, 0);
         self.footer(f, footer.inner(inset), project.inner(inset), p);
-        self.overlay(f, p);
+        self.overlay(f, p, screen);
         self.draw_context(f, p);
     }
 
@@ -201,36 +232,6 @@ impl Ui {
         f.render_widget(line, area);
     }
 
-    fn queued(&self, busy: Option<(&Control, Instant)>, p: Palette) -> Vec<Line<'static>> {
-        let Some((c, _)) = busy else { return vec![] };
-        if self.feed.search.is_some() {
-            return vec![];
-        }
-        let mut lines = Vec::new();
-        let steering = c.previews();
-        let active = if self.http { "next step" } else { "steer" };
-        let queued = self
-            .followups
-            .iter()
-            .skip(self.followups.len().saturating_sub(3 - steering.len()))
-            .map(|s| {
-                (
-                    s.chars().take(160).take_while(|c| *c != '\n').collect(),
-                    "queued",
-                )
-            });
-        for (q, label) in queued.chain(steering.into_iter().map(|q| (q, active))) {
-            if lines.is_empty() {
-                lines.push(Line::default());
-            }
-            lines.push(Line::from(vec![
-                "   ↳ ".fg(p.accent),
-                super::feed::clean(&q).fg(p.text),
-                format!("  · {label} · Alt+↑ recall").fg(p.muted),
-            ]));
-        }
-        lines
-    }
     fn options(&self, p: Palette, width: u16, available: u16) -> Vec<Line<'static>> {
         let mut rows = Vec::new();
         if available < 2 || self.feed.search.is_some() {
@@ -243,7 +244,8 @@ impl Ui {
                 ("Tab", "Complete"),
                 ("↑ ↓", "Select"),
                 ("Enter", "Send / queue"),
-                ("Ctrl+Enter", "Steer"),
+                ("Ctrl+G", "Steer / step"),
+                ("Ctrl+Enter", "Steer / step"),
                 ("Alt+Enter", "New line"),
                 ("Esc", "Cancel"),
                 ("Alt+↑", "Recall queued"),

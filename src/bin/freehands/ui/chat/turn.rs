@@ -1,6 +1,6 @@
 //! Active turn scheduling, progress rendering and steering input.
 use super::EventStream;
-use super::{Input, Terminal, Ui, feed::clean, prompt_event};
+use super::{Input, Terminal, Ui, feed::clean, prompt_event, view::status::Outcome};
 use anyhow::Result;
 use freehands::{
     agent::{Agent, Control, Event as Update},
@@ -10,10 +10,7 @@ use freehands::{
     },
     workspace,
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 // The elapsed timer and command meter need only a heartbeat. An arriving
 // update brings the next frame forward; input never waits for that deadline.
@@ -28,17 +25,8 @@ struct CompletedTurn {
 }
 
 async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Result<CompletedTurn> {
-    let repo = Snapshots::new(&agent.session);
-    let label: String = text.chars().take(200).collect();
-    let (tx, rx) = tokio::sync::watch::channel(None);
-    control.workspace = Some(rx);
-    // The first model request runs concurrently with the initial snapshot.
     // Only tool execution needs to wait for the before image.
-    let start = async move {
-        let turn = Arc::new(repo?.checkpoint_for(&label, true).await?);
-        let _ = tx.send(Some(turn.clone()));
-        Ok::<_, anyhow::Error>(turn)
-    };
+    let start = control.checkpoint(Snapshots::new(&agent.session), &text);
     let (turn, result) = tokio::join!(start, agent.turn(text, &control));
     let dir = agent.session.meta.cwd.clone();
     let stop = control.cancel.clone();
@@ -49,7 +37,10 @@ async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Resul
             .collect()
     });
     let changes = async {
-        let mut diff = turn?.finish().await?;
+        let Some(turn) = turn else {
+            return Ok(Diff::default());
+        };
+        let mut diff = turn.finish().await?;
         for update in &diff.git_updates {
             agent
                 .session
@@ -145,6 +136,13 @@ impl Ui {
                 self.feed.end_response();
                 self.feed.user_message(&text);
             }
+            Update::SnapshotWarning { reason, impact } => {
+                self.feed.end_response();
+                self.feed.note(&format!(
+                    "Warning: snapshots unavailable: {}. {impact}",
+                    clean(&reason)
+                ));
+            }
             Update::Line(t) | Update::Retry(t) => {
                 self.feed.end_response();
                 self.feed.note(&t)
@@ -197,6 +195,7 @@ impl Ui {
         let mut quit = false;
         let mut draw_error = None;
         loop {
+            self.composer.clear();
             let start = Instant::now();
             self.feed.user(&text);
             self.feed.bytes = 0;
@@ -223,7 +222,7 @@ impl Ui {
                     }
                     ()=views.loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=self.drawer.changed()=>{next=tokio::time::Instant::now();scheduled=true;},
-                    ()=self.feed.git_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
+                    ()=self.feed.content_loaded()=>{next=tokio::time::Instant::now();scheduled=true;},
                     ()=super::branch::BranchWatch::changed(&mut self.branch)=>{
                         self.show_workspace(&cwd);
                         next=tokio::time::Instant::now();
@@ -279,6 +278,7 @@ impl Ui {
                                 }
                                 control.cancel.cancel();
                             }
+                            Input::Promote(text) => control.enqueue(text),
                             Input::Recall => if let Some(t) = control.recall().or_else(||self.followups.pop_back()) { self.prompt.set(&t) },
                             Input::Scroll(movement) => self.feed.scroll(movement),
                             Input::Submit(s) | Input::Steer(s) if s == "/copy" => self.start_copy(),
@@ -329,6 +329,9 @@ impl Ui {
             self.status(&a).await?;
             if result.is_err() || control.cancel.is_cancelled() {
                 self.connection.interrupted = true;
+                if !control.cancel.is_cancelled() {
+                    self.outcome = Outcome::Error;
+                }
                 self.feed.line(format!(
                     "╰─ {}",
                     result
@@ -353,6 +356,7 @@ impl Ui {
                 start.elapsed().as_secs_f32()
             ));
             let Some(next) = control.pop().or_else(|| self.followups.pop_front()) else {
+                self.outcome = Outcome::Done;
                 break;
             };
             text = next;

@@ -46,13 +46,12 @@ impl Ui {
         Rect::new(left, input.y, x.saturating_sub(left + 1), rect.height)
     }
 
-    pub(in crate::ui::chat) fn overlay(&mut self, f: &mut Frame, p: Palette) {
+    pub(in crate::ui::chat) fn overlay(&mut self, f: &mut Frame, p: Palette, area: Rect) {
         let ui = &mut self.interaction;
         if let Some((dialog, _)) = &mut ui.undo {
             dialog.draw(f, p);
             return;
         }
-        let area = f.area();
         if let Some(note) = ui.selection.paint_selection(f.buffer_mut(), p, area) {
             ui.notify(note);
         }
@@ -112,6 +111,7 @@ impl Ui {
             width,
             height,
         );
+        self.composer.obscure(rect);
         f.render_widget(Clear, rect);
         f.render_widget(
             Paragraph::new(lines)

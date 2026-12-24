@@ -47,7 +47,7 @@ impl Interaction {
             std::future::pending().await
         }
     }
-    fn copy(&mut self, text: &str) -> bool {
+    pub(super) fn copy(&mut self, text: &str) -> bool {
         match self.selection.write_clipboard(text) {
             Ok(()) => {
                 self.notify("Copied to clipboard");
@@ -78,7 +78,10 @@ impl Ui {
             return Input::None;
         }
         if self.warnings.open {
-            self.warnings.input(event);
+            self.warnings.input(event, &mut self.interaction);
+            if !self.warnings.open {
+                self.interaction.toast = None;
+            }
             return Input::None;
         }
         let ui = &mut self.interaction;
@@ -106,7 +109,10 @@ impl Ui {
             };
         }
         match event {
-            Event::Resize(..) => ui.selection.cancel(),
+            Event::Resize(..) => {
+                self.composer.clear();
+                ui.selection.cancel();
+            }
             Event::Mouse(mouse) => {
                 if self.drawer.mouse(mouse) {
                     ui.selection.cancel();
@@ -114,10 +120,17 @@ impl Ui {
                 }
                 let pos = Position::new(mouse.column, mouse.row);
                 match mouse.kind {
-                    MouseEventKind::Down(MouseButton::Left) => ui.selection.begin(pos),
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.composer.press(pos);
+                        ui.selection.begin(pos);
+                    }
                     MouseEventKind::Drag(MouseButton::Left) => ui.selection.extend(pos),
                     MouseEventKind::Up(MouseButton::Left) => {
                         if ui.selection.release_is_click(pos) {
+                            if let Some(action) = self.composer.release(pos) {
+                                ui.toast = None;
+                                return self.composer_action(action, idle);
+                            }
                             if self.context.area.contains(pos) || self.context.label.contains(pos) {
                                 ui.toast = None;
                                 self.context.open(self.api_context);
@@ -242,6 +255,10 @@ impl Ui {
                     || (cfg!(target_os = "macos") && k.modifiers == KeyModifiers::SUPER)
                 {
                     match k.code {
+                        KeyCode::Char('g' | 'G') if k.modifiers == KeyModifiers::CONTROL => {
+                            return self.submit_prompt(!idle);
+                        }
+                        KeyCode::Enter => return self.submit_prompt(!idle),
                         KeyCode::Char('a' | 'A') => {
                             ui.toast = None;
                             self.prompt.close();
@@ -271,11 +288,6 @@ impl Ui {
             }
             _ => (),
         }
-        let steer = !idle
-            && matches!(&event, Event::Key(k) if k.code == KeyCode::Enter && k.modifiers.contains(KeyModifiers::CONTROL));
-        match self.prompt.input(event) {
-            Input::Submit(text) if steer => Input::Steer(text),
-            other => other,
-        }
+        self.prompt.input(event)
     }
 }

@@ -2,6 +2,7 @@
 mod branch;
 mod browser;
 mod commands;
+mod composer;
 mod context;
 mod drawer;
 mod feed;
@@ -32,6 +33,7 @@ use prompt::{Input, Prompt};
 pub(super) use startup::drive;
 use std::time::{Duration, Instant};
 use theme::Theme;
+pub(super) use view::status::clear as clear_status;
 
 const DOT: char = '•';
 const EMPTY_DOT: char = '◦';
@@ -40,6 +42,13 @@ const SPINNER_TICK: Duration = Duration::from_millis(80);
 fn spinner(elapsed: Duration) -> &'static str {
     const DOTS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     DOTS[(elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize % DOTS.len()]
+}
+
+// Setup and other cancellable waits show progress without accepting messages.
+#[derive(Clone, Copy)]
+pub(super) struct Activity<'a> {
+    pub start: Instant,
+    pub control: Option<&'a Control>,
 }
 
 #[derive(Default)]
@@ -56,6 +65,7 @@ pub(super) struct Ui {
     table_reports: Option<tokio::sync::mpsc::Receiver<String>>,
     peer_turns: freehands::session::undo::PeerTurns,
     prompt: Prompt,
+    composer: composer::Controls,
     // Follow-ups must not wake the active transport's steering inbox.
     followups: std::collections::VecDeque<String>,
     host: String,
@@ -64,6 +74,8 @@ pub(super) struct Ui {
     refresh_workspace: bool,
     folder: String,
     last_title: String,
+    last_status: String,
+    outcome: view::status::Outcome,
     interaction: Interaction,
     draw_rate: view::DrawRate,
     connection: interaction::Connection,
@@ -222,7 +234,6 @@ impl Ui {
         work: impl Future<Output = Result<T>>,
     ) -> Result<Option<T>> {
         tokio::pin!(work);
-        let (control, _) = Control::new();
         let start = Instant::now();
         let mut tick = tokio::time::interval(turn::QUIET);
         self.feed.bytes = 0;
@@ -232,7 +243,7 @@ impl Ui {
                 result = &mut work => return result.map(Some),
                 _ = tick.tick() => {
                     self.feed.phase = format!("{} {phase}", spinner(start.elapsed()));
-                    self.draw(term, Some((&control, start)))?;
+                    self.draw(term, Some(Activity { start, control: None }))?;
                 }
                 event = prompt_event(keys) => {
                     tick.reset_immediately();
@@ -241,7 +252,7 @@ impl Ui {
                         Input::Quit => {self.quitting = true; return Ok(None)},
                         Input::Cancel => return Ok(None),
                         Input::Scroll(m) => self.feed.scroll(m),
-                        Input::Submit(s) => self.prompt.set(&s),
+                        Input::Submit(s) | Input::Steer(s) => self.prompt.set(&s),
                         _ => (),
                     }
                 }
@@ -296,7 +307,7 @@ impl Ui {
                 }
                 _ = self.warnings.log.changed() => continue,
                 ()=self.drawer.changed()=>continue,
-                ()=self.feed.git_loaded()=>continue,
+                ()=self.feed.content_loaded()=>continue,
                 Some(note) = table_report(&mut self.table_reports) => { self.feed.line(note); continue; }
                 ()=branch::BranchWatch::changed(&mut self.branch)=>{
                     self.show_workspace(&cwd);

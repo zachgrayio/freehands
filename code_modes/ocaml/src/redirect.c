@@ -11,6 +11,12 @@
 #include <caml/osdeps.h>
 #else
 #include <unistd.h>
+#ifdef __linux__
+#include <dirent.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#endif
 #endif
 
 CAMLprim value freehands_redirect(value src, value dst) {
@@ -37,6 +43,41 @@ CAMLprim value freehands_unsetenv(value key) {
   }
 #else
   if (unsetenv(String_val(key)) != 0) caml_uerror("unsetenv", key);
+#endif
+  return Val_unit;
+}
+
+/* A helper can leave the worker's process group. As in worker.rs, procfs
+   only supplies candidates. Verify parenthood on the pinned pidfd, never
+   signal a numeric PID, and leave reaping to the OCaml waitpid loop. */
+CAMLprim value freehands_signal_helpers(value force) {
+#if defined(__linux__) && defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
+  DIR *tasks = opendir("/proc/self/task");
+  if (!tasks) return Val_unit;
+  struct dirent *task;
+  while ((task = readdir(tasks))) {
+    if (task->d_name[0] == '.') continue;
+    char path[64];
+    if (snprintf(path, sizeof(path), "/proc/self/task/%s/children",
+                 task->d_name) >= (int)sizeof(path)) continue;
+    FILE *children = fopen(path, "r");
+    if (!children) continue;
+    int pid;
+    while (fscanf(children, "%d", &pid) == 1) {
+      if (!Bool_val(force) && getpgid(pid) == getpgrp()) continue;
+      int fd = syscall(SYS_pidfd_open, pid, 0);
+      if (fd < 0) continue;
+      siginfo_t info = {0};
+      /* P_PIDFD = 3 since Linux 5.4, including with older libc headers. */
+      if (waitid((idtype_t)3, fd, &info, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+          info.si_pid == 0)
+        syscall(SYS_pidfd_send_signal, fd, Bool_val(force) ? SIGKILL : SIGTERM,
+                NULL, 0);
+      close(fd);
+    }
+    fclose(children);
+  }
+  closedir(tasks);
 #endif
   return Val_unit;
 }

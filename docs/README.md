@@ -1,6 +1,6 @@
 # Freehands documentation
 
-Start with [Getting started](getting-started.md) to install Freehands, sign in and open a project. Tools run with your permissions, without a sandbox or confirmation.
+Start with [Getting started](getting-started.md) to install Freehands, sign in and open a project. For an illustrated architectural walkthrough of the harness loop, code modes, OS process supervision and shared-memory peering, see [A Visual Guide to Freehands](visual-guide.md). Tools run with your permissions, without a sandbox or confirmation.
 
 ## Work with the agent
 
@@ -15,4 +15,5 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 - [Pluggable code mode protocol](code-mode-protocol.md): architecture, wire protocol v1, registering a third-party worker, and [protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) (see [code_modes/](../code_modes/README.md) for the bundled providers).
 - [Bazel builds and tests](../bazel/README.md) and [development workflow](getting-started.md#development). See the [UI source map](../src/bin/freehands/ui/README.md) for frontend code and the [Buildkite guide](../.buildkite/README.md) for maintainer CI.
 - [Benchmark results](benchmarks.md): compare coding modes with Codex, [SQL on DABstep](benchmarks.md#dabstep), and [peering on vs off](benchmarks.md#peering-on-vs-off).
+- [Notebook reuse](what-the-model-doin.md): model-defined helpers and retained results across benchmark cells.
 - [Harbor](../evals/README.md) and [PeerBench](../evals/peerbench/README.md): reproduce the analyses, run offline checks or plan live trials.

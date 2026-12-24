@@ -39,26 +39,29 @@ impl Sampler {
         tokio::task::spawn_blocking(move || {
             let mut ticks = 0u64;
             let mut pages = 0u64;
-            let mut found = false;
-            for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-                if !entry
-                    .file_name()
-                    .as_encoded_bytes()
-                    .iter()
-                    .all(u8::is_ascii_digit)
-                {
+            // Each worker/job has a dedicated subreaper. Walk its children,
+            // not the supervisor itself or processes belonging to other jobs.
+            // A descendant may create a new session or be adopted directly.
+            // This is a best-effort live sample, never a cleanup predicate.
+            let mut pending = Vec::new();
+            children(leader, &mut pending);
+            let mut seen = std::collections::HashSet::new();
+            while let Some((pid, parent)) = pending.pop() {
+                if seen.contains(&pid) {
                     continue;
                 }
-                // A process can disappear at any point. The comm field need not be UTF-8.
-                if let Ok(stat) = std::fs::read(entry.path().join("stat"))
-                    && let Some((time, rss)) = session_stat(&stat, leader)
+                // Processes can exit or move between reads. Check the parent
+                // again before following a possibly stale children entry.
+                if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
+                    && let Some((time, rss)) = child_stat(&stat, parent)
                 {
+                    seen.insert(pid);
                     ticks += time;
                     pages += rss;
-                    found = true;
+                    children(pid, &mut pending);
                 }
             }
-            if !found {
+            if seen.is_empty() {
                 return None;
             }
             Some(Reading {
@@ -71,17 +74,34 @@ impl Sampler {
     }
 }
 
+// Linux lists children per thread, not per process. In particular a JVM
+// or notebook may launch commands from a thread other than its main one.
 #[cfg(target_os = "linux")]
-fn session_stat(stat: &[u8], session: u32) -> Option<(u64, u64)> {
-    // Fields following the final ')' start at 3 (state). Match field 6
-    // (session), not the direct parent or a potentially different group.
+fn children(pid: u32, pending: &mut Vec<(u32, u32)>) {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return;
+    };
+    for task in tasks.flatten() {
+        if let Ok(ids) = std::fs::read_to_string(task.path().join("children")) {
+            for id in ids.split_ascii_whitespace() {
+                if let Ok(child) = id.parse() {
+                    pending.push((child, pid));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn child_stat(stat: &[u8], parent: u32) -> Option<(u64, u64)> {
+    // The comm field can include ')' and need not be UTF-8.
     let tail = &stat[stat.iter().rposition(|&b| b == b')')? + 1..];
     let mut fields = std::str::from_utf8(tail).ok()?.split_ascii_whitespace();
-    if fields.nth(3)?.parse::<u32>().ok()? != session {
+    if matches!(fields.next()?, "Z" | "X") || fields.next()?.parse::<u32>().ok()? != parent {
         return None;
     }
     // 14..17: user, kernel and reaped child times. 24: resident pages.
-    let ticks = fields.nth(7)?.parse::<u64>().ok()?
+    let ticks = fields.nth(9)?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?
         + fields.next()?.parse::<u64>().ok()?;
@@ -111,42 +131,72 @@ impl Sampler {
 #[cfg(target_os = "macos")]
 #[allow(deprecated)] // Mach timebase is needed for proc_taskinfo on Apple silicon.
 fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64>, f64)> {
-    let mut pids = vec![0i32; 64];
-    loop {
-        let bytes = (pids.len() * size_of::<i32>()).try_into().ok()?;
-        // SAFETY: writable array of pid_t, capacity specified in bytes.
-        let n = unsafe { libc::proc_listpgrppids(leader, pids.as_mut_ptr().cast(), bytes) };
-        if n <= 0 {
-            return None;
+    // Keep group members even if their parent exited (Darwin has no
+    // subreaper). Also follow live children across setpgid/setsid. This
+    // best-effort snapshot is never used for signalling or cleanup.
+    let mut buf = vec![0i32; 64];
+    let mut pending = Vec::new();
+    let mut enqueue = |parent: Option<i32>, pending: &mut Vec<(i32, Option<i32>)>| {
+        loop {
+            let Ok(bytes) = i32::try_from(size_of_val(buf.as_slice())) else {
+                return;
+            };
+            // SAFETY: writable pid_t buffer; libproc takes a byte capacity
+            // and returns a count of PIDs. Retry a possibly truncated list.
+            let count = unsafe {
+                let ptr = buf.as_mut_ptr().cast();
+                match parent {
+                    Some(pid) => libc::proc_listchildpids(pid, ptr, bytes),
+                    None => libc::proc_listpgrppids(leader, ptr, bytes),
+                }
+            };
+            if count <= 0 {
+                return;
+            }
+            if (count as usize) < buf.len() {
+                pending.extend(buf[..count as usize].iter().map(|&pid| (pid, parent)));
+                return;
+            }
+            buf.resize(buf.len() * 2, 0);
         }
-        if (n as usize) < pids.len() {
-            pids.truncate(n as usize);
-            break;
-        }
-        pids.resize(pids.len() * 2, 0);
-    }
+    };
+    enqueue(None, &mut pending);
     let mut times = std::collections::HashMap::new();
     let mut rss = 0;
-    for pid in pids {
-        let mut task = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
-        let size = size_of::<libc::proc_taskinfo>() as i32;
-        // SAFETY: only read a full PROC_PIDTASKINFO response for this group.
+    while let Some((pid, parent)) = pending.pop() {
+        if pid <= 0 || times.contains_key(&pid) {
+            continue;
+        }
+        let mut task = std::mem::MaybeUninit::<libc::proc_taskallinfo>::uninit();
+        let size = size_of::<libc::proc_taskallinfo>() as i32;
+        // SAFETY: only read a complete response. Verify the group or parent
+        // from the same record as CPU and RSS; a PID may have moved or exited.
         let info = unsafe {
-            if libc::getpgid(pid) != leader
-                || libc::proc_pidinfo(
-                    pid,
-                    libc::PROC_PIDTASKINFO,
-                    0,
-                    task.as_mut_ptr().cast(),
-                    size,
-                ) != size
+            if libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTASKALLINFO,
+                0,
+                task.as_mut_ptr().cast(),
+                size,
+            ) != size
             {
                 continue;
             }
             task.assume_init()
         };
-        rss += info.pti_resident_size;
-        times.insert(pid, info.pti_total_user + info.pti_total_system);
+        let member = match parent {
+            Some(parent) => info.pbsd.pbi_ppid == parent as u32,
+            None => info.pbsd.pbi_pgid == leader as u32,
+        };
+        if !member || info.pbsd.pbi_status == libc::SZOMB {
+            continue;
+        }
+        rss += info.ptinfo.pti_resident_size;
+        times.insert(
+            pid,
+            info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
+        );
+        enqueue(Some(pid), &mut pending);
     }
     let mut scale = libc::mach_timebase_info_data_t { numer: 0, denom: 0 };
     // SAFETY: valid writable timebase structure.
@@ -159,11 +209,56 @@ fn group(leader: i32) -> Option<(std::collections::HashMap<i32, u64>, Option<f64
     Some((times, ram, scale.numer as f64 / scale.denom as f64 / 1e9))
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn samples_child_in_another_session_without_following_its_parent() -> std::io::Result<()> {
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+    };
+
+    // Keep the child alive on an empty pipe until both samples are taken.
+    let mut cmd = Command::new("/bin/cat");
+    cmd.stdin(Stdio::piped());
+    // SAFETY: getpgrp has no preconditions. Only setsid is called after fork.
+    let group_id = unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        libc::getpgrp()
+    };
+    let mut child = cmd.spawn()?;
+    let pid = child.id() as i32;
+    let outer = group(group_id);
+    let inner = group(pid);
+    // wait closes stdin before reaping the child, even if a sample failed.
+    let status = child.wait()?;
+    assert!(status.success());
+    let (outer, _, _) = outer.expect("test process group");
+    let (inner, _, _) = inner.expect("child process group");
+    assert_ne!(group_id, pid);
+    assert!(outer.contains_key(&pid), "setsid child missing: {outer:?}");
+    assert!(inner.contains_key(&pid));
+    assert!(!inner.contains_key(&(std::process::id() as i32)));
+    Ok(())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn matches_session_not_parent_and_counts_reaped_children() {
+fn matches_parent_across_sessions_and_counts_reaped_children() {
     let stat = b"44 (child ) \xff) S 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 77";
-    assert_eq!(session_stat(stat, 42), Some((14, 77)));
-    assert_eq!(session_stat(stat, 40), None);
-    assert_eq!(session_stat(stat, 41), None);
+    assert_eq!(child_stat(stat, 40), Some((14, 77)));
+    assert_eq!(child_stat(stat, 41), None);
+    assert_eq!(child_stat(stat, 42), None);
+    // A final tick between exit and reap must not replace the last live RSS.
+    assert_eq!(
+        child_stat(
+            b"44 (done) Z 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 0",
+            40
+        ),
+        None
+    );
 }

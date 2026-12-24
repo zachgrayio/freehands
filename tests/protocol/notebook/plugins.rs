@@ -588,7 +588,9 @@ async fn switch_cancels_stalled_handshake_before_discarding_current_mode() -> Re
         super::super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "bash"]).await?;
     term.until("Trust this folder").await;
     term.type_keys("n");
-    term.until("Ask anything").await;
+    // The placeholder can already appear on a loading frame. Wait for
+    // the new session's banner before issuing the switch.
+    term.until("Untrusted folder").await;
     term.type_keys("/code python\r");
     timeout(Duration::from_secs(5), async {
         while !marker.exists() {

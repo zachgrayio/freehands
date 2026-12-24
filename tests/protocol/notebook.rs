@@ -226,6 +226,28 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         assert_eq!(bindings[0].1, "x");
         assert_eq!(bindings[0].2, expected);
     }
+    // Reuse the live interpreter: overflow must not commit the shadowing binding.
+    for (code, limit) in [
+        (
+            "let x = print_string (String.make 4194305 'a'); 0;;",
+            "Cell output exceeds 4 MiB",
+        ),
+        (
+            "capture (Sh.print (String.make 4194305 'a'));;",
+            "Command output exceeds 4 MiB",
+        ),
+        (r#"write "lines" (String.make 16777217 'a');;"#, "16 MiB"),
+    ] {
+        let path = dir.path().join("output");
+        let reply = exchange(json!({"type":"execute", "action":"eval", "code":code,
+            "description":"limit", "env":[], "output":path}))?;
+        assert_eq!(reply["status"], 1);
+        assert_eq!(reply["depth"], 1);
+        assert_eq!(reply["bindings"][0][2], "int = 21");
+        assert!(std::fs::metadata(&path)?.len() <= 4194304);
+        assert!(std::fs::read_to_string(path)?.contains(limit));
+    }
+    assert!(!dir.path().join("lines").exists());
     std::fs::write(dir.path().join("session.ml"), "let answer = 42")?;
     for (action, code, expected) in [
         (
@@ -234,6 +256,18 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
             "unit",
         ),
         ("eval", r#"Sys.getenv_opt "FH_CELL_ONLY";;"#, "None"),
+        (
+            "eval",
+            r#"let long = String.make 131071 'a' in
+            write "lines" (long ^ "\n\r\n\n" ^ long ^ "\000tail");
+            let lines start count = read_lines "lines" ~start ~count in
+            assert (lines 1 0 = "");
+            assert (lines 1 1 = long ^ "\n");
+            assert (lines 2 2 = "\r\n\n");
+            assert (lines 3 9 = "\n" ^ long ^ "\000tail\n");
+            assert (lines 5 1 = "");;"#,
+            "unit",
+        ),
         (
             "inspect",
             "load_library (* comment *) (); print_int Session.answer;;",
@@ -264,6 +298,16 @@ fn inspector_snapshots_follow_the_actual_interpreter_stack() -> Result<()> {
         ),
         ("pop", "", "Removed"),
         ("eval", "M.n;;", "int = 7"),
+        ("eval", "let r = ref 1 and a = 10;;", "int = 10"),
+        ("eval", "let a = 20;;", "int = 20"),
+        ("eval", "incr r;;", "unit"),
+        ("eval", "let a = 30 and r = ref 0;;", "int = 30"),
+        ("pop", "", "Removed"),
+        ("eval", "a, !r;;", "20, 2"),
+        ("pop", "", "Removed"),
+        ("pop", "", "Removed"),
+        ("pop", "", "Removed"),
+        ("eval", "a, !r;;", "10, 2"),
     ] {
         let path = dir.path().join("output");
         let request = json!({"type":"execute","action":action,"code":code,"description":"test","env":[],"output":path});
@@ -498,6 +542,47 @@ async fn job_session(
 }
 
 #[tokio::test]
+async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
+    let (dir, home, mut a, mut first) =
+        start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
+    let (dir, _home, mut b, mut second) =
+        start_exec_in("starlark", home, dir, false, &["--peer"]).await?;
+    let write = |path: &str, value: &str, editing: &[&str]| {
+        let code = format!("write('{path}', '{value}')");
+        let args = json!({"action":"eval", "code":code, "editing":editing});
+        json!({"type":"function_call", "name":"starlark", "call_id":path, "arguments":args.to_string()})
+    };
+    // B writes while A's original request is in flight, including one undeclared edit.
+    let edits = json!([
+        write("shared", "original", &["shared"]),
+        write("incidental", "observed", &[]),
+    ]);
+    send(&mut second, done("b", edits)).await;
+    recv(&mut second).await;
+    let edits = json!([
+        write("other", "independent", &["other"]),
+        write("shared", "stale", &["shared"]),
+        write("incidental", "stale", &["incidental"]),
+    ]);
+    send(&mut first, done("a", edits)).await;
+    let next = recv(&mut first).await;
+    let read = |name| std::fs::read_to_string(dir.path().join(name));
+    assert_eq!(read("other")?, "independent");
+    assert_eq!(read("shared")?, "original");
+    assert_eq!(read("incidental")?, "observed");
+    assert!(next["input"].to_string().contains("[conflict]"));
+    for (ws, child) in [(&mut first, &mut a), (&mut second, &mut b)] {
+        send(ws, done("finish", say("done"))).await;
+        ensure!(
+            timeout(Duration::from_secs(10), child.wait())
+                .await??
+                .success()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Result<()> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -516,8 +601,10 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
             format!("http://{}/v1", server.local_addr()?),
         )
         .current_dir(dir.path())
+        .env("FREEHANDS_NO_SNAPSHOTS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
@@ -552,7 +639,13 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
             .is_err()
     );
     drop(child.stdin.take());
-    assert!(timeout(wait, child.wait()).await??.success());
+    let output = timeout(wait, child.wait_with_output()).await??;
+    assert!(output.status.success());
+    let warning = String::from_utf8(output.stderr)?;
+    assert!(
+        warning.contains("FREEHANDS_NO_SNAPSHOTS") && warning.contains("whole workspace"),
+        "{warning}"
+    );
     Ok(())
 }
 
@@ -685,7 +778,7 @@ async fn start_exec_in(
         ensure!(
             prompt.contains("Starlark notebook")
                 && prompt.contains("freehands rg")
-                && prompt.contains("wait(job)")
+                && (prompt.contains("wait(job)") != exec_options.contains(&"--peer"))
                 && prompt.contains("replace_once")
                 && prompt.contains("line:byte")
                 && !prompt.contains("OCaml"),
@@ -922,6 +1015,18 @@ async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() ->
         let edit text = replace_once text ~pattern:"aa" ~with_:"x" in
         assert (count_matches "aaaaa" ~pattern:"aa" = 2);
         assert (count_matches "aaa" ~pattern:"aa" = 1);
+        assert (count_matches "πππ" ~pattern:"ππ" = 1);
+        assert (count_matches "abababacababac" ~pattern:"ababac" = 2);
+        assert (count_matches "" ~pattern:"abc" = 0);
+        let dense = String.make 65536 'a' in
+        let before = Gc.allocated_bytes () in
+        assert (count_matches dense ~pattern:"a" = 65536);
+        assert (count_matches dense ~pattern:"aa" = 32768);
+        (* Counting must not allocate one list cell per match. *)
+        assert (Gc.allocated_bytes () -. before < 65536.);
+        assert (replace_once "abc\000def" ~pattern:"c\000d" ~with_:"" = "abef");
+        assert (replace_once "abababac" ~pattern:"ababac" ~with_:"X" = "abX");
+        assert (replace_once "a" ~pattern:"a" ~with_:"bb" = "bb");
         (match edit "before\naa\r\n  aa" with
         | exception Invalid_argument msg ->
             assert (Base.String.is_substring msg ~substring:"2:1 and 3:3")

@@ -12,11 +12,34 @@ fn tree_fixture() -> Result<()> {
     }
     let mode = fs::read_to_string("fixture-mode")?;
     #[cfg(unix)]
-    if mode == "timeout" {
+    if mode == "timeout" || Path::new("ignore-term").exists() {
         // SAFETY: only this disposable fixture ignores the grace signal.
         unsafe {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
+    }
+    #[cfg(unix)]
+    if mode == "direct-session" {
+        // A direct child, not an orphan. Darwin doesn't adopt grandchildren.
+        // SAFETY: only change this fixture's session and query its parent.
+        let parent = unsafe {
+            ensure!(
+                libc::setsid() > 0,
+                "setsid: {}",
+                std::io::Error::last_os_error()
+            );
+            libc::getppid()
+        };
+        let file = fs::File::create("leaf-lock")?;
+        file.lock()?;
+        fs::write("leaf-ready", b"ready")?;
+        // Bound the fixture even on a broken worker that exits before draining.
+        let until = Instant::now() + Duration::from_secs(10);
+        // SAFETY: getppid takes no arguments.
+        while unsafe { libc::getppid() } == parent && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        return Ok(());
     }
     if std::env::var_os("FREEHANDS_FIXTURE_LEAF").is_some() {
         let file = fs::File::create("leaf-lock")?;
@@ -33,7 +56,7 @@ fn tree_fixture() -> Result<()> {
     cmd.args(["--ignored", "--exact", "notebook::jobs::tree_fixture"])
         .env("FREEHANDS_FIXTURE_LEAF", "1");
     #[cfg(target_os = "linux")]
-    if mode == "escape" {
+    if matches!(mode.as_str(), "escape" | "sample") {
         use std::os::unix::process::CommandExt;
         // SAFETY: setsid is async-signal-safe. Simulate a daemon leaving
         // the process group so only the per-job subreaper can collect it.
@@ -46,7 +69,7 @@ fn tree_fixture() -> Result<()> {
             });
         }
     }
-    if mode == "exit" {
+    if matches!(mode.as_str(), "exit" | "escape") {
         cmd.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
     }
@@ -194,7 +217,7 @@ async fn tree(mode: &str) -> Result<()> {
             } else if mode == "cancel" {
                 let text = eval(&mut ws, "kill", "cancel build;;").await?;
                 ensure!(text.contains("unit = ()"), "{text}");
-            } else if mode != "finish" {
+            } else if !matches!(mode, "finish" | "sample") {
                 let text = eval(&mut ws, "collect", "await build;;").await?;
                 let expected = if mode == "timeout" {
                     "int = 124"
@@ -225,7 +248,7 @@ async fn tree(mode: &str) -> Result<()> {
         ensure!(jobs.len() == 1, "{mode}: {jobs:?}");
         let job = &jobs[0];
         ensure!(job["cpu_seconds"].is_number(), "{job}");
-        if mode == "finish" {
+        if matches!(mode, "finish" | "sample") {
             ensure!(job["cpu"].as_f64().is_some_and(|x| x > 0.));
             ensure!(job["ram"].as_f64().is_some_and(|x| x > 0.));
             let peak = if cfg!(windows) {
@@ -252,6 +275,11 @@ async fn javascript_timeout_drains_job_tree_before_reuse() -> Result<()> {
 #[tokio::test]
 async fn starlark_timeout_drains_job_tree_before_reuse() -> Result<()> {
     tree("starlark").await
+}
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn job_samples_busy_grandchild_in_another_session() -> Result<()> {
+    tree("sample").await
 }
 #[tokio::test]
 async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
@@ -458,15 +486,81 @@ async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()>
 
 #[tokio::test]
 async fn foreground_helper_cleanup_preserves_bindings_and_managed_build() -> Result<()> {
+    foreground_cleanup("exit").await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_session_child_preserves_bindings_and_managed_build() -> Result<()> {
+    foreground_cleanup("direct-session").await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn detached_foreground_helper_preserves_bindings_and_managed_build() -> Result<()> {
+    foreground_cleanup("escape").await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn starlark_drains_detached_helper_ignoring_term() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("starlark").await?;
+    fs::write(dir.path().join("fixture-mode"), "escape")?;
+    fs::write(dir.path().join("ignore-term"), b"")?;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let code = format!(
+        r#"saved = 42
+run({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
+    );
+    for (id, code, expected) in [
+        ("launch", code.as_str(), "[new notebook 0]"),
+        ("check", "print(saved)", "42"),
+    ] {
+        let text = call_mode(
+            &mut ws,
+            "starlark",
+            id,
+            json!({"action":"eval","code":code}),
+        )
+        .await?;
+        ensure!(
+            text.contains(expected) && !text.contains("notebook reset"),
+            "{text}"
+        );
+        let lock = fs::File::open(dir.path().join("leaf-lock"))?;
+        ensure!(lock.try_lock().is_ok(), "detached helper survived cell");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(6), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
+async fn foreground_cleanup(mode: &str) -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("ocaml").await?;
-    fs::write(dir.path().join("fixture-mode"), "exit")?;
+    fs::write(dir.path().join("fixture-mode"), mode)?;
     let start = r#"let build = spawn "git" ["-c"; "alias.probe=!while test ! -f go; do sleep 0.05; done; exit 7"; "probe"];;"#;
     let text = eval(&mut ws, "start", start).await?;
     ensure!(text.contains("val build : int"), "{text}");
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
-    let code = format!(
-        r#"let result = run {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
-    );
+    let code = if mode == "direct-session" {
+        format!(
+            r#"let result =
+  let _pid = Unix.create_process {exe} [|{exe}; "--ignored"; "--exact"; "notebook::jobs::tree_fixture"|]
+    Unix.stdin Unix.stdout Unix.stderr in
+  let rec ready n = if Sys.file_exists "leaf-ready" then 0
+    else if n = 0 then failwith "helper did not start"
+    else (Unix.sleepf 0.01; ready (n - 1)) in
+  ready 400;;"#
+        )
+    } else {
+        format!(
+            r#"let result = run {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
+        )
+    };
     let text = eval(&mut ws, "foreground", &code).await?;
     ensure!(text.contains("val result : int = 0"), "{text}");
     ensure!(dir.path().join("leaf-ready").exists());

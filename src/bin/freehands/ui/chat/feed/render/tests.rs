@@ -192,3 +192,95 @@ fn viewport_speed() {
         }
     }
 }
+
+fn contents(term: &Screen) -> String {
+    term.backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn mermaid_stream_and_replay_show_diagram_and_copy_source() {
+    let source =
+        "**Before**\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Deploy]\n```\n\nAfter `code`";
+    for stream in [false, true] {
+        let mut feed = Feed::default();
+        if stream {
+            feed.user("Draw it");
+            feed.delta("\n");
+            for chunk in source.split_inclusive('`') {
+                feed.delta(chunk);
+            }
+            feed.end_response();
+        } else {
+            feed.markdown(source);
+        }
+        let mut wide = screen(80, 20);
+        paint(&mut feed, &mut wide, Theme::Slate);
+        let text = contents(&wide);
+        assert!(
+            text.contains("Before") && text.contains("After code"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("**") && !text.contains("flowchart"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Build") && text.contains("Deploy") && text.contains('┌'),
+            "{text}"
+        );
+        let mut narrow = screen(16, 20);
+        paint(&mut feed, &mut narrow, Theme::Paper);
+        assert!(contents(&narrow).contains("flowchart"));
+        paint(&mut feed, &mut wide, Theme::Paper);
+        assert!(!contents(&wide).contains("flowchart"));
+        feed.select(-1);
+        assert_eq!(feed.selected(), Some(source));
+    }
+}
+
+#[test]
+fn mermaid_only_replaces_complete_top_level_fences() {
+    let mut feed = Feed::default();
+    feed.delta("````markdown\n```mermaid\ngraph LR; X-->Y\n```\n");
+    assert!(feed.lines.is_empty());
+    feed.delta("````\n");
+    feed.delta("```mermaid\nunknownDiagram\n```\n");
+    feed.delta("```mermaid\ngraph LR; A-->B\n");
+    feed.end_response();
+    let mut term = screen(80, 18);
+    paint(&mut feed, &mut term, Theme::Slate);
+    let text = contents(&term);
+    assert!(
+        text.contains("X-->Y") && text.contains("unknownDiagram") && text.contains("A-->B"),
+        "{text}"
+    );
+    assert!(!text.contains('┌'), "{text}");
+}
+
+#[test]
+fn mermaid_multiple_diagrams_preserve_links_and_searchable_labels() {
+    let mut feed = Feed::default();
+    feed.markdown("[Guide][docs]\n\n~~~Mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n~~~\n\n```mermaid\ngraph TD; A[Start]-->B[Finish]\n```\n\n[docs]: /guide");
+    feed.toggle_search();
+    feed.search
+        .as_mut()
+        .expect("search open")
+        .editor
+        .insert_str("alice");
+    let mut term = screen(100, 40);
+    paint(&mut feed, &mut term, Theme::Slate);
+    let text = contents(&term);
+    assert!(
+        text.contains("Guide (/guide)") && text.contains("Hello") && text.contains("Finish"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("sequenceDiagram") && !text.contains("graph TD"),
+        "{text}"
+    );
+}

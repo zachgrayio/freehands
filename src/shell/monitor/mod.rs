@@ -94,7 +94,7 @@ pub(super) fn observe<'a>(
     path: &'a Path,
     command: &str,
     child: &dyn ChildWrapper,
-    #[cfg(unix)] leader: Option<u32>,
+    #[cfg(target_os = "macos")] leader: Option<u32>,
     fresh: bool,
 ) -> impl Future<Output = std::convert::Infallible> + use<'a> {
     let active = monitor.filter(|m| !m.tx.is_closed()).map(|m| {
@@ -112,7 +112,7 @@ pub(super) fn observe<'a>(
         Active(m, path)
     });
     let sampler = active.as_ref().and_then(|_| {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         if let Some(pid) = leader {
             return Sampler::for_leader(pid);
         }
@@ -128,12 +128,12 @@ pub(super) fn background<'a>(
     child: &dyn ChildWrapper,
     leader: u32,
 ) -> impl Future<Output = std::convert::Infallible> + use<'a> {
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     let sampler = {
         let _ = leader;
         Sampler::new(child)
     };
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     let sampler = {
         let _ = child;
         Sampler::for_leader(leader)

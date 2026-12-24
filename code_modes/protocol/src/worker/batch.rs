@@ -7,8 +7,8 @@ use std::{
     thread,
 };
 
-const TEXT_LIMIT: usize = 16 * 1024 * 1024;
-const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+pub const TEXT_LIMIT: usize = 16 * 1024 * 1024;
+pub const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
 pub fn read_text(path: &str) -> Result<String> {
     let mut bytes = Vec::new();
@@ -122,6 +122,31 @@ pub fn read_many(paths: &[String], mut out: impl Write) -> Result<()> {
 
 type Env = [(String, String)];
 type Captured = (i32, String);
+
+pub fn run(program: &str, args: Vec<String>, env: &Env) -> Result<(i32, String, String)> {
+    let (program, args) = super::resolve(program, args)?;
+    let mut child = Command::new(&program)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Cannot run {program}"))?;
+    let stdout = child.stdout.take().context("Missing stdout")?;
+    let stderr = child.stderr.take().context("Missing stderr")?;
+    let (stdout, stderr) = std::thread::scope(|s| {
+        let err = s.spawn(move || capture_pipe(stderr));
+        let out = capture_pipe(stdout);
+        (
+            out,
+            err.join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("stderr reader failed"))),
+        )
+    });
+    let status = child.wait()?;
+    Ok((status.code().unwrap_or(-1), stdout?, stderr?))
+}
 
 fn capture(argv: Vec<String>, env: &Env) -> Result<Captured> {
     let mut args = argv.into_iter();

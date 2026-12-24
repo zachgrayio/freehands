@@ -32,6 +32,23 @@ Freehands resolves each field independently. An exact model override takes prece
 
 To leave both options to the provider, set `verbosity` to `provider` and `reasoning_context` to `auto` without per-model preferences.
 
+## Prompt cache lifetime
+
+By default, the provider or proxy decides how long a prompt stays cached. For Claude, that is usually five minutes, so a longer pause means paying to write the whole conversation again. To keep it for an hour, set `prompt_cache_ttl` for the exact model ID:
+
+```json
+{
+  "model_overrides": {
+    "claude-opus-5-6": { "prompt_cache_ttl": "1h" }
+  }
+}
+```
+
+- `5m`: Anthropic charges 1.25x the input price to write the cache.
+- `1h`: 2x to write. Worth it for long conversations with pauses of 5 to 60 minutes. Short or uninterrupted sessions cost more.
+
+Leave it unset to send nothing. This currently affects only SELF requests to Claude models on a custom base URL. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
+
 ## Context limits and pricing
 
 These values serve different purposes. The [Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra) entry illustrates the distinction:

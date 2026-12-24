@@ -64,7 +64,8 @@ fn exited(pid: i32) -> io::Result<bool> {
 
 fn signal(pid: i32, sig: i32) -> io::Result<()> {
     // SAFETY: a negative ID is our unreaped child's process group; a
-    // positive one is a direct child of this single-threaded subreaper.
+    // positive one is a direct child of this single-threaded supervisor
+    // or a child of the frozen Darwin interpreter (see stop_helpers).
     if unsafe { libc::kill(pid, sig) } < 0 {
         let err = io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::ESRCH) {
@@ -275,7 +276,10 @@ fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
         if !probe {
             io::stderr().write_all(&child.id().to_be_bytes())?;
         }
+        #[cfg(target_os = "linux")]
         wait(child.id() as i32, None)?;
+        #[cfg(target_os = "macos")]
+        darwin::wait_events(child.id() as i32, None, !probe)?;
         Ok(())
     })();
     #[cfg(target_os = "macos")]
@@ -293,7 +297,7 @@ fn run_worker(started: &mut bool, probe: bool) -> io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     if !probe && !exited(child.id() as i32)? {
-        darwin::stop_helpers(child.id() as i32);
+        let _ = darwin::stop_helpers(child.id() as i32, false);
     }
     drain(&mut child)?;
     result

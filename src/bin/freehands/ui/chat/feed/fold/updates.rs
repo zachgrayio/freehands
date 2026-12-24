@@ -227,11 +227,15 @@ impl Feed {
         let title = update.title.clone();
         self.fold(&title, Content::Diff(Diff::git(update, dir)), false);
     }
-    pub async fn git_loaded(&mut self) {
-        if self.git_loads.is_empty() {
-            return std::future::pending().await;
-        }
-        if let Some(Ok((id, row, result))) = self.git_loads.join_next().await
+    pub async fn content_loaded(&mut self) {
+        let git = tokio::select! {
+            result = self.git_loads.join_next(), if !self.git_loads.is_empty() => result,
+            row = self.images.loaded(&mut self.lines) => {
+                self.viewport.invalidate(row);
+                return;
+            }
+        };
+        if let Some(Ok((id, row, result))) = git
             && let Some(Fold {
                 content: Content::Diff(diff),
                 ..

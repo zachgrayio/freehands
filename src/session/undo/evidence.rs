@@ -32,6 +32,9 @@ struct Interval {
     after: String,
     // Presence in this map is evidence even when there is no restore button.
     paths: BTreeMap<String, bool>,
+    // Unclaimed paths already included in this command's Git disclosure.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    git: BTreeSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum Owner {
@@ -61,6 +64,7 @@ fn links_commands(db: &Repository, peer: &Interval, local: &Interval, path: &str
 struct Attribution {
     // A complete workspace diff is appropriate only without a competing claim.
     reviewable: BTreeSet<String>,
+    git: BTreeSet<String>,
     display: BTreeMap<String, Owner>,
     contributors: BTreeMap<String, String>,
     notices: Vec<(String, String)>,
@@ -154,6 +158,23 @@ impl Evidence {
             _ => Owner::External,
         })
     }
+    // Suppress a notice only if Git and verified commands explain every change.
+    // An unobserved write, even to the same path, still needs its own notice.
+    fn shown_by_git(&self, db: &Repository, start: &str, end: &str, path: &str) -> Result<bool> {
+        if !self.intervals.iter().any(|i| i.git.contains(path)) {
+            return Ok(false);
+        }
+        let mut current = version(db, start, path)?;
+        for i in &self.intervals {
+            if let Some(owned) = i.paths.get(path) {
+                if (!owned && !i.git.contains(path)) || version(db, &i.before, path)? != current {
+                    return Ok(false);
+                }
+                current = version(db, &i.after, path)?;
+            }
+        }
+        Ok(current == version(db, end, path)?)
+    }
     // Classify independently of rendering: a shared path may have local
     // command patches without being safe to undo as a whole.
     fn classify_diff(
@@ -226,6 +247,11 @@ impl Evidence {
                 && (owner == Owner::External || self.claimed(p))
             {
                 attribution.reviewable.insert(p.clone());
+            } else if reliable
+                && owner == Owner::Unknown
+                && self.shown_by_git(&db, start, end, p).unwrap_or(false)
+            {
+                attribution.git.insert(p.clone());
             }
             // A command may have settled while another session is still
             // thinking or reading. Keep its verified display, but never
@@ -256,6 +282,7 @@ impl Evidence {
     ) -> Result<()> {
         let Attribution {
             reviewable,
+            git,
             display,
             contributors,
             notices,
@@ -317,7 +344,11 @@ impl Evidence {
                     if !inline && let Some(id) = contributors.get(p) {
                         writeln!(text, "Peer {id} edited {path}")?;
                     }
-                    writeln!(text, "{label}: {path}")?;
+                    // Git already shows this transition. Keep subsequent verified
+                    // patches, falling back to the notice if one couldn't be read.
+                    if inline || !git.contains(p) || (local && !patches.contains_key(p.as_str())) {
+                        writeln!(text, "{label}: {path}")?;
+                    }
                     if inline || reviewable.contains(p) {
                         text.push_str(diff.patch(idx));
                     } else if let Some(part) = patches.get(p.as_str()) {
@@ -511,6 +542,11 @@ impl Turn {
                     before: from.into(),
                     after: end.clone(),
                     paths,
+                    git: if movement.reported_mixed {
+                        command.mixed_git.clone()
+                    } else {
+                        BTreeSet::new()
+                    },
                 });
                 record.intervals.extend_from_slice(&command.intervals);
             }
