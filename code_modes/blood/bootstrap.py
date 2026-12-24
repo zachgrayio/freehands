@@ -40,6 +40,9 @@ def main():
             "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
         )}
         env.update(
+            # The compiler otherwise sizes its pool for the entire machine,
+            # even when this action shares a CI container with other builds.
+            BLOOD_JOBS="4",
             BLOOD_STD_STORE="0", BLOOD_OBJ_CACHE="off", BLOOD_JOBSERVER="off",
             BLOOD_TOOLCHAIN="local", BLOOD_TOOLCHAIN_AUTO="0", BLOOD_OFFLINE="1",
             BLOOD_DAEMON="0", BLOOD_CALLS="off",
@@ -62,7 +65,9 @@ def main():
             shutil.copyfile(entry, work / "compiler/repl/freehands_entry.blood")
             args = ["--emit", "staticlib", "blood.repl.fh_blood_main"]
 
-        run(blood, "load", ".")
+        # Stage source without checking the entire compiler. The build checks
+        # the worker and its reachable dependencies in the same fresh store.
+        run(blood, "load", "--stage-only", ".")
         run(blood, "build", "--dev", *args, "-o", "../" + output.name)
         shutil.copyfile(root / output.name, output)
 
