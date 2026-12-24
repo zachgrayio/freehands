@@ -221,7 +221,11 @@ async fn native_png_retains_intrinsic_pixels_until_it_needs_to_shrink() {
         draw(&mut feed, width, 8);
         load(&mut feed).await;
         draw(&mut feed, width, 8);
-        let Some(Prepared::Native(bitmap, cells)) = feed.images.cache.values().next() else {
+        let Some(Prepared {
+            kind: PreparedKind::Native(bitmap, cells),
+            ..
+        }) = feed.images.cache.values().next()
+        else {
             panic!("missing preview");
         };
         assert_eq!(bitmap.size(), expected);
@@ -258,8 +262,10 @@ fn terminal_raster_does_not_expand_to_fill_spare_cells() {
         ProtocolType::Halfblocks,
     ] {
         picker.set_protocol_type(protocol);
-        let Some(Prepared::Console(image)) =
-            source.encode(&ImageTarget::Console(picker.clone()), bounds)
+        let Some(Prepared {
+            kind: PreparedKind::Console(image),
+            ..
+        }) = source.encode(&ImageTarget::Console(picker.clone()), bounds, None)
         else {
             panic!("missing preview");
         };

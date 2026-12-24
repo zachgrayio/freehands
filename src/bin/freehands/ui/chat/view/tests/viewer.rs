@@ -314,3 +314,95 @@ fn project_links_skip_extensionless_prose_code_blocks_and_apostrophes() {
         .expect("code row");
     assert_eq!(find(code_row, "unique.rs"), None);
 }
+
+#[tokio::test]
+async fn image_viewer_fills_viewport_zooms_and_pans() {
+    let dir = tempfile::tempdir().expect("workspace");
+    // Left half red, right half blue (200x100) so panning reveals each side.
+    let img = image::RgbImage::from_fn(200, 100, |x, _| {
+        if x < 100 {
+            image::Rgb([255, 0, 0])
+        } else {
+            image::Rgb([0, 0, 255])
+        }
+    });
+    img.save(dir.path().join("split.png")).expect("write PNG");
+    let mut ui = Ui::default();
+    ui.feed.configure_images(
+        Some(ImageTarget::Console(
+            ratatui_image::picker::Picker::halfblocks(),
+        )),
+        dir.path(),
+        true,
+    );
+    ui.open_link("split.png".into());
+    // Body is 60x14 cells = 600x280 px with 10x20 halfblock cells.
+    // Default Fit scales 200x100 UP to 560x280 (280%).
+    snapshot(&mut ui, 60, 16);
+    loaded(&mut ui).await;
+    let paint = |ui: &mut Ui| {
+        let mut term = Terminal::new(TestBackend::new(60, 16)).expect("terminal");
+        let mut f = term.get_frame();
+        ui.render(&mut f, None);
+        ui.viewer.as_mut().expect("viewer").feed.paint_images(
+            &mut f,
+            ui.theme.palette(),
+            &mut Graphics::default(),
+        );
+        f.buffer_mut().clone()
+    };
+    let fit = paint(&mut ui);
+    let title: String = (0..60).map(|x| fit[(x, 0)].symbol()).collect();
+    assert!(title.contains("Fit 280%"), "expected upscaled fit: {title}");
+    // Left side red, right side blue across the filled pane.
+    assert_eq!(fit[(10, 8)].bg, Color::Rgb(255, 0, 0));
+    assert_eq!(fit[(50, 8)].bg, Color::Rgb(0, 0, 255));
+
+    // Press '1' for 100% native pixels (200x100 = 20x5 cells, centered).
+    key(&mut ui, KeyCode::Char('1'));
+    snapshot(&mut ui, 60, 16);
+    loaded(&mut ui).await;
+    let native = paint(&mut ui);
+    let title: String = (0..60).map(|x| native[(x, 0)].symbol()).collect();
+    assert!(title.contains("100%"), "{title}");
+    // Outer cells are now background, not image.
+    assert_ne!(native[(10, 8)].bg, Color::Rgb(255, 0, 0));
+    assert_eq!(native[(25, 8)].bg, Color::Rgb(255, 0, 0));
+    assert_eq!(native[(35, 8)].bg, Color::Rgb(0, 0, 255));
+
+    // Zoom to 400% (800x400 > 600x280 viewport) and pan left into red, then right into blue.
+    for _ in 0..7 {
+        key(&mut ui, KeyCode::Char('+'));
+    }
+    snapshot(&mut ui, 60, 16);
+    loaded(&mut ui).await;
+    let zoomed = paint(&mut ui);
+    let title: String = (0..60).map(|x| zoomed[(x, 0)].symbol()).collect();
+    assert!(title.contains("400%"), "{title}");
+
+    for _ in 0..4 {
+        key(&mut ui, KeyCode::Left);
+    }
+    snapshot(&mut ui, 60, 16);
+    loaded(&mut ui).await;
+    let left_pan = paint(&mut ui);
+    // Center cell (30, 8) moved into the red left half!
+    assert_eq!(left_pan[(30, 8)].bg, Color::Rgb(255, 0, 0));
+
+    for _ in 0..8 {
+        key(&mut ui, KeyCode::Right);
+    }
+    snapshot(&mut ui, 60, 16);
+    loaded(&mut ui).await;
+    let right_pan = paint(&mut ui);
+    // Center cell (30, 8) moved into the blue right half!
+    assert_eq!(right_pan[(30, 8)].bg, Color::Rgb(0, 0, 255));
+
+    // Press '0' to reset back to Fit.
+    key(&mut ui, KeyCode::Char('0'));
+    snapshot(&mut ui, 60, 16);
+    loaded(&mut ui).await;
+    let reset = paint(&mut ui);
+    let title: String = (0..60).map(|x| reset[(x, 0)].symbol()).collect();
+    assert!(title.contains("Fit 280%"), "{title}");
+}

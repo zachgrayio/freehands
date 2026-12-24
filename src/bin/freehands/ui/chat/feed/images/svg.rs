@@ -71,7 +71,11 @@ fn filter_cost(group: &usvg::Group, scale: f32) -> f32 {
     cost
 }
 
-pub(super) fn render(source: &str, size: Size) -> Option<DynamicImage> {
+pub(super) fn render_view(
+    source: &str,
+    size: Size,
+    view: Option<super::ImageView>,
+) -> Option<(DynamicImage, super::ViewMetrics)> {
     static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
     let resolvers = usvg::Resolvers {
         font: &*FONTS,
@@ -87,28 +91,38 @@ pub(super) fn render(source: &str, size: Size) -> Option<DynamicImage> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_xmltree(&xml, &options, &resolvers).ok()?;
-    let scale = (f32::from(size.width) / tree.size().width())
-        .min(f32::from(size.height) / tree.size().height());
+    let plan = super::decode::plan(
+        f64::from(tree.size().width()),
+        f64::from(tree.size().height()),
+        size,
+        view,
+    )?;
+    let scale =
+        (plan.virt_w as f32 / tree.size().width()).max(plan.virt_h as f32 / tree.size().height());
     if !scale.is_finite()
         || (!tree.filters().is_empty() && filter_cost(tree.root(), scale) > 8_000_000.)
     {
         return None;
     }
-    let w = (tree.size().width() * scale).round().max(1.) as u32;
-    let h = (tree.size().height() * scale).round().max(1.) as u32;
-    let mut pixels = tiny_skia::Pixmap::new(w, h)?;
+    let mut pixels = tiny_skia::Pixmap::new(plan.out_w, plan.out_h)?;
     pixels.fill(tiny_skia::Color::WHITE);
-    resvg::render(
-        &tree,
-        // Map the SVG viewport onto the rounded pixel rectangle exactly.
-        // A fractional last row would blend its background with the matte.
-        tiny_skia::Transform::from_scale(
-            w as f32 / tree.size().width(),
-            h as f32 / tree.size().height(),
-        ),
-        &mut pixels.as_mut(),
-    );
-    Some(RgbaImage::from_raw(w, h, pixels.take())?.into())
+    // Map the SVG viewport onto the rounded pixel rectangle exactly.
+    // A fractional last row would blend its background with the matte.
+    let transform = tiny_skia::Transform::from_scale(
+        plan.virt_w as f32 / tree.size().width(),
+        plan.virt_h as f32 / tree.size().height(),
+    )
+    .post_translate(-(plan.top_left_x as f32), -(plan.top_left_y as f32));
+    resvg::render(&tree, transform, &mut pixels.as_mut());
+    Some((
+        RgbaImage::from_raw(plan.out_w, plan.out_h, pixels.take())?.into(),
+        plan.metrics,
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn render(source: &str, size: Size) -> Option<DynamicImage> {
+    render_view(source, size, None).map(|(img, _)| img)
 }
 
 #[test]
