@@ -274,7 +274,6 @@ impl Inspector {
             Event::Key(k) => match k.code {
                 Key::Esc => return Some(Intent::Chat),
                 Key::F(6) => return self.history(),
-                Key::F(7) => b.hide_env = !b.hide_env,
                 Key::Left
                 | Key::Right
                 | Key::Up

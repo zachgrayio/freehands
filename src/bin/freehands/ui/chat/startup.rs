@@ -52,7 +52,7 @@ pub(in crate::ui) async fn drive(
         theme,
         ..Default::default()
     };
-    ui.feed.set_notebook(options.notebook);
+    ui.feed.set_notebook(options.notebook.unwrap_or(true));
     let prepare = async {
         (settings.tool, settings.max_parallel_reads) = code_options
             .resolve(&settings.home, session.meta.code_mode)

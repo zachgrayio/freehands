@@ -51,9 +51,9 @@ struct Options {
     /// Open the native workspace instead of the terminal.
     #[arg(long, global = true)]
     gui: bool,
-    /// Interleave provider cells and results with chat in the terminal or desktop.
-    #[arg(long, global = true)]
-    notebook: bool,
+    /// Show inline notebook cells in Chat (default). Use --notebook=false for classic Chat.
+    #[arg(long, global = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    notebook: Option<bool>,
     /// Launch in a new managed Git worktree.
     #[arg(long,global=true, conflicts_with_all=["latest","resume"],value_name="BRANCH")]
     worktree: Option<Option<String>>,
@@ -220,7 +220,7 @@ async fn start() -> Result<()> {
     legacy::on_start(&cli)?;
     let mut o = cli.options;
     anyhow::ensure!(
-        !o.notebook || matches!(cli.command, None | Some(Action::Tui)),
+        o.notebook.is_none() || matches!(cli.command, None | Some(Action::Tui)),
         "--notebook is only available for interactive sessions"
     );
     if o.gui {
@@ -438,6 +438,14 @@ async fn start() -> Result<()> {
 #[cfg(test)]
 mod options_tests {
     use super::*;
+    #[test]
+    fn notebook_switch_preserves_bare_flag_and_allows_classic_chat() {
+        let cli = Cli::try_parse_from(["freehands", "--notebook", "tui"]).expect("bare flag");
+        assert_eq!(cli.options.notebook, Some(true));
+        let cli = Cli::try_parse_from(["freehands", "--gui", "--notebook=false"]).expect("classic");
+        assert_eq!(cli.options.notebook, Some(false));
+    }
+
     #[test]
     fn chatgpt_websocket_default_and_opt_out() {
         let cli = Cli::try_parse_from(["freehands"]).expect("defaults");

@@ -26,7 +26,7 @@ impl Cell {
             number: None,
             grid: None,
             tree: None,
-            collapsed: false,
+            collapsed: true,
             source_all: false,
             result_all: false,
             source: Preview::default(),

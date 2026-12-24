@@ -7,9 +7,7 @@ mod outline;
 use super::{Feed, Ui};
 use crate::ui::shared::{split::Split, theme::Palette};
 pub(super) use composer::ghost;
-use crossterm::event::{
-    Event, KeyCode as Key, KeyEventKind, MouseButton::Left, MouseEvent, MouseEventKind as Mouse,
-};
+use crossterm::event::{Event, MouseButton::Left, MouseEvent, MouseEventKind as Mouse};
 use freehands::{
     agent::Agent,
     shell::{NotebookView, ToolMode},
@@ -65,6 +63,11 @@ impl Notebook {
             feed.draw(f, area, p);
             return;
         }
+        // Dock at the screen edge, including the chat frame’s right margin.
+        let area = Rect {
+            width: f.area().right().saturating_sub(area.x),
+            ..area
+        };
         let document = self.split.layout(area);
         feed.draw(f, document, p);
         self.split.draw(f, p);
@@ -117,22 +120,6 @@ impl Notebook {
             Event::Resize(..) | Event::FocusLost => {
                 self.split.cancel();
                 false
-            }
-            Event::Key(k) if k.kind != KeyEventKind::Release && k.code == Key::F(7) => {
-                self.environment.filtering = false;
-                self.split.toggle();
-                true
-            }
-            Event::Key(k) if k.kind != KeyEventKind::Release && k.code == Key::F(8) => {
-                if self.split.pane.is_empty() {
-                    self.split.toggle();
-                }
-                self.environment.filtering = false;
-                self.tab = match self.tab {
-                    Tab::Environment => Tab::Cells,
-                    Tab::Cells => Tab::Environment,
-                };
-                true
             }
             Event::Mouse(m) => self.mouse(*m, feed),
             _ => self.environment.input(event),

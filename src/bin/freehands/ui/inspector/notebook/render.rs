@@ -192,13 +192,9 @@ impl Inspector {
         b.draft.paint(&self.field, editor, &mut buf, p);
         if self.view_only {
             self.action = Rect::default();
-            Line::raw(if caps.bindings {
-                "  F6 history · F7 environment · PgUp/Dn read"
-            } else {
-                "  F6 history · PgUp/Dn read"
-            })
-            .fg(p.muted)
-            .render(foot, &mut buf);
+            Line::raw("  F6 history · PgUp/Dn read")
+                .fg(p.muted)
+                .render(foot, &mut buf);
             return buf;
         }
         let [run, help] =
@@ -213,7 +209,7 @@ impl Inspector {
         .underlined()
         .render(run, &mut buf);
         Line::raw(if caps.bindings {
-            "  Tab complete · Ctrl+Enter run · F6 history · F7 environment · Esc chat"
+            "  Tab complete · Ctrl+Enter run · F6 history · Esc chat"
         } else {
             "  Ctrl+Enter run · F6 history · Esc chat"
         })

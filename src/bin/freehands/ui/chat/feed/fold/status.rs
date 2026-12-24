@@ -43,7 +43,7 @@ impl Status {
                 );
                 line.push_span(" ");
             }
-            line.push_span(format!("{}  ", percent(value)).fg(color));
+            line.push_span(format!("{:>5}  ", percent(value)).fg(color));
         }
         if line.width() > width {
             Line::default()
@@ -113,7 +113,6 @@ impl Status {
 
 fn percent(value: f64) -> String {
     match value {
-        v if v > 0. && v < 0.05 => "<0.1%".into(),
         v if v < 99.95 => format!("{v:.1}%"),
         _ => "100%".into(),
     }

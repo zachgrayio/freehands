@@ -113,6 +113,13 @@ fn notebook_auto_interleaves_in_submission_order_and_keeps_classic_folds() {
     let s = snapshot(&mut ui, 120, 38);
     assert!(s.contains("Environment") && s.contains("stateless") && s.contains("isolated"));
     assert!(!s.contains("Tasks") && !s.contains("[cell") && !s.contains("[inspect"));
+    assert!(!s.contains("same command") && !s.contains("sql result"));
+    assert_eq!(s.matches('▸').count(), 3);
+    for lang in ["sql", "javascript", "bash"] {
+        let s = snapshot(&mut ui, 120, 38);
+        click(&mut ui, &s, &format!("Check {lang}"));
+    }
+    let s = snapshot(&mut ui, 120, 38);
     assert!(s.find("sql result").expect("sql") < s.find("javascript result").expect("js"));
     assert_eq!(s.matches("same command").count(), 3);
     click(&mut ui, &s, "Check sql");
@@ -149,6 +156,12 @@ fn notebook_split_restores_after_snap_and_narrow_overlay() {
                 .map(|(a, _)| (y as u16, a.chars().count() as u16))
         })
         .expect("handle");
+    assert_eq!(120 - x, 30, "sidebar width including divider");
+    assert!(!screen.contains("F7") && !screen.contains("F8"));
+    for code in [KeyCode::F(7), KeyCode::F(8)] {
+        key(&mut ui, code);
+        assert_eq!(snapshot(&mut ui, 120, 32), screen);
+    }
     mouse(&mut ui, MouseEventKind::Down(Left), x, y);
     mouse(&mut ui, MouseEventKind::Drag(Left), x - 5, y);
     mouse(&mut ui, MouseEventKind::Up(Left), x - 5, y);
@@ -161,8 +174,9 @@ fn notebook_split_restores_after_snap_and_narrow_overlay() {
     assert!(!closed.contains("Environment"));
     click(&mut ui, &closed, "‹");
     assert_eq!(snapshot(&mut ui, 120, 32), wide);
-    assert!(!snapshot(&mut ui, 68, 32).contains("Environment"));
-    key(&mut ui, KeyCode::F(7));
+    let small = snapshot(&mut ui, 68, 32);
+    assert!(!small.contains("Environment"));
+    click(&mut ui, &small, "‹");
     assert!(snapshot(&mut ui, 68, 32).contains("Environment"));
     assert_eq!(snapshot(&mut ui, 120, 32), wide);
 }
@@ -239,6 +253,9 @@ fn notebook_long_result_and_source_expand_independently_across_resizes() {
     );
     let s = snapshot(&mut ui, 130, 50);
     assert!(s.contains("error") && !s.contains("last source") && !s.contains("last result"));
+    assert!(!s.contains("Show all output"));
+    click(&mut ui, &s, "Read data");
+    let s = snapshot(&mut ui, 130, 50);
     click(&mut ui, &s, "Show all output");
     let s = snapshot(&mut ui, 100, 50);
     assert!(!s.contains("last source") && s.contains("last result"));
@@ -246,8 +263,10 @@ fn notebook_long_result_and_source_expand_independently_across_resizes() {
     let s = snapshot(&mut ui, 100, 50);
     assert!(s.contains("last source") && s.contains("last result"));
     for w in [2, 12, 26, 58, 88, 89, 120] {
-        snapshot(&mut ui, w, 17);
-        key(&mut ui, KeyCode::F(7));
+        let s = snapshot(&mut ui, w, 17);
+        if s.contains('‹') {
+            click(&mut ui, &s, "‹");
+        }
         snapshot(&mut ui, w, 17);
     }
 }
@@ -377,8 +396,12 @@ fn notebook_cpu_ram_and_processes_stay_with_the_matching_cell() {
         live.contains("CPU ")
             && live.contains("7.0%")
             && live.contains("RAM ")
-            && live.contains("<0.1%")
+            && live.contains("0.0%")
+            && !live.contains("<0.1%")
     );
+    click(&mut ui, &live, "Check project");
+    let live = snapshot(&mut ui, 134, 36);
+    click(&mut ui, &live, "Other call");
     ui.feed
         .finish_tool("second", "Other call · exit 1 · 0.2s", "error detail");
     let proc = |pid, created, parent, command: &str| {
@@ -442,6 +465,9 @@ fn notebook_replay_preserves_process_names_but_not_argument_text() -> anyhow::Re
 {"kind":"tool_call","data":{"output_file":"x","command":"ls"}}"#,
     )?;
     crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
+    let shown = snapshot(&mut ui, 120, 36);
+    assert!(!shown.contains("Processes (1)"));
+    click(&mut ui, &shown, "List files");
     let shown = snapshot(&mut ui, 120, 36);
     click(&mut ui, &shown, "Processes (1)");
     let shown = snapshot(&mut ui, 120, 36);

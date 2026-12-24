@@ -1508,7 +1508,7 @@ async fn notebook_auto_renders_live_tables_and_toggles_without_changing_tools() 
     let (server, mut term) = super::pty::launch_terminal(
         dir.path(),
         home.path(),
-        &["--notebook", "--auto-providers", "sql,starlark"],
+        &["--auto-providers", "sql,starlark"],
     )
     .await?;
     term.until("Trust this folder").await;
@@ -1525,9 +1525,10 @@ async fn notebook_auto_renders_live_tables_and_toggles_without_changing_tools() 
     ]);
     send(&mut ws, done("mixed", calls)).await;
     recv(&mut ws).await;
-    term.until("6/12 rows").await;
     send(&mut ws, done("done", say("Completed both."))).await;
     term.until("Worked for").await;
+    term.click_label("▸ SQL");
+    term.until("6/12 rows").await;
     term.type_keys("/notebook\r");
     term.until("Tasks (2)").await;
     term.type_keys("/notebook\r");

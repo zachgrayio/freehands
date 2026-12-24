@@ -7,6 +7,11 @@ use ratatui::{
     widgets::{Block, Clear},
 };
 
+// Match the workspace sidebar at base zoom. The separator occupies one column.
+#[cfg(feature = "gui")]
+use freehands_gui::SIDEBAR_COLUMNS;
+#[cfg(not(feature = "gui"))]
+const SIDEBAR_COLUMNS: u16 = 30;
 const MIN_PANE: u16 = 28;
 const MIN_DOCUMENT: u16 = 56;
 
@@ -67,7 +72,7 @@ impl Split {
             !self.hidden
         };
         let mut width = if visible {
-            self.clamp(self.preferred.unwrap_or((area.width / 10 * 3).min(48)))
+            self.clamp(self.preferred.unwrap_or(SIDEBAR_COLUMNS - 1))
         } else {
             0
         };

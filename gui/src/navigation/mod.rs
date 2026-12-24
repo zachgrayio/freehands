@@ -311,7 +311,7 @@ pub(super) fn tabs(nav: Navigation, roster: RwSignal<Snapshot>) -> impl IntoView
         Signal::derive_local(move || nav.disabled() || nav.state.with(|s| s.current.is_none()));
     view! {
         row(class="tabs",class:hidden=move ||nav.state.with(|s|s.current.is_none() && s.tab!=Tab::Processes)) {
-            for item in move || [(Tab::Chat,"Chat"),(Tab::Outbox,"Peers"),(Tab::Context,"Context"),(Tab::Notebook,"Code"),(Tab::Edits,"Edits"),(Tab::Trace,"Trace")], key=|item:&(Tab,&str)|item.0 {
+            for item in move || [(Tab::Chat,"Chat"),(Tab::Outbox,"Peers"),(Tab::Context,"Context"),(Tab::Edits,"Edits"),(Tab::Trace,"Trace")], key=|item:&(Tab,&str)|item.0 {
                 column(class="tab",class:current=move ||nav.selected(item.0)) {
                     Button(variant=ButtonVariant::Ghost,disabled=disabled,on:click=move |_|nav.request(Action::View(item.0))) {
                         text {{item.1}}
