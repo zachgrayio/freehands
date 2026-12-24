@@ -945,9 +945,7 @@ dependencies = [
 name = "freehands-ci"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "rust-buildkite",
- "serde_yaml",
 ]
 
 [[package]]

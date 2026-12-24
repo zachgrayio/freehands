@@ -6,16 +6,7 @@ CI pipelines are defined as code in Rust using [rust-buildkite](https://github.c
 - **[gen_ci_pipeline.rs](../tools/ci/src/bin/gen_ci_pipeline.rs)** defines all jobs: PR `Rust checks` (`fastbuild`), native Linux/macOS/Windows Bazel test and packaging steps (`fastbuild` on PRs, `opt` on `main` and tags), optional `[bench-modes]` Linux benchmarks, and tag-driven release jobs.
 - **[hooks/pre-command](hooks/pre-command)** configures BuildBuddy auth (`BB_API_KEY`) and macOS Bazelisk before commands run. Secrets used by the pipeline: `BB_API_KEY`, `PACKAGES_TOKEN` (toolchain image), and `GITHUB_RELEASE_TOKEN` (protected release tags only).
 
-```rust
-let pipeline = pipeline! {
-    steps: [
-        command { key: "linux", commands: runtime!(commands("linux", mode, tagged, message)) },
-        command { key: "macos", agents: { queue: "macos-medium" }, /* ... */ },
-        command { key: "windows", agents: { queue: "windows-medium" }, /* ... */ },
-        command { key: "release", depends_on: ["linux", "macos", "windows"], /* ... */ }
-    ]
-};
-```
+The generator returns a typed `Pipeline`. The executable prints the native `pipeline.inline_upload().render()` payload for `buildkite-agent pipeline upload`. Declare conditions in the DSL, not in a second pass over generated steps.
 
 Test and inspect the generated pipeline locally:
 

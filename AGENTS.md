@@ -4,4 +4,9 @@
 - For a focused run, use `bazel test //src:core_test`, `bazel test //src/bin:cli_test` or `bazel test //tests:protocol`. On Windows append `_windows` to these host test names. Filter Rust tests with `--test_arg=substring`.
 - Run `bazel build --config=checks //...` for Clippy and rustfmt without running tests.
 - Use `bazel run //:freehands` for development. Keep build, test and run in the same compilation mode (default `fastbuild`). Reserve `-c opt` for release builds and benchmarks.
-- The [Buildkite generator](.buildkite/README.md) is the Cargo bootstrap exception: `cargo test --locked --manifest-path tools/ci/Cargo.toml`. Edit the Rust generator, not the UI bootstrap, to change jobs.
+
+## Buildkite pipeline generation only
+
+- Define jobs and conditions declaratively in `tools/ci` with the native `rust_buildkite` DSL (`pipeline!`, `if`, `if_changed`, spreads, and Bazel macros). Keep the Buildkite UI bootstrap and its `.buildkite/pipeline.yml` mirror out of job changes.
+- Return a typed `Pipeline` and use `.inline_upload().render()` for stdout. Never assemble or patch jobs imperatively, walk the pipeline to change steps, or use Serde, dynamic `Value` trees, or hand-written YAML/JSON in the generator or its tests. Assert against native step types.
+- The [Buildkite generator](.buildkite/README.md) is the Cargo bootstrap exception. Run `cargo test --locked --manifest-path tools/ci/Cargo.toml`.
