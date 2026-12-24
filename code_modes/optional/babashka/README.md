@@ -30,7 +30,7 @@ On Linux and macOS, `/bin/sh` receives the resolved interpreter and worker paths
 
 Bazel packages `plugin.windows.toml` as `plugin.toml` alongside `bb-launcher.exe`. The launcher owns the control pipes, closes `bb`'s stdin after setup, discards its stdout and copies frames over a loopback socket guarded by a random token.
 
-Set `BB` to the full path of `bb.exe` and run `bazel test //tests:protocol_windows --test_arg=babashka` to exercise the launcher and a real notebook session. Without `bb`, the suite still tests the bridge with an echo worker.
+Run `bazel test //tests:protocol_windows --test_arg=babashka` to exercise the launcher and a real notebook session with the locked Babashka runtime. To test a different executable, pass `--test_env=BB=C:/path/to/bb.exe`.
 
 The launcher cannot replace `/bin/sh` on macOS or Linux: there the host requires a notebook worker to have no child processes after each cell, and `bb` would be the launcher's child.
 

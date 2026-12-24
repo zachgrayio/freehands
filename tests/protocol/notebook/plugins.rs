@@ -1174,19 +1174,31 @@ fn mise_shipped_manifests_and_locks_stay_in_sync() -> Result<()> {
             .and_then(|v| v.as_str()),
         Some("{tool:nbb}")
     );
-    for (id, lock_src, tool_key) in [
+    for (id, config_src, lock_src, tool_key) in [
         (
             "babashka",
+            include_str!("../../../code_modes/optional/babashka/mise.toml"),
             include_str!("../../../code_modes/optional/babashka/mise.lock"),
             "babashka",
         ),
         (
             "nbb",
+            include_str!("../../../code_modes/optional/nbb/mise.toml"),
             include_str!("../../../code_modes/optional/nbb/mise.lock"),
             "node",
         ),
     ] {
+        let config: toml::Table = toml::from_str(config_src)?;
         let lock: toml::Table = toml::from_str(lock_src)?;
+        let pins = config["tools"].as_table().context("mise.toml tools")?;
+        let locked = lock["tools"].as_table().context("mise.lock tools")?;
+        assert_eq!(pins.len(), locked.len(), "{id} tool count drifted");
+        for (name, pin) in pins {
+            let version = locked[name][0]["version"]
+                .as_str()
+                .context("locked version")?;
+            assert_eq!(pin.as_str(), Some(version), "{id}: {name} pin drifted");
+        }
         assert_eq!(lock["lockfile_version"].as_integer(), Some(5), "{id} lock");
         let entry = lock["tools"][tool_key]
             .as_array()

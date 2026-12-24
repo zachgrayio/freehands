@@ -6,10 +6,12 @@ exports_files([
     "examples/python/plugin.toml",
     "examples/python/worker.py",
     "optional/babashka/mise.lock",
+    "optional/babashka/mise.toml",
     "optional/babashka/plugin.toml",
     "optional/babashka/plugin.windows.toml",
     "optional/babashka/worker.clj",
     "optional/nbb/mise.lock",
+    "optional/nbb/mise.toml",
     "optional/nbb/plugin.toml",
 ] + glob(["optional/nbb/.mise/locks/**"], allow_empty = False))
 

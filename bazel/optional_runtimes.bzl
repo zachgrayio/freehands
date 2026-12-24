@@ -140,11 +140,13 @@ def _optional_bb_repo_impl(ctx):
         platform,
     )
     ctx.download_and_extract(url = bb_url, sha256 = bb_sha)
-    bb_rel = "bb.exe" if platform == "windows-x64" else "bb"
-    ctx.file("BUILD.bazel", """
-exports_files(["{bb}"])
-alias(name = "bb", actual = "{bb}", visibility = ["//visibility:public"])
-""".format(bb = bb_rel))
+    if platform == "windows-x64":
+        ctx.file("BUILD.bazel", """
+exports_files(["bb.exe"])
+alias(name = "bb", actual = "bb.exe", visibility = ["//visibility:public"])
+""")
+    else:
+        ctx.file("BUILD.bazel", 'exports_files(["bb"])\n')
 
 _optional_bb_repo = repository_rule(
     implementation = _optional_bb_repo_impl,

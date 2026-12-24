@@ -320,7 +320,7 @@
     },
     "//bazel:optional_runtimes.bzl%optional_runtimes": {
       "general": {
-        "bzlTransitiveDigest": "K2OQ+TICicd4MP6+l8i3FLSmfz69F6prLj8d0YXclwA=",
+        "bzlTransitiveDigest": "gKP+/1utmHwLJFzHmEeGtMo+FP01V3BB5BByN8j1koc=",
         "usagesDigest": "CD9BwWDZc/aYYt1er+5O4jtP+f4BMgdjIiiRRiggQew=",
         "recordedInputs": [
           "FILE:@@//code_modes/optional/nbb/mise.lock 6769208e089eaaec00b8a878ac65f14d66df170c930a7df3caa50f42653aabba"

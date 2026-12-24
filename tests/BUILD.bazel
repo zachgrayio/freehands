@@ -11,10 +11,12 @@ load("//bazel:host_test.bzl", "host_test")
         "//code_modes:examples/python/plugin.toml",
         "//code_modes:examples/python/worker.py",
         "//code_modes:optional/babashka/mise.lock",
+        "//code_modes:optional/babashka/mise.toml",
         "//code_modes:optional/babashka/plugin.toml",
         "//code_modes:optional/babashka/plugin.windows.toml",
         "//code_modes:optional/babashka/worker.clj",
         "//code_modes:optional/nbb/mise.lock",
+        "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
     data = [

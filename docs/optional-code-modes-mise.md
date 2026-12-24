@@ -8,7 +8,7 @@
 
 ## How the provider registry works
 
-Freehands discovers providers from fixed installation and home directories—**never** from the project workspace. Listing providers (`freehands code_mode list`), opening `/settings`, or starting a session only reads manifests and never installs or executes anything.
+Freehands discovers providers from fixed installation and home directories—**never** from the project workspace. Listing providers (`freehands code_mode list`) and opening `/settings` read manifests without running workers. Session startup can launch selected workers to read their prompts. Auto also checks that the bundled C++ worker can initialize. Startup never installs pending providers.
 
 Lookup locations, in precedence order (top wins):
 
