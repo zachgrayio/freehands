@@ -35,6 +35,8 @@ const JOINED: usize = 255;
 type Reply<T> = oneshot::Sender<Result<T>>;
 
 enum Command {
+    #[cfg(all(test, unix))]
+    Sweep(Uuid, Reply<Sweep>),
     Join(PathBuf, Uuid, Reply<watch::Receiver<u64>>),
     Observe(Uuid, Reply<Option<Watermark>>),
     Admit(Uuid, Watermark, u64, Paths, Reply<Decision>),
@@ -186,6 +188,10 @@ impl Owner {
 
     fn dispatch(&mut self, command: Command) {
         match command {
+            #[cfg(all(test, unix))]
+            Command::Sweep(sid, reply) => {
+                let _ = reply.send(self.session(sid).and_then(|s| s.peer.sweep()));
+            }
             Command::View(sid, reply) => {
                 let _ = reply.send(self.session(sid).map(|s| s.exchange.view.subscribe()));
             }

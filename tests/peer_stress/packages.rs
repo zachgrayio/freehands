@@ -1,13 +1,13 @@
 //! Four independent providers replace a legacy API in disjoint shell modules,
 //! then load and test the integrated result. Clocks cover whole agent turns.
 use super::*;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 impl Group {
     pub(super) async fn packages(&self, model: &mut model::Model, agent: &mut Agent) -> Result<()> {
         let i = self.i;
         let mut view = agent.peer_view().context("no peer view")?;
-        timeout(WAIT, view.wait_for(|v| v.peers.len() == self.n - 1)).await??;
+        view.wait_for(|v| v.peers.len() == self.n - 1).await?;
         self.barrier("ready").await?;
         let plan = format!("Move adapter {i} to codec_core; retain wire v1");
         model
@@ -18,15 +18,12 @@ impl Group {
                 "Plan adapter migration",
             )
             .await?;
-        timeout(
-            WAIT,
-            view.wait_for(|v| {
-                v.peers.iter().all(|p| {
-                    p.markdown.starts_with("Move adapter ") && p.task == "Plan adapter migration"
-                })
-            }),
-        )
-        .await??;
+        view.wait_for(|v| {
+            v.peers.iter().all(|p| {
+                p.markdown.starts_with("Move adapter ") && p.task == "Plan adapter migration"
+            })
+        })
+        .await?;
         let file = format!("adapter{i}.sh");
         for round in 0..4 {
             let parallel = matches!(round, 1 | 2);
@@ -37,12 +34,7 @@ impl Group {
             );
             self.barrier(&format!("ready-{round}")).await?;
             if !parallel && i > 0 {
-                timeout(WAIT, async {
-                    while !self.dir.join(format!("timing-{round}-{}", i - 1)).exists() {
-                        sleep(Duration::from_millis(1)).await;
-                    }
-                })
-                .await?;
+                wait_for_file(&self.dir.join(format!("timing-{round}-{}", i - 1))).await?;
             }
             let start = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?

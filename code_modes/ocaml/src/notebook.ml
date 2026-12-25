@@ -187,8 +187,10 @@ let pipe_output emit produce =
   let reader, writer = Unix.pipe ~cloexec:true () in
   let limit = 4 * 1024 * 1024 in
   let remaining = ref limit and error = ref None and finished = Atomic.make false in
+  (* Allocate before starting the cell: the drain thread shares its GC
+     counters, so a late buffer allocation can skew user measurements. *)
+  let chunk = Bytes.create 65536 in
   let drain () =
-    let chunk = Bytes.create 65536 in
     (* A descendant can inherit the writer. The supervisor cannot clean it up
        until we reply, so after the producer returns only drain pending data. *)
     let rec loop pending =

@@ -22,6 +22,18 @@ rust_binary(
     visibility = ["//tests:__pkg__"],
 )
 
+# A separate test process guarantees that no parallel fork can temporarily
+# inherit the launcher's stdout reader and suppress its broken-pipe error.
+py_test(
+    name = "bb_launcher_test",
+    size = "small",
+    srcs = ["optional/babashka/launcher_test.py"],
+    main = "optional/babashka/launcher_test.py",
+    args = ["$(rlocationpath :bb-launcher)"],
+    data = [":bb-launcher"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
 py_test(
     name = "nbb_worker_test",
     srcs = ["optional/nbb/run_worker_test.py"],

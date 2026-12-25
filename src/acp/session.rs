@@ -154,18 +154,15 @@ pub(super) async fn turn(
             Err(e) => eprintln!("ACP checkpoint failed: {e}"),
         }
     }
-    if c.cancel.is_cancelled() {
-        return Ok(json!(PromptResponse::new(StopReason::Cancelled)));
-    }
-    match reason(result) {
-        Ok(reason) => Ok(json!(PromptResponse::new(reason))),
-        Err(error) => Err(error),
-    }
+    let reason = if c.cancel.is_cancelled() {
+        StopReason::Cancelled
+    } else {
+        stop_reason(result)?
+    };
+    Ok(json!(PromptResponse::new(reason)))
 }
 
-/// Map a turn outcome to the ACP stop reason, or to the editor-facing error.
-/// Kept pure so the message for each failure class is covered by unit tests.
-fn reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
+fn stop_reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
     match result {
         Ok(Outcome::Answer) => Ok(StopReason::EndTurn),
         Ok(Outcome::Refusal) => Ok(StopReason::Refusal),
@@ -176,6 +173,11 @@ fn reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
             None if e.is::<crate::agent::WebSocketClosed>() => Err(Error::new(
                 -32603,
                 "Model connection interrupted. Check completed work before resuming.",
+            )),
+            None if e.is::<crate::agent::SubmissionTimeout>() => Err(Error::new(
+                -32603,
+                "Model submission timed out. The server may have received the request. \
+                 Check completed work before retrying.",
             )),
             None => Err(Error::new(
                 -32603,
@@ -188,56 +190,39 @@ fn reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::{SubmissionTimeout, WebSocketClosed};
 
     #[test]
-    fn interrupt_is_its_own_message() {
-        let error = reason(Err(anyhow::Error::new(crate::agent::WebSocketClosed::new(
-            "WebSocket closed; phase=waiting".into(),
-        ))))
-        .err()
-        .expect("interrupt must not be a stop reason");
-        assert_eq!(
-            serde_json::to_value(error.code).expect("code"),
-            json!(-32603)
-        );
-        assert!(
-            error.message.contains("connection interrupted"),
-            "{}",
-            error.message
-        );
-    }
-
-    #[test]
-    fn unknown_failure_keeps_the_generic_message() {
-        let error = reason(Err(anyhow::anyhow!("boom"))).err().expect("error");
-        assert_eq!(
-            serde_json::to_value(error.code).expect("code"),
-            json!(-32603)
-        );
-        assert!(
-            error.message.contains("Check Freehands credentials"),
-            "{}",
-            error.message
-        );
+    fn editor_errors_distinguish_transport_failures_without_exposing_diagnostics() {
+        for (cause, expected) in [
+            (
+                anyhow::Error::new(WebSocketClosed::default()),
+                "connection interrupted",
+            ),
+            (
+                anyhow::Error::new(SubmissionTimeout::default()),
+                "submission timed out",
+            ),
+            (anyhow::anyhow!("unknown"), "Check Freehands credentials"),
+        ] {
+            let error = stop_reason(Err(cause.context("private diagnostics")))
+                .expect_err("turn failure must be an ACP error");
+            assert_eq!(i32::from(error.code), -32603);
+            assert!(error.message.contains(expected), "{}", error.message);
+            assert!(!error.message.contains("private diagnostics"));
+        }
     }
 
     #[test]
     fn answers_and_limits_map_to_stop_reasons() {
-        assert!(matches!(
-            reason(Ok(Outcome::Answer)),
-            Ok(StopReason::EndTurn)
-        ));
-        assert!(matches!(
-            reason(Ok(Outcome::Refusal)),
-            Ok(StopReason::Refusal)
-        ));
-        assert!(matches!(
-            reason(Err(Limit::OutputTokens.into())),
-            Ok(StopReason::MaxTokens)
-        ));
-        assert!(matches!(
-            reason(Err(Limit::Filtered.into())),
-            Ok(StopReason::Refusal)
-        ));
+        for (result, expected) in [
+            (Ok(Outcome::Answer), StopReason::EndTurn),
+            (Ok(Outcome::Refusal), StopReason::Refusal),
+            (Err(Limit::OutputTokens.into()), StopReason::MaxTokens),
+            (Err(Limit::Steps(1).into()), StopReason::MaxTurnRequests),
+            (Err(Limit::Filtered.into()), StopReason::Refusal),
+        ] {
+            assert_eq!(stop_reason(result).expect("stop reason"), expected);
+        }
     }
 }
