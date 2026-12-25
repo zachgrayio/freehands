@@ -24,8 +24,10 @@ async fn undo_marks_matching_file_rows_then_turn_undo_marks_the_whole_border() -
     let undo = inline.actions["A a.txt"].clone();
     let summary = turn.finish().await?;
     let mut ui = Ui::default();
+    let mut usage = freehands::shell::ProcessReport::default();
+    usage.usage = (Some(5.), Some(80.));
     ui.event(Update::Tool {
-        resources: tokio::sync::watch::channel((Some(5.), Some(80.))).1,
+        resources: tokio::sync::watch::channel(usage).1,
         tool: "bash"
             .parse::<freehands::shell::ToolMode>()
             .expect("provider ID"),

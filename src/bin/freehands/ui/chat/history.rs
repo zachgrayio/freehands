@@ -101,6 +101,7 @@ fn samples<'a>(
                             if let Some((_, name)) = m.image.rsplit_once(['/', '\\']) {
                                 m.image = name.to_owned();
                             }
+                            m.running = false;
                             m
                         })
                         .collect();

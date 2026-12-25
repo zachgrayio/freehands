@@ -73,9 +73,14 @@ impl Sampler {
         // Job accounting includes CPU charged to already-exited children, in 100 ns units.
         let cpu = (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7 / self.cpus as f64;
         self.members.rows.clear();
-        let ram = working_set(job, info.ActiveProcesses as usize, &mut self.members)
-            .filter(|_| self.memory > 0)
-            .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
+        let ram = working_set(
+            job,
+            info.ActiveProcesses as usize,
+            self.cpus,
+            &mut self.members,
+        )
+        .filter(|_| self.memory > 0)
+        .map(|bytes| 100.0 * bytes as f64 / self.memory as f64);
         Some(Reading { cpu, ram })
     }
 }
@@ -241,7 +246,7 @@ pub(in crate::shell) fn notebook_members(
     Some(extra)
 }
 
-fn working_set(job: HANDLE, active: usize, members: &mut super::Members) -> Option<u64> {
+fn working_set(job: HANDLE, active: usize, cpus: u32, members: &mut super::Members) -> Option<u64> {
     let mut total = 0;
     let mut found = false;
     for pid in pids(job, active)? {
@@ -263,7 +268,7 @@ fn working_set(job: HANDLE, active: usize, members: &mut super::Members) -> Opti
                     size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
                 ) != 0
             {
-                if let Some(mut row) = process_info(handle, pid, stats.WorkingSetSize) {
+                if let Some(mut row) = process_info(handle, pid, stats.WorkingSetSize, cpus) {
                     let key = (pid as u64, row["created"].as_u64().unwrap_or_default());
                     members.capture(key, || command_line(handle));
                     row["parent"] = parent(handle).into();
@@ -278,7 +283,7 @@ fn working_set(job: HANDLE, active: usize, members: &mut super::Members) -> Opti
 }
 
 // Called only for a verified member of the tool's job. No machine-wide scan.
-fn process_info(handle: HANDLE, pid: usize, bytes: usize) -> Option<serde_json::Value> {
+fn process_info(handle: HANDLE, pid: usize, bytes: usize, cpus: u32) -> Option<serde_json::Value> {
     use windows_sys::Win32::{
         Foundation::FILETIME,
         System::{
@@ -301,9 +306,19 @@ fn process_info(handle: HANDLE, pid: usize, bytes: usize) -> Option<serde_json::
     }
     let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | u64::from(t.dwLowDateTime);
     let elapsed = ticks(now).saturating_sub(ticks(start));
-    Some(
-        serde_json::json!({"pid":pid,"created":ticks(start),"image":String::from_utf16_lossy(&image[..len as usize]),"duration_s":elapsed as f64/1e7,"cpu":100.*(ticks(kernel)+ticks(user)) as f64/elapsed.max(1) as f64,"bytes":bytes,"running":true}),
-    )
+    let cpu = (100.0 * (ticks(kernel) + ticks(user)) as f64
+        / elapsed.max(1) as f64
+        / f64::from(cpus.max(1)))
+    .clamp(0.0, 100.0);
+    Some(serde_json::json!({
+        "pid": pid,
+        "created": ticks(start),
+        "image": String::from_utf16_lossy(&image[..len as usize]),
+        "duration_s": elapsed as f64 / 1e7,
+        "cpu": cpu,
+        "bytes": bytes,
+        "running": true,
+    }))
 }
 
 // Both queries operate on the same limited-rights handle already verified by

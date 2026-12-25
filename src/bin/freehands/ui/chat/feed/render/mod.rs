@@ -397,10 +397,10 @@ impl Feed {
             .search
             .as_deref_mut()
             .map(|s| s.update(&self.messages, &self.lines));
-        // An untitled command can gain its first sample between frames.
+        // Live tools can gain resource samples or new child processes between frames.
         for (_, row) in &self.running {
             if let Kind::Fold(id) = self.lines[*row].kind
-                && self.folds[id].meter_layout_changed()
+                && self.folds[id].sync_live()
             {
                 view.invalidate(*row);
             }

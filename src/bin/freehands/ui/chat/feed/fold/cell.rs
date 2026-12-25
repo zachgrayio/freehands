@@ -189,13 +189,27 @@ impl Fold {
                 line.push_span(if cell.collapsed { " ▸ " } else { " ▾ " }.fg(p.muted));
                 line.push_span(cell.mode.label().fg(p.accent).bold());
                 if let Some(n) = cell.number {
-                    line.push_span(format!(" [{n}]").fg(p.accent));
+                    line.push_span(format!(" {:<5}", format!("[{n}]")).fg(p.accent));
+                } else {
+                    line.push_span("      ");
                 }
-                if isolated {
-                    line.push_span(" · isolated".fg(p.muted));
+                line.push_span(" ");
+                if output.is_none()
+                    && let Some(dot) = usage.spinner()
+                {
+                    line.push_span(dot.fg(p.accent));
+                } else {
+                    line.push_span(" ");
                 }
+                line.push_span(" ");
+                let live_time;
                 let status = if output.is_none() {
-                    "running…"
+                    if let Some(elapsed) = usage.elapsed() {
+                        live_time = super::status::format_duration(elapsed.as_secs_f64());
+                        live_time.as_str()
+                    } else {
+                        ""
+                    }
                 } else if failed {
                     "error"
                 } else {
@@ -204,18 +218,24 @@ impl Fold {
                         .and_then(|(_, s)| s.split_once(" · "))
                         .map_or("", |(_, time)| time)
                 };
-                let room = usize::from(row.width)
-                    .saturating_sub(line.width() + status.len() + if *titled { 14 } else { 3 });
+                let status_text = format!("{status:>7}");
+                let room = usize::from(row.width).saturating_sub(
+                    line.width() + status_text.len() + if *titled { 14 } else { 3 },
+                );
                 let mut end = usage.compact(room, p);
-                end.push_span(status.fg(if failed { p.error } else { p.muted }));
+                if end.width() > 0 || !status.is_empty() {
+                    end.push_span(status_text.fg(if failed { p.error } else { p.muted }));
+                }
                 let mut width = row.width;
                 if end.width() > 0 && end.width() + line.width() + 2 <= usize::from(width) {
                     width -= end.width() as u16 + 1;
                     f.render_widget(end.right_aligned(), row);
                 }
                 if *titled || cell.collapsed {
-                    line.push_span("  ");
                     preview_line(&mut line, self.label(), width, p.muted);
+                }
+                if isolated {
+                    preview_line(&mut line, " · isolated", width, p.muted);
                 }
                 f.render_widget(line, Rect { width, ..row });
                 continue;
@@ -224,10 +244,8 @@ impl Fold {
             let mut line = Line::from("  │  ".fg(p.edge));
             if let Some(index) = n.checked_sub(cell.source.height() + cell.result.height()) {
                 let Some(tree) = &cell.tree else { continue };
-                tree.draw(&mut line, index, p);
-                if line.spans.len() == 1 {
-                    continue;
-                }
+                tree.draw(f, row, index, usage.spinner(), p);
+                continue;
             } else if cell.source.link(n) {
                 line.push_span(
                     if cell.source_all {
