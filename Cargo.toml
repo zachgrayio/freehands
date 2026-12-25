@@ -232,7 +232,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 portable-pty.workspace = true
-tokio = { workspace = true, features = ["io-std"] }
+tokio = { workspace = true, features = ["io-std", "test-util"] }
 vt100.workspace = true
 
 [lints]

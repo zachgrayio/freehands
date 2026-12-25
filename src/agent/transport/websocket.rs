@@ -20,29 +20,32 @@ use tokio_tungstenite::{
 pub(super) const PROBE_AFTER: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Budget for writing one frame: WRITE, plus an allowance for body size.
-/// A 19 MB request gets 30 s + 1 s/MB = 49 s instead of a flat 30 s.
+// Allow one additional second per started MiB on slow uplinks.
 pub(super) fn write_budget(bytes: usize) -> Duration {
-    let mb = u64::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u64::MAX);
-    WRITE + Duration::from_secs(mb)
+    WRITE + Duration::from_secs(u64::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u64::MAX))
 }
 
-/// The budget a unit test can shrink so the timeout path is exercised
-/// without waiting the real WRITE window. Zero outside tests.
-#[cfg(test)]
-pub(super) static TEST_SUBMIT_BUDGET_MS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// Budget for writing one frame, capped by the test hook when set.
-pub(super) fn submission_budget(bytes: usize) -> Duration {
-    #[cfg(test)]
-    {
-        let cap = TEST_SUBMIT_BUDGET_MS.load(std::sync::atomic::Ordering::Relaxed);
-        if cap != 0 {
-            return Duration::from_millis(cap);
-        }
-    }
-    write_budget(bytes)
+pub(super) async fn send_frame<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    body: String,
+    phase: &'static str,
+    incremental: bool,
+    opened: Instant,
+    idle: Option<Duration>,
+) -> Result<tokio_tungstenite::tungstenite::Result<()>, SubmissionTimeout> {
+    let bytes = body.len();
+    let budget = write_budget(bytes);
+    let started = Instant::now();
+    timeout(budget, ws.send(Message::text(body))).await.map_err(|_| {
+        SubmissionTimeout(format!(
+            "Model submission timed out; outcome unknown; phase={phase} request_bytes={bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={} submit_ms={} budget_ms={}",
+            idle.is_some(),
+            idle.unwrap_or_default().as_millis(),
+            opened.elapsed().as_millis(),
+            started.elapsed().as_millis(),
+            budget.as_millis(),
+        ))
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -277,22 +280,8 @@ impl Transport {
                 _ => anyhow::Error::new(error),
             }
         };
-        // A large frame sent over a slow uplink can legitimately take longer
-        // than WRITE to drain. Scale the budget with the body, then report a
-        // typed timeout instead of the generic credentials fallback.
-        let budget = submission_budget(bytes);
-        timeout(budget, ws.send(Message::text(body)))
-            .await
-            .map_err(|_| {
-                anyhow::Error::new(SubmissionTimeout::new(format!(
-                    "Model submission timed out; outcome unknown; phase=submit request_bytes={bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={} submit_ms={} budget_ms={}",
-                    idle.is_some(),
-                    idle.unwrap_or_default().as_millis(),
-                    socket.opened.elapsed().as_millis(),
-                    submitted.elapsed().as_millis(),
-                    budget.as_millis(),
-                )))
-            })?
+        send_frame(ws, body, "submit", incremental, socket.opened, idle)
+            .await?
             .map_err(|e| socket_error(observed, "submit", e))?;
         let mut deadline = Instant::now() + FIRST;
         let mut left = RESPONSE_BYTES;
@@ -318,20 +307,8 @@ impl Transport {
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
-                    let steer_bytes = data.len();
-                    let steer_budget = submission_budget(steer_bytes);
-                    timeout(steer_budget, ws.send(Message::text(data)))
-                        .await
-                        .map_err(|_| {
-                            anyhow::Error::new(SubmissionTimeout::new(format!(
-                                "Steer submission timed out; outcome unknown; phase=steer request_bytes={steer_bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={} submit_ms={} budget_ms={}",
-                                idle.is_some(),
-                                idle.unwrap_or_default().as_millis(),
-                                socket.opened.elapsed().as_millis(),
-                                submitted.elapsed().as_millis(),
-                                steer_budget.as_millis(),
-                            )))
-                        })?
+                    send_frame(ws, data, "steer", incremental, socket.opened, idle)
+                        .await?
                         .map_err(|e| socket_error(observed, "steer", e))?;
                     c.emit(Event::Line("Steering…".into())).await;
                     continue;

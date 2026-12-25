@@ -1,4 +1,4 @@
-use super::websocket::{PROBE_AFTER, TEST_SUBMIT_BUDGET_MS, write_budget};
+use super::websocket::{PROBE_AFTER, send_frame, write_budget};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -531,67 +531,36 @@ async fn http_retry_after_does_not_follow_the_next_request() -> Result<()> {
 
 #[test]
 fn write_budget_scales_with_request_size() {
-    // A flat 30 s budget is what times out large sessions; ensure the budget
-    // grows with the body and stays at WRITE for small requests.
     assert_eq!(write_budget(0), WRITE);
+    assert_eq!(write_budget(1), WRITE + Duration::from_secs(1));
     assert_eq!(write_budget(1 << 20), WRITE + Duration::from_secs(1));
-    assert_eq!(write_budget(19 << 20), WRITE + Duration::from_secs(19));
-    assert!(write_budget(19 << 20) > WRITE);
+    assert_eq!(write_budget((1 << 20) + 1), WRITE + Duration::from_secs(2));
+    assert_eq!(write_budget(19 << 20), Duration::from_secs(49));
 }
 
-#[test]
-fn submission_timeout_is_a_distinct_error_type() {
-    let e: anyhow::Error = SubmissionTimeout::new(
-        "Model submission timed out; outcome unknown; phase=submit request_bytes=19 incremental=false".into(),
-    )
-    .into();
-    assert!(e.is::<SubmissionTimeout>());
-    assert!(!e.is::<WebSocketClosed>());
-    assert!(e.to_string().contains("phase=submit request_bytes=19"));
-}
-
-/// A server that completes the handshake and then never reads. A body larger
-/// than the socket buffers fills them, so `ws.send` blocks and the submit
-/// timeout fires. The error must be a typed SubmissionTimeout with diagnostics,
-/// never the generic WebSocketClosed/credentials path.
-#[tokio::test]
-async fn slow_socket_submission_times_out_typed() -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let dir = tempfile::tempdir()?;
-    let settings = Settings::new(
-        dir.path().into(),
-        format!("http://{}", listener.local_addr()?),
-        Auth::Api,
-        Some("fake".into()),
-    )?;
-    let server = tokio::spawn(async move {
-        // Handshake, then stop reading so the client's send blocks on a full pipe.
-        let _ws = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
-        std::future::pending::<()>().await;
-        Ok::<_, anyhow::Error>(())
-    });
-    let mut t = Transport::default();
-    let big = Request::summary(
-        "id".into(),
-        "model".into(),
-        "low".into(),
-        "x".repeat(8 << 20),
-    );
-    // Shrink the write budget so the timeout path runs in well under a second
-    // instead of waiting the real WRITE window.
-    TEST_SUBMIT_BUDGET_MS.store(400, std::sync::atomic::Ordering::Relaxed);
-    let started = std::time::Instant::now();
-    let result = t
-        .request(&settings, true, "fake", big, &Control::new().0)
-        .await;
-    TEST_SUBMIT_BUDGET_MS.store(0, std::sync::atomic::Ordering::Relaxed);
-    assert!(started.elapsed() >= Duration::from_millis(400));
-    let error = result.err().context("expected submission timeout")?;
-    assert!(error.is::<SubmissionTimeout>(), "got: {error:#}");
-    assert!(!error.is::<WebSocketClosed>());
-    let message = error.to_string();
-    assert!(message.starts_with("Model submission timed out; outcome unknown; phase=submit"));
-    assert!(message.contains("request_bytes=") && message.contains("budget_ms="));
-    server.abort();
-    Ok(())
+#[tokio::test(start_paused = true)]
+async fn blocked_websocket_writes_report_only_local_diagnostics() {
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+    for phase in ["submit", "steer"] {
+        // A single byte cannot hold a frame. Keep the other end open but unread.
+        let (client, _peer) = tokio::io::duplex(1);
+        let mut ws = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let opened = Instant::now() - Duration::from_secs(10);
+        let error = send_frame(
+            &mut ws,
+            "private".into(),
+            phase,
+            true,
+            opened,
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .expect_err("blocked write must time out");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Model submission timed out; outcome unknown; phase={phase} request_bytes=7 incremental=true reused=true idle_ms=2000 socket_age_ms=41000 submit_ms=31000 budget_ms=31000"
+            )
+        );
+    }
 }

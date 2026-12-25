@@ -32,22 +32,13 @@ impl std::fmt::Display for WebSocketClosed {
 
 impl std::error::Error for WebSocketClosed {}
 
-/// A model request frame could not be written within the submission timeout.
-/// The server may or may not have received it. Never retried automatically.
+/// The server may have processed the request. Never replay it automatically.
 #[derive(Debug)]
-pub(crate) struct SubmissionTimeout {
-    message: String,
-}
-
-impl SubmissionTimeout {
-    pub(super) fn new(message: String) -> Self {
-        Self { message }
-    }
-}
+pub(crate) struct SubmissionTimeout(String);
 
 impl std::fmt::Display for SubmissionTimeout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.0)
     }
 }
 
