@@ -316,6 +316,31 @@ fn open_roster(
     Ok(Board::new(factory, lock))
 }
 
+// Iceoryx2 serializes cleanup across *all* nodes in a process, even with
+// distinct homes. Keep deliberate owner deaths parallel, but give each case
+// its own process, as the Windows core-test wrapper already does.
+#[cfg(test)]
+fn isolated_crash_case() -> Result<bool> {
+    const CHILD: &str = "FREEHANDS_CRASH_CASE";
+    let current = thread::current();
+    let Some(case) = current.name().filter(|s| s.starts_with("peer::roster::")) else {
+        // Single-threaded libtest can run the test directly on main.
+        return Ok(false);
+    };
+    if cfg!(windows) || std::env::var(CHILD).as_deref() == Ok(case) {
+        return Ok(false);
+    }
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", case])
+        .env(CHILD, case)
+        .output()?;
+    ensure!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains(case),
+        "{case} failed: {result:?}"
+    );
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,7 +375,7 @@ mod tests {
         }
         println!("READY:{}", node.id().value());
         std::io::stdout().flush()?;
-        thread::sleep(Duration::from_secs(10));
+        std::io::stdin().read_line(&mut String::new())?;
         anyhow::bail!("Expected parent to terminate this child")
     }
 
@@ -361,6 +386,9 @@ mod tests {
     }
 
     fn crash(with_entry: bool, entry_only: bool) -> Result<bool> {
+        if isolated_crash_case()? {
+            return Ok(true);
+        }
         let home = tempfile::tempdir()?;
         let node = node(home.path())?;
         let board = open(&node, &NAME.try_into()?)?;
@@ -369,6 +397,7 @@ mod tests {
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args(["--exact", "peer::roster::tests::holder", "--nocapture"])
             .env(HOLDER, home.path())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if with_entry {
             cmd.env("FREEHANDS_TEST_WITH_ENTRY", "1");
@@ -389,30 +418,18 @@ mod tests {
             holder.is_some() && occupied,
             "Child did not hold this roster"
         );
-        let start = Instant::now();
-        let mut removed = None;
-        while removed.is_none() {
-            Node::<Ipc>::list(node.config(), |state| {
-                if Some(state.node_id().value()) == holder
-                    && let NodeState::Dead(dead) = state
-                {
-                    match dead.try_remove_stale_resources() {
-                        Err(
-                            iceoryx2::node::NodeCleanupFailure::AnotherInstanceIsCleaningUpTheNode,
-                        ) => (),
-                        result => removed = Some(result),
-                    }
-                }
-                CallbackProgression::Continue
-            })?;
-            ensure!(
-                start.elapsed() < Duration::from_secs(4),
-                "Dead node was not detected"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-        removed
-            .expect("detected dead holder")
+        // The process was reaped and no other cleaner runs in this case.
+        let mut dead = None;
+        Node::<Ipc>::list(node.config(), |state| {
+            if Some(state.node_id().value()) == holder
+                && let NodeState::Dead(node) = state
+            {
+                dead = Some(node);
+            }
+            CallbackProgression::Continue
+        })?;
+        dead.context("Dead node was not detected")?
+            .try_remove_stale_resources()
             .context("Cleaning dead holder")?;
         ensure!(
             value.get().revision == if with_entry { 41 } else { 0 },

@@ -54,11 +54,7 @@ async fn live_steering_window_closes_on_submission_and_cancellation() {
         }
         c.cancel.cancel();
     };
-    let (result, ()) = timeout(Duration::from_secs(6), async {
-        tokio::join!(agent.turn("first", &c), server)
-    })
-    .await
-    .expect("steering window");
+    let (result, ()) = tokio::join!(agent.turn("first", &c), server);
     assert!(result.is_err());
     assert!(!c.can_steer());
     assert_eq!(c.queued(), ["change"]);
@@ -257,11 +253,7 @@ async fn interrupted_successor_restores_input_in_order_for_review() {
             }
             control.enqueue("later".into());
         };
-        let (result, _) = timeout(Duration::from_secs(5), async {
-            tokio::join!(a.turn("first", &control), server)
-        })
-        .await
-        .expect("interrupted successor test timed out");
+        let (result, _) = tokio::join!(a.turn("first", &control), server);
         assert!(result.is_err());
         assert_eq!(control.queued(), ["change", "later"]);
     }
@@ -357,11 +349,7 @@ async fn results_only_steer_does_not_validate_an_edit_or_repeat_bash() {
             .expect("first turn should succeed");
         a.turn("next", &c).await.expect("next turn should succeed");
     };
-    timeout(Duration::from_secs(10), async {
-        tokio::join!(server, client)
-    })
-    .await
-    .expect("results-only steer test timed out");
+    tokio::join!(server, client);
     assert!(c.queued().is_empty());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("marker"))
@@ -395,11 +383,7 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
         while !matches!(events.recv().await, Some(freehands::agent::Event::Text(_))) {}
         c.cancel.cancel();
     };
-    let (_, result) = timeout(Duration::from_secs(10), async {
-        tokio::join!(server, a.turn("first", &c))
-    })
-    .await
-    .expect("cancelled steer test timed out");
+    let (_, result) = tokio::join!(server, a.turn("first", &c));
     assert!(result.is_err());
     assert_eq!(c.queued(), ["change"]);
     drop(a);

@@ -3,6 +3,9 @@ load("//bazel:host_test.bzl", "host_test")
 
 [host_test(
     name = suite,
+    # The protocol suite launches real compilers. Peer stress also runs the
+    # three additional capacity trials in a single Bazel invocation on Unix.
+    size = "medium" if suite in ["protocol", "peer_stress"] else "small",
     crate_root = "mcp.rs" if suite == "mcp" else suite + "/main.rs",
     srcs = ["//bazel:runfiles.rs"] + glob(["common/*.rs"]) + (["mcp.rs"] if suite == "mcp" else glob([suite + "/**/*.rs"])),
     compile_data = [

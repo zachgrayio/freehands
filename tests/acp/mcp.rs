@@ -226,13 +226,9 @@ async fn cancelling_an_inflight_mcp_call_drops_that_connection_before_reuse() {
     let mut ws = accept(&server).await;
     request(&mut ws).await;
     bash(&mut ws, &command).await;
-    timeout(WAIT, async {
-        while !root.path().join("pending").exists() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("timed out waiting for pending marker file");
+    wait_for_file(&root.path().join("pending"))
+        .await
+        .expect("MCP pending marker");
     peer.cancel(&id).await;
     assert_eq!(peer.reply(3).await["result"]["stopReason"], "cancelled");
     peer.ask(4, &id).await;
