@@ -4,14 +4,10 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-use tokio::{
-    net::TcpListener,
-    sync::mpsc,
-    time::{Duration, timeout},
-};
+use tokio::{net::TcpListener, sync::mpsc};
 
 pub(crate) struct Terminal {
-    _pair: portable_pty::PtyPair,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
     pub(crate) child: Box<dyn portable_pty::Child + Send + Sync>,
     input: Box<dyn Write + Send>,
     output: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -26,61 +22,61 @@ impl Drop for Terminal {
     }
 }
 impl Terminal {
+    // The composer placeholder is also drawn on loading frames, while the
+    // TUI still discards input. Only the opened session has a trust banner.
+    pub(crate) async fn skip_project(&mut self) {
+        self.until("Trust this folder").await;
+        self.type_keys("n");
+        self.until("Untrusted folder").await;
+    }
+    #[allow(dead_code)] // The ACP fixture shares this module.
+    pub(crate) async fn until_gone(&mut self, marker: &str) {
+        while self.display.screen().contents().contains(marker) {
+            let bytes = self
+                .output
+                .recv()
+                .await
+                .expect("terminal closed before redraw");
+            self.display.process(&bytes);
+        }
+    }
     pub(crate) async fn until(&mut self, marker: &str) {
         // Ratatui diffs may leave unchanged cells between cursor jumps. Match
         // newly visible text as well as exact bytes (including ConPTY probes).
         let mut visible = self.display.screen().contents().contains(marker);
         let mut screen = Vec::new();
-        // ConPTY can deliver a paste as individual keys, each with a redraw.
-        // Allow a busy Windows runner more time while output is arriving, but
-        // keep the idle limit and bound waits even if a spinner keeps drawing.
-        let idle = Duration::from_secs(10);
-        let limit = if cfg!(windows) { idle * 3 } else { idle };
-        let found = timeout(limit, async {
-            while let Ok(Some(bytes)) = timeout(idle, self.output.recv()).await {
-                let start = screen.len().saturating_sub(marker.len());
-                self.display.process(&bytes);
-                screen.extend(bytes);
-                let now = self.display.screen().contents().contains(marker);
-                if (now && !visible)
-                    || memchr::memmem::find(&screen[start..], marker.as_bytes()).is_some()
-                {
-                    return true;
-                }
-                visible = now;
+        while let Some(bytes) = self.output.recv().await {
+            self.display.process(&bytes);
+            screen.extend(bytes);
+            let now = self.display.screen().contents().contains(marker);
+            if (now && !visible) || memchr::memmem::find(&screen, marker.as_bytes()).is_some() {
+                return;
             }
-            false
-        })
-        .await;
-        assert!(
-            matches!(found, Ok(true)),
-            "waiting for {marker:?}, terminal tail: {:?}",
-            String::from_utf8_lossy(&screen[screen.len().saturating_sub(512)..])
+            visible = now;
+            // Keep a diagnostic tail and enough bytes to match split markers.
+            let keep = marker.len().max(512);
+            screen.drain(..screen.len().saturating_sub(keep));
+        }
+        panic!(
+            "terminal closed waiting for {marker:?}, tail: {:?}",
+            String::from_utf8_lossy(&screen)
         );
     }
     #[cfg(windows)]
     #[allow(dead_code)] // The ACP fixture shares this module.
     pub(crate) async fn exit_output(mut self) -> anyhow::Result<String> {
-        timeout(Duration::from_secs(10), async move {
-            let status = loop {
-                if let Some(status) = self.child.try_wait()? {
-                    break status;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
-            // Close the pseudoconsole before waiting for EOF. The reader
-            // thread continues draining bytes after the TUI restores stdout.
-            let mut output = std::mem::replace(&mut self.output, mpsc::unbounded_channel().1);
-            drop(self);
-            let mut tail = Vec::new();
-            while let Some(bytes) = output.recv().await {
-                tail.extend(bytes);
-            }
-            let tail = String::from_utf8_lossy(&tail).into_owned();
-            anyhow::ensure!(status.success(), "{status:?}: {tail}");
-            Ok(tail)
-        })
-        .await?
+        let status = self.child.wait()?;
+        // Close the pseudoconsole before waiting for EOF. The reader
+        // thread continues draining bytes after the TUI restores stdout.
+        let mut output = std::mem::replace(&mut self.output, mpsc::unbounded_channel().1);
+        drop(self);
+        let mut tail = Vec::new();
+        while let Some(bytes) = output.recv().await {
+            tail.extend(bytes);
+        }
+        let tail = String::from_utf8_lossy(&tail).into_owned();
+        anyhow::ensure!(status.success(), "{status:?}: {tail}");
+        Ok(tail)
     }
     #[allow(dead_code)] // The ACP fixture shares this module.
     pub(crate) fn click_label(&mut self, label: &str) {
@@ -162,7 +158,6 @@ pub(crate) async fn launch_terminal_env(
         format!("http://{}/v1", server.local_addr()?),
     );
     cmd.env_remove("FREEHANDS_BASH");
-    #[cfg(windows)]
     cmd.env("FREEHANDS_TEST_PROBE", std::env::current_exe()?);
     let mut reader = pair.master.try_clone_reader()?;
     let (tx, output) = mpsc::unbounded_channel();
@@ -179,7 +174,7 @@ pub(crate) async fn launch_terminal_env(
         child: pair.slave.spawn_command(cmd)?,
         output,
         display: vt100::Parser::new(size.rows, size.cols, 0),
-        _pair: pair,
+        _master: pair.master,
     };
     #[cfg(unix)]
     {

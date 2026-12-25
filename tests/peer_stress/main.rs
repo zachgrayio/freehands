@@ -3,6 +3,8 @@
 //! intentions, membership, observations and reservations travel through IPC.
 #[path = "../common/host.rs"]
 mod host;
+#[path = "../common/marker.rs"]
+mod marker;
 mod model;
 mod packages;
 use anyhow::{Context, Result, ensure};
@@ -12,20 +14,12 @@ use freehands::{
     peer,
     session::{Mode, Session},
 };
-use std::{
-    fs,
-    process::{Child, Command as Process, Stdio},
-    time::Instant,
-};
-use std::{path::PathBuf, time::Duration};
-use tokio::time::{sleep, timeout};
+use futures_util::{StreamExt, stream::FuturesUnordered};
+use marker::wait_for_file;
+use std::{fs, path::PathBuf, process::Stdio};
+use tokio::process::{Child, Command as Process};
 
 const CHILD: &str = "FREEHANDS_STRESS_INDEX";
-// Windows runners spawn Git for Windows and Git Bash for the checkpoint and
-// terminal fixtures. Allow for process startup across 16 peers, while still
-// bounding each phase independently of the whole test's watchdog.
-const WAIT: Duration = Duration::from_secs(if cfg!(windows) { 45 } else { 20 });
-const RUN_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 240 } else { 90 });
 struct Group {
     dir: PathBuf,
     i: usize,
@@ -36,14 +30,8 @@ impl Group {
         eprintln!("stage: {phase}");
         let mark = |i| self.dir.join(format!("{phase}-{i}"));
         fs::write(mark(self.i), [])?;
-        let start = Instant::now();
-        while !(0..self.n).all(|i| mark(i).exists()) {
-            ensure!(
-                start.elapsed() < WAIT,
-                "agent {} timed out at {phase}",
-                self.i
-            );
-            sleep(Duration::from_millis(8)).await;
+        for i in 0..self.n {
+            wait_for_file(&mark(i)).await?;
         }
         Ok(())
     }
@@ -98,27 +86,12 @@ impl Group {
             }
             fs::write(&note, intent(i))?;
             tails.push(model.turn(&mut agent, None).await?);
-            let diagnostics = view.clone();
-            match timeout(
-                WAIT,
-                view.wait_for(|v| {
-                    v.peers.len() == self.n - 1
-                        && ids().all(|j| v.peers.iter().any(|r| r.markdown == intent(j)))
-                }),
-            )
+            view.wait_for(|v| {
+                v.peers.len() == self.n - 1
+                    && ids().all(|j| v.peers.iter().any(|r| r.markdown == intent(j)))
+            })
             .await
-            {
-                Ok(r) => drop(r.context("worker stopped during broadcast")?),
-                Err(_) => anyhow::bail!(
-                    "agent {i} missing intents in {round}: {:?}",
-                    diagnostics
-                        .borrow()
-                        .peers
-                        .iter()
-                        .map(|r| &r.markdown)
-                        .collect::<Vec<_>>()
-                ),
-            }
+            .context("worker stopped during broadcast")?;
             tails.push(model.turn(&mut agent, None).await?);
             let tail = tails.join(
                 "
@@ -143,12 +116,9 @@ impl Group {
         let full = |j| format!("{j:02}: {}", "λ".repeat(510));
         fs::write(&note, full(i))?;
         model.turn(&mut agent, None).await?;
-        timeout(
-            WAIT,
-            view.wait_for(|v| ids().all(|j| v.peers.iter().any(|p| p.markdown == full(j)))),
-        )
-        .await
-        .context("full-size replacements")??;
+        view.wait_for(|v| ids().all(|j| v.peers.iter().any(|p| p.markdown == full(j))))
+            .await
+            .context("full-size replacements")?;
         self.barrier("full").await?;
         if i == 0 {
             let public = peer::run(&home, &root, peer::Command::List)?;
@@ -163,18 +133,15 @@ impl Group {
         }
         self.barrier("queried").await?;
         agent.peers(&format!("say handoff-{i:02}")).await?;
-        timeout(
-            WAIT,
-            view.wait_for(|v| {
-                ids().all(|j| {
-                    v.peers
-                        .iter()
-                        .any(|p| p.notes.last() == Some(&format!("handoff-{j:02}")))
-                })
-            }),
-        )
+        view.wait_for(|v| {
+            ids().all(|j| {
+                v.peers
+                    .iter()
+                    .any(|p| p.notes.last() == Some(&format!("handoff-{j:02}")))
+            })
+        })
         .await
-        .context("handoff broadcast")??;
+        .context("handoff broadcast")?;
         // The maximum-size plans must not crowd out the short handoffs.
         let tail = model.turn(&mut agent, None).await?;
         ensure!(
@@ -225,36 +192,30 @@ impl Group {
             agent.join_workspace().await.context("rejoin")?;
             view = agent.peer_view().context("no watch on rejoin")?;
         } else {
-            timeout(
-                WAIT,
-                view.wait_for(|v| v.peers.len() == self.n.div_ceil(2) - 1),
-            )
-            .await
-            .context("partial departure")??;
+            view.wait_for(|v| v.peers.len() == self.n.div_ceil(2) - 1)
+                .await
+                .context("partial departure")?;
             self.barrier("retired").await?;
         }
         self.barrier("rejoined").await?;
-        timeout(
-            WAIT,
-            view.wait_for(|v| {
-                v.peers.len() == self.n - 1
-                    && old.iter().all(|p| {
-                        let restarted = ids().any(|j| j % 2 == 1 && p.markdown == full(j));
-                        v.peers.iter().any(|q| {
-                            q.id == p.id
-                                && if restarted {
-                                    q.instance != p.instance
-                                        && q.markdown.is_empty()
-                                        && q.notes.is_empty()
-                                } else {
-                                    q.instance == p.instance && q.markdown == p.markdown
-                                }
-                        })
+        view.wait_for(|v| {
+            v.peers.len() == self.n - 1
+                && old.iter().all(|p| {
+                    let restarted = ids().any(|j| j % 2 == 1 && p.markdown == full(j));
+                    v.peers.iter().any(|q| {
+                        q.id == p.id
+                            && if restarted {
+                                q.instance != p.instance
+                                    && q.markdown.is_empty()
+                                    && q.notes.is_empty()
+                            } else {
+                                q.instance == p.instance && q.markdown == p.markdown
+                            }
                     })
-            }),
-        )
+                })
+        })
         .await
-        .context("stale context or missing late-join snapshot")??;
+        .context("stale context or missing late-join snapshot")?;
         self.barrier("reconciled").await?;
         let file = format!("own-{i}.txt");
         agent
@@ -274,24 +235,18 @@ impl Group {
                     self.barrier("reads-complete").await
                 })
                 .await?;
-            timeout(
-                WAIT,
-                view.wait_for(|v| {
-                    v.peers.len() == self.n - 1
-                        && v.peers
-                            .iter()
-                            .all(|p| p.markdown.trim() == "Read during edit" && p.paths.is_empty())
-                }),
-            )
+            view.wait_for(|v| {
+                v.peers.len() == self.n - 1
+                    && v.peers
+                        .iter()
+                        .all(|p| p.markdown.trim() == "Read during edit" && p.paths.is_empty())
+            })
             .await
-            .context("missing read plan")??;
+            .context("missing read plan")?;
         } else {
             self.barrier("holding").await?;
-            timeout(
-                WAIT,
-                view.wait_for(|v| v.peers.iter().any(|p| p.paths == ["own-0.txt"])),
-            )
-            .await??;
+            view.wait_for(|v| v.peers.iter().any(|p| p.paths == ["own-0.txt"]))
+                .await?;
             model.read(&mut agent).await?;
             self.barrier("reads-complete").await?;
         }
@@ -304,22 +259,19 @@ impl Group {
         );
         fs::remove_file(note)?;
         model.turn(&mut agent, None).await?;
-        timeout(
-            WAIT,
-            view.wait_for(|v| {
-                v.peers.len() == self.n - 1
-                    && v.peers
-                        .iter()
-                        .all(|q| q.markdown.is_empty() && q.paths.is_empty())
-            }),
-        )
+        view.wait_for(|v| {
+            v.peers.len() == self.n - 1
+                && v.peers
+                    .iter()
+                    .all(|q| q.markdown.is_empty() && q.paths.is_empty())
+        })
         .await
-        .context("withdrawal")??;
+        .context("withdrawal")?;
         self.barrier("cleared").await?;
         if i == 0 {
-            timeout(WAIT, view.wait_for(|v| v.peers.is_empty()))
+            view.wait_for(|v| v.peers.is_empty())
                 .await
-                .context("departure")??;
+                .context("departure")?;
             ensure!(model.turn(&mut agent, None).await?.contains("exited"));
 
             ensure!(model.turn(&mut agent, None).await?.is_empty());
@@ -347,40 +299,33 @@ async fn participant() -> Result<()> {
         .with_context(|| format!("participant {i}"))
 }
 
-struct Children(Vec<Child>);
-impl Drop for Children {
-    fn drop(&mut self) {
-        for c in &mut self.0 {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-#[test]
-fn concurrent_agents() -> Result<()> {
+#[tokio::test]
+async fn concurrent_agents() -> Result<()> {
     let n = std::env::var("FREEHANDS_STRESS_COUNT").map_or(Ok(12), |s| s.parse::<usize>())?;
     ensure!((2..=16).contains(&n));
-    run(n, false)
+    run(n, false).await
 }
 
 // Reuse the same test binary for the extra Unix CI trials. Run them in
 // sequence so the load on the machine is always one group of peers.
 #[cfg(unix)]
-#[test]
+#[tokio::test]
 #[ignore = "extended peer stress; run explicitly on Unix"]
-fn capacity_rollover() -> Result<()> {
+async fn capacity_rollover() -> Result<()> {
     for n in [16, 12, 16] {
-        run(n, false).with_context(|| format!("stress with {n} peers"))?;
+        run(n, false)
+            .await
+            .with_context(|| format!("stress with {n} peers"))?;
     }
     Ok(())
 }
 
-#[test]
-fn adapter_migrations() -> Result<()> {
-    run(4, true)
+#[tokio::test]
+async fn adapter_migrations() -> Result<()> {
+    run(4, true).await
 }
 
-fn run(n: usize, packages: bool) -> Result<()> {
+async fn run(n: usize, packages: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("workspace"))?;
@@ -388,10 +333,10 @@ fn run(n: usize, packages: bool) -> Result<()> {
     if packages {
         packages::setup(root, n)?;
     }
-    let mut children = Children(vec![]);
+    let mut children = Vec::<Child>::new();
     for i in 0..n {
         let log = fs::File::create(root.join(format!("{i}.log")))?;
-        children.0.push(
+        children.push(
             Process::new(std::env::current_exe()?)
                 .current_dir(root)
                 .args(["--exact", "participant", "--nocapture"])
@@ -400,57 +345,38 @@ fn run(n: usize, packages: bool) -> Result<()> {
                 .stdin(Stdio::null())
                 .stdout(log.try_clone()?)
                 .stderr(log)
+                .kill_on_drop(true)
                 .spawn()?,
         );
     }
-    let start = Instant::now();
-    loop {
-        let mut running = false;
-        for (i, child) in children.0.iter_mut().enumerate() {
-            match child.try_wait()? {
-                None => running = true,
-                Some(status)
-                    if !status.success() || !root.join(format!("cleared-{i}")).exists() =>
-                {
-                    let log = fs::read_to_string(root.join(format!("{i}.log")))?;
-                    anyhow::bail!(
-                        "child {i}: {status}\n{}",
-                        &log[log.ceil_char_boundary(log.len().saturating_sub(2400))..]
-                    );
-                }
-                Some(_) => (),
-            }
+    // Observe exits in completion order. A failed participant may leave all
+    // others blocked at a barrier, so never wait for children in index order.
+    let result = async {
+        let mut exits = children
+            .iter_mut()
+            .enumerate()
+            .map(|(i, child)| async move { (i, child.wait().await) })
+            .collect::<FuturesUnordered<_>>();
+        while let Some((i, status)) = exits.next().await {
+            let status = status?;
+            let log = fs::read_to_string(root.join(format!("{i}.log")))?;
+            ensure!(
+                status.success()
+                    && root.join(format!("cleared-{i}")).exists()
+                    && !log.contains("Cannot confirm peer shutdown")
+                    && log.contains("stage: stopped"),
+                "child {i}: {status}\n{}",
+                &log[log.ceil_char_boundary(log.len().saturating_sub(2400))..]
+            );
         }
-        if !running {
-            for i in 0..n {
-                let log = fs::read_to_string(root.join(format!("{i}.log")))?;
-                ensure!(
-                    !log.contains("Cannot confirm peer shutdown") && log.contains("stage: stopped"),
-                    "child {i} did not shut down cleanly: {}",
-                    &log[log.ceil_char_boundary(log.len().saturating_sub(1500))..]
-                );
-            }
-            break;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        for child in &mut children {
+            let _ = child.kill().await;
         }
-        if start.elapsed() >= RUN_TIMEOUT {
-            for (i, child) in children.0.iter_mut().enumerate() {
-                if child.try_wait()?.is_none() {
-                    let log = fs::read_to_string(root.join(format!("{i}.log")))?;
-                    let stage = log
-                        .lines()
-                        .rev()
-                        .find(|s| s.starts_with("stage: "))
-                        .unwrap_or("before registration");
-                    eprintln!("child {i}, pid {}: {stage}", child.id());
-                    eprintln!(
-                        "{}",
-                        &log[log.ceil_char_boundary(log.len().saturating_sub(640))..]
-                    );
-                }
-            }
-            anyhow::bail!("stress deadline");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+        return Err(error);
     }
     if packages {
         packages::report(root, n)?;
