@@ -4,10 +4,13 @@ pub(super) struct Sampler {
     leader: u32,
     pub(super) members: super::Members,
     cpus: f64,
+    #[cfg(target_os = "linux")]
+    previous: std::collections::HashMap<super::report::Identity, u64>,
     #[cfg(target_os = "macos")]
     previous: std::collections::HashMap<i32, u64>,
     #[cfg(target_os = "macos")]
     ticks: u64,
+    last_sample: Option<std::time::Instant>,
 }
 
 impl Sampler {
@@ -19,10 +22,13 @@ impl Sampler {
             leader,
             members: Default::default(),
             cpus: sysconf(libc::_SC_NPROCESSORS_ONLN)? as f64,
+            #[cfg(target_os = "linux")]
+            previous: Default::default(),
             #[cfg(target_os = "macos")]
             previous: Default::default(),
             #[cfg(target_os = "macos")]
             ticks: 0,
+            last_sample: None,
         })
     }
 }
@@ -38,11 +44,21 @@ impl Sampler {
     pub(super) async fn sample(&mut self) -> Option<Reading> {
         let leader = self.leader;
         let cpus = self.cpus;
+        let now = std::time::Instant::now();
+        let elapsed = self
+            .last_sample
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+            .filter(|&e| e > 0.0);
         let mut members = std::mem::take(&mut self.members);
+        let previous = std::mem::take(&mut self.previous);
         members.rows.clear();
-        let (reading, members) = tokio::task::spawn_blocking(move || {
+        let (reading, members, next_previous) = tokio::task::spawn_blocking(move || {
+            let clk_tck = sysconf(libc::_SC_CLK_TCK)? as f64;
+            let page_size = sysconf(libc::_SC_PAGESIZE).unwrap_or(0);
+            let uptime = read_uptime();
             let mut ticks = 0u64;
             let mut pages = 0u64;
+            let mut next_previous = std::collections::HashMap::new();
             // Each worker/job has a dedicated subreaper. Walk its children,
             // not the supervisor itself or processes belonging to other jobs.
             // A descendant may create a new session or be adopted directly.
@@ -58,12 +74,36 @@ impl Sampler {
                 // again before following a possibly stale children entry.
                 let path = std::path::PathBuf::from(format!("/proc/{pid}"));
                 if let Ok(stat) = std::fs::read(path.join("stat"))
-                    && let Some((time, rss, created)) = child_stat(&stat, parent)
+                    && let Some(stat) = child_stat(&stat, parent)
                 {
                     seen.insert(pid);
-                    capture(&mut members, parent, pid, &path, created, rss);
-                    ticks += time;
-                    pages += rss;
+                    let id = (u64::from(pid), stat.created);
+                    let duration_s = uptime.map(|u| (u - stat.created as f64 / clk_tck).max(0.0));
+                    let cpu = match (previous.get(&id), elapsed) {
+                        (Some(&prev), Some(e)) => Some(
+                            (100.0 * stat.own_ticks.saturating_sub(prev) as f64
+                                / clk_tck
+                                / cpus
+                                / e)
+                                .clamp(0.0, 100.0),
+                        ),
+                        _ => duration_s.filter(|&d| d > 0.01).map(|d| {
+                            (100.0 * stat.own_ticks as f64 / clk_tck / cpus / d).clamp(0.0, 100.0)
+                        }),
+                    };
+                    next_previous.insert(id, stat.own_ticks);
+                    capture(
+                        &mut members,
+                        parent,
+                        pid,
+                        &path,
+                        stat.created,
+                        stat.rss.saturating_mul(page_size),
+                        cpu,
+                        duration_s,
+                    );
+                    ticks += stat.total_ticks;
+                    pages += stat.rss;
                     children(pid, &mut pending);
                 }
             }
@@ -72,17 +112,30 @@ impl Sampler {
             }
             Some((
                 Reading {
-                    cpu: ticks as f64 / sysconf(libc::_SC_CLK_TCK)? as f64 / cpus,
+                    cpu: ticks as f64 / clk_tck / cpus,
                     ram: sysconf(libc::_SC_PHYS_PAGES).map(|all| 100.0 * pages as f64 / all as f64),
                 },
                 members,
+                next_previous,
             ))
         })
         .await
         .ok()??;
         self.members = members;
+        self.previous = next_previous;
+        self.last_sample = Some(now);
         Some(reading)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn read_uptime() -> Option<f64> {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()?
+        .split_ascii_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 // Linux lists children per thread, not per process. In particular a JVM
@@ -104,7 +157,16 @@ fn children(pid: u32, pending: &mut Vec<(u32, u32)>) {
 }
 
 #[cfg(target_os = "linux")]
-fn child_stat(stat: &[u8], parent: u32) -> Option<(u64, u64, u64)> {
+#[derive(Debug, PartialEq, Eq)]
+struct ChildStat {
+    total_ticks: u64,
+    own_ticks: u64,
+    rss: u64,
+    created: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn child_stat(stat: &[u8], parent: u32) -> Option<ChildStat> {
     // The comm field can include ')' and need not be UTF-8.
     let tail = &stat[stat.iter().rposition(|&b| b == b')')? + 1..];
     let mut fields = std::str::from_utf8(tail).ok()?.split_ascii_whitespace();
@@ -112,22 +174,29 @@ fn child_stat(stat: &[u8], parent: u32) -> Option<(u64, u64, u64)> {
         return None;
     }
     // 14..17: user, kernel and reaped child times. 22: start time. 24: RSS.
-    let ticks = fields.nth(9)?.parse::<u64>().ok()?
-        + fields.next()?.parse::<u64>().ok()?
-        + fields.next()?.parse::<u64>().ok()?
-        + fields.next()?.parse::<u64>().ok()?;
+    let own_ticks = fields.nth(9)?.parse::<u64>().ok()? + fields.next()?.parse::<u64>().ok()?;
+    let total_ticks =
+        own_ticks + fields.next()?.parse::<u64>().ok()? + fields.next()?.parse::<u64>().ok()?;
     let created = fields.nth(4)?.parse().ok()?;
-    Some((ticks, fields.nth(1)?.parse().ok()?, created))
+    Some(ChildStat {
+        total_ticks,
+        own_ticks,
+        rss: fields.nth(1)?.parse().ok()?,
+        created,
+    })
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 fn capture(
     members: &mut super::Members,
     parent: u32,
     pid: u32,
     path: &std::path::Path,
     created: u64,
-    rss: u64,
+    bytes: u64,
+    cpu: Option<f64>,
+    duration_s: Option<f64>,
 ) {
     use std::io::Read;
     let image = std::fs::read_link(path.join("exe")).ok();
@@ -149,13 +218,18 @@ fn capture(
     // Recheck creation time and parent before publishing any data read
     // via this PID, which might have been reused since the previous stat.
     if let Ok(check) = std::fs::read(path.join("stat"))
-        && child_stat(&check, parent).is_some_and(|(_, _, start)| start == created)
+        && child_stat(&check, parent).is_some_and(|s| s.created == created)
     {
         members.capture(id, || command);
         members.rows.push(serde_json::json!({
-            "pid":pid,"parent":parent,"created":created,
-            "image":image.as_deref().map(|p|p.to_string_lossy()),
-            "running":true,"bytes":rss*sysconf(libc::_SC_PAGESIZE).unwrap_or(0)
+            "pid": pid,
+            "parent": parent,
+            "created": created,
+            "image": image.as_deref().map(|p| p.to_string_lossy()),
+            "running": true,
+            "bytes": bytes,
+            "cpu": cpu,
+            "duration_s": duration_s,
         }));
     }
 }
@@ -164,12 +238,17 @@ fn capture(
 impl Sampler {
     pub(super) async fn sample(&mut self) -> Option<Reading> {
         let leader = self.leader as i32;
+        let now = std::time::Instant::now();
+        let elapsed = self
+            .last_sample
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+            .filter(|&e| e > 0.0);
         self.members.rows.clear();
         let Census {
             times,
             ram,
             seconds_per_tick,
-            rows,
+            mut rows,
         } = tokio::task::spawn_blocking(move || group(leader))
             .await
             .ok()??;
@@ -178,7 +257,28 @@ impl Sampler {
         for (pid, ticks) in &times {
             self.ticks += ticks.saturating_sub(self.previous.get(pid).copied().unwrap_or(0));
         }
+        for row in &mut rows {
+            if let Some(pid) = row["pid"].as_i64().and_then(|p| i32::try_from(p).ok())
+                && let Some(&cur) = times.get(&pid)
+            {
+                let cpu = match (self.previous.get(&pid), elapsed) {
+                    (Some(&prev), Some(e)) => Some(
+                        (100.0 * cur.saturating_sub(prev) as f64 * seconds_per_tick
+                            / self.cpus
+                            / e)
+                            .clamp(0.0, 100.0),
+                    ),
+                    _ => row["duration_s"].as_f64().filter(|&d| d > 0.01).map(|d| {
+                        (100.0 * cur as f64 * seconds_per_tick / self.cpus / d).clamp(0.0, 100.0)
+                    }),
+                };
+                if let Some(cpu) = cpu {
+                    row["cpu"] = serde_json::json!(cpu);
+                }
+            }
+        }
         self.previous = times;
+        self.last_sample = Some(now);
         self.members.rows = rows;
         Some(Reading {
             cpu: self.ticks as f64 * seconds_per_tick / self.cpus,
@@ -228,6 +328,10 @@ fn group(leader: i32) -> Option<Census> {
         }
     };
     enqueue(None, &mut pending);
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_micros()).ok());
     let mut times = std::collections::HashMap::new();
     let mut rows = Vec::new();
     let mut rss = 0;
@@ -272,11 +376,16 @@ fn group(leader: i32) -> Option<Census> {
             .take_while(|&&c| c != 0)
             .map(|&c| c as u8)
             .collect();
+        let created = bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec;
+        let duration_s = now_us.map(|n| n.saturating_sub(created) as f64 / 1e6);
         rows.push(serde_json::json!({
-            "pid":pid, "parent":bsd.pbi_ppid,
-            "created":bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec,
-            "image":String::from_utf8_lossy(&bytes),
-            "running":true, "bytes":info.ptinfo.pti_resident_size,
+            "pid": pid,
+            "parent": bsd.pbi_ppid,
+            "created": created,
+            "image": String::from_utf8_lossy(&bytes),
+            "running": true,
+            "bytes": info.ptinfo.pti_resident_size,
+            "duration_s": duration_s,
         }));
         rss += info.ptinfo.pti_resident_size;
         times.insert(
@@ -349,7 +458,15 @@ fn samples_child_in_another_session_without_following_its_parent() -> std::io::R
 #[test]
 fn matches_parent_across_sessions_and_counts_reaped_children() {
     let stat = b"44 (child ) \xff) S 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 77";
-    assert_eq!(child_stat(stat, 40), Some((14, 77, 22)));
+    assert_eq!(
+        child_stat(stat, 40),
+        Some(ChildStat {
+            total_ticks: 14,
+            own_ticks: 5,
+            rss: 77,
+            created: 22,
+        })
+    );
     assert_eq!(child_stat(stat, 41), None);
     assert_eq!(child_stat(stat, 42), None);
     // A final tick between exit and reap must not replace the last live RSS.

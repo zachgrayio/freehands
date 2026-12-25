@@ -64,10 +64,40 @@ fn command_row(compact: bool) -> usize {
 }
 
 impl Fold {
-    pub(super) fn meter_layout_changed(&self) -> bool {
-        !self.notebook
-            && matches!(&self.content, Content::Tool { titled: false, compact, status, .. }
-            if *compact == status.has_sample())
+    pub(super) fn sync_live(&mut self) -> bool {
+        if !self.notebook {
+            return matches!(
+                &self.content,
+                Content::Tool {
+                    titled: false,
+                    compact,
+                    status,
+                    ..
+                } if *compact == status.has_sample()
+            );
+        }
+        let Content::Tool {
+            command, status, ..
+        } = &mut self.content
+        else {
+            return false;
+        };
+        let Some(members) = status.take_live_members() else {
+            return false;
+        };
+        if members.is_empty() {
+            return false;
+        }
+        let Some(cell) = &mut command.notebook else {
+            return false;
+        };
+        match &mut cell.tree {
+            Some(tree) => tree.update(members) && !cell.collapsed,
+            None => {
+                cell.tree = Some(Box::new(processes::Tree::new(members)));
+                !cell.collapsed
+            }
+        }
     }
     pub(super) fn is_group(&self) -> bool {
         matches!(self.content, Content::Tasks { .. })

@@ -344,7 +344,7 @@ impl Help {
                 title: title.clone(),
                 tool: self.mode,
                 command: command.clone(),
-                resources: tokio::sync::watch::channel((None, None)).1,
+                resources: tokio::sync::watch::channel(Default::default()).1,
             })
             .await;
             c.emit(Event::ToolResult {

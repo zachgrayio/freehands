@@ -12,7 +12,16 @@ impl Cell {
         source: Option<(&[NotebookView], &Path)>,
     ) {
         if !members.is_empty() {
-            self.tree = Some(Box::new(Tree::new(members)));
+            match &mut self.tree {
+                Some(tree) => {
+                    tree.update(members);
+                }
+                None => {
+                    self.tree = Some(Box::new(Tree::new(members)));
+                }
+            }
+        } else if let Some(tree) = &mut self.tree {
+            tree.finish();
         }
         let Some((views, path)) = source else { return };
         let Some(view) = views.iter().find(|v| v.mode() == self.mode) else {
@@ -73,6 +82,16 @@ impl Feed {
             return None;
         };
         Some((command.notebook.as_ref()?.mode, fold.label()))
+    }
+    #[cfg(test)]
+    pub(in crate::ui::chat) fn set_cell_number(&mut self, index: usize, number: usize) {
+        if let Some(&row) = self.cell_rows.get(index)
+            && let Kind::Fold(id) = self.lines[row].kind
+            && let Content::Tool { command, .. } = &mut self.folds[id].content
+            && let Some(cell) = &mut command.notebook
+        {
+            cell.number = Some(number);
+        }
     }
     pub(in crate::ui::chat) fn jump_cell(&mut self, index: usize) {
         let Some(&row) = self.cell_rows.get(index) else {

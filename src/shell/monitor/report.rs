@@ -11,7 +11,7 @@ pub(super) type Usage = (Option<f64>, Option<f64>);
 
 /// Bounded, display-only process identity. Command lines are never deserialized
 /// from or serialized into the session log.
-#[derive(Clone, Default, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, Debug, serde::Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct ProcessInfo {
@@ -23,13 +23,21 @@ pub struct ProcessInfo {
     pub parent: Option<u64>,
     /// Executable name or path.
     pub image: String,
+    /// Sampled CPU share in percent, if available.
+    pub cpu: Option<f64>,
+    /// Sampled resident or working-set memory in bytes, if available.
+    pub bytes: Option<u64>,
+    /// Elapsed lifetime in seconds at the last sample, if available.
+    pub duration_s: Option<f64>,
+    /// True if observed alive in the most recent sample.
+    pub running: bool,
     /// Best effort, display only. May be missing or redacted.
     #[serde(skip)]
     pub command: Option<String>,
 }
 
 /// Last sampled percentages and bounded foreground process list for one cell.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ProcessReport {
     /// CPU and RAM as a share of the machine, respectively.
@@ -144,6 +152,7 @@ impl Details {
                 command: (!launch.command.is_empty()).then(|| display_command(&launch.command)),
                 // Unobserved births sort after the OS samples, in launch order.
                 created: u64::MAX,
+                ..Default::default()
             });
         }
     }
@@ -156,6 +165,10 @@ impl Details {
                 created,
                 parent: row["parent"].as_u64(),
                 image: row["image"].as_str().unwrap_or_default().to_owned(),
+                cpu: row["cpu"].as_f64(),
+                bytes: row["bytes"].as_u64(),
+                duration_s: row["duration_s"].as_f64(),
+                running: row["running"].as_bool().unwrap_or(false),
                 command: self.commands.get(&(pid, created)).cloned(),
             })
             .collect();

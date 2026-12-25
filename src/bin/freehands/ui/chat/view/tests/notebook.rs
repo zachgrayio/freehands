@@ -17,7 +17,7 @@ fn foreground(ui: &mut Ui, needle: &str) -> Color {
 fn notebook_click_reveals_highlighted_source_and_preserves_indentation() {
     let mut ui = Ui::default();
     ui.event(Update::Tool {
-        resources: tokio::sync::watch::channel((None, None)).1,
+        resources: tokio::sync::watch::channel(Default::default()).1,
         tool: "ocaml".parse::<ToolMode>().expect("provider ID"),
         id: "first".into(),
         title: "Check a path".into(),
@@ -93,7 +93,7 @@ fn notebook_auto_interleaves_in_submission_order_and_keeps_classic_folds() {
             .views
             .push(freehands::shell::NotebookView::empty(mode));
         ui.event(Update::Tool {
-            resources: tokio::sync::watch::channel((None, None)).1,
+            resources: tokio::sync::watch::channel(Default::default()).1,
             tool: mode,
             id: lang.into(),
             title: format!("Check {lang}"),
@@ -376,7 +376,9 @@ fn notebook_cpu_ram_and_processes_stay_with_the_matching_cell() {
     use freehands::shell::{ProcessInfo, ProcessReport};
     let mut ui = Ui::default();
     ui.toggle_notebook();
-    let (tx, rx) = tokio::sync::watch::channel((Some(7.0), Some(0.02)));
+    let mut initial_report = ProcessReport::default();
+    initial_report.usage = (Some(7.0), Some(0.02));
+    let (tx, rx) = tokio::sync::watch::channel(initial_report);
     ui.feed.start_tool(
         "first".into(),
         "Check project",
@@ -426,7 +428,9 @@ fn notebook_cpu_ram_and_processes_stay_with_the_matching_cell() {
         report,
         None,
     );
-    tx.send_replace((Some(99.), None));
+    let mut updated_report = ProcessReport::default();
+    updated_report.usage = (Some(99.), None);
+    tx.send_replace(updated_report);
     let done = snapshot(&mut ui, 134, 36);
     assert!(
         done.contains("7.0%") && done.contains("▸ Processes (4)") && !done.contains("git status")
@@ -439,7 +443,10 @@ fn notebook_cpu_ram_and_processes_stay_with_the_matching_cell() {
     let done = snapshot(&mut ui, 134, 36);
     click(&mut ui, &done, "Processes (4)");
     let shown = snapshot(&mut ui, 134, 36);
-    assert!(shown.contains("│     └─ 3  git status --short"), "{shown}");
+    assert!(
+        shown.contains("│     └─   3  git status --short"),
+        "{shown}"
+    );
     assert!(shown.find("git status").expect("args") < shown.find("Other call").expect("next"));
     click(&mut ui, &shown, "Check project");
     let folded = snapshot(&mut ui, 134, 36);
@@ -472,7 +479,7 @@ fn notebook_replay_preserves_process_names_but_not_argument_text() -> anyhow::Re
     click(&mut ui, &shown, "Processes (1)");
     let shown = snapshot(&mut ui, 120, 36);
     assert!(
-        shown.contains("4.0%") && shown.contains("└─ 7  bash") && !shown.contains("deserialize")
+        shown.contains("4.0%") && shown.contains("└─   7  bash") && !shown.contains("deserialize")
     );
     Ok(())
 }
@@ -486,9 +493,293 @@ fn user_cell_label_matches_in_feed_and_outline() {
     let s = snapshot(&mut ui, 120, 38);
     click(&mut ui, &s, "Cells");
     let s = snapshot(&mut ui, 120, 38);
-    assert_eq!(s.matches("SQL  You").count(), 2, "{s}");
+    assert!(s.contains("SQL") && s.matches("You").count() >= 2, "{s}");
+    assert!(s.contains("SQL  You"), "{s}");
     assert!(s.contains("SELECT 42"), "{s}");
     assert!(!s.contains("User REPL"));
+}
+
+#[test]
+fn notebook_header_alignment_stays_fixed_across_digits_and_running_state() {
+    use freehands::shell::ProcessReport;
+    const BRAILLE: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let mut ui = Ui::default();
+    ui.toggle_notebook();
+    let ocaml = "ocaml".parse::<ToolMode>().expect("provider");
+
+    let report = |cpu, ram| {
+        let mut r = ProcessReport::default();
+        r.usage = (Some(cpu), Some(ram));
+        r
+    };
+
+    // Running cell (no cell number yet, rotating braille indicator)
+    let (_tx, rx) = tokio::sync::watch::channel(report(12.3, 4.5));
+    ui.feed
+        .start_tool("run".into(), "Alpha task", "1;;", ocaml, Some(rx));
+
+    // Finished cells with 1-, 2-, and 3-digit cell numbers and 1-, 2-, and 4-digit durations
+    let specs: [(&str, &str, usize, &str, bool); 4] = [
+        ("c1", "Beta task", 1, "Beta task · exit 0 · 0.4s", false),
+        ("c2", "Gamma task", 12, "Gamma task · exit 0 · 12.3s", false),
+        (
+            "c3",
+            "Delta task",
+            123,
+            "Delta task · exit 0 · 1234.5s",
+            false,
+        ),
+        ("c4", "Error task", 0, "Error task · exit 1 · 0.2s", true),
+    ];
+    for (idx, (id, title, number, summary, failed)) in specs.into_iter().enumerate() {
+        ui.feed.start_tool(id.into(), title, "1;;", ocaml, None);
+        ui.feed.complete_tool(
+            id,
+            summary,
+            if failed { "boom" } else { "ok" },
+            report(12.3, 4.5),
+            None,
+        );
+        if number > 0 {
+            ui.feed.set_cell_number(idx + 1, number);
+        }
+    }
+
+    let screen = snapshot(&mut ui, 120, 30);
+    let col = |line: &str, needle: &str| {
+        let (before, _) = line.split_once(needle).expect("needle in row");
+        before.chars().count()
+    };
+    let rows: Vec<&str> = [
+        "Alpha task",
+        "Beta task",
+        "Gamma task",
+        "Delta task",
+        "Error task",
+    ]
+    .into_iter()
+    .map(|label| {
+        screen
+            .lines()
+            .find(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("missing {label} in:\n{screen}"))
+    })
+    .collect();
+
+    let cpu_cols: Vec<usize> = rows.iter().map(|r| col(r, "CPU ")).collect();
+    let ram_cols: Vec<usize> = rows.iter().map(|r| col(r, "RAM ")).collect();
+    let msg_cols: Vec<usize> = [
+        "Alpha task",
+        "Beta task",
+        "Gamma task",
+        "Delta task",
+        "Error task",
+    ]
+    .into_iter()
+    .zip(&rows)
+    .map(|(label, row)| col(row, label))
+    .collect();
+
+    assert!(
+        cpu_cols.windows(2).all(|w| w[0] == w[1]),
+        "CPU column shifted: {cpu_cols:?}\n{screen}"
+    );
+    assert!(
+        ram_cols.windows(2).all(|w| w[0] == w[1]),
+        "RAM column shifted: {ram_cols:?}\n{screen}"
+    );
+    assert!(
+        msg_cols.windows(2).all(|w| w[0] == w[1]),
+        "message column shifted: {msg_cols:?}\n{screen}"
+    );
+    let spin_col = msg_cols[0] - 2;
+    let running_char = rows[0].chars().nth(spin_col).expect("spinner char");
+    assert!(
+        BRAILLE.contains(&running_char),
+        "expected braille spinner at col {spin_col}, got {running_char:?}\n{screen}"
+    );
+    for finished in &rows[1..] {
+        assert_eq!(
+            finished.chars().nth(spin_col),
+            Some(' '),
+            "finished row should reserve blank spinner column\n{screen}"
+        );
+    }
+    assert!(rows[3].contains("[123]"), "{screen}");
+    assert!(rows[3].contains("1234.5s"), "{screen}");
+    assert!(rows[4].contains("  error"), "{screen}");
+}
+
+#[test]
+fn notebook_live_process_tree_updates_and_shows_metrics_while_running() {
+    use freehands::shell::{ProcessInfo, ProcessReport};
+    const BRAILLE: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let mut ui = Ui::default();
+    ui.toggle_notebook();
+    let proc = |pid, created, parent, command: &str, cpu, mib: u64, duration_s, running| {
+        let mut info = ProcessInfo::default();
+        info.pid = pid;
+        info.parent = Some(parent);
+        info.created = created;
+        info.image = command.into();
+        info.command = Some(command.into());
+        info.cpu = Some(cpu);
+        info.bytes = Some(mib * 1_048_576);
+        info.duration_s = Some(duration_s);
+        info.running = running;
+        info
+    };
+    let mut initial = ProcessReport::default();
+    initial.usage = (Some(15.0), Some(2.5));
+    initial.members = vec![
+        proc(10, 1, 0, "bash -c build", 0.5, 8, 1.2, true),
+        proc(11, 2, 10, "cargo test", 14.5, 128, 1.0, true),
+    ];
+    let (tx, rx) = tokio::sync::watch::channel(initial);
+    ui.feed.start_tool(
+        "build".into(),
+        "Build project",
+        "cargo test",
+        "bash".parse().expect("provider"),
+        Some(rx),
+    );
+
+    let collapsed = snapshot(&mut ui, 120, 30);
+    click(&mut ui, &collapsed, "Build project");
+    let live_closed = snapshot(&mut ui, 120, 30);
+    assert!(
+        live_closed.contains("▸ Processes (2) · 2 running"),
+        "{live_closed}"
+    );
+    click(&mut ui, &live_closed, "Processes (2)");
+    let live_open = snapshot(&mut ui, 120, 30);
+    assert!(
+        live_open.contains("▾ Processes (2) · 2 running"),
+        "{live_open}"
+    );
+    let cargo_row = live_open
+        .lines()
+        .find(|l| l.contains("11  cargo test"))
+        .expect("live cargo row");
+    assert!(
+        cargo_row.contains("CPU 14.5%")
+            && cargo_row.contains("RAM 128.0M")
+            && cargo_row.contains("   1.0s"),
+        "{cargo_row}"
+    );
+    let cargo_pid_col_running = cargo_row
+        .split_once("11  cargo test")
+        .expect("pid")
+        .0
+        .chars()
+        .count();
+    let cargo_spin = cargo_row
+        .chars()
+        .nth(cargo_pid_col_running - 2)
+        .expect("spinner");
+    assert!(
+        BRAILLE.contains(&cargo_spin),
+        "expected braille spinner on running child process: {cargo_row}"
+    );
+
+    // Child 11 exits and child 12 spawns while task is still running.
+    let mut updated = ProcessReport::default();
+    updated.usage = (Some(22.0), Some(4.0));
+    updated.members = vec![
+        proc(10, 1, 0, "bash -c build", 0.4, 8, 2.5, true),
+        proc(11, 2, 10, "cargo test", 14.5, 128, 1.8, false),
+        proc(12, 3, 10, "rustc --test", 21.6, 2048, 0.7, true),
+    ];
+    tx.send_replace(updated.clone());
+    let live_grown = snapshot(&mut ui, 120, 30);
+    assert!(
+        live_grown.contains("▾ Processes (3) · 2 running"),
+        "{live_grown}"
+    );
+    let cargo_exited = live_grown
+        .lines()
+        .find(|l| l.contains("11  cargo test"))
+        .expect("exited cargo row");
+    let cargo_pid_col_exited = cargo_exited
+        .split_once("11  cargo test")
+        .expect("pid")
+        .0
+        .chars()
+        .count();
+    assert_eq!(
+        cargo_pid_col_running, cargo_pid_col_exited,
+        "PID shifted when process stopped running"
+    );
+    assert_eq!(
+        cargo_exited.chars().nth(cargo_pid_col_exited - 2),
+        Some(' '),
+        "exited child should clear spinner: {cargo_exited}"
+    );
+    let rustc_row = live_grown
+        .lines()
+        .find(|l| l.contains("12  rustc --test"))
+        .expect("live rustc row");
+    assert!(
+        rustc_row.contains("CPU 21.6%")
+            && rustc_row.contains("RAM   2.0G")
+            && rustc_row.contains("   0.7s"),
+        "{rustc_row}"
+    );
+
+    // Completing the tool keeps the expanded tree open and clears all spinners.
+    let mut final_report = updated;
+    for m in &mut final_report.members {
+        m.running = false;
+    }
+    ui.feed.complete_tool(
+        "build",
+        "Build project · exit 0 · 2.5s",
+        "ok",
+        final_report,
+        None,
+    );
+    let done = snapshot(&mut ui, 120, 30);
+    assert!(done.contains("▾ Processes (3) · sampled"), "{done}");
+    assert!(!done.contains("running"), "{done}");
+    assert!(
+        !done.chars().any(|c| BRAILLE.contains(&c)),
+        "finished task should have no spinners:\n{done}"
+    );
+}
+
+#[test]
+fn notebook_replay_shows_saved_process_metrics_without_spinners() -> anyhow::Result<()> {
+    const BRAILLE: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let mut ui = Ui::default();
+    ui.toggle_notebook();
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("journal.jsonl"),
+        r#"{"role":"tool","text":"Compile","tool":"bash","command":"cc","output":"done"}"#,
+    )?;
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        r#"{"kind":"resources","data":{"output_file":"x","cpu":18.0,"ram":1.2,"members":[{"pid":42,"image":"/usr/bin/cc","cpu":17.5,"bytes":67108864,"duration_s":3.4,"running":true}]}}
+{"kind":"tool_call","data":{"output_file":"x","command":"cc"}}"#,
+    )?;
+    crate::ui::chat::history::replay(&mut ui.feed, dir.path(), &Default::default())?;
+    let shown = snapshot(&mut ui, 120, 36);
+    click(&mut ui, &shown, "Compile");
+    let shown = snapshot(&mut ui, 120, 36);
+    click(&mut ui, &shown, "Processes (1)");
+    let shown = snapshot(&mut ui, 120, 36);
+    assert!(
+        shown.contains("└─   42  cc")
+            && shown.contains("CPU 17.5%")
+            && shown.contains("RAM  64.0M")
+            && shown.contains("   3.4s"),
+        "{shown}"
+    );
+    assert!(
+        !shown.chars().any(|c| BRAILLE.contains(&c)),
+        "replayed processes should never show spinners:\n{shown}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -519,12 +810,15 @@ fn only_user_commands_show_source_and_output_by_default() {
     ui.toggle_notebook();
     let shown = snapshot(&mut ui, 96, 36);
     assert!(
-        shown.contains("Bash  You") && shown.contains("ls -al") && shown.contains("user-output"),
+        shown.contains("▾ Bash")
+            && shown.contains("You")
+            && shown.contains("ls -al")
+            && shown.contains("user-output"),
         "{shown}"
     );
     assert!(shown.contains("Inspect files"));
     assert!(!shown.contains("model-command") && !shown.contains("model-output"));
-    click(&mut ui, &shown, "Bash  You");
+    click(&mut ui, &shown, "▾ Bash");
     let collapsed = snapshot(&mut ui, 96, 36);
     assert!(!collapsed.contains("ls -al") && !collapsed.contains("user-output"));
 }

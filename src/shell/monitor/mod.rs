@@ -31,6 +31,8 @@ pub struct Running {
     /// Final display sample, not a live process. Retain even commands that
     /// finish between two terminal paints.
     pub finished: bool,
+    /// Observed processes in this invocation's tree.
+    pub members: Vec<report::ProcessInfo>,
 }
 
 impl Running {
@@ -41,6 +43,7 @@ impl Running {
             cpu,
             ram,
             finished,
+            members: Vec::new(),
         }
     }
 }
@@ -127,6 +130,7 @@ pub(super) fn observe<'a>(
             cpu: None,
             ram: None,
             finished: false,
+            members: Vec::new(),
         };
         {
             let mut calls = m.active.lock().expect("process samples");
@@ -185,7 +189,7 @@ async fn sample_loop(
     let mut previous = (Instant::now(), baseline);
     // A short first interval catches compilers and helpers that
     // disappear before the normal sampling cadence.
-    let mut delay = if cfg!(windows) { 8 } else { 400 };
+    let mut delay = if cfg!(windows) { 8 } else { 50 };
     loop {
         tokio::time::sleep(Duration::from_millis(delay)).await;
         delay = (delay * 3).min(400);
@@ -200,20 +204,26 @@ async fn sample_loop(
         });
         let ram = sample.and_then(|s| s.ram);
         // Never nest the per-runner lock with process-wide history or a row watch.
-        if let Some(job) = &history {
+        let report = if let Some(job) = &history {
             job.update(
                 cpu,
                 ram,
                 &mut sampler.members.rows,
                 &mut sampler.members.commands,
             );
-        }
+            active.as_ref().map(|_| job.live_members())
+        } else {
+            None
+        };
         let Some(active) = &active else { continue };
         let mut calls = active.0.active.lock().expect("process samples");
         let selected = calls.last().is_some_and(|(id, _)| id == path);
         if let Some(r) = calls.get_mut(path) {
             r.cpu = cpu;
             r.ram = ram;
+            if let Some(members) = report {
+                r.members = members;
+            }
             if selected {
                 active.0.tx.send_replace(Some(r.clone()));
             }
