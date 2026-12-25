@@ -348,10 +348,25 @@ pub(super) fn recover_last_owner(
             .join()
             .map_err(|_| anyhow::anyhow!("Workspace verification panicked"))??;
     }
+    // Iceoryx2's IN_CLEANUP_SECTION is process-wide: even cleanup in an
+    // unrelated workspace can briefly contend. Use one budget for the set.
+    // Its blocking API also accepts ResourcesAlreadyCleanedUp, which is not
+    // proof that *we* cleaned the exact monitor whose writer we verified.
+    let deadline = Instant::now() + Duration::from_secs(2);
     for (d, _) in dead {
         #[cfg(unix)]
         let instance = d.id().value().to_be_bytes();
-        d.try_remove_stale_resources()?;
+        loop {
+            match d.clone().try_remove_stale_resources() {
+                Err(iceoryx2::node::NodeCleanupFailure::AnotherInstanceIsCleaningUpTheNode)
+                    if Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(2));
+                    ensure!(confirmed_dead(node, &d)?, "Previous roster owner is live");
+                }
+                result => break result?,
+            }
+        }
         #[cfg(unix)]
         {
             if let Some(command) = writers::Owner::command(instance)? {
