@@ -66,6 +66,8 @@ pub struct Settings {
     pub peering: bool,
     /// Offer the optional write-intent field to workspace sessions.
     pub advertise_editing: bool,
+    /// Shorten old tool outputs once the Claude prompt cache has expired.
+    pub trim_expired_context: bool,
     /// Allow explicit peer requests for recent excerpts.
     pub peer_share: bool,
     /// Maximum reservation wait.
@@ -180,6 +182,7 @@ impl Settings {
             auto_providers_override: None,
             auto: Default::default(),
             advertise_editing: true,
+            trim_expired_context: true,
             peer_share: false,
             peer_wait: std::time::Duration::from_secs(5),
             http,

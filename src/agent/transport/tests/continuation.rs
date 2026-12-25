@@ -756,3 +756,87 @@ async fn claude_bridge_keeps_the_request_prefix_stable_across_tool_turns() -> Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn expired_claude_cache_shortens_old_outputs_and_recovers_from_rejection() -> Result<()> {
+    // The deadline comes from the lifetime that was sent, not the current one.
+    for (expires, enabled, reject, ttl) in [
+        (-100, true, false, Some("1h")),
+        (-100, true, true, Some("1h")),
+        (-100, false, false, Some("1h")),
+        // The provider now chooses a lifetime that Freehands cannot know.
+        (-100, true, false, None),
+        (3000, true, false, Some("5m")),
+    ] {
+        let (dir, listener, mut agent) = setup(false).await?;
+        agent.settings.base = "http://127.0.0.1:8317/v1".into();
+        agent.settings.trim_expired_context = enabled;
+        let model = "claude-opus-5-5";
+        crate::atomic(
+            &dir.path().join("config.json"),
+            &json!({"model_overrides": {model: {"prompt_cache_ttl": ttl}}}),
+        )?;
+        let (home, effort) = (dir.path(), "low".into());
+        agent.session = Session::open(home, home, Mode::Local, model.into(), effort, None)?;
+        let old = "old output\n".repeat(20_000);
+        agent.session.push(message("user", "earlier"));
+        agent
+            .session
+            .push(json!({"type":"function_call","name":"bash","call_id":"c","arguments":"{}"}));
+        agent
+            .session
+            .push(crate::session::tool_output("c", old.as_str()));
+        agent
+            .session
+            .push(message("user", "recent ".repeat(20_000)));
+        agent.session.save().await?;
+        agent.session.meta.cache_expires = crate::now().checked_add_signed(expires);
+        let server = async {
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            let first = recv(&mut ws).await;
+            if !reject {
+                send(&mut ws, done("one")).await;
+                return Ok::<_, anyhow::Error>((first, None));
+            }
+            send(&mut ws, json!({"type":"error","status":400,"stream_id":"main","error":{"code":"invalid_request_error","message":"Invalid signature"}})).await;
+            // A rejected request reconnects.
+            let mut ws = accept_async(listener.accept().await?.0).await?;
+            let second = recv(&mut ws).await;
+            send(&mut ws, done("two")).await;
+            Ok((first, Some(second)))
+        };
+        let (control, _events) = Control::new();
+        let ((first, second), ()) = timeout(Duration::from_secs(10), async {
+            tokio::try_join!(server, agent.turn("next", &control))
+        })
+        .await??;
+        let output = |body: &Value| {
+            let items = body["input"].as_array().expect("input");
+            let item = items.iter().find(|v| v["type"] == "function_call_output");
+            item.expect("output")["output"]
+                .as_str()
+                .expect("text")
+                .to_owned()
+        };
+        let trimmed = enabled && expires < 0 && ttl.is_some();
+        assert_eq!(output(&first) == old, !trimmed);
+        if trimmed {
+            let path = output(&first);
+            let path = path
+                .split_once("full output: ")
+                .and_then(|(_, rest)| rest.split_once(" lines "))
+                .context("pointer")?
+                .0;
+            assert!(std::fs::read_to_string(path)?.contains(&old));
+        }
+        if let Some(second) = second {
+            assert_eq!(output(&second), old);
+        }
+        let left = agent.session.meta.cache_expires.map(|at| at - crate::now());
+        match ttl.map(|ttl| if ttl == "1h" { 3600 } else { 300 }) {
+            Some(n) => assert!(left.is_some_and(|left| left <= n && left + 60 > n)),
+            None => assert!(left.is_none()),
+        }
+    }
+    Ok(())
+}

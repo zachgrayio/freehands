@@ -62,6 +62,10 @@ pub struct Meta {
     pub context: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) compaction_usage: Option<Usage>,
+    // When the prompt cache written by the last request expires, in Unix
+    // seconds. The lifetime setting may have changed since then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_expires: Option<u64>,
     /// Cumulative estimated cost in USD.
     pub cost: f64,
     /// Set when any call lacked known pricing metadata.

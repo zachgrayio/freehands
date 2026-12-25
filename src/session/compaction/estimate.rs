@@ -29,7 +29,7 @@ pub(super) fn chars(v: &Value) -> u64 {
     }
 }
 
-pub(super) fn tokens(items: &[Value]) -> u64 {
+pub(in crate::session) fn tokens(items: &[Value]) -> u64 {
     items.iter().map(chars).sum::<u64>().div_ceil(4)
 }
 

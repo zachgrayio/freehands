@@ -391,6 +391,7 @@ async fn start() -> Result<()> {
                 .advertise_editing
                 .or(cfg.advertise_editing)
                 .unwrap_or(true);
+            s.trim_expired_context = cfg.trim_expired_context.unwrap_or(true);
             let wait = wait
                 .map(|v| v.parse::<u64>())
                 .transpose()?

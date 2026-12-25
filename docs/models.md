@@ -49,6 +49,8 @@ By default, the provider or proxy decides how long a prompt stays cached. For Cl
 
 Leave it unset to send nothing. This currently affects only SELF requests to Claude models on a custom base URL. CLIProxyAPI reports cache writes as ordinary input, so cost estimates through it read low.
 
+Once a lifetime you set has passed, the next message pays to write the whole history again. Freehands first shortens old tool outputs over 2,000 characters, if that removes at least 10,000 estimated tokens. It keeps your messages, the agent's replies and the most recent work intact. Each shortened output points to its full text in the session's `outputs/` folder. If the provider rejects the shorter history, Freehands restores the original. Set `"trim_expired_context": false` in `config.json` to turn this off. It never applies to a model without `prompt_cache_ttl`, because the lifetime is then unknown. Changing the lifetime does not affect a cache that is already written.
+
 ## Context limits and pricing
 
 These values serve different purposes. The [Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra) entry illustrates the distinction:

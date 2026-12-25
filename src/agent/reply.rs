@@ -90,6 +90,7 @@ impl<R: shell::Runner> Agent<R> {
                 .checkpoint_usage(self.local_context(), tokens)
                 .await?;
         }
+        let lifetime = self.claude_cache().map(|ttl| ttl.seconds());
         let mut parent = None;
         let n = segments.len();
         let mut calls = vec![];
@@ -156,6 +157,7 @@ impl<R: shell::Runner> Agent<R> {
                 }
             }
             s.meta.account(&r["usage"]);
+            s.meta.cache_expires = lifetime.map(|ttl| crate::now() + ttl);
             let compacted =
                 s.meta.mode == Mode::Api && output.iter().any(|v| v["type"] == "compaction");
             if compacted {

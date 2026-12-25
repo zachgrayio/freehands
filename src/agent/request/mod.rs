@@ -3,7 +3,7 @@ mod body;
 use super::{Agent, Control, Event, transport::Segment};
 use crate::{
     compaction,
-    session::{LogEvent, Mode, message},
+    session::{CacheTtl, LogEvent, Mode, message},
     shell,
 };
 use anyhow::{Result, bail};
@@ -92,6 +92,16 @@ impl<R: shell::Runner> Agent<R> {
         }
         body
     }
+    fn claude_bridge(&self) -> bool {
+        self.settings.base != crate::auth::BASE && self.session.meta.model.contains("claude")
+    }
+    /// Requested prompt cache lifetime. Unset leaves it to the provider.
+    pub(super) fn claude_cache(&self) -> Option<CacheTtl> {
+        self.session
+            .meta
+            .prompt_cache_ttl()
+            .filter(|_| self.claude_bridge())
+    }
     fn body(&self) -> Request {
         let s = &self.session;
         let runner = self.runner.instructions();
@@ -114,11 +124,11 @@ impl<R: shell::Runner> Agent<R> {
             self.settings.providers(),
             self.interface(),
         );
-        if self.settings.base != crate::auth::BASE && s.meta.model.contains("claude") {
+        if self.claude_bridge() {
             body.history.late_developer_as_user();
-            if let Some(ttl) = s.meta.prompt_cache_ttl() {
-                body.history.cache_for(ttl);
-            }
+        }
+        if let Some(ttl) = self.claude_cache() {
+            body.history.cache_for(ttl);
         }
         body
     }

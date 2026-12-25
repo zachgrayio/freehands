@@ -83,6 +83,17 @@ pub enum LogEvent {
     },
     /// Local transcript rolled back after provider rejection.
     TranscriptRecover {},
+    /// Old tool outputs were shortened after the prompt cache expired.
+    ContextTrim {
+        /// Path to the full text of every shortened output.
+        archive: PathBuf,
+        /// Number of shortened outputs.
+        outputs: usize,
+        /// Estimated tokens removed.
+        estimated_tokens_removed: u64,
+        /// Seconds since the prompt cache expired.
+        expired_s: u64,
+    },
     /// Local compaction started summarizing older history.
     CompactionStart {
         /// Trigger reason (`threshold`, `overflow`, or `fallback`).
