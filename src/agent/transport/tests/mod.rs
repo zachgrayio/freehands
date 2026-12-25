@@ -1,4 +1,4 @@
-use super::websocket::PROBE_AFTER;
+use super::websocket::{PROBE_AFTER, write_budget};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -525,6 +525,72 @@ async fn http_retry_after_does_not_follow_the_next_request() -> Result<()> {
             assert!(t.transient.is_none());
         }
     }
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn write_budget_scales_with_request_size() {
+    // A flat 30 s budget is what times out large sessions; ensure the budget
+    // grows with the body and stays at WRITE for small requests.
+    assert_eq!(write_budget(0), WRITE);
+    assert_eq!(write_budget(1 << 20), WRITE + Duration::from_secs(1));
+    assert_eq!(write_budget(19 << 20), WRITE + Duration::from_secs(19));
+    assert!(write_budget(19 << 20) > WRITE);
+}
+
+#[test]
+fn submission_timeout_is_a_distinct_error_type() {
+    let e: anyhow::Error = SubmissionTimeout::new(
+        "Model submission timed out; outcome unknown; phase=submit request_bytes=19 incremental=false".into(),
+    )
+    .into();
+    assert!(e.is::<SubmissionTimeout>());
+    assert!(!e.is::<WebSocketClosed>());
+    assert!(e.to_string().contains("phase=submit request_bytes=19"));
+}
+
+/// A server that completes the handshake and then never reads. A body larger
+/// than the socket buffers fills them, so `ws.send` blocks and the submit
+/// timeout fires. The error must be a typed SubmissionTimeout with diagnostics,
+/// never the generic WebSocketClosed/credentials path.
+#[tokio::test]
+async fn slow_socket_submission_times_out_typed() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dir = tempfile::tempdir()?;
+    let settings = Settings::new(
+        dir.path().into(),
+        format!("http://{}", listener.local_addr()?),
+        Auth::Api,
+        Some("fake".into()),
+    )?;
+    let server = tokio::spawn(async move {
+        // Handshake, then stop reading so the client's send blocks on a full pipe.
+        let _ws = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        std::future::pending::<()>().await;
+        Ok::<_, anyhow::Error>(())
+    });
+    let mut t = Transport::default();
+    let big = Request::summary(
+        "id".into(),
+        "model".into(),
+        "low".into(),
+        "x".repeat(8 << 20),
+    );
+    let started = std::time::Instant::now();
+    let result = timeout(Duration::from_secs(50), async {
+        t.request(&settings, true, "fake", big, &Control::new().0)
+            .await
+    })
+    .await?;
+    // The scaled budget must let the 8 MB frame keep the full WRITE window.
+    assert!(started.elapsed() >= WRITE, "failed before WRITE elapsed");
+    let error = result.err().context("expected submission timeout")?;
+    assert!(error.is::<SubmissionTimeout>(), "got: {error:#}");
+    assert!(!error.is::<WebSocketClosed>());
+    let message = error.to_string();
+    assert!(message.starts_with("Model submission timed out; outcome unknown; phase=submit"));
+    assert!(message.contains("request_bytes=") && message.contains("budget_ms="));
     server.abort();
     Ok(())
 }
