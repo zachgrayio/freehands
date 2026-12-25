@@ -1,6 +1,7 @@
 {
   "eval": "10000 + @",
   "read": "read(\"fixture.txt\").len",
+  "count": "count_matches(read(\"fixture.txt\"), \"abc\")",
   "write": "write(\"result.txt\", \"10000-@\")",
   "binding": "let bench_value_@ = @"
 }

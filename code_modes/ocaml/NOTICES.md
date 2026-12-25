@@ -1,12 +1,12 @@
 # Embedded notebook components
 
-The linked [ripgrep 16.0.0](https://github.com/zachgrayio/ripgrep/commit/1f73c48954304cbf09ccfddc145affa03bc81b40) CLI is distributed under the MIT license below. See also the [PCRE2 license](PCRE2-LICENCE.md).
+The host still uses `ignore` and `globset` from [ripgrep](https://github.com/zachgrayio/ripgrep/commit/1f73c48954304cbf09ccfddc145affa03bc81b40) under the MIT license below. For embedded search see [Blood notices](../blood/NOTICES.md).
 
 Versions are listed in [freehands.opam.locked](toolchain/freehands.opam.locked). The [bootstrap](toolchain/bootstrap.sh) selects the Shexp snapshot and applies [Windows compatibility changes](toolchain/windows.patch) to Shexp, Base and Posixat.
 
 ## MIT License
 
-- `ripgrep` — Copyright (c) 2015 Andrew Gallant
+- `ignore`, `globset` (ripgrep) — Copyright (c) 2015 Andrew Gallant
 - `base`, `posixat` — Copyright (c) 2016--2024 Jane Street Group, LLC <opensource-contacts@janestreet.com>
 - `ocaml-compiler-libs` — Copyright (c) 2017--2018 Jane Street Group, LLC <opensource@janestreet.com>
 - `ocaml_intrinsics_kernel`, `ppx_string` — Copyright (c) 2020--2024 Jane Street Group, LLC <opensource-contacts@janestreet.com>

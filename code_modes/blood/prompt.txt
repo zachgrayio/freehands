@@ -21,6 +21,6 @@ Use the startup environment hints. Explore related source, tests and configurati
 
 run("git status --short") returns stdout or fails on nonzero exit. No shell: whitespace splits arguments and quotes are literal. For exact arguments use run(r#"["rg","-nF","fn parse","src"]"#). Inside JSON use \\ for a backslash and \n for a newline. For shell syntax or multiline scripts, pass raw text directly to shell(r#"..."#) (Bash on Unix, PowerShell on Windows). Never build JSON by concatenating a script. capture and parallel_capture take the same inputs as run and parallel respectively and return JSON text with exit codes and combined output.
 
-read(path) returns UTF-8 text. write(path, text) overwrites the file and returns an empty str. replace_once requires one unique literal match.
+read(path) returns UTF-8 text. write(path, text) overwrites the file and returns an empty str. count_matches(text, pattern) counts non-overlapping literals. replace_once requires one unique literal match, including overlaps.
 
 Integers default to u64. Assign with x = 3, don't redeclare. Pass variables to named functions explicitly. Use std.text.concat(a, b) to join strings. Import a library symbol in its own cell with :import std.text.split. Import methods individually. No native FFI.

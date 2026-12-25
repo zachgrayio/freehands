@@ -10,7 +10,6 @@ _NOTICES = [
     "//code_modes/cpp:NOTICES.md",
     "//code_modes/javascript:NOTICES.md",
     "//code_modes/ocaml:NOTICES.md",
-    "//code_modes/ocaml:PCRE2-LICENCE.md",
     "//code_modes/sql:NOTICES.md",
     "//gui:NOTICES.md",
     "//gui:assets/Apache-2.0.txt",

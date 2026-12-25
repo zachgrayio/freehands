@@ -42,4 +42,4 @@ To update dependencies, regenerate the lock with `opam lock ./freehands.opam` in
 
 ## Distribution
 
-The installed worker needs no system OCaml installation. The [ripgrep CLI](https://github.com/zachgrayio/ripgrep/tree/1f73c48954304cbf09ccfddc145affa03bc81b40/crates/core) is linked into the host as a [fallback for the bundled modes](../../docs/ocaml.md#batch-file-discovery). Other external programs the agent uses, such as Git, must still be installed. Include the [third-party notices](NOTICES.md) when redistributing the executable.
+The installed worker needs no system OCaml installation. The [bgrep CLI](../../docs/native-blood.md) is linked into the host as a [fallback for the bundled modes](../../docs/ocaml.md#batch-file-discovery). Other external programs the agent uses, such as Git, must still be installed. Include the [third-party notices](NOTICES.md) when redistributing the executable.

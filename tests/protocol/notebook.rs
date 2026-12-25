@@ -444,7 +444,11 @@ fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
     std::fs::create_dir(dir.path().join("target"))?;
     std::fs::write(dir.path().join("target/diagnostic"), "generated")?;
     std::fs::write(dir.path().join("source"), "source")?;
-    for (flags, expected) in [(&[][..], false), (&["--no-ignore"][..], true)] {
+    for (flags, expected) in [
+        (&[][..], false),
+        (&["--no-ignore"][..], true),
+        (&["--require-git"][..], true),
+    ] {
         let output = std::process::Command::new(crate::host::executable())
             .current_dir(dir.path())
             .env_remove("RIPGREP_CONFIG_PATH")
@@ -455,6 +459,53 @@ fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
         assert!(output.status.success() && files.contains("source"));
         assert_eq!(files.contains("diagnostic"), expected, "{files}");
     }
+    Ok(())
+}
+
+#[test]
+fn ripgrep_subcommand_embeds_bgrep_and_preserves_status() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("-file"), "first\nπ needle\n")?;
+    for (args, code, expected) in [
+        (&["--version"][..], 0, "bgrep "),
+        (&["-nF", "--", "π needle", "-file"], 0, "2:π needle"),
+        (&["-P", "(?<=π )needle", "--", "-file"], 0, "π needle"),
+        (&["-q", "absent", "--", "-file"], 1, ""),
+        (&["(", "--", "-file"], 2, ""),
+    ] {
+        let output = std::process::Command::new(crate::host::executable())
+            .current_dir(dir.path())
+            .env("PATH", dir.path())
+            .env_remove("RIPGREP_CONFIG_PATH")
+            .env_remove("BGREP_CONFIG_PATH")
+            .arg("rg")
+            .args(args)
+            .output()?;
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        let text = String::from_utf8(output.stdout)?;
+        if args == ["--version"] {
+            assert!(text.starts_with(expected), "{text}");
+        } else {
+            assert_eq!(text.trim_end(), expected, "{args:?}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ripgrep_subcommand_keeps_non_utf8_paths() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir()?;
+    let file = std::ffi::OsStr::from_bytes(b"raw-\xff");
+    std::fs::write(dir.path().join(file), "needle\n")?;
+    let output = std::process::Command::new(crate::host::executable())
+        .current_dir(dir.path())
+        .args(["rg", "--no-config", "-l", "needle"])
+        .arg(file)
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"raw-\xff\n");
     Ok(())
 }
 
@@ -880,7 +931,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     )
     .await?;
     ensure!(
-        text.contains("1:ok") && text.contains("ripgrep 16.0.0") && text.contains("int = 0"),
+        text.contains("1:ok") && text.contains("bgrep ") && text.contains("int = 0"),
         "{text}"
     );
     // A secondary thread must not be able to read the runner's control pipe.
@@ -1121,7 +1172,7 @@ async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() ->
         "{text}"
     );
     let text = eval(&mut ws, "regex", r#"run "rg" ["("; "sample"];;"#).await?;
-    ensure!(text.contains("regex parse error"), "{text}");
+    ensure!(text.contains("regex") && text.contains("int = 2"), "{text}");
     let text = submit(
         &mut ws,
         "invalid-inspect",
@@ -1622,8 +1673,26 @@ Write-Output $v"#)"##,
         (
             "eval",
             r#"replace_once("aaa", "aa", "z")"#,
-            "multiple matches",
+            "multiple matches (first two at 1:1 and 1:2, line:byte)",
         ),
+        ("eval", r#"count_matches("aaaaa", "aa") + 100u64"#, "102"),
+        (
+            "eval",
+            r#"count_matches("abc", "")"#,
+            "count_matches: empty pattern",
+        ),
+        (
+            "eval",
+            r#"replace_once("x", "", "z")"#,
+            "replace_once: empty pattern",
+        ),
+        (
+            "eval",
+            r#"replace_once("x", "y", "z")"#,
+            "replace_once: no match",
+        ),
+        ("eval", r#"replace_once("x\x00y", "\x00", "π")"#, "xπy"),
+        ("eval", r#"replace_once("πx\nπx", "x", "z")"#, "1:3 and 2:3"),
         ("eval", "answer + 1", "43"),
         ("eval", r#"read("example.txt")"#, "after"),
         (

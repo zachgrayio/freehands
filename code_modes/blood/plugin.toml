@@ -8,7 +8,7 @@ description = "Persistent Blood notebook. Batch declarations, bindings and expre
 [editor]
 extension = "blood"
 example = 'let answer = 6 * 7'
-keywords = "let fn struct enum if else match for in while loop mut move return true false u64 str bool read write replace_once run shell capture parallel parallel_capture spawn spawn_for poll wait await cancel"
+keywords = "let fn struct enum if else match for in while loop mut move return true false u64 str bool read write count_matches replace_once run shell capture parallel parallel_capture spawn spawn_for poll wait await cancel"
 
 [capabilities]
 persistent = true

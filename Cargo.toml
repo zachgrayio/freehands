@@ -48,7 +48,6 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 glyphon = "0.12"
 httpdate = "1"
 iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7", default-features = false, features = ["std"] }
-# Pin ignore and ripgrep to the same revision to share the search engine.
 ignore = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 indexmap = "2"
@@ -70,7 +69,6 @@ ratatui-textarea = "0.9"
 rayon = "1"
 reqwest = { version = "0.13", features = ["json", "stream", "form", "http2"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
-ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
 rkyv = "0.8"
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "which-command"] }
 rustix = { version = "1", features = ["stdio"] }
@@ -106,6 +104,9 @@ zgui-image = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df4
 zgui-ui = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
 zgui-ui-icons = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
 zgui-ui-tokens = { git = "https://github.com/zachgrayio/zgui", rev = "9b2a3658768df43eab5ad62bd10ea55b963636a6" }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(embedded_bgrep)'] }
 
 [workspace.lints.clippy]
 # glob imports
@@ -185,7 +186,6 @@ ratatui-textarea.workspace = true
 rayon.workspace = true
 reqwest.workspace = true
 resvg.workspace = true
-ripgrep.workspace = true
 rkyv.workspace = true
 rmcp.workspace = true
 same-file.workspace = true

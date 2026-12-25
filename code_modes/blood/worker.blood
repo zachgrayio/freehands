@@ -26,6 +26,43 @@ impl blood.eval.TextHost for Host {
         if provide { Bridge } { Bridge.failed() } != 0 { fail blood.eval.Gap { what: output } }
         output
     }
+
+    fn measure(mut host: Self, name: str, text: str, pattern: str) -> u64 fails { blood.eval.Gap } {
+        if pattern.len == 0 { fail blood.eval.Gap { what: "$name: empty pattern" } }
+        std.text.count(text, pattern)
+    }
+
+    fn edit(mut host: Self, name: str, text: str, pattern: str, replacement: str) -> str fails { blood.eval.Gap } {
+        if pattern.len == 0 { fail blood.eval.Gap { what: "$name: empty pattern" } }
+        let .Some(first) = text.find_sub_in(0, text.len, pattern) else {
+            fail blood.eval.Gap { what: "$name: no match for ${preview_pattern(pattern)}" }
+        }
+        // Search from the next byte to catch overlaps. A UTF-8 needle cannot
+        // start on a continuation byte; only slice at actual match offsets.
+        if text.find_sub_in(first + 1, text.len, pattern) is .Some(second) {
+            let a = position(text, first)
+            let b = position(text, second)
+            fail blood.eval.Gap { what: "$name: multiple matches (first two at $a and $b, line:byte) for ${preview_pattern(pattern)}" }
+        }
+        let result = std.text.with_capacity(text.len - pattern.len + replacement.len)
+        result.push(text[0..first])
+        result.push(replacement)
+        result.push(text[first + pattern.len..text.len])
+        result
+    }
+}
+
+priv fn position(text: str, at: u64) -> str {
+    let prefix = text[0..at]
+    let line = std.text.count(prefix, "\n") + 1
+    let byte = try { at - std.text.rfind(prefix, "\n")? } catch { NotFound { .. } => at + 1 }
+    "$line:$byte"
+}
+
+priv fn preview_pattern(pattern: str) -> str {
+    let end = pattern.floor_char_boundary(80)
+    let quoted = std.text.fmt_quoted(pattern[0..end].clone())
+    if end < pattern.len { "$quoted..." } else { quoted }
 }
 
 /// The compiler's real query store lives on a private in-memory disk. Only
@@ -91,13 +128,13 @@ priv fn check(code: str) {
 priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error } {
     let s = blood.repl.Session.new()?
     let host = Host {}
-    for name in ["read", "fh_field", "fh_write", "fh_replace", "run", "shell", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
+    for name in ["read", "fh_field", "fh_write", "run", "shell", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
         s.bind_host(name)?
     }
-    // TextHost has one string argument. Encode each leading field as a checked
-    // NUL-terminated string. The final data field can contain arbitrary UTF-8.
+    s.bind_host("count_matches", .Measure)?
+    s.bind_host("replace_once", .Edit)?
+    // Only write and spawn_for need a NUL-delimited field for the Rust bridge.
     let _ = s.eval("fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }")?
-    let _ = s.eval("fn replace_once(text: str, old: str, new: str) -> str { fh_replace(std.text.concat(fh_field(old), std.text.concat(fh_field(new), text))) }")?
     let _ = s.eval("fn spawn_for(command: str, seconds: str) -> str { fh_spawn_for(std.text.concat(fh_field(seconds), command)) }")?
     let project = blood.repl.Project {}
     defer project.close()

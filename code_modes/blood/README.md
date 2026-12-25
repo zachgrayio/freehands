@@ -46,7 +46,7 @@ std.text.join(words, ",")
 The first import loads the embedded sources into a private, in-memory compiler
 store. Allow several seconds once per worker. Ordinary cells and the helpers below
 do not require that load. The worker does not load workspace packages or run
-native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/b857df6d5c0f903c274da59105c011252ea0ca4a/docs/repl.md)
+native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/1c48a2391ac896fdd2c8948d643c291eb34fd5f2/docs/repl.md)
 describes the supported language subset.
 
 ## Host helpers
@@ -57,6 +57,9 @@ inspection is a scheduling convention, not a sandbox.
 - `read(path)` returns UTF-8 text. `write(path, text)` overwrites the file.
   Example: `write("notes.txt", replace_once(read("notes.txt"), "old", "new"))`.
   The pattern must match exactly once, including overlaps.
+- `count_matches(text, pattern)` returns a `u64` count of non-overlapping literal
+  matches. Both it and `replace_once` reject empty patterns. They run in
+  [native Blood](../../docs/native-blood.md), not through the Rust bridge.
 - `run("git status --short")` returns stdout or fails on nonzero exit.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use

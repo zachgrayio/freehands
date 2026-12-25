@@ -42,7 +42,7 @@ filegroup(
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
-# Compile the fork’s REPL with the upstream stage-0 toolchain.
+# Compile the fork’s bgrep and REPL with the upstream stage-0 toolchain.
 http_file(
     name = "blood_bootstrap_windows",
     urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-windows-x86_64.zip"],
@@ -60,8 +60,8 @@ http_file(
 )
 http_file(
     name = "blood_source",
-    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/b857df6d5c0f903c274da59105c011252ea0ca4a"],
-    sha256 = "9b7d0fa486ef14e0964ad369c2ecbaf6494f91961efb67d6f462a29e49d22e38",
+    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/1c48a2391ac896fdd2c8948d643c291eb34fd5f2"],
+    sha256 = "4fd58a9e488e24d96c6c523075185e8c9f51a8c4c68a19f7321f15798bc245d4",
 )
 
 bazel_dep(name = "rules_rs", version = "0.2.7")
@@ -280,7 +280,6 @@ crate.annotation(
     ("libgit2-sys", "libgit2"),
     ("objc-sys", "objc_sys"),
 ]]
-crate.annotation(crate = "tikv-jemalloc-sys", gen_build_script = "on")
 
 # heapless 0.7 lacks the rustc probe targeted by the rules_rs patch.
 crate.annotation(crate = "heapless", gen_build_script = "on")
@@ -334,7 +333,6 @@ use_repo(ocaml_sdk, "ocaml_sdk")
 
 # Keep host pkg-config directories out of the hermetic link action.
 crate.annotation(crate = "libz-sys", gen_build_script = "on", crate_features = ["static"])
-crate.annotation(crate = "pcre2-sys", build_script_env = {"PCRE2_SYS_STATIC": "1"})
 crate.annotation(crate = "yeslogic-fontconfig-sys", crate_features = ["dlopen"], build_script_env = {"RUST_FONTCONFIG_DLOPEN": "1"})
 crate.annotation(crate = "fontique", crate_features = ["fontconfig-dlopen"])
 # xkbcommon itself declares its link requirement. Do not probe host pkg-config.

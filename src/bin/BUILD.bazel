@@ -3,8 +3,10 @@ load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("//bazel:host_test.bzl", "host_test")
-load("//code_modes:providers.bzl", "MANIFESTS", "WORKERS", "providers")
+load("//code_modes:providers.bzl", "MANIFESTS", "WORKERS", "providers", "with_blood")
 
+_SEARCH = with_blood(["//code_modes/blood:search"], [])
+_SEARCH_FLAGS = with_blood(["--cfg=embedded_bgrep"], [])
 _SOURCES = glob(["freehands/**/*.rs"])
 _INCLUDES = ["//icons:mark.rs", "//gui:src/model.rs"]
 
@@ -126,11 +128,11 @@ rust_binary(
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
     data = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"],
-    deps = ["//src:core"] + all_crate_deps(normal = True) + select({
+    deps = ["//src:core"] + _SEARCH + all_crate_deps(normal = True) + select({
         "@platforms//os:windows": ["//icons:windows_icon"],
         "//conditions:default": [],
     }),
-    rustc_flags = select({
+    rustc_flags = _SEARCH_FLAGS + select({
         "@platforms//os:windows": ["-Clink-arg=/STACK:8388608", "-Clink-arg=/ENTRY:mainCRTStartup"],
         "//conditions:default": [],
     }),
@@ -141,6 +143,7 @@ rust_binary(
 host_test(
     name = "cli_test",
     crate = ":freehands",
+    rustc_flags = _SEARCH_FLAGS,
     crate_features = crate_data()["crate_features"],
     deps = all_crate_deps(normal_dev = True),
 )
@@ -154,7 +157,8 @@ rust_binary(
     aliases = aliases(),
     crate_features = [],
     version = "0.1.0",
-    deps = ["//src:headless_core", "//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True),
+    rustc_flags = _SEARCH_FLAGS,
+    deps = ["//src:headless_core", "//code_modes/protocol"] + _SEARCH + all_crate_deps(normal = True, cargo_only = True),
     visibility = ["//evals:__pkg__"],
     tags = ["manual"],
 )

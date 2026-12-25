@@ -135,18 +135,13 @@ impl Notebook {
         match op {
             "read" => worker::read_text(arg),
             "fh_field" => {
-                ensure!(!arg.contains('\0'), "NUL in path or replacement argument");
+                ensure!(!arg.contains('\0'), "NUL in path or timeout");
                 Ok(format!("{arg}\0"))
             }
             "fh_write" => {
                 let (path, text) = arg.split_once('\0').context("Expected path and text")?;
                 std::fs::write(path, text).with_context(|| format!("Writing {path}"))?;
                 Ok(String::new())
-            }
-            "fh_replace" => {
-                let (old, rest) = arg.split_once('\0').context("Expected pattern")?;
-                let (new, text) = rest.split_once('\0').context("Expected replacement")?;
-                worker::replace_once(text, old, new)
             }
             "run" | "shell" => {
                 let mut argv = if op == "shell" {
