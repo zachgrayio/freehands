@@ -32,6 +32,28 @@ impl std::fmt::Display for WebSocketClosed {
 
 impl std::error::Error for WebSocketClosed {}
 
+/// A request was not accepted within its submission (send + response-headers)
+/// budget over HTTP/2. The server may or may not have processed it.
+/// Never retried automatically.
+#[derive(Debug)]
+pub(crate) struct SubmissionTimeout {
+    message: String,
+}
+
+impl SubmissionTimeout {
+    pub(super) fn new(message: String) -> Self {
+        Self { message }
+    }
+}
+
+impl std::fmt::Display for SubmissionTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SubmissionTimeout {}
+
 pub(crate) use http::client_builder as http_builder;
 
 const WRITE: Duration = Duration::from_secs(30);

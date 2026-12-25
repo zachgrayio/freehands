@@ -528,3 +528,22 @@ async fn http_retry_after_does_not_follow_the_next_request() -> Result<()> {
     server.abort();
     Ok(())
 }
+
+#[test]
+fn http_submit_budget_scales_with_request_size() {
+    use super::http::submit_budget;
+    assert_eq!(submit_budget(0), FIRST);
+    assert_eq!(submit_budget(1 << 20), FIRST + Duration::from_secs(1));
+    assert_eq!(submit_budget(19 << 20), FIRST + Duration::from_secs(19));
+}
+
+#[test]
+fn http_submission_timeout_is_a_distinct_error_type() {
+    let e: anyhow::Error = SubmissionTimeout::new(
+        "Model submission timed out waiting for response headers; outcome unknown; phase=submit transport=http2 request_bytes=20000000 submit_ms=1 budget_ms=1".into(),
+    )
+    .into();
+    assert!(e.is::<SubmissionTimeout>());
+    assert!(!e.is::<WebSocketClosed>());
+    assert!(e.to_string().contains("transport=http2"));
+}
