@@ -23,8 +23,8 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(3);
 /// Budget for writing one frame: WRITE, plus an allowance for body size.
 /// A 19 MB request gets 30 s + 1 s/MB = 49 s instead of a flat 30 s.
 pub(super) fn write_budget(bytes: usize) -> Duration {
-    let mb = bytes.div_ceil(1 << 20);
-    WRITE + Duration::from_secs(mb as u64)
+    let mb = u64::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u64::MAX);
+    WRITE + Duration::from_secs(mb)
 }
 
 #[derive(Clone, Copy, Default)]
