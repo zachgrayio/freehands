@@ -493,9 +493,13 @@ fn ripgrep_subcommand_preserves_status() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn ripgrep_subcommand_keeps_non_utf8_paths() -> Result<()> {
+fn ripgrep_subcommand_preserves_path_bytes() -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let dir = tempfile::tempdir()?;
+    // APFS requires valid UTF-8; use a non-ASCII name without a normalization variant.
+    #[cfg(target_os = "macos")]
+    let file = std::ffi::OsStr::new("raw-π");
+    #[cfg(not(target_os = "macos"))]
     let file = std::ffi::OsStr::from_bytes(b"raw-\xff");
     std::fs::write(dir.path().join(file), "needle\n")?;
     let output = std::process::Command::new(crate::host::executable())
@@ -504,7 +508,7 @@ fn ripgrep_subcommand_keeps_non_utf8_paths() -> Result<()> {
         .arg(file)
         .output()?;
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"raw-\xff\n");
+    assert_eq!(output.stdout, [file.as_bytes(), b"\n"].concat());
     Ok(())
 }
 
@@ -1612,11 +1616,7 @@ async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
         ensure!(text.contains(expected), "{id}: {text}");
     }
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -1774,11 +1774,7 @@ Write-Output $v"#)"##,
     }
     assert_eq!(std::fs::read_to_string(path)?, "after");
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(10), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 

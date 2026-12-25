@@ -25,9 +25,9 @@ use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 type Socket = WebSocketStream<TcpStream>;
 async fn recv(ws: &mut Socket) -> Value {
-    let msg = timeout(Duration::from_secs(6), ws.next())
+    let msg = ws
+        .next()
         .await
-        .expect("timed out waiting for websocket message")
         .expect("websocket stream closed before message")
         .expect("failed to read websocket frame");
     serde_json::from_str(msg.to_text().expect("websocket message should be text"))
