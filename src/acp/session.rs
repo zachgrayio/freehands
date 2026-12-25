@@ -189,31 +189,36 @@ fn reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
 mod tests {
     use super::*;
 
-    fn message(error: Error) -> (i32, String) {
-        let value = serde_json::to_value(&error).expect("serialize ACP error");
-        (
-            value["code"].as_i64().expect("code") as i32,
-            value["message"].as_str().expect("message").to_owned(),
-        )
-    }
-
     #[test]
     fn interrupt_is_its_own_message() {
-        let (code, text) = message(
-            reason(Err(anyhow::Error::new(crate::agent::WebSocketClosed::new(
-                "WebSocket closed; phase=waiting".into(),
-            ))))
-            .err()
-            .expect("interrupt must not be a stop reason"),
+        let error = reason(Err(anyhow::Error::new(crate::agent::WebSocketClosed::new(
+            "WebSocket closed; phase=waiting".into(),
+        ))))
+        .err()
+        .expect("interrupt must not be a stop reason");
+        assert_eq!(
+            serde_json::to_value(error.code).expect("code"),
+            json!(-32603)
         );
-        assert_eq!(code, -32603);
-        assert!(text.contains("connection interrupted"), "{text}");
+        assert!(
+            error.message.contains("connection interrupted"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
     fn unknown_failure_keeps_the_generic_message() {
-        let (_, text) = message(reason(Err(anyhow::anyhow!("boom"))).err().expect("error"));
-        assert!(text.contains("Check Freehands credentials"), "{text}");
+        let error = reason(Err(anyhow::anyhow!("boom"))).err().expect("error");
+        assert_eq!(
+            serde_json::to_value(error.code).expect("code"),
+            json!(-32603)
+        );
+        assert!(
+            error.message.contains("Check Freehands credentials"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
