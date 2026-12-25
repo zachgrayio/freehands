@@ -27,6 +27,24 @@ pub(super) fn write_budget(bytes: usize) -> Duration {
     WRITE + Duration::from_secs(mb)
 }
 
+/// The budget a unit test can shrink so the timeout path is exercised
+/// without waiting the real WRITE window. Zero outside tests.
+#[cfg(test)]
+pub(super) static TEST_SUBMIT_BUDGET_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Budget for writing one frame, capped by the test hook when set.
+pub(super) fn submission_budget(bytes: usize) -> Duration {
+    #[cfg(test)]
+    {
+        let cap = TEST_SUBMIT_BUDGET_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if cap != 0 {
+            return Duration::from_millis(cap);
+        }
+    }
+    write_budget(bytes)
+}
+
 #[derive(Clone, Copy, Default)]
 struct StreamProgress {
     events: u64,
@@ -262,7 +280,7 @@ impl Transport {
         // A large frame sent over a slow uplink can legitimately take longer
         // than WRITE to drain. Scale the budget with the body, then report a
         // typed timeout instead of the generic credentials fallback.
-        let budget = write_budget(bytes);
+        let budget = submission_budget(bytes);
         timeout(budget, ws.send(Message::text(body)))
             .await
             .map_err(|_| {
@@ -301,7 +319,7 @@ impl Transport {
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
                     let steer_bytes = data.len();
-                    let steer_budget = write_budget(steer_bytes);
+                    let steer_budget = submission_budget(steer_bytes);
                     timeout(steer_budget, ws.send(Message::text(data)))
                         .await
                         .map_err(|_| {

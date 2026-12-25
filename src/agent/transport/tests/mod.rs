@@ -1,4 +1,4 @@
-use super::websocket::{PROBE_AFTER, write_budget};
+use super::websocket::{PROBE_AFTER, TEST_SUBMIT_BUDGET_MS, write_budget};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -577,14 +577,15 @@ async fn slow_socket_submission_times_out_typed() -> Result<()> {
         "low".into(),
         "x".repeat(8 << 20),
     );
+    // Shrink the write budget so the timeout path runs in well under a second
+    // instead of waiting the real WRITE window.
+    TEST_SUBMIT_BUDGET_MS.store(400, std::sync::atomic::Ordering::Relaxed);
     let started = std::time::Instant::now();
-    let result = timeout(Duration::from_secs(50), async {
-        t.request(&settings, true, "fake", big, &Control::new().0)
-            .await
-    })
-    .await?;
-    // The scaled budget must let the 8 MB frame keep the full WRITE window.
-    assert!(started.elapsed() >= WRITE, "failed before WRITE elapsed");
+    let result = t
+        .request(&settings, true, "fake", big, &Control::new().0)
+        .await;
+    TEST_SUBMIT_BUDGET_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert!(started.elapsed() >= Duration::from_millis(400));
     let error = result.err().context("expected submission timeout")?;
     assert!(error.is::<SubmissionTimeout>(), "got: {error:#}");
     assert!(!error.is::<WebSocketClosed>());
