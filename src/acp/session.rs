@@ -173,10 +173,8 @@ pub(super) async fn turn(
                 None if e.is::<crate::agent::SubmissionTimeout>() => {
                     return Err(Error::new(
                         -32603,
-                        "Model submission timed out while sending a large request. \
-The request may or may not have reached the server; retry the message. \
-Compacting the session or continuing in a smaller context avoids the limit. \
-See the session log for request_bytes and the write budget.",
+                        "Model submission timed out. The server may have received the request. \
+                         Check completed work before retrying.",
                     ));
                 }
                 None => {

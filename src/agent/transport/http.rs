@@ -1,7 +1,7 @@
 //! Plan requests use an HTTP/2 stream with a bounded SSE body.
 use super::{
     Control, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, SubmissionTimeout, Transport,
-    WRITE, correlate, decode, delta, failure, incomplete, progress,
+    WRITE, correlate, decode, delta, failure, incomplete, progress, submission_budget,
 };
 use super::{Transient, sse::Events};
 use anyhow::{Context, Result, bail, ensure};
@@ -23,13 +23,6 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
         .user_agent("freehands/0.1")
 }
 
-/// Submission budget for HTTP/2: FIRST, plus an allowance for body size.
-/// A 19 MB request gets 120 s + 1 s/MB = 139 s.
-pub(super) fn submit_budget(bytes: usize) -> Duration {
-    let mb = u64::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u64::MAX);
-    FIRST + Duration::from_secs(mb)
-}
-
 impl Transport {
     pub(super) async fn http(
         &mut self,
@@ -45,12 +38,11 @@ impl Transport {
             start,
             ..
         } = request;
-        // HTTP/2 fallback: the submission covers writing the body and waiting
-        // for response headers. A large body on a slow uplink can exceed FIRST,
-        // so scale the budget with the body and report a typed timeout rather
-        // than the generic credentials fallback.
+        // The body write and response headers share one budget. Keep it below
+        // the client's read timeout so even very large requests get our diagnostic.
         let bytes = body.len();
-        let budget = submit_budget(bytes);
+        let budget = submission_budget(FIRST, bytes).min(PROGRESS);
+        let submitted = Instant::now();
         let r = timeout(
             budget,
             client
@@ -64,11 +56,11 @@ impl Transport {
         )
         .await
         .map_err(|_| {
-            anyhow::Error::new(SubmissionTimeout::new(format!(
+            SubmissionTimeout(format!(
                 "Model submission timed out waiting for response headers; outcome unknown; phase=submit transport=http2 request_bytes={bytes} submit_ms={} budget_ms={}",
-                start.elapsed().as_millis(),
+                submitted.elapsed().as_millis(),
                 budget.as_millis(),
-            )))
+            ))
         })?
         .inspect_err(|error| {
             // A response timeout or a failed body write is not a connect error.

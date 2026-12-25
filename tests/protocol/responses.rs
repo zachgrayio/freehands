@@ -330,9 +330,9 @@ echo completed"#,
         });
         let (control, _) = Control::new();
         control.enqueue("follow-up".into());
-        timeout(Duration::from_secs(12), agent.turn("check", &control))
+        agent
+            .turn("check", &control)
             .await
-            .expect("turn timed out")
             .expect("turn should succeed after edit rollback");
         server.await.expect("mock server task panicked");
         assert_eq!(
@@ -461,11 +461,7 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() {
             "edit"
         );
     };
-    timeout(Duration::from_secs(6), async {
-        tokio::join!(server, client)
-    })
-    .await
-    .expect("late error test timed out");
+    tokio::join!(server, client);
 }
 
 #[tokio::test]
@@ -543,10 +539,7 @@ async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() ->
         Ok::<_, anyhow::Error>(())
     };
     let (control, mut events) = Control::new();
-    timeout(Duration::from_secs(12), async {
-        tokio::try_join!(server, agent.turn("write once", &control))
-    })
-    .await??;
+    tokio::try_join!(server, agent.turn("write once", &control))?;
     assert!(
         std::iter::from_fn(|| events.try_recv().ok())
             .any(|e| matches!(e, freehands::agent::Event::Retry(_)))

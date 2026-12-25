@@ -374,16 +374,37 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
         }
         json!({"type":"function_call","name":"ocaml","call_id":id,"arguments":args.to_string()})
     };
-    let probe = r#"let x = assert (Sys.getenv "GIT_OPTIONAL_LOCKS" = "0"); let start = Unix.gettimeofday () in Unix.sleepf 0.7; Printf.printf "interval %.6f %.6f\n" start (Unix.gettimeofday ()); 99;;"#;
+    // Both inspections must reach this barrier before either can finish.
+    // A third worker deliberately blocks until its product deadline expires.
+    let barrier = TcpListener::bind("127.0.0.1:0").await?;
+    let probe = format!(
+        r#"let x =
+      assert (Sys.getenv "GIT_OPTIONAL_LOCKS" = "0");
+      let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+      Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, {}));
+      let byte = Bytes.create 1 in
+      assert (Unix.recv fd byte 0 1 [] = 1 && Bytes.get byte 0 = 'y');
+      Unix.close fd; 99;;"#,
+        barrier.local_addr()?.port()
+    );
     let calls = json!([
         call("define", "eval", "let x = 21;;"),
-        call("a", "inspect", probe),
-        call("b", "inspect", probe),
-        call("slow-inspect", "inspect", "Unix.sleep 10;;"),
+        call("a", "inspect", &probe),
+        call("b", "inspect", &probe),
+        call(
+            "slow-inspect",
+            "inspect",
+            "let r,w = Unix.pipe () in let _ = Unix.read r (Bytes.create 1) 0 1 in Unix.close w;;"
+        ),
         call("isolated", "inspect", "x;;"),
         call("after", "eval", "x + 1;;")
     ]);
     send(ws, done("batch", calls)).await;
+    use tokio::io::AsyncWriteExt;
+    let (mut first, _) = barrier.accept().await?;
+    let (mut second, _) = barrier.accept().await?;
+    first.write_all(b"y").await?;
+    second.write_all(b"y").await?;
     let next = recv(ws).await;
     assert_eq!(next["previous_response_id"], "batch");
     let outputs: Vec<_> = next["input"]
@@ -405,22 +426,9 @@ async fn check_batch(ws: &mut Socket) -> Result<()> {
     assert!(text(4).contains("Unbound value"), "{}", text(4));
     assert!(text(5).contains("int = 22"));
     assert_eq!(resets(&next), 0);
-    let interval = |i| -> Result<(f64, f64)> {
-        let mut times = text(i)
-            .split_once("interval ")
-            .context(text(i).to_owned())?
-            .1
-            .split_whitespace();
-        Ok((
-            times.next().context("start")?.parse()?,
-            times.next().context("end")?.parse()?,
-        ))
-    };
-    let (a, b) = interval(1)?;
-    let (c, d) = interval(2)?;
-    let overlap = b.min(d) - a.max(c);
-    eprintln!("Two 700 ms inspections overlapped by {overlap:.3}s");
-    ensure!(overlap > 0.0, "inspections serialized");
+    for i in [1, 2] {
+        ensure!(text(i).contains("int = 99"), "{}", text(i));
+    }
     Ok(())
 }
 
@@ -483,7 +491,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
         .current_dir(dir.path())
         .kill_on_drop(true)
         .spawn()?;
-    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let (stream, _) = server.accept().await?;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     let spec = &first["tools"][0];
@@ -528,11 +536,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
         "{input:?}"
     );
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -582,11 +586,7 @@ async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
     assert!(next["input"].to_string().contains("[conflict]"));
     for (ws, child) in [(&mut first, &mut a), (&mut second, &mut b)] {
         send(ws, done("finish", say("done"))).await;
-        ensure!(
-            timeout(Duration::from_secs(10), child.wait())
-                .await??
-                .success()
-        );
+        ensure!(child.wait().await?.success());
     }
     Ok(())
 }
@@ -617,8 +617,7 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
         .kill_on_drop(true)
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
-    let wait = Duration::from_secs(10);
-    let ready = timeout(wait, lines.next_line()).await??.context("ready")?;
+    let ready = lines.next_line().await?.context("ready")?;
     assert_eq!(
         serde_json::from_str::<Value>(&ready)?,
         json!({"ready":true})
@@ -630,7 +629,7 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
         .context("stdin")?
         .write_all(format!("{}\n", json!(prompt)).as_bytes())
         .await?;
-    let (stream, _) = timeout(wait, server.accept()).await??;
+    let (stream, _) = server.accept().await?;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     assert!(
@@ -639,17 +638,17 @@ async fn sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof() -> Resul
             .contains(&json!(prompt).to_string())
     );
     send(&mut ws, done("reply", say("finished"))).await;
-    let line = timeout(wait, lines.next_line()).await??.context("answer")?;
+    let line = lines.next_line().await?.context("answer")?;
     assert_eq!(serde_json::from_str::<Value>(&line)?["answer"], "finished");
-    // Child::wait would close stdin and release the session itself.
-    assert!(
-        timeout(Duration::from_millis(100), lines.next_line())
-            .await
-            .is_err()
-    );
+    // Prove the session is still serving peer queries after the result,
+    // rather than inferring it from a brief absence of stdout.
+    let peers = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&peers)?.len(), 1);
+    assert!(child.try_wait()?.is_none());
     drop(child.stdin.take());
-    let output = timeout(wait, child.wait_with_output()).await??;
+    let output = child.wait_with_output().await?;
     assert!(output.status.success());
+    assert!(lines.next_line().await?.is_none());
     let warning = String::from_utf8(output.stderr)?;
     assert!(
         warning.contains("FREEHANDS_NO_SNAPSHOTS") && warning.contains("whole workspace"),
@@ -725,11 +724,10 @@ async fn start_exec_in(
             format!("http://{}/v1", server.local_addr()?),
         )
         .env("FREEHANDS_HOME", home.path())
-        .env("FREEHANDS_TREE_FIXTURE", "1")
         .current_dir(dir.path())
         .kill_on_drop(true)
         .spawn()?;
-    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let (stream, _) = server.accept().await?;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     if tool == "auto" {
@@ -820,12 +818,46 @@ async fn start_exec_in(
     Ok((dir, home, child, ws))
 }
 
+// The host test holds an exclusive lock until the exact point at which a
+// command may finish. Process death releases it even if an assertion fails.
+fn hold_job(root: &std::path::Path) -> Result<std::fs::File> {
+    let file = std::fs::File::create(root.join("hold-job"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+#[test]
+#[ignore = "subprocess fixture for managed and foreground jobs"]
+fn held_job() -> Result<()> {
+    if !std::path::Path::new("hold-job").exists() {
+        return Ok(());
+    }
+    if std::path::Path::new("report-pid").exists() {
+        std::fs::write("held.pid.tmp", std::process::id().to_string())?;
+        std::fs::rename("held.pid.tmp", "held.pid")?;
+    }
+    println!("early");
+    std::fs::File::open("hold-job")?.lock_shared()?;
+    if std::path::Path::new("go").exists() {
+        eprintln!("late");
+        std::process::exit(7);
+    }
+    Ok(())
+}
+
+fn held_command() -> Result<String> {
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    Ok(format!(
+        r#"{exe} ["--ignored"; "--exact"; "notebook::held_job"; "--nocapture"]"#
+    ))
+}
+
 #[tokio::test]
 async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
-    let (_dir, _home, mut child, mut ws) = job_session("ocaml").await?;
-    // Git's shell aliases work with Git for Windows too. The job cannot
-    // finish until a later cell signals it: no timing assumption about polling.
-    let code = r#"let build = spawn "git" ["-c"; "alias.probe=!echo early; while test ! -f go; do sleep 0.05; done; echo late >&2; exit 7"; "probe"];;"#;
+    let (dir, _home, mut child, mut ws) = job_session("ocaml").await?;
+    let hold = hold_job(dir.path())?;
+    let command = held_command()?;
+    let code = format!("let build = spawn {command};;");
     let text = submit(&mut ws, "start", json!({"action":"eval", "code":code})).await?;
     ensure!(
         text.contains("val build : int") && !text.contains("early"),
@@ -843,6 +875,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
         text.contains("unit = ()") && !text.contains("early"),
         "{text}"
     );
+    drop(hold);
     let text = eval(&mut ws, "collect", "await build;;").await?;
     ensure!(
         text.contains("early") && text.contains("late") && text.contains("int = 7"),
@@ -883,17 +916,18 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     ensure!(text.contains("unit = ()"), "{text}");
     let text = eval(&mut ws, "stale", "poll build;;").await?;
     ensure!(text.contains("Unknown or collected job"), "{text}");
+    let _hold = hold_job(dir.path())?;
     let text = eval(
         &mut ws,
         "kill",
-        r#"let j = spawn "git" ["-c"; "alias.slow=!sleep 20"; "slow"] in cancel j;;"#,
+        &format!("let j = spawn {command} in cancel j;;"),
     )
     .await?;
     ensure!(text.contains("unit = ()"), "{text}");
     let text = eval(
         &mut ws,
         "deadline",
-        r#"let j = spawn ~timeout_s:1 "git" ["-c"; "alias.slow=!sleep 20"; "slow"] in await j;;"#,
+        &format!("let j = spawn ~timeout_s:1 {command} in await j;;"),
     )
     .await?;
     ensure!(text.contains("int = 124"), "{text}");
@@ -912,7 +946,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     let text = eval(
         &mut ws,
         "waiting",
-        r#"let waiting = spawn "git" ["-c"; "alias.slow=!sleep 20"; "slow"];;"#,
+        &format!("let waiting = spawn {command};;"),
     )
     .await?;
     ensure!(text.contains("val waiting : int"), "{text}");
@@ -921,10 +955,11 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
         let text = eval(
             &mut ws,
             "pending",
-            r#"let active = spawn "sh" ["-c"; "echo $$ > job.pid; exec sleep 60"];;"#,
+            r#"let active = spawn "sh" ["-c"; "mkfifo hold; echo $$ > active.pid; read line <hold"];;"#,
         )
         .await?;
         ensure!(text.contains("val active : int"), "{text}");
+        wait_for_file(&dir.path().join("active.pid")).await?;
     }
     let text = submit(
         &mut ws,
@@ -935,7 +970,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     ensure!(text.contains("notebook reset"), "{text}");
     #[cfg(target_os = "linux")]
     {
-        let pid: u32 = std::fs::read_to_string(_dir.path().join("job.pid"))?
+        let pid: u32 = std::fs::read_to_string(dir.path().join("active.pid"))?
             .trim()
             .parse()?;
         let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
@@ -953,11 +988,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
         "{text}"
     );
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -974,11 +1005,9 @@ async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() ->
     std::fs::write(sample.join("c"), "Retry ignored")?;
     let (server, mut term) =
         pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("Run notebook\r");
-    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let (stream, _) = server.accept().await?;
     let mut ws = accept_async(stream).await?;
     let request = recv(&mut ws).await;
     let tools = request["tools"].as_array().context("tools")?;
@@ -1499,11 +1528,7 @@ print(status, out.strip())"#;
         ensure!(text.contains("1:abc"), "{text}");
     }
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -1623,11 +1648,7 @@ replace_once("haystack", "needle\n" + "π" * 5000 + "hidden-tail", "secret-repla
         "hello"
     );
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -1667,11 +1688,7 @@ async fn javascript_checkpoints_restore_bindings_without_replaying_effects() -> 
         ensure!(text.contains(expected), "{i} {code}: {text}");
     }
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -1713,11 +1730,7 @@ print(wait(spawn('rg',args)).output.trim())"#;
         "{text}"
     );
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -1752,17 +1765,13 @@ async fn auto_provider_overrides_are_ordered_and_process_local() -> Result<()> {
             .current_dir(dir.path())
             .kill_on_drop(true)
             .spawn()?;
-        let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+        let (stream, _) = server.accept().await?;
         let mut ws = accept_async(stream).await?;
         let first = recv(&mut ws).await;
         let tools = first["tools"].as_array().context("tools")?;
         assert_eq!(tools.iter().map(|t| &t["name"]).collect::<Vec<_>>(), names);
         send(&mut ws, done("end", say("done"))).await;
-        ensure!(
-            timeout(Duration::from_secs(5), child.wait())
-                .await??
-                .success()
-        );
+        ensure!(child.wait().await?.success());
         assert_eq!(std::fs::read_to_string(&config)?, original);
     }
     for (args, reason) in [
@@ -1845,28 +1854,50 @@ async fn auto_cli_preserves_sql_across_other_calls_and_isolated_reset() -> Resul
         "{result}"
     );
     send(&mut ws, done("end", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(10), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn notebook_foreground_tree_retains_child_arguments_after_exit() -> Result<()> {
-    let (_root, _listener, mut agent) = setup(Mode::Api).await;
+    let (root, _listener, mut agent) = setup(Mode::Api).await;
     agent.settings.tool = "javascript".parse().expect("JS provider");
-    let command = if cfg!(windows) {
-        r#"run('ping.exe', ['-n', '2', '127.0.0.1']); run('cmd.exe',['/C','echo','short-lived-marker'])"#
+    let hold = hold_job(root.path())?;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let short = if cfg!(windows) {
+        "run('cmd.exe',['/C','echo','short-lived-marker'])"
     } else {
-        r#"run('sleep', ['1.01']); run('echo',['short-lived-marker'])"#
+        "run('echo',['short-lived-marker'])"
     };
-    let live = agent.watch_process();
-    let result = agent
-        .user_notebook(Some(command), Default::default())
+    let command = format!("run({exe}, ['--ignored', '--exact', 'notebook::held_job']); {short}");
+    let expected = "notebook::held_job";
+    let mut live = agent.watch_process();
+    std::fs::write(root.path().join("report-pid"), [])?;
+    let observe = async {
+        // Arguments are best effort until the launcher reports at exit. The
+        // child itself identifies its PID, even if sampled before exec.
+        let path = root.path().join("held.pid");
+        wait_for_file(&path).await?;
+        let pid: u64 = std::fs::read_to_string(path)?.parse()?;
+        live.wait_for(|sample| {
+            sample.as_ref().is_some_and(|s| {
+                s.ram.is_some() && s.members.iter().any(|m| m.running && m.pid == pid)
+            })
+        })
         .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = {
+        let cell = agent.user_notebook(Some(&command), Default::default());
+        tokio::pin!(cell);
+        tokio::select! {
+            observed = observe => observed?,
+            early = &mut cell => anyhow::bail!("cell exited before sampling: {}", early?.output),
+        }
+        drop(hold);
+        cell.await?
+    };
     assert_eq!(result.exit, 0, "{}", result.output);
     assert!(
         live.borrow()
@@ -1886,7 +1917,6 @@ async fn notebook_foreground_tree_retains_child_arguments_after_exit() -> Result
             .count(),
         1
     );
-    let expected = if cfg!(windows) { "127.0.0.1" } else { "1.01" };
     let child = report
         .members
         .iter()
