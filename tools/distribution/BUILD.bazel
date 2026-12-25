@@ -1,4 +1,8 @@
 load("@crates//freehands:data.bzl", "all_crate_deps")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
@@ -22,6 +26,58 @@ _NOTICES = [
     "//gui:assets/OFL-JetBrainsMono.txt",
     "//gui:assets/OFL-geist.txt",
 ]
+
+# Map files directly, never a staging directory named ".": Windows Explorer
+# rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
+pkg_files(
+    name = "executables",
+    srcs = ["//src/bin:freehands"] + _WORKERS,
+    attributes = pkg_attributes(mode = "0755"),
+)
+
+pkg_files(
+    name = "manifests",
+    srcs = _MANIFESTS,
+    prefix = "code_modes",
+    renames = {"//code_modes/%s:plugin.toml" % m: m + ".toml" for m in MODES},
+)
+
+pkg_files(
+    name = "resources",
+    srcs = ["//src/bin:clang_headers", "//src/bin:optional_code_modes"],
+)
+
+pkg_files(
+    name = "notices",
+    srcs = _NOTICES + ["//src/bin:llvm_license"],
+    prefix = "notices",
+    renames = {"//src/bin:llvm_license": "LLVM-LICENSE.txt"},
+    strip_prefix = strip_prefix.from_root(),
+)
+
+_CONTENTS = [":executables", ":manifests", ":resources", ":notices"]
+
+pkg_zip(
+    name = "zip",
+    srcs = _CONTENTS,
+    tags = ["manual"],
+)
+
+pkg_tar(
+    name = "tar",
+    srcs = _CONTENTS,
+    extension = "tar.gz",
+    tags = ["manual"],
+)
+
+alias(
+    name = "archive",
+    actual = select({
+        "@platforms//os:windows": ":zip",
+        "//conditions:default": ":tar",
+    }),
+    tags = ["manual"],
+)
 
 rust_library(
     name = "distribution",
@@ -52,7 +108,8 @@ rust_library(
 
 [rust_binary(
     name = task,
-    args = [task],
+    args = [task, "$(rootpath :archive)"] if task == "package" else [task],
+    data = [":archive"] if task == "package" else [],
     srcs = ["main.rs"],
     crate_root = "main.rs",
     tags = ["manual"],
@@ -62,4 +119,14 @@ rust_library(
 rust_test(
     name = "package_test",
     crate = ":distribution",
+)
+
+py_test(
+    name = "zip_paths_test",
+    size = "small",
+    srcs = ["zip_paths_test.py"],
+    args = ["$(rlocationpath :archive)"],
+    data = [":archive"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["@rules_python//python/runfiles"],
 )

@@ -2,7 +2,7 @@
 use super::{Distribution, copy};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -27,42 +27,22 @@ fn tar() -> Result<Command> {
     Ok(Command::new(tool))
 }
 
-pub fn package(check: bool, workspace: &Path) -> Result<()> {
+pub fn package(archive: &Path, check: bool, workspace: &Path) -> Result<()> {
     let name = filename(env::consts::OS, env::consts::ARCH)?;
     let dist = Distribution::load(!check)?;
-    let work = tempfile::tempdir()?;
-    let archive = work.path().join(name);
-    let stage = work.path().join("stage");
-    dist.stage(&stage)?;
-    let mut pack = tar()?;
-    if cfg!(windows) {
-        pack.arg("-a");
-    } else {
-        pack.arg("-z");
-    }
-    ensure!(
-        pack.current_dir(&stage)
-            .arg("-cf")
-            .arg(&archive)
-            .arg(".")
-            .status()?
-            .success(),
-        "Creating {name}"
-    );
-    let unpacked = work.path().join("dist");
-    fs::create_dir(&unpacked)?;
+    let unpacked = tempfile::tempdir()?;
     ensure!(
         tar()?
-            .current_dir(&unpacked)
+            .current_dir(unpacked.path())
             .arg("-xf")
-            .arg(&archive)
+            .arg(archive)
             .status()?
             .success(),
         "Extracting {name}"
     );
-    dist.verify(&unpacked)?;
+    dist.verify(unpacked.path())?;
     if !check {
-        copy(&archive, &workspace.join(name))?;
+        copy(archive, &workspace.join(name))?;
         // CI captures stdout for artifact upload. Diagnostics go to stderr.
         println!("{name}");
     }

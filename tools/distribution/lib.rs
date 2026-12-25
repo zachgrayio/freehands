@@ -17,6 +17,8 @@ use std::{
 enum Task {
     /// Create and verify a native release archive, or test the debug layout.
     Package {
+        #[arg(hide = true)]
+        archive: String,
         #[arg(long)]
         check: bool,
     },
@@ -459,7 +461,10 @@ pub fn run() -> Result<()> {
     let workspace =
         PathBuf::from(env::var_os("BUILD_WORKSPACE_DIRECTORY").context("Use bazel run")?);
     match Task::parse() {
-        Task::Package { check } => archive::package(check, &workspace),
+        Task::Package { archive, check } => {
+            let path = Runfiles::open()?.resolve(&archive)?;
+            archive::package(&path, check, &workspace)
+        }
         Task::Install { root } => install(root),
     }
 }
