@@ -12,7 +12,7 @@ Batch independent work in one cell. `read_many(["src/lib.rs", "Cargo.toml"])` pr
 
 Use `parallel([["git", "status"], ["git", "diff"]])` for independent commands. It prints exit codes and combined output in input order, up to eight commands at once. `parallel_capture` returns `(exit_code, output)` pairs instead. Both can use live bindings. Limit each command to 4 MiB of combined output and `parallel_capture` to 16 MiB total.
 
-Use `rg` to search. The command helpers fall back to `freehands rg` if `rg` is not installed. For example:
+Use `rg` for ripgrep. The command helpers fall back to `freehands rg` if `rg` is not installed. For example:
 ```starlark
 status, out, err = run("rg", ["-nF", "RetryPolicy", "src"])
 print(out if status == 0 else ("No matches" if status == 1 else err))

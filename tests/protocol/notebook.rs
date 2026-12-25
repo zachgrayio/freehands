@@ -463,11 +463,11 @@ fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
 }
 
 #[test]
-fn ripgrep_subcommand_embeds_bgrep_and_preserves_status() -> Result<()> {
+fn ripgrep_subcommand_preserves_status() -> Result<()> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("-file"), "first\nπ needle\n")?;
     for (args, code, expected) in [
-        (&["--version"][..], 0, "bgrep "),
+        (&["--version"][..], 0, "ripgrep "),
         (&["-nF", "--", "π needle", "-file"], 0, "2:π needle"),
         (&["-P", "(?<=π )needle", "--", "-file"], 0, "π needle"),
         (&["-q", "absent", "--", "-file"], 1, ""),
@@ -477,7 +477,6 @@ fn ripgrep_subcommand_embeds_bgrep_and_preserves_status() -> Result<()> {
             .current_dir(dir.path())
             .env("PATH", dir.path())
             .env_remove("RIPGREP_CONFIG_PATH")
-            .env_remove("BGREP_CONFIG_PATH")
             .arg("rg")
             .args(args)
             .output()?;
@@ -931,7 +930,7 @@ async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     )
     .await?;
     ensure!(
-        text.contains("1:ok") && text.contains("bgrep ") && text.contains("int = 0"),
+        text.contains("1:ok") && text.contains("ripgrep 16.0.0") && text.contains("int = 0"),
         "{text}"
     );
     // A secondary thread must not be able to read the runner's control pipe.
@@ -1172,7 +1171,7 @@ async fn ocaml_notebook_persists_bindings_and_pops_without_replaying_writes() ->
         "{text}"
     );
     let text = eval(&mut ws, "regex", r#"run "rg" ["("; "sample"];;"#).await?;
-    ensure!(text.contains("regex") && text.contains("int = 2"), "{text}");
+    ensure!(text.contains("regex parse error"), "{text}");
     let text = submit(
         &mut ws,
         "invalid-inspect",
@@ -1573,6 +1572,54 @@ print(status, out.strip())"#;
 
 // The first import ingests the embedded library. Exercise it via the Code
 // view rather than imposing the mock model server's per-message deadline.
+#[tokio::test]
+async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
+    let (dir, _home, mut child, mut ws) =
+        start_exec("blood", tempfile::tempdir()?, true, &[]).await?;
+    std::fs::write(dir.path().join("a file"), "first\nπ needle\n")?;
+    for (id, code, expected) in [
+        ("version", r#"run("rg --version")"#, "bgrep "),
+        (
+            "literal",
+            r##"run(r#"["rg","-nF","π needle","a file"]"#)"##,
+            "2:π needle",
+        ),
+        (
+            "miss",
+            r##"capture(r#"["rg","-q","missing","a file"]"#)"##,
+            r#"[1,""]"#,
+        ),
+        (
+            "parallel",
+            r##"parallel_capture(r#"[["rg","--version"]]"#)"##,
+            "bgrep ",
+        ),
+        ("managed", r#"wait(spawn("rg --version"))"#, "bgrep "),
+        #[cfg(unix)]
+        (
+            "bash",
+            r##"run(r#"["/bin/bash","-c","rg --version"]"#)"##,
+            "bgrep ",
+        ),
+        #[cfg(unix)]
+        (
+            "host",
+            r##"run(r#"["/bin/bash","-c","\"$FREEHANDS_EXE\" rg --version"]"#)"##,
+            "ripgrep ",
+        ),
+    ] {
+        let text = call_mode(&mut ws, "blood", id, json!({"action":"eval", "code":code})).await?;
+        ensure!(text.contains(expected), "{id}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn blood_embedded_library_and_typed_bindings() -> Result<()> {
     let (_root, _listener, mut agent) = setup(Mode::Api).await;

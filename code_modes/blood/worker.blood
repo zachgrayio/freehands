@@ -1,6 +1,7 @@
 namespace blood.repl;
 
 priv extern service Bridge {
+    fn search_args() -> u64 = "fh_search_args";
     fn library() -> u64 = "fh_library";
     fn check_only() -> u64 = "fh_check_only";
     fn checked(start: u64, end: u64, message: [u8]) = "fh_checked";
@@ -167,6 +168,13 @@ priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error }
 pub fn main() -> u8 { worker_main() }
 
 pub fn worker_main() -> u8 {
+    // A search child owns its stdio. Never read notebook frames in this mode.
+    let n = provide { Bridge } { Bridge.search_args() }
+    if n != 0 {
+        let args = std.bytes.Bytes.zeroed(n)
+        provide { Bridge } { Bridge.copy(mut args.slice_mut(0, n)) }
+        return bgrep.bgrep_run(args.view_of())
+    }
     provide { std.sim.SimDisk } {
         provide { std.sys.SimFs, std.sys.Process.Test } {
             try { serve()?; 0 } catch {

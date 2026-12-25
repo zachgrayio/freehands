@@ -5,6 +5,7 @@ load("//bazel:ocaml_sdk.bzl", "ocaml_bytecode")
 exports_files([
     "plugin.toml",
     "NOTICES.md",
+    "PCRE2-LICENCE.md",
     "sdk.BUILD.bazel",
 ])
 

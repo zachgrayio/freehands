@@ -6,7 +6,6 @@ mod dotenv;
 mod exec;
 mod legacy;
 mod preferences;
-mod search;
 mod sessions;
 #[cfg(unix)]
 #[path = "notebook/supervisor.rs"]
@@ -26,7 +25,7 @@ use std::path::PathBuf;
 #[command(
     version,
     subcommand_precedence_over_arg = true,
-    after_help = "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Search files (rg syntax); see 'freehands rg --help'",
+    after_help = "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Run ripgrep; see 'freehands rg --help'",
     about = "Freehands · coding assistant with unsandboxed code modes"
 )]
 struct Cli {
@@ -187,7 +186,7 @@ fn main() -> Result<std::process::ExitCode> {
             // flags last so --require-git and --no-ignore can override this.
             let args = std::iter::once(std::ffi::OsString::from("--no-require-git"))
                 .chain(std::env::args_os().skip(2));
-            return search::run(args);
+            return Ok(ripgrep::run(args));
         }
         #[cfg(unix)]
         Some("--internal-worker") => supervisor::worker(false)?,

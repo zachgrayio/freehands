@@ -1,4 +1,4 @@
-"""Build a native archive in a disposable, offline Blood workspace."""
+"""Build the VM archive in a disposable, offline Blood workspace."""
 
 import os
 from pathlib import Path
@@ -11,8 +11,7 @@ import zipfile
 
 
 def main():
-    source, sdk, clang, entry, output, *worker = map(Path.absolute, map(Path, sys.argv[1:]))
-    search = not worker
+    source, sdk, clang, repl, entry, output = map(Path.absolute, map(Path, sys.argv[1:]))
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         root = Path(temp)
         windows = sys.platform == "win32"
@@ -30,14 +29,19 @@ def main():
         work = root / prefix
         work.rename(root / "src")
         work = root / "src"
-        if search:
-            members = '"pkg/regex", "pkg/walk", "apps/bgrep"'
-        else:
-            members = '"compiler", "pkg/core", "pkg/binfmt", "pkg/diff"'
-            shutil.copyfile(worker[0], work / "compiler/repl/freehands.blood")
         (work / "workspace.blood").write_text(
-            f'Workspace {{ members: ["std", "pkg/verify", {members}] }}\n'
+            'Workspace { members: ["std", "compiler", "pkg/core", "pkg/binfmt", "pkg/diff", "pkg/verify", '
+            '"pkg/regex", "pkg/walk", "apps/bgrep"] }\n'
         )
+        # The worker is a multicall executable. Link bgrep into its VM archive
+        # so the two entries share one Blood runtime, not two static libraries.
+        package = work / "compiler/package.blood"
+        manifest = package.read_text(encoding="utf-8")
+        manifest = manifest.replace("caps: [.Net]", "caps: [.Net, .Env, .Fs]", 1)
+        package.write_text(manifest.replace(
+            "deps: [", 'deps: [Dep { name: "bgrep", caps: [.Env, .Fs], allow_ffi: true }, ', 1,
+        ), encoding="utf-8")
+        shutil.copyfile(repl, work / "compiler/repl/freehands.blood")
         home = root / "home"
         home.mkdir()
         env = {key: str(home) for key in (
@@ -64,22 +68,16 @@ def main():
             )
             shutil.copyfile(entry, work / "driver.c")
             run(clang, "driver.c", "-o", "../cc.exe")
-            args = ["bgrep.main" if search else "blood.repl.main"]
+            args = ["blood.repl.main"]
         else:
             env.update(BLOOD_CC=str(clang), BLOOD_LLVM_BIN=str(clang.parent))
-            if not search:
-                shutil.copyfile(entry, work / "compiler/repl/freehands_entry.blood")
-            args = ["--emit", "staticlib", "bgrep.bgrep_run" if search else "blood.repl.fh_blood_main"]
+            shutil.copyfile(entry, work / "compiler/repl/freehands_entry.blood")
+            args = ["--emit", "staticlib", "blood.repl.fh_blood_main"]
 
         # Stage source without checking the entire compiler. The build checks
-        # only the chosen entry and its dependencies in the fresh store.
+        # the worker and its reachable dependencies in the same fresh store.
         run(blood, "load", "--stage-only", ".")
-        run(blood, "build", "--release" if search else "--dev", *args, "-o", "../" + output.name)
-        if windows and search:
-            # Blood's Windows backend emits COFF for an executable. Keep its
-            # runtime initialization, but leave Rust as the process entry.
-            run(clang.with_name("llvm-objcopy.exe"), "--redefine-sym",
-                "main=bgrep_main", root / output.name)
+        run(blood, "build", "--dev", *args, "-o", "../" + output.name)
         shutil.copyfile(root / output.name, output)
 
 

@@ -64,6 +64,8 @@ inspection is a scheduling convention, not a sandbox.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use
   a JSON array, e.g. `run(r#"["git","diff","--","my file.txt"]"#)`.
+- An installed `rg` wins. If missing, Blood command helpers use bgrep built into
+  `freehands_blood`. The shared `freehands rg` command remains Rust ripgrep.
 - `shell(script)` passes a complete script to Bash on Unix or PowerShell on
   Windows without JSON encoding. Like `run`, it returns stdout or fails on a
   nonzero exit. Use it for shell syntax, not for untrusted arguments.

@@ -1,9 +1,10 @@
-# Native Blood text helpers and embedded search
+# Native text helpers and search in the Blood worker
 
-[One Blood source pin](../MODULE.bazel) builds two separate archives. The
-[worker](../code_modes/blood/worker.blood) links the REPL and the
-[CLI](../src/bin/freehands/search.rs) links bgrep. Neither requires an installed
-Blood compiler, an `rg` shim or another search executable on native Bazel builds.
+**The Freehands CLI still embeds Rust ripgrep with PCRE2.** Only the
+[Blood worker](../code_modes/blood/worker.blood) links bgrep, in the same
+archive as its REPL. The existing [Blood pin](../MODULE.bazel) supplies both.
+There is no new executable or runtime to distribute. The Linux x64 worker
+increased from 89,204,896 to 95,668,984 bytes uncompressed (+6.2 MiB).
 
 - `count_matches(text, pattern)` returns a `u64` count of non-overlapping
   literals. `replace_once(text, pattern, new)` requires a unique start, so
@@ -11,41 +12,44 @@ Blood compiler, an `rg` shim or another search executable on native Bazel builds
   patterns. The VM passes separate strings to compiled callbacks. This avoids
   packing the replacement arguments, revalidating them in Rust and copying the
   result back through the bridge. File I/O, jobs and protocol handling stay in Rust.
-- `freehands rg` runs bgrep in-process before agent startup. All existing modes
-  that fall back to `freehands rg` share it. An installed `rg` still wins in the
-  command helpers. `--no-require-git` precedes user arguments so exported trees
-  honor `.gitignore` by default. `--require-git` and `--no-ignore` can override it.
-  Indexing is opt-in, not enabled by Freehands. The Rust `ignore` and `globset`
-  crates remain for workspace operations; the Rust ripgrep CLI and PCRE2 are gone.
+- An installed `rg` still takes precedence. When it is missing, only Blood opts
+  into running `freehands_blood rg` for foreground, parallel and managed
+  commands, and for the Bash fallback. This child dispatches to bgrep before
+  starting a notebook. Other providers still fall back to `freehands rg`.
+  `FREEHANDS_EXE` always points to the real host, including inside Blood.
+- Both search entries prepend `--no-require-git` so exported trees honor
+  `.gitignore` by default. User flags can override this. Indexing stays opt-in.
 
 **Compatibility:** bgrep has its own diagnostics, version, regex engine and
 [documented differences](https://github.com/zachgrayio/blood/blob/1c48a2391ac896fdd2c8948d643c291eb34fd5f2/apps/bgrep/README.md#limits)
 including unsupported flags like `--pre`, some `-P` constructs and binary-file
-handling. Use system ripgrep for those cases. Linux x64 and macOS arm64 use
-Blood's static export and check the trap status. Windows x64 archives COFF
-objects and renames the executable entry to preserve runtime initialization.
-Cargo-only and cross builds without the matching bootstrap require `rg` on PATH.
+handling. For those cases run `freehands rg` explicitly or install ripgrep.
 
 ## Warm protocol benchmarks
 
 Median milliseconds per call, Linux x86-64, Intel i9-12900H, Bazel `-c opt`.
-Five warmups then 51 randomized pairs per case, 1,428 measured calls. Negative
-change means lower latency. The timer covers the framed request through the
-completed reply, including worker evaluation, file reads and output-file writes,
-not client-side result checks, worker startup or model time.
+A and B are separate runs of the worker-only implementation, each with five
+warmups then 51 randomized pairs per case (1,428 measured calls per run).
+Compare within runs: absolute timings varied substantially. The timer covers
+the framed request through the completed reply, including worker evaluation,
+file reads and output-file writes, not client-side checks or model time.
 
-| Read + operation | Rust ms | Blood ms | Change |
-|---|---:|---:|---:|
-| 64 KiB replace once | 4.133 | 3.765 | −8.9% |
-| 64 KiB count LF | 3.578 | 3.522 | −1.6% |
-| 64 KiB count pair | 3.554 | 3.507 | −1.3% |
-| 64 KiB count four bytes | 3.673 | 3.595 | −2.1% |
-| 64 KiB count absent | 3.813 | 3.727 | −2.2% |
-| 1 MiB replace once | 5.766 | 4.763 | −17.4% |
-| 1 MiB count LF | 3.796 | 3.936 | +3.7% |
-| 1 MiB count pair | 4.614 | 4.190 | −9.2% |
-| 1 MiB count four bytes | 4.627 | 4.699 | +1.6% |
-| 1 MiB count absent | 3.772 | 4.073 | +8.0% |
+| Operation | Rust A | Blood A | Rust B | Blood B |
+|---|---:|---:|---:|---:|
+| 64 KiB replace once | 3.171 | 2.865 | 8.079 | 8.343 |
+| 64 KiB count LF | 2.636 | 2.654 | 6.706 | 6.725 |
+| 64 KiB count pair | 2.726 | 2.669 | 6.938 | 6.879 |
+| 64 KiB count four bytes | 2.610 | 2.514 | 7.552 | 7.782 |
+| 64 KiB count absent | 2.737 | 2.556 | 4.555 | 4.688 |
+| 1 MiB replace once | 5.273 | 4.404 | 10.584 | 9.145 |
+| 1 MiB count LF | 3.281 | 3.439 | 8.369 | 8.812 |
+| 1 MiB count pair | 5.157 | 4.507 | 9.706 | 9.333 |
+| 1 MiB count four bytes | 5.279 | 5.304 | 10.282 | 10.160 |
+| 1 MiB count absent | 4.322 | 4.757 | 8.325 | 10.050 |
+| Search literal | 16.260 | 15.905 | 22.912 | 26.912 |
+| Search regex | 16.416 | 17.454 | 21.783 | 25.035 |
+| Search absent | 16.037 | 15.586 | 18.975 | 20.345 |
+| List files | 13.368 | 13.314 | 29.276 | 31.800 |
 
 The text is repeated `let item = 123;` lines with LF and a trailing `XYZ` marker
 (three extra bytes). The edit replaces the marker with `updated`; the benchmark
@@ -56,20 +60,15 @@ to Rust `worker::count_matches` borrowing both inputs, not the old packing path.
 It was built against the typed callbacks at Blood `8138698d`, before the
 [short-literal SIMD extension](https://github.com/zachgrayio/blood/commit/1c48a2391ac896fdd2c8948d643c291eb34fd5f2).
 The extension only counts simultaneous starts when overlap is impossible.
-Counting is a mixed result, not a general win over Rust. Small differences in a
-single run should not be treated as stable.
+The 1 MiB replacement took 14–16% less time in both runs, but counting was mixed.
 
-| Search `src/` (264 files) | ripgrep 16.0.0 ms | bgrep 0.1.9 ms | Change |
-|---|---:|---:|---:|
-| Literal | 15.399 | 12.228 | −20.6% |
-| Regex | 16.386 | 13.071 | −20.2% |
-| Absent literal | 15.356 | 12.388 | −19.3% |
-| List files | 13.371 | 10.664 | −20.2% |
-
-The same final worker launched each headless CLI with an empty search path and
-indexing disabled. Timings include starting `freehands rg`, not just scanning.
-Sorted output matched for every measured hit and file listing; misses returned
-status 1 with no output. This is not a claim of complete ripgrep equivalence.
+Search compares the original worker launching the Rust headless CLI (ripgrep
+16.0.0) with the new worker launching itself (bgrep 0.1.9). Both used an empty
+PATH and no index on the same 263 files in `src/`. Timings include starting the
+search process. Sorted matches and listings agreed; misses returned status 1
+with no output. **No consistent search speedup:** regex was slower both times.
+Measurements from the earlier prototype linking bgrep into the main CLI do
+not apply to this arrangement.
 
 ## Reproduce on Linux
 

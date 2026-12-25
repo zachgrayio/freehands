@@ -1272,7 +1272,7 @@ fn babashka() -> Result<std::path::PathBuf> {
 }
 
 // Both examples use the host supervisor. Their sessions have an empty PATH
-// so run, parallel and managed jobs must all use the bundled bgrep.
+// so run, parallel and managed jobs must all use the bundled ripgrep.
 async fn check_clojure_jobs(ws: &mut Socket, mode: &str) -> Result<()> {
     let bind = |name: &str, expr: &str| {
         if mode == "nbb" {
@@ -1286,12 +1286,12 @@ async fn check_clojure_jobs(ws: &mut Socket, mode: &str) -> Result<()> {
     let poll = format!("{} (prn (boolean? ready))", bind("ready", "(poll build)"));
     let cancel = format!("{} (prn (nil? stopped))", bind("stopped", "(cancel build)"));
     for (i, (action, code, expected)) in [
-        ("eval", r#"(:out (run "rg" "--version"))"#, "bgrep"),
-        ("eval", r#"(parallel [["rg" "--version"]])"#, "bgrep"),
+        ("eval", r#"(:out (run "rg" "--version"))"#, "ripgrep"),
+        ("eval", r#"(parallel [["rg" "--version"]])"#, "ripgrep"),
         ("inspect", spawn.as_str(), "spawn needs an unpeered eval"),
         ("eval", start.as_str(), "true"),
         ("eval", poll.as_str(), "true"),
-        ("eval", "(wait-job build)", "bgrep"),
+        ("eval", "(wait-job build)", "ripgrep"),
         ("eval", "(poll build)", "Unknown or collected job"),
         ("eval", start.as_str(), "true"),
         ("eval", cancel.as_str(), "true"),

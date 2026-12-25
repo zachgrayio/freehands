@@ -21,36 +21,16 @@ py_binary(
     tags = ["manual"],
 )
 
-_BUILD = "$(execpath :bootstrap) $(execpath @blood_source//file) $(execpath %s) $(execpath %s) $(execpath %s) $@" % (_SDK, _CLANG, _ENTRY)
-
-_TOOLS = [":bootstrap", _CLANG] + (["@cpp_mingw//:blood_link_tools"] if _WINDOWS else ["@llvm//tools:llvm-ar"])
-_WORKER_BUILD = _BUILD + " $(execpath worker.blood)"
+_BUILD = "$(execpath :bootstrap) $(execpath @blood_source//file) $(execpath %s) $(execpath %s) $(execpath worker.blood) $(execpath %s) $@" % (_SDK, _CLANG, _ENTRY)
 
 genrule(
     name = "archive",
     srcs = ["worker.blood", _ENTRY, "@blood_source//file", _SDK],
     outs = ["blood_vm.lib" if _WINDOWS else "libblood_vm.a"],
-    cmd_bat = _WORKER_BUILD if _WINDOWS else None,
-    cmd_bash = None if _WINDOWS else _WORKER_BUILD,
-    target_compatible_with = _NATIVE,
-    tools = _TOOLS,
-)
-
-genrule(
-    name = "search_archive",
-    srcs = [_ENTRY, "@blood_source//file", _SDK],
-    outs = ["bgrep.lib" if _WINDOWS else "libbgrep.a"],
     cmd_bat = _BUILD if _WINDOWS else None,
     cmd_bash = None if _WINDOWS else _BUILD,
     target_compatible_with = _NATIVE,
-    tools = _TOOLS,
-)
-
-cc_import(
-    name = "search",
-    static_library = ":search_archive",
-    target_compatible_with = _NATIVE,
-    visibility = ["//src/bin:__pkg__"],
+    tools = [":bootstrap", _CLANG] + (["@cpp_mingw//:blood_link_tools"] if _WINDOWS else ["@llvm//tools:llvm-ar"]),
 )
 
 cc_import(

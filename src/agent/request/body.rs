@@ -97,7 +97,7 @@ fn worker_tools(mode: shell::ToolMode, interface: Interface) -> [Tool; 1] {
                 }
             );
             description.push_str(
-                " The host provides rg-compatible search as `freehands rg` (executable path in FREEHANDS_EXE).",
+                " The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE).",
             );
             if caps.inspect {
                 description.push_str(

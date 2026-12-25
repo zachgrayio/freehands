@@ -8,7 +8,7 @@ let src name = "src/" ^ name ^ ".rs"
 let inspect_files names = read_many (List.map src names)
 let () = ignore (run "rg" ["-n"; "RetryPolicy"; "src"; "tests"]); inspect_files ["lib"; "client"];;
 ```
-Use `rg` (ripgrep, falling back to `freehands rg` with bgrep if missing from PATH) or `git grep` to locate relevant files. Search for one short literal identifier at a time, e.g. `run "rg" ["-nF"; "RetryPolicy"; "src"]`. Use ordinary double-quoted strings for patterns. If you need more matches, broaden the term or read the file; don't enumerate alternatives. Read reasonably sized files in full with `read_many`, which prints labeled files.
+Use `rg` (ripgrep, the command helpers use `freehands rg` if `rg` is missing from PATH) or `git grep` to locate relevant files. Search for one short literal identifier at a time, e.g. `run "rg" ["-nF"; "RetryPolicy"; "src"]`. Use ordinary double-quoted strings for patterns. If you need more matches, broaden the term or read the file; don't enumerate alternatives. Read reasonably sized files in full with `read_many`, which prints labeled files.
 
 For literal strings, `count_matches text ~pattern:"old"` counts non-overlapping matches. `replace_once text ~pattern:"old" ~with_:"new"` returns the edited string or raises unless exactly one match exists, counting overlaps (`aa` is ambiguous in `aaa`). Error positions are 1-based line:byte in the supplied text.
 

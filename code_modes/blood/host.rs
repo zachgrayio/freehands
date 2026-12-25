@@ -26,7 +26,7 @@ struct Notebook {
     output: Option<File>,
     env: Vec<(String, String)>,
     bindings: Vec<Binding>,
-    text: String,
+    buffer: Vec<u8>,
     failed: bool,
 }
 
@@ -92,6 +92,7 @@ impl Notebook {
                     protocol: VERSION,
                     check_only,
                 } if !self.initialized => {
+                    worker::use_local_rg()?;
                     self.initialized = true;
                     self.check_only = check_only;
                     send(Worker::Ready {
@@ -107,8 +108,8 @@ impl Notebook {
                     send(Worker::Drained)?;
                 }
                 Host::Check { code } if self.check_only => {
-                    self.text = code.into_owned();
-                    return Ok(self.text.len() + 1);
+                    self.buffer = code.into_owned().into_bytes();
+                    return Ok(self.buffer.len() + 1);
                 }
                 Host::Execute {
                     action,
@@ -122,9 +123,9 @@ impl Notebook {
                         .into_iter()
                         .map(|(k, v)| (k.into_owned(), v.into_owned()))
                         .collect();
-                    self.text = code.into_owned();
+                    self.buffer = code.into_owned().into_bytes();
                     // Zero is EOF; an empty cell still requires a response.
-                    return Ok(self.text.len() + 1);
+                    return Ok(self.buffer.len() + 1);
                 }
                 _ => bail!("Unexpected Blood worker request"),
             }
@@ -210,7 +211,7 @@ impl Notebook {
 }
 
 // Blood invokes all callbacks synchronously on its main thread. The scratch
-// string stays owned by Rust until Blood copies it into an exact-size slice.
+// buffer stays owned by Rust until Blood copies it into an exact-size slice.
 thread_local! { static STATE: RefCell<Notebook> = RefCell::default(); }
 
 fn protocol<T>(result: Result<T>) -> T {
@@ -230,6 +231,24 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
     str::from_utf8(unsafe { slice::from_raw_parts(ptr, len) }).expect("Blood str is UTF-8")
 }
 
+// Rust supplies raw OS arguments even when the Blood static library has no
+// process argv. A zero-length buffer selects the ordinary protocol worker.
+#[unsafe(no_mangle)]
+extern "C" fn fh_search_args() -> usize {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("rg")) {
+        return 0;
+    }
+    STATE.with_borrow_mut(|s| {
+        s.buffer.extend_from_slice(b"--no-require-git\0");
+        for arg in args {
+            s.buffer.extend_from_slice(arg.as_encoded_bytes());
+            s.buffer.push(0);
+        }
+        s.buffer.len()
+    })
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn fh_next() -> usize {
     protocol(STATE.with_borrow_mut(Notebook::next))
@@ -238,10 +257,14 @@ extern "C" fn fh_next() -> usize {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn fh_copy(ptr: *mut u8, len: usize) {
     STATE.with_borrow_mut(|s| {
-        assert_eq!(s.text.len(), len, "Blood requested a different buffer size");
+        assert_eq!(
+            s.buffer.len(),
+            len,
+            "Blood requested a different buffer size"
+        );
         // SAFETY: Bridge.copy provides an exclusive nonempty slice of this length.
-        unsafe { slice::from_raw_parts_mut(ptr, len) }.copy_from_slice(s.text.as_bytes());
-        s.text = String::new();
+        unsafe { slice::from_raw_parts_mut(ptr, len) }.copy_from_slice(&s.buffer);
+        s.buffer = Vec::new();
     });
 }
 
@@ -252,8 +275,10 @@ unsafe extern "C" fn fh_call(op: *const u8, n: usize, arg: *const u8, m: usize) 
     STATE.with_borrow_mut(|s| {
         let result = s.call(op, arg);
         s.failed = result.is_err();
-        s.text = result.unwrap_or_else(|error| format!("{error:#}"));
-        s.text.len()
+        s.buffer = result
+            .unwrap_or_else(|error| format!("{error:#}"))
+            .into_bytes();
+        s.buffer.len()
     })
 }
 
@@ -283,8 +308,8 @@ unsafe extern "C" fn fh_finish(status: u64, ptr: *const u8, len: usize) {
 #[unsafe(no_mangle)]
 extern "C" fn fh_library() -> usize {
     STATE.with_borrow_mut(|s| {
-        s.text = include_str!("std.pack").into();
-        s.text.len()
+        s.buffer = include_bytes!("std.pack").to_vec();
+        s.buffer.len()
     })
 }
 

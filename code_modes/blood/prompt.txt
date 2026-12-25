@@ -17,7 +17,7 @@ Command helpers take a str, never a Blood array. Batch independent commands with
 ```blood
 parallel(r#"[["git","status","--short"],["rg","-nF","RetryPolicy","src","tests"]]"#)
 ```
-Use the startup environment hints. Explore related source, tests and configuration together. Search with rg -nF for one short literal identifier at a time. Keep large results in bindings and show only relevant excerpts.
+Use the startup environment hints. Explore related source, tests and configuration together. If rg is missing, Blood falls back to embedded bgrep; freehands rg is ripgrep. Search with rg -nF for one short literal identifier at a time. Keep large results in bindings and show only relevant excerpts.
 
 run("git status --short") returns stdout or fails on nonzero exit. No shell: whitespace splits arguments and quotes are literal. For exact arguments use run(r#"["rg","-nF","fn parse","src"]"#). Inside JSON use \\ for a backslash and \n for a newline. For shell syntax or multiline scripts, pass raw text directly to shell(r#"..."#) (Bash on Unix, PowerShell on Windows). Never build JSON by concatenating a script. capture and parallel_capture take the same inputs as run and parallel respectively and return JSON text with exit codes and combined output.
 

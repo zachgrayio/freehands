@@ -280,6 +280,7 @@ crate.annotation(
     ("libgit2-sys", "libgit2"),
     ("objc-sys", "objc_sys"),
 ]]
+crate.annotation(crate = "tikv-jemalloc-sys", gen_build_script = "on")
 
 # heapless 0.7 lacks the rustc probe targeted by the rules_rs patch.
 crate.annotation(crate = "heapless", gen_build_script = "on")
@@ -333,6 +334,7 @@ use_repo(ocaml_sdk, "ocaml_sdk")
 
 # Keep host pkg-config directories out of the hermetic link action.
 crate.annotation(crate = "libz-sys", gen_build_script = "on", crate_features = ["static"])
+crate.annotation(crate = "pcre2-sys", build_script_env = {"PCRE2_SYS_STATIC": "1"})
 crate.annotation(crate = "yeslogic-fontconfig-sys", crate_features = ["dlopen"], build_script_env = {"RUST_FONTCONFIG_DLOPEN": "1"})
 crate.annotation(crate = "fontique", crate_features = ["fontconfig-dlopen"])
 # xkbcommon itself declares its link requirement. Do not probe host pkg-config.

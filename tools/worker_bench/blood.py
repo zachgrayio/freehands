@@ -87,8 +87,8 @@ def main():
                 code = f'count_matches(read("input"), {json.dumps(pat)})'
                 compare(f"{kib} KiB count {label}", (ffi, native), code, [str(text.count(pat.encode())).encode()])
 
-        # Same worker both sides: only the linked engine in FREEHANDS_EXE changes.
-        pair = [start(args.native_worker, exe, root) for exe in (args.old_cli, args.new_cli)]
+        # Force each worker’s fallback: Rust in the host vs bgrep in Blood only.
+        pair = [start(args.old_worker, args.old_cli, root), start(args.native_worker, args.new_cli, root)]
         for worker, version in zip(pair, (b"ripgrep ", b"bgrep ")):
             if not execute(worker, 'run("rg --version")')[1].startswith(version):
                 raise ValueError("unexpected search engine")

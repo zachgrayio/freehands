@@ -40,7 +40,7 @@ let () = ignore (run "rg" ["-nF"; "ToolMode"; "src/shell"])
 let () = read_many ["Cargo.toml"; "src/lib.rs"];;
 ```
 
-`run`, `cmd`, `parallel`, `parallel_capture` and `spawn` prefer an installed `rg` and default to `--no-require-git` so `.gitignore` works in exported trees (pass `--no-ignore` to include ignored files). If `rg` is missing, they fall back to the embedded `freehands rg` ([bgrep](native-blood.md), with some flag and regex differences) with no PATH changes or downloads. Bash mode and `bash -c`/`bash -lc` calls also define an `rg` shell function when none exists, though arbitrary scripts or `command rg` still require an `rg` executable on `PATH`.
+`run`, `cmd`, `parallel`, `parallel_capture` and `spawn` prefer an installed `rg` and default to `--no-require-git` so `.gitignore` works in exported trees (pass `--no-ignore` to include ignored files). If `rg` is missing, they fall back to the embedded `freehands rg` (linked [ripgrep 16.0.0](https://github.com/zachgrayio/ripgrep/tree/1f73c48954304cbf09ccfddc145affa03bc81b40/crates/core)) with no PATH changes or downloads. Bash mode and `bash -c`/`bash -lc` calls also define an `rg` shell function when none exists, though arbitrary scripts or `command rg` still require an `rg` executable on `PATH`.
 
 `read_many` prints files in order with path headings and continues past missing files.
 
