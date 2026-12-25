@@ -45,7 +45,7 @@ impl Feed {
         title: &str,
         command: &str,
         tool: ToolMode,
-        resources: Option<tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)>>,
+        resources: Option<tokio::sync::watch::Receiver<ProcessReport>>,
     ) {
         self.end_response();
         // Replay supplies the completed summary, live calls just the title.
@@ -139,9 +139,19 @@ impl Feed {
         // Cancellation may discard progress events if the UI channel was full.
         for (_, row) in self.running.drain(..) {
             if let Kind::Fold(id) = self.lines[row].kind
-                && let Content::Tool { status, output, .. } = &mut self.folds[id].content
+                && let Content::Tool {
+                    status,
+                    output,
+                    command,
+                    ..
+                } = &mut self.folds[id].content
             {
                 status.freeze();
+                if let Some(cell) = &mut command.notebook
+                    && let Some(tree) = &mut cell.tree
+                {
+                    tree.finish();
+                }
                 *output = Some(super::Output::default());
                 self.viewport.invalidate(row);
             }

@@ -2,7 +2,7 @@
 //! output file, not the (potentially reused) PID or command string.
 use super::{
     Instant, Mutex, Path,
-    report::{Details, Identity, MEMBER_LIMIT, ProcessReport, Usage},
+    report::{Details, Identity, MEMBER_LIMIT, ProcessInfo, ProcessReport},
 };
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +14,7 @@ pub(super) struct Job {
     command: String,
     log: Option<crate::session::EventLog>,
     start: Instant,
-    display: OnceLock<tokio::sync::watch::Sender<Usage>>,
+    display: OnceLock<tokio::sync::watch::Sender<ProcessReport>>,
     samples: Mutex<Samples>,
 }
 #[derive(Default)]
@@ -86,11 +86,16 @@ pub(in crate::shell) fn launches(
     records: Vec<freehands_code_mode::Launch>,
 ) {
     if let Some(job) = lookup(path) {
-        job.samples
-            .lock()
-            .expect("process samples")
-            .details
-            .add_launches(parent, records);
+        let report = {
+            let mut s = job.samples.lock().expect("process samples");
+            s.details.add_launches(parent, records);
+            job.display
+                .get()
+                .map(|_| s.details.report((s.cpu, s.ram), &s.members))
+        };
+        if let (Some(tx), Some(report)) = (job.display.get(), report) {
+            tx.send_replace(report);
+        }
     }
 }
 pub(in crate::shell) fn job_log(path: &Path) -> Option<crate::session::EventLog> {
@@ -125,10 +130,10 @@ impl Track<'_> {
             let _ = log.clone().background(data).await;
         }
     }
-    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<(Option<f64>, Option<f64>)> {
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<ProcessReport> {
         let job = lookup(self.path).expect("registered job");
         job.display
-            .get_or_init(|| tokio::sync::watch::channel((None, None)).0)
+            .get_or_init(|| tokio::sync::watch::channel(ProcessReport::default()).0)
             .subscribe()
     }
 
@@ -139,7 +144,11 @@ impl Track<'_> {
             if job.has_samples() {
                 let _ = s.log("resources", job.snapshot(self.path)).await;
             }
-            return job.report();
+            let mut report = job.report();
+            for member in &mut report.members {
+                member.running = false;
+            }
+            return report;
         }
         ProcessReport::default()
     }
@@ -148,6 +157,9 @@ impl Job {
     fn report(&self) -> ProcessReport {
         let s = self.samples.lock().expect("process samples");
         s.details.report((s.cpu, s.ram), &s.members)
+    }
+    pub(super) fn live_members(&self) -> Vec<ProcessInfo> {
+        self.report().members
     }
     fn has_samples(&self) -> bool {
         let j = self.samples.lock().expect("process samples");
@@ -177,10 +189,13 @@ impl Job {
                 }
             }
         }
-        if let Some(tx) = self.display.get() {
-            let sample = (j.cpu, j.ram);
-            drop(j);
-            tx.send_replace(sample);
+        let report = self
+            .display
+            .get()
+            .map(|_| j.details.report((j.cpu, j.ram), &j.members));
+        drop(j);
+        if let (Some(tx), Some(report)) = (self.display.get(), report) {
+            tx.send_replace(report);
         }
     }
 }
@@ -193,11 +208,11 @@ fn cached_sampler_cannot_update_a_replacement_job() {
     let next = track(path, "next", None);
     let display = next.watch();
     old.update(Some(1.0), None, &mut Vec::new(), &mut Vec::new());
-    assert_eq!(*display.borrow(), (None, None));
+    assert_eq!(display.borrow().usage, (None, None));
     lookup(path)
         .expect("next sampler")
         .update(Some(2.0), None, &mut Vec::new(), &mut Vec::new());
-    assert_eq!(*display.borrow(), (Some(2.0), None));
+    assert_eq!(display.borrow().usage, (Some(2.0), None));
 }
 
 #[cfg(all(windows, test))]

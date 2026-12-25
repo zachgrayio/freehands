@@ -122,6 +122,35 @@ async fn filesystem_case_rules_and_case_only_rename() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_snapshot_recovers_abandoned_index_lock_but_preserves_live_writers() -> Result<()> {
+    use std::{
+        fs::FileTimes,
+        time::{Duration, SystemTime},
+    };
+    let p = Project::new()?;
+    p.write("a", "before");
+    let guard = p.repo.lock().await?;
+    let path = p.repo.git.join("index.lock");
+    fs::write(&path, "")?;
+    drop(guard);
+    // A legacy client on Windows may not take freehand.lock. Neither a
+    // freshly closed lock nor an open handle is proof of abandonment.
+    drop(p.repo.lock().await?);
+    assert!(path.exists());
+    let writer = fs::File::options().write(true).open(&path)?;
+    writer
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(120)))?;
+    drop(p.repo.lock().await?);
+    assert!(path.exists());
+    drop(writer);
+    let turn = p.start().await?;
+    assert!(!path.exists());
+    turn.finish().await?;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn stale_index_lock_only_cleared_under_exclusive_lock() -> Result<()> {

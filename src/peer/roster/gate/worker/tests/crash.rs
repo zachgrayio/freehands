@@ -176,3 +176,120 @@ async fn restart_after_sole_writer_crash_rechecks_before_resume() -> Result<()> 
     ensure!(home.join("snapshots").exists(), "missing verification");
     restarted.leave().await
 }
+
+// Keep the exact native descriptor (including the published permissions),
+// but let iceoryx destroy all its volatile backing. No /dev/shm assumptions.
+fn preserve_roster(home: &FsPath) -> Result<impl FnOnce() -> Result<PathBuf>> {
+    let services = home.join("peers/iox2/services");
+    let path = fs::read_dir(services)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("/roster")))
+        .context("missing roster descriptor")?;
+    let saved = home.join("saved-roster");
+    fs::hard_link(&path, &saved)?;
+    Ok(move || {
+        ensure!(!path.exists(), "roster still owned");
+        fs::rename(saved, &path)?;
+        Ok(path)
+    })
+}
+
+#[tokio::test]
+async fn orphaned_roster_preserves_possible_survivor_then_recovers_once() -> Result<()> {
+    use crate::peer::roster::{named_node, open};
+    use crate::{
+        agent::Agent,
+        auth::{Auth, BASE, Settings},
+        session::{Mode, Session, undo},
+    };
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let home = undo::resolved(dir.path())?;
+    let root = home.join("work");
+    fs::create_dir(&root)?;
+    let hash = Sha256::digest(root.to_str().context("root")?);
+    let scope = format!("fh/{}", &format!("{hash:x}")[..16]);
+    let name = format!("{scope}/roster").as_str().try_into()?;
+    for _ in 0..3 {
+        let owner = named_node(&home, &format!("{scope}/{}", Uuid::new_v4()))?;
+        let board = open(&owner, &name)?;
+        let restore = preserve_roster(&home)?;
+        drop(board);
+        let path = restore()?;
+        let before = fs::read(&path)?;
+        let settings = Settings::new(home.clone(), BASE.into(), Auth::Api, None)?;
+        let session = Session::open(
+            &home,
+            &root,
+            Mode::Local,
+            "model".into(),
+            "low".into(),
+            None,
+        )?;
+        let mut agent = Agent::new(settings, session, String::new());
+        agent.join_workspace().await?;
+        assert!(agent.peer_view().is_none() && agent.peering_warning().is_some());
+        agent.restore(vec![], async |_| Ok(())).await?;
+        assert!(agent.settings.peering);
+        assert_eq!(fs::read(&path)?, before);
+        drop(owner);
+        // Independent clients race to repair the same descriptor. Both must
+        // observe the other, not two independent single-member rosters.
+        let (a, b) = tokio::try_join!(
+            PeerHandle::connect(&home, &root, Uuid::new_v4()),
+            PeerHandle::connect(&home, &root, Uuid::new_v4()),
+        )?;
+        let (mut a, mut b) = (a, b);
+        assert!(!a.observe().await?.alone() && !b.observe().await?.alone());
+        b.leave().await?;
+        a.leave().await?;
+        assert!(!path.exists());
+        for kind in ["nodes", "services"] {
+            assert!(
+                fs::read_dir(home.join("peers/iox2").join(kind))?
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn orphaned_roster_waits_for_surviving_writer_without_state() -> Result<()> {
+    use crate::peer::roster::named_node;
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let home = crate::session::undo::resolved(dir.path())?;
+    let root = home.join("work");
+    fs::create_dir(&root)?;
+    let sid = Uuid::new_v4();
+    let command = kill_writer(&home, sid).await?;
+    let hash = Sha256::digest(root.to_str().context("root")?);
+    let scope = format!("fh/{}", &format!("{hash:x}")[..16]);
+    let restore = preserve_roster(&home)?;
+    let node = named_node(&home, "test")?;
+    for service in [format!("{scope}/roster"), format!("{scope}/s/{sid}")] {
+        // SAFETY: the only owner of the isolated test services was killed
+        // and reaped. Its orphaned Bash child has no IPC ports.
+        unsafe {
+            node.force_remove_service(&service.as_str().try_into()?, MessagingPattern::Blackboard)?;
+        }
+    }
+    let path = restore()?;
+    let result = PeerHandle::connect(&home, &root, sid).await;
+    fs::write(home.join("release"), b"")?;
+    assert!(result.is_err_and(|e| e.to_string().contains("writer still active")));
+    assert!(path.exists());
+    let deadline = Instant::now() + WAIT;
+    while !writers::quiet(command, sid)? {
+        ensure!(Instant::now() < deadline, "orphan still active");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut restarted = PeerHandle::connect(&home, &root, sid).await?;
+    assert!(restarted.observe().await?.alone());
+    assert!(home.join("snapshots").exists());
+    restarted.leave().await
+}

@@ -181,6 +181,8 @@ impl Participant {
             }
             match dead.try_remove_stale_resources() {
                 Ok(()) => {
+                    #[cfg(unix)]
+                    writers::Owner::retire(id);
                     if member.is_some() {
                         self.health.cleaned.insert(id);
                     }
@@ -268,65 +270,95 @@ fn verify(
         })?)
 }
 
-// Windows loses a mapping when the last process handle closes. Only if
-// there is NO surviving owner do we use the monitor identity and the
-// session-named job before opening the roster. A live roster always owns
-// its own recovery; never reset it on an open error.
-#[cfg(windows)]
+// Windows can lose all mappings on last handle close. Unix normally uses
+// sweep(), except when the descriptor has lost its volatile backing. The
+// caller holds the workspace lifecycle lock across this check and open.
 pub(super) fn recover_last_owner(
-    node: &super::Node<Ipc>,
+    node: &Node<Ipc>,
     scope: &str,
     home: &std::path::Path,
     root: &std::path::Path,
-) -> Result<()> {
+) -> Result<bool> {
     let mut dead = Vec::new();
     let mut survivor = false;
     let prefix = format!("{scope}/");
     Node::<Ipc>::list(node.config(), |n| {
         match n {
             NodeState::Alive(a) if a.id() != node.id() => {
-                survivor |= a
+                survivor = a
                     .details()
                     .as_ref()
                     .is_none_or(|d| d.name().as_str().starts_with(&prefix));
             }
-            NodeState::Dead(d) => {
-                if let Some(sid) = d
-                    .details()
-                    .as_ref()
-                    .and_then(|info| info.name().as_str().strip_prefix(&prefix))
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                {
-                    dead.push((d, sid));
-                }
-            }
+            NodeState::Dead(d) => match d.details().as_ref().map(|info| info.name().as_str()) {
+                Some(n) if !n.starts_with(&prefix) => (),
+                Some(n) if let Ok(sid) = Uuid::parse_str(&n[prefix.len()..]) => dead.push((d, sid)),
+                _ => survivor = true,
+            },
             NodeState::Undefined(_) | NodeState::Inaccessible(_) => survivor = true,
             _ => (),
         }
-        // A single possible survivor rules out last-owner cleanup.
         if survivor {
             CallbackProgression::Stop
         } else {
             CallbackProgression::Continue
         }
     })?;
-    if !survivor {
-        // One live instance rules out last-owner recovery for the entire set.
-        for (d, _) in &dead {
-            if !confirmed_dead(node, d)? {
-                return Ok(());
-            }
+    if survivor {
+        return Ok(false);
+    }
+    // Check the entire set before removing even the first service tag.
+    for (d, sid) in &dead {
+        if !confirmed_dead(node, d)? {
+            return Ok(false);
         }
-        for (d, sid) in dead {
-            ensure!(
-                writers::session_quiet(sid)?,
-                "Interrupted writer still active; retry after its children exit"
-            );
-            verify(home.to_owned(), root.to_owned(), sid)?
-                .join()
-                .map_err(|_| anyhow::anyhow!("Workspace verification panicked"))??;
-            d.try_remove_stale_resources()?;
+        #[cfg(windows)]
+        let quiet = writers::session_quiet(*sid)?;
+        #[cfg(unix)]
+        let quiet = match writers::Owner::command(d.id().value().to_be_bytes())? {
+            Some(0) => true,
+            Some(command) => writers::quiet(command, *sid)?,
+            // Earlier binaries publish only the per-session blackboard.
+            // Never bypass an existing writer record after partial loss.
+            None => {
+                let state = format!("{scope}/s/{sid}").as_str().try_into()?;
+                if Ipc::details(&state, node.config(), MessagingPattern::Blackboard)?
+                    .is_some_and(|s| s.dynamic_details.is_some())
+                {
+                    let board = node
+                        .service_builder(&state)
+                        .blackboard_opener::<u8>()
+                        .open()?;
+                    let reader = board.reader_builder().create()?;
+                    let entry = reader.entry::<super::PeerState>(&0)?;
+                    let value = entry.get();
+                    !value.busy() || writers::quiet(value.command(), *sid)?
+                } else {
+                    true
+                }
+            }
+        };
+        ensure!(
+            quiet,
+            "Interrupted writer still active; retry after its children exit"
+        );
+    }
+    for (_, sid) in &dead {
+        verify(home.to_owned(), root.to_owned(), *sid)?
+            .join()
+            .map_err(|_| anyhow::anyhow!("Workspace verification panicked"))??;
+    }
+    for (d, _) in dead {
+        #[cfg(unix)]
+        let instance = d.id().value().to_be_bytes();
+        d.try_remove_stale_resources()?;
+        #[cfg(unix)]
+        {
+            if let Some(command) = writers::Owner::command(instance)? {
+                writers::retire(command);
+            }
+            writers::Owner::retire(instance);
         }
     }
-    Ok(())
+    Ok(true)
 }

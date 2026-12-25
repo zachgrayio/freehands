@@ -1,7 +1,7 @@
 //! Session startup, trust and replay for either host.
+use super::theme::Appearance;
 use super::{EventStream, Feed, Input, Prompt, Terminal, Theme, Ui, next_event, view};
 use anyhow::Result;
-use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use freehands::{agent::Agent, auth::Settings, session::Session, workspace};
 use std::path::{Path, PathBuf};
@@ -16,10 +16,7 @@ pub(in crate::ui) async fn drive(
     mut keys: EventStream,
 ) -> Result<Option<Agent>> {
     let home = &settings.home;
-    let theme = freehands::config(home)?["theme"]
-        .as_str()
-        .and_then(|s| Theme::from_str(s, true).ok())
-        .unwrap_or_default();
+    let Appearance { theme, show_cost } = Appearance::from_config(&freehands::config(home)?);
     let prefix = match options.resume {
         Some(None) => {
             super::browser::pick(home, &cwd, None, options.fork, theme, &mut keys, &mut term)
@@ -50,6 +47,7 @@ pub(in crate::ui) async fn drive(
     let mut ui = Ui {
         code_options,
         theme,
+        show_cost,
         ..Default::default()
     };
     ui.feed.set_notebook(options.notebook.unwrap_or(true));
@@ -281,6 +279,9 @@ impl Ui {
                 m.context.saturating_mul(100) / a.context_window(),
             )
         }
+        if let Some(warning) = a.peering_warning() {
+            feed.line(warning);
+        }
         self.attach_peers(a);
         self.providers_pinned = a.settings.auto_providers_override.is_some();
         self.pending_auto = None;
@@ -299,6 +300,7 @@ impl Ui {
         }
         feed.set_notebook(self.feed.notebook());
         self.notebook = Default::default();
+        self.viewer = None;
         self.feed = feed;
         self.trusted = trusted;
         self.recovery = None;

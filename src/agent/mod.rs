@@ -72,6 +72,7 @@ pub struct Agent<R = shell::Local> {
     peer: Option<crate::peer::Peering>,
     // A failed move must not silently downgrade a coordinated session to solo.
     needs_join: bool,
+    peering_warning: Option<String>,
     runner: R,
     selected_notebook: Option<shell::ToolMode>,
     /// Persistent session metadata, transcript, and journals.
@@ -420,6 +421,7 @@ impl<R: shell::Runner> Agent<R> {
         Self {
             peer: None,
             needs_join: false,
+            peering_warning: None,
             runner,
             selected_notebook,
             settings,
@@ -438,12 +440,29 @@ impl<R: shell::Runner> Agent<R> {
 
     /// Attach local TUI/ACP sessions only. Custom and isolated runners never auto-join.
     pub async fn join_workspace(&mut self) -> Result<()> {
-        if self.settings.peering && self.peer.is_none() {
+        match self.join_required().await {
+            Err(e) if e.is::<crate::peer::RosterUnavailable>() => {
+                self.needs_join = false;
+                self.peering_warning = Some(format!(
+                    "{e}. Peering disabled for this session; avoid concurrent edits."
+                ));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    async fn join_required(&mut self) -> Result<()> {
+        if self.settings.peering && self.peering_warning.is_none() && self.peer.is_none() {
             self.needs_join = true;
             self.peer = Some(crate::peer::Peering::connect(&self.session, &self.settings).await?);
             self.needs_join = false;
         }
         Ok(())
+    }
+    /// Explain why this session started without workspace coordination.
+    pub fn peering_warning(&self) -> Option<&str> {
+        self.peering_warning.as_deref()
     }
     /// Subscribe to public peer state without reading IPC on the render path.
     pub fn peer_view(&self) -> Option<tokio::sync::watch::Receiver<crate::peer::PeerView>> {

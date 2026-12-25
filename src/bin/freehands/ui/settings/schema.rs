@@ -1,5 +1,5 @@
 //! Compose schemas from the same deserializers as startup and session open.
-use super::super::shared::theme::Theme;
+use super::super::shared::theme::{Appearance, Theme};
 use crate::preferences::{self, Launch};
 use anyhow::{Context, Result, ensure};
 use freehands::{compaction::Policy, mcp::Server, session::Models, workspace::Trust};
@@ -14,6 +14,9 @@ struct Global {
     launch: Launch,
     /// Color palette shared by all sessions.
     theme: Option<Theme>,
+    /// Show the estimated session cost beside the chat context meter.
+    #[serde(default)]
+    show_cost: bool,
     /// Workspace trust by absolute root path.
     #[serde(rename = "projects")]
     _projects: Option<HashMap<String, Trust>>,
@@ -41,7 +44,10 @@ pub(super) static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
         .to_value()
 });
 
-pub(super) fn validate(value: &Value, plugins: &[freehands::shell::ToolMode]) -> Result<Theme> {
+pub(super) fn validate(
+    value: &Value,
+    plugins: &[freehands::shell::ToolMode],
+) -> Result<Appearance> {
     ensure!(value.is_object(), "Expected a config object");
     let cfg = Global::deserialize(value)?;
     if let Some(mode) = cfg.launch.tool {
@@ -89,7 +95,29 @@ pub(super) fn validate(value: &Value, plugins: &[freehands::shell::ToolMode]) ->
     }
     Models::load(value)?;
     Policy::load(value)?;
-    Ok(cfg.theme.unwrap_or_default())
+    Ok(Appearance {
+        theme: cfg.theme.unwrap_or_default(),
+        show_cost: cfg.show_cost,
+    })
+}
+
+#[test]
+fn theme_defaults_to_midnight_without_overriding_preferences() {
+    use serde_json::json;
+    assert_eq!(
+        validate(&json!({}), &[]).expect("defaults"),
+        Appearance {
+            theme: Theme::Midnight,
+            show_cost: false
+        }
+    );
+    assert_eq!(
+        validate(&json!({"theme":"phosphor","show_cost":true}), &[]).expect("override"),
+        Appearance {
+            theme: Theme::Phosphor,
+            show_cost: true
+        }
+    );
 }
 
 #[test]

@@ -49,7 +49,7 @@ async fn expired_interrupt_rearms_instead_of_quitting() {
 #[test]
 fn inline_mention_preserves_suffix_and_unicode() {
     let mut p = Prompt {
-        files: vec!["src/main.rs".into()],
+        files: Files::new(std::path::Path::new("."), vec!["src/main.rs".into()]).into(),
         ..Default::default()
     };
     p.set("λ @ma end");
@@ -97,4 +97,34 @@ fn model_picker_keeps_current_model_before_and_after_discovery() {
     assert_eq!(p.menu, ["/model xlarge"]);
     p.input(key(Key::Esc));
     assert!(!p.model_picker_open);
+}
+
+#[tokio::test]
+async fn mention_refresh_finds_new_files_and_stays_idle_after_escape() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut index = FileIndex::default();
+    let mut p = Prompt::default();
+    p.replace_files(index.changed(dir.path(), false).await?);
+    p.set("open @fresh");
+    p.suggest();
+    assert!(p.mentioning && p.menu.is_empty());
+    std::fs::write(dir.path().join("fresh.rs"), "")?;
+    p.replace_files(
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            index.changed(dir.path(), p.mentioning),
+        )
+        .await??,
+    );
+    assert_eq!(p.menu, ["@fresh.rs"]);
+    p.input(key(Key::Esc));
+    assert!(!p.mentioning);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), index.changed(dir.path(), false))
+            .await
+            .is_err()
+    );
+    p.replace_files(p.files.clone());
+    assert!(p.menu.is_empty());
+    Ok(())
 }

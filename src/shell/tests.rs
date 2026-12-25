@@ -119,10 +119,19 @@ async fn monitor_counts_a_busy_child_and_retains_its_last_reading_on_cancel() ->
     let (result, ()) = tokio::join!(run, observe);
     assert_eq!(result?.1, 124);
     drop(tracking);
-    let (cpu, ram) = *resources.borrow();
+    let report = resources.borrow().clone();
+    let (cpu, ram) = report.usage;
     assert!(
         cpu.is_some() && ram.is_some(),
         "missing final tool row sample"
+    );
+    assert!(
+        report
+            .members
+            .iter()
+            .any(|m| m.running && m.bytes.is_some() && m.cpu.is_some() && m.duration_s.is_some()),
+        "missing live per-process metrics: {:?}",
+        report.members
     );
     assert!(
         state

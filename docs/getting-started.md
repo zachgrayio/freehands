@@ -30,6 +30,12 @@ Run `freehands` in your project directory for the terminal UI (one session per p
 
 Both chat UIs render Markdown in assistant replies. Ask for a fenced `mermaid` block to see an [inline diagram drawn with text characters](images/mermaid-chat.png). Put the fence at the top level, outside lists and quotes. If the diagram is unsupported, too large or too wide for the window, chat shows its source. Copying the whole reply preserves the Markdown.
 
+Click an HTTP or HTTPS link in chat to open the default browser on the machine running Freehands. Drag to copy text instead.
+
+In a **trusted folder**, click a filename or file link in chat for a full-screen preview. Chat recognizes paths from the `@` file index, including `src/main.rs`, `./src/main.rs` and absolute paths inside the session folder. A filename such as `main.rs` works by itself only if it is unique. The `@` index refreshes on startup, after a turn and when you switch folders. While you complete an `@` mention, it also checks for changes every two seconds. It does not poll while the prompt is idle.
+
+Markdown renders with formatting. Other UTF-8 files up to 1 MiB open with line numbers and syntax highlighting for supported languages. Click a local image link or an inline file preview to fill the viewer pane; use `+`/`-` (or the header controls) to zoom from 25% to 400%, `0` to reset to Fit, `1` for 100% native size, and arrows or scroll to pan when zoomed in. Scroll documents with the wheel, arrows, Page Up or Page Down. Press **Esc** to return to chat. Relative links inside a document resolve from its directory. Previews stay inside the session folder and do not follow symlinks.
+
 In a **trusted folder**, both chat UIs also preview top-level `svg` fences and local Markdown images in assistant replies. Try asking for a chart as a fenced SVG, or ask the agent to show `![Chart](plots/chart.png)`. Paths are relative to the session folder. Freehands accepts PNG, JPEG, WebP and SVG files. It does not fetch remote images or load images referenced inside SVGs. If an SVG exceeds the preview limits or uses turbulence or convolution filters, chat keeps the source or the Markdown caption instead.
 
 Both UIs shrink PNG, JPEG and WebP images to fit, but never enlarge them beyond their original pixel dimensions. Desktop chat renders SVGs at display resolution and renders them again when you resize the window or zoom.
@@ -123,7 +129,8 @@ In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Sp
 
 - **Apply** (Ctrl+S) checks the draft, writes `config.json` and closes settings. **Cancel** (Ctrl+D) closes without writing.
 - Provider changes update the current Auto session when it becomes idle. Enabled notebooks keep their bindings and drafts. Disabling a provider closes its notebook. Other open sessions keep their own provider lists; use `/code auto` to reload yours.
-- **Theme** changes immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
+- **Estimated cost** is hidden in the chat footer by default. Set `"show_cost": true` to display it beside the context meter. `/usage` still reports usage on request.
+- **Theme** defaults to Midnight unless you select a different theme. Changes apply immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
 
 For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDERS=sql,bash`. This selects Auto without changing your file. While the override is active, editing `auto_providers` changes only the saved default. See [peering](peering.md) before changing edit declarations.
 

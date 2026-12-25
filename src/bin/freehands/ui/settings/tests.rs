@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::shared::theme::Theme;
 use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::buffer::Buffer;
 
@@ -88,7 +89,10 @@ async fn form_and_json_share_a_draft_and_preserve_unrelated_settings() -> Result
     press(&mut menu, Key::Tab);
     assert!(render(&mut menu, 60, 30).contains("new-id"));
     click(&mut menu, "Apply");
-    assert_eq!(menu.changed().await.map(|a| a.theme), Some(Theme::Dracula));
+    assert_eq!(
+        menu.changed().await.map(|a| a.appearance.theme),
+        Some(Theme::Dracula)
+    );
     assert!(!menu.active());
     let mut menu = open(home).await;
     let mut expected = old;

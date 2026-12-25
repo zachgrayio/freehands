@@ -220,11 +220,21 @@ async fn native_png_retains_intrinsic_pixels_until_it_needs_to_shrink() {
     for (width, expected) in [(24, Size::new(144, 72)), (12, Size::new(72, 36))] {
         draw(&mut feed, width, 8);
         load(&mut feed).await;
-        let Some(Prepared::Native(bitmap, rows)) = feed.images.cache.values().next() else {
+        draw(&mut feed, width, 8);
+        let Some(Prepared {
+            kind: PreparedKind::Native(bitmap, cells),
+            ..
+        }) = feed.images.cache.values().next()
+        else {
             panic!("missing preview");
         };
         assert_eq!(bitmap.size(), expected);
-        assert_eq!(*rows, grid.rows(expected.height));
+        assert_eq!(cells.height, grid.rows(expected.height));
+        assert_eq!(cells.width, grid.columns(expected.width));
+        let at = |x, y| feed.link_at(Position::new(x, y), Theme::Slate.palette());
+        assert_eq!(at(4, 1), Some("chart.png"));
+        assert_eq!(at(4, 3), Some("chart.png"));
+        assert_eq!(at(4 + cells.width, 3), None);
     }
 }
 
@@ -252,8 +262,10 @@ fn terminal_raster_does_not_expand_to_fill_spare_cells() {
         ProtocolType::Halfblocks,
     ] {
         picker.set_protocol_type(protocol);
-        let Some(Prepared::Console(image)) =
-            source.encode(&ImageTarget::Console(picker.clone()), bounds)
+        let Some(Prepared {
+            kind: PreparedKind::Console(image),
+            ..
+        }) = source.encode(&ImageTarget::Console(picker.clone()), bounds, None)
         else {
             panic!("missing preview");
         };
@@ -355,4 +367,21 @@ async fn sixel_skips_unchanged_frames_but_repaints_after_occlusion_and_scroll() 
     assert!(paint(&mut feed, false).symbol().contains("\x1bP"));
     feed.scroll(Scroll::Lines(-1));
     assert!(paint(&mut feed, false).symbol().contains("\x1bP"));
+}
+
+#[tokio::test]
+async fn markdown_images_inside_lists_preview_inline() {
+    let dir = tempfile::tempdir().expect("workspace");
+    image::RgbImage::from_pixel(40, 20, image::Rgb([10, 200, 90]))
+        .save(dir.path().join("plot.png"))
+        .expect("write PNG");
+    let mut feed = feed(dir.path(), ProtocolType::Halfblocks);
+    feed.markdown("- ![Plot](plot.png)");
+    draw(&mut feed, 40, 10);
+    load(&mut feed).await;
+    assert!(
+        feed.lines
+            .iter()
+            .any(|row| matches!(&row.kind, Kind::Image(img) if img.height > 0))
+    );
 }

@@ -34,7 +34,7 @@ impl Desktop {
             frame,
             size: self.display.dimensions(),
             updates: self.updates.clone(),
-            theme: self.theme.subscribe(),
+            appearance: self.appearance.subscribe(),
         };
         let (settings, model, effort) = (
             self.settings.clone(),
@@ -442,7 +442,7 @@ impl Desktop {
                 };
             }
             Update::Theme(theme) => {
-                self.theme.send_replace(theme);
+                self.appearance.send_modify(|a| a.theme = theme);
             }
             _ => {}
         }

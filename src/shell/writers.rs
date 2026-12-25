@@ -125,6 +125,8 @@ pub(super) fn reuse(pid: u32) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+pub(crate) use os::Owner;
+#[cfg(unix)]
 pub(super) use os::alone;
 
 #[cfg(test)]

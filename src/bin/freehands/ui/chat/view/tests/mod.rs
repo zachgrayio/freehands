@@ -9,6 +9,7 @@ mod notebook;
 mod resume;
 mod search;
 mod undo;
+mod viewer;
 
 use super::*;
 use crate::ui::chat::{ModelLabel, Theme};
@@ -35,6 +36,7 @@ fn snapshot(ui: &mut Ui, width: u16, height: u16) -> String {
 fn sample() -> Ui {
     let mut ui = Ui {
         footer: "$0.023".into(),
+        show_cost: true,
         percent: 42,
         project: "~/projects/freehands".into(),
         model: ModelLabel::new("gpt-6.3-astra", "medium"),

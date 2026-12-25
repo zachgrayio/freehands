@@ -5,7 +5,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
     let mut ui = Ui::default();
     ui.feed.user("inspect");
     ui.event(Update::Tool {
-        resources: tokio::sync::watch::channel((None, None)).1,
+        resources: tokio::sync::watch::channel(Default::default()).1,
         tool: "bash"
             .parse::<freehands::shell::ToolMode>()
             .expect("provider ID"),
@@ -39,7 +39,7 @@ fn click_live_bash_row_and_keep_it_open_as_the_result_arrives() {
         output: "\x1b]52;c;secret\x07hello\nlast line".into(),
     });
     ui.event(Update::Tool {
-        resources: tokio::sync::watch::channel((None, None)).1,
+        resources: tokio::sync::watch::channel(Default::default()).1,
         tool: "bash"
             .parse::<freehands::shell::ToolMode>()
             .expect("provider ID"),
@@ -229,8 +229,13 @@ fn fallback_command_title_occupies_no_row_live_or_after_replay() -> anyhow::Resu
 #[test]
 fn concurrent_calls_complete_in_their_original_rows() {
     let mut ui = Ui::default();
-    let (tx, first) = tokio::sync::watch::channel((None, None));
-    let (other, second) = tokio::sync::watch::channel((Some(25.0), Some(0.0)));
+    let report = |usage| {
+        let mut r = freehands::shell::ProcessReport::default();
+        r.usage = usage;
+        r
+    };
+    let (tx, first) = tokio::sync::watch::channel(report((None, None)));
+    let (other, second) = tokio::sync::watch::channel(report((Some(25.0), Some(0.0))));
     for (id, resources) in [("first", first), ("second", second)] {
         ui.event(Update::Tool {
             resources,
@@ -247,7 +252,7 @@ fn concurrent_calls_complete_in_their_original_rows() {
     let first = before.lines().find(|l| l.contains("first")).expect("first");
     assert!(!first.contains("CPU") && !first.contains("RAM") && !first.contains('—'));
     assert!(first.contains(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']));
-    tx.send_replace((Some(4.2), None));
+    tx.send_replace(report((Some(4.2), None)));
     ui.event(Update::ToolResult {
         processes: Default::default(),
         output_file: None,
@@ -256,7 +261,7 @@ fn concurrent_calls_complete_in_their_original_rows() {
         output: "b".into(),
     });
     assert_eq!(ui.feed.phase, "Running command");
-    other.send_replace((Some(90.0), Some(90.0)));
+    other.send_replace(report((Some(90.0), Some(90.0))));
     let mut t = Terminal::new(TestBackend::new(96, 20)).expect("terminal");
     t.draw(|f| ui.render(f, None)).expect("draw");
     let p = ui.theme.palette();
@@ -462,7 +467,12 @@ fn task_header_keeps_both_meters_above_the_command_when_expanded() {
 #[test]
 fn untitled_notebook_command_is_compact_until_expanded_or_sampled() {
     let mut ui = Ui::default();
-    let (tx, resources) = tokio::sync::watch::channel((None, None));
+    let report = |usage| {
+        let mut r = freehands::shell::ProcessReport::default();
+        r.usage = usage;
+        r
+    };
+    let (tx, resources) = tokio::sync::watch::channel(report((None, None)));
     ui.event(Update::Tool {
         resources,
         tool: "ocaml"
@@ -474,10 +484,10 @@ fn untitled_notebook_command_is_compact_until_expanded_or_sampled() {
     });
     let live = snapshot(&mut ui, 80, 24);
     assert!(live.contains("▸ let x") && !live.contains("running…"));
-    tx.send_replace((Some(0.), Some(1.)));
+    tx.send_replace(report((Some(0.), Some(1.))));
     let metered = snapshot(&mut ui, 80, 24);
     assert!(metered.contains("OCaml") && metered.contains("CPU") && metered.contains("RAM"));
-    tx.send_replace((None, None));
+    tx.send_replace(report((None, None)));
     ui.event(Update::ToolResult {
         processes: Default::default(),
         output_file: None,

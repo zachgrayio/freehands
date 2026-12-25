@@ -26,7 +26,7 @@ impl Desktop {
         let ready = active.is_none_or(|w| w.session.is_some() && w.state != AgentState::Starting);
         self.display.listen(folder, feed);
         self.display.status(
-            self.theme.borrow().name(),
+            self.appearance.borrow().theme.name(),
             ready && !self.preferences.active(),
         );
         self.paint();
@@ -153,7 +153,7 @@ impl Desktop {
         if self.paused {
             let (w, h) = self.display.size();
             let mut buffer = Buffer::empty(Rect::new(0, 0, w, h));
-            let p = self.theme.borrow().palette();
+            let p = self.appearance.borrow().theme.palette();
             Paragraph::new("Input queue full. Some input was lost. Press Esc to resume and check your draft before sending.")
                 .bg(p.base).fg(p.warn).wrap(Wrap { trim: false }).render(buffer.area, &mut buffer);
             self.display.present_grid(buffer);
@@ -163,14 +163,15 @@ impl Desktop {
             let (w, h) = self.display.size();
             let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
             self.preferences
-                .draw(&mut buf, self.theme.borrow().palette());
+                .draw(&mut buf, self.appearance.borrow().theme.palette());
             self.display.present_grid(buf);
             return;
         }
         if self.inspector.tab != Tab::Chat {
-            let buf = self
-                .inspector
-                .draw(self.display.size(), self.theme.borrow().palette());
+            let buf = self.inspector.draw(
+                self.display.size(),
+                self.appearance.borrow().theme.palette(),
+            );
             self.display.present_grid(buf);
             return;
         }
@@ -184,7 +185,7 @@ impl Desktop {
         }
         let (w, h) = self.display.size();
         let mut buffer = Buffer::empty(Rect::new(0, 0, w, h));
-        let p = self.theme.borrow().palette();
+        let p = self.appearance.borrow().theme.palette();
         let prompt = if self.active().is_some() {
             "Opening workspace…"
         } else {
@@ -228,7 +229,7 @@ impl Desktop {
             self.preferences.input(event);
             if !self.preferences.active() {
                 self.display.status(
-                    self.theme.borrow().name(),
+                    self.appearance.borrow().theme.name(),
                     self.active().is_none_or(|w| w.session.is_some()),
                 );
             }

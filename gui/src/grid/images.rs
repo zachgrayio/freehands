@@ -15,14 +15,20 @@ impl GridSize {
     /// Use the same rounded, absolute edges as the painter. Multiplying the
     /// rounded width of one cell accumulates error across the whole pane.
     pub fn image_bounds(self, area: Rect) -> Size {
+        self.viewer_bounds(Rect { height: 36, ..area })
+    }
+
+    pub fn viewer_bounds(self, area: Rect) -> Size {
         let width = x(area.right().into(), self.scale) - x(area.left().into(), self.scale);
         let limit = self.max_texture_dimension_2d.min(3072) as u16;
         Size::new(
             (width as u16).min(limit),
-            ((36. * LINE * self.scale).floor() as u16)
-                .min(2048)
-                .min(limit),
+            ((f32::from(area.height) * LINE * self.scale).floor() as u16).min(limit),
         )
+    }
+
+    pub fn columns(self, width: u16) -> u16 {
+        (f32::from(width) / (super::CELL * self.scale)).ceil() as u16
     }
 
     pub fn rows(self, height: u16) -> u16 {
@@ -33,6 +39,7 @@ impl GridSize {
 #[derive(Default)]
 pub struct GridFrame {
     pub buffer: Grid,
+    pub base: Option<ratatui::style::Color>,
     pub images: Vec<Placement>,
     /// Hit areas in grid cells. Pointer motion stays local to the window.
     pub hints: Vec<(Rect, &'static str)>,

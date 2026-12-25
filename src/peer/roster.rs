@@ -186,10 +186,26 @@ pub(super) fn node_config(home: &FsPath, wake: bool) -> Result<Config> {
 
 #[cfg(test)]
 fn open(node: &Node<Ipc>, name: &ServiceName) -> Result<Board> {
-    open_roster(node, name, [0; 16])
+    open_roster(node, name, [0; 16], || Ok(false))
 }
 
-fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Result<Board> {
+#[derive(Debug)]
+pub(crate) struct RosterUnavailable(&'static str);
+
+impl std::fmt::Display for RosterUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for RosterUnavailable {}
+
+fn open_roster(
+    node: &Node<Ipc>,
+    name: &ServiceName,
+    workspace: [u8; 16],
+    recover: impl FnOnce() -> Result<bool>,
+) -> Result<Board> {
+    let mut recover = Some(recover);
     let start = Instant::now();
     let lock = lifecycle_lock::Lifecycle::new(&lifecycle_lock::path(node, name))?;
     let mut open_only = false;
@@ -206,7 +222,38 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             // A concurrent creator may not have finished opening all backing
             // stores yet. Once we see an incomplete service, only retry open:
             // never replace a potentially live roster, even if it disappears.
-            Err(BlackboardOpenError::ServiceInCorruptedState) => open_only = true,
+            Err(BlackboardOpenError::ServiceInCorruptedState) => {
+                // Both lifecycle locks are held. Only a verified last-owner
+                // cleanup may switch a retry back from open-only to create.
+                if let Some(recover) = recover.take()
+                    && Ipc::details(name, node.config(), MessagingPattern::Blackboard)?
+                        .is_some_and(|s| s.dynamic_details.is_none())
+                {
+                    ensure!(
+                        recover()?,
+                        RosterUnavailable("Cannot rule out a live roster owner")
+                    );
+                    // A stale descriptor can outlast its node and service tag.
+                    // Recheck after dead-node cleanup, which normally removes it.
+                    if let Some(details) =
+                        Ipc::details(name, node.config(), MessagingPattern::Blackboard)?
+                    {
+                        ensure!(
+                            details.dynamic_details.is_none(),
+                            RosterUnavailable("Roster changed during recovery")
+                        );
+                        // SAFETY: both lifecycle locks are held, the owner scan
+                        // excluded every possible user of this exact roster,
+                        // and no one can open it until we release the locks.
+                        unsafe {
+                            node.force_remove_service(name, MessagingPattern::Blackboard)?;
+                        }
+                    }
+                    open_only = false;
+                    continue;
+                }
+                open_only = true;
+            }
             #[cfg(windows)]
             Err(
                 BlackboardOpenError::InternalFailure | BlackboardOpenError::InsufficientPermissions,
@@ -250,7 +297,18 @@ fn open_roster(node: &Node<Ipc>, name: &ServiceName, workspace: [u8; 16]) -> Res
             Err(e) => return Err(e.into()),
         }
         drop(guard);
-        ensure!(start.elapsed() < JOIN_TIMEOUT, "Roster opening timed out");
+        // A missing backing store cannot be repaired by retrying open.
+        // Allow a short publication race on Unix; Windows ACL setup and
+        // file-backed cleanup can legitimately require the full deadline.
+        let limit = if cfg!(unix) && open_only {
+            Duration::from_millis(250)
+        } else {
+            JOIN_TIMEOUT
+        };
+        ensure!(
+            start.elapsed() < limit,
+            RosterUnavailable("Roster opening timed out")
+        );
         thread::sleep(
             (start.elapsed() / 4).clamp(Duration::from_millis(2), Duration::from_millis(50)),
         );

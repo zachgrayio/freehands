@@ -5,18 +5,19 @@ use crate::ui::chat::{
     next_event,
 };
 use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers};
-use freehands::{agent::UserResult, shell::NotebookView};
+use freehands::{
+    agent::UserResult,
+    shell::{NotebookView, ProcessReport},
+};
 use std::time::Instant;
 use tokio::sync::watch;
-
-type Usage = (Option<f64>, Option<f64>);
 
 impl Feed {
     pub(in crate::ui::chat) fn user_start(
         &mut self,
         view: &NotebookView,
         code: &str,
-        usage: Option<watch::Receiver<Usage>>,
+        usage: Option<watch::Receiver<ProcessReport>>,
     ) {
         self.finish_tasks();
         self.scroll(Scroll::Latest);
@@ -73,7 +74,7 @@ impl Ui {
         }
         self.notebook.composer.cancel_submit();
         let mut monitor = a.watch_process();
-        let (usage, rx) = watch::channel((None, None));
+        let (usage, rx) = watch::channel(ProcessReport::default());
         self.feed.user_start(&view, &code, Some(rx));
         self.feed.phase = format!("Running {}", view.mode().label());
         self.feed.bytes = 0;
@@ -90,7 +91,17 @@ impl Ui {
                 result = &mut run => break result,
                 _ = tick.tick(), if failure.is_none() => {
                     if let Some(active) = monitor.borrow_and_update().as_ref().filter(|r| !r.finished) {
-                        usage.send_replace((active.cpu, active.ram));
+                        let mut next = ProcessReport::default();
+                        next.usage = (active.cpu, active.ram);
+                        next.members = active.members.clone();
+                        usage.send_if_modified(|cur| {
+                            if *cur == next {
+                                false
+                            } else {
+                                *cur = next;
+                                true
+                            }
+                        });
                     }
                     if let Err(e) = self.draw(term, Some(Activity { start, control: None })) {
                         control.cancel.cancel();

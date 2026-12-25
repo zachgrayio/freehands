@@ -8,10 +8,9 @@ mod surface;
 use super::{
     clean,
     inspector::{Command, Drafts, Inspector, Runtimes},
-    shared::theme::Theme,
+    shared::theme::{Appearance, Theme},
 };
 use anyhow::{Context, Result};
-use clap::ValueEnum;
 use crossterm::event::Event;
 use freehands::{auth::Settings, peer::PeerView, session::Meta};
 use freehands_gui::{Action, AgentState, Display, Tab, WindowInput};
@@ -97,7 +96,7 @@ pub(super) struct Panel {
     size: watch::Receiver<GridSize>,
     frame: watch::Sender<Frame>,
     updates: mpsc::Sender<(Id, Update)>,
-    theme: watch::Receiver<Theme>,
+    appearance: watch::Receiver<Appearance>,
 }
 struct Worker {
     auto: watch::Sender<AutoUpdate>,
@@ -150,7 +149,7 @@ struct Desktop {
     cleanup: Option<(String, Preview)>,
     deleting: Option<PendingDeletion>,
     selected: Option<Id>,
-    theme: watch::Sender<Theme>,
+    appearance: watch::Sender<Appearance>,
     updates: mpsc::Sender<(Id, Update)>,
     settings: Settings,
     launch: PathBuf,
@@ -240,7 +239,7 @@ impl Desktop {
                 }
                 applied = self.preferences.changed() => {
                     if let Some(applied) = applied {
-                        self.theme.send_replace(applied.theme);
+                        self.appearance.send_replace(applied.appearance);
                         if let Some(providers) = applied.providers
                             && let Some((id, session)) = self.settings_target.take()
                             && let Some(worker) = self.workers.get(&id)
@@ -281,7 +280,7 @@ impl Desktop {
                 // service input, worker updates and window close during disk I/O.
                 Some(done) = self.writes.join_next() => {
                     match done.map_err(anyhow::Error::from).and_then(|r| r) {
-                        Ok(Write::Theme(theme)) => { self.theme.send_replace(theme); }
+                        Ok(Write::Theme(theme)) => { self.appearance.send_modify(|a| a.theme = theme); }
                         Ok(Write::Done) => {}
                         Ok(Write::Offer(preview)) => {
                             let id = uuid::Uuid::new_v4().to_string();
@@ -365,10 +364,8 @@ async fn run(
     input: mpsc::Receiver<WindowInput>,
 ) -> Result<()> {
     let home = settings.home.clone();
-    let theme = tokio::task::spawn_blocking(move || freehands::config(&home)).await??["theme"]
-        .as_str()
-        .and_then(|s| Theme::from_str(s, true).ok())
-        .unwrap_or_default();
+    let config = tokio::task::spawn_blocking(move || freehands::config(&home)).await??;
+    let appearance = Appearance::from_config(&config);
     let (updates, rx) = mpsc::channel(128);
     let mut desk = Desktop {
         catalog: catalog::Catalog::default(),
@@ -381,7 +378,7 @@ async fn run(
         options,
         model,
         effort,
-        theme: watch::channel(theme).0,
+        appearance: watch::channel(appearance).0,
         updates,
         workers: HashMap::new(),
         external: HashSet::new(),
