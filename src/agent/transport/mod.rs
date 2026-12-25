@@ -30,6 +30,13 @@ impl std::fmt::Display for WebSocketClosed {
     }
 }
 
+impl WebSocketClosed {
+    #[cfg(test)]
+    pub(crate) fn new(message: String) -> Self {
+        Self(message)
+    }
+}
+
 impl std::error::Error for WebSocketClosed {}
 
 pub(crate) use http::client_builder as http_builder;

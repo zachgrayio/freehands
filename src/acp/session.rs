@@ -154,30 +154,85 @@ pub(super) async fn turn(
             Err(e) => eprintln!("ACP checkpoint failed: {e}"),
         }
     }
-    let reason = if c.cancel.is_cancelled() {
-        StopReason::Cancelled
-    } else {
-        match result {
-            Ok(Outcome::Answer) => StopReason::EndTurn,
-            Ok(Outcome::Refusal) => StopReason::Refusal,
-            Err(e) => match e.downcast_ref::<Limit>() {
-                Some(Limit::OutputTokens) => StopReason::MaxTokens,
-                Some(Limit::Steps(_)) => StopReason::MaxTurnRequests,
-                Some(Limit::Filtered) => StopReason::Refusal,
-                None if e.is::<crate::agent::WebSocketClosed>() => {
-                    return Err(Error::new(
-                        -32603,
-                        "Model connection interrupted. Check completed work before resuming.",
-                    ));
-                }
-                None => {
-                    return Err(Error::new(
-                        -32603,
-                        "Turn failed. Check Freehands credentials, model and session logs.",
-                    ));
-                }
-            },
-        }
-    };
-    Ok(json!(PromptResponse::new(reason)))
+    if c.cancel.is_cancelled() {
+        return Ok(json!(PromptResponse::new(StopReason::Cancelled)));
+    }
+    match reason(result) {
+        Ok(reason) => Ok(json!(PromptResponse::new(reason))),
+        Err(error) => Err(error),
+    }
+}
+
+/// Map a turn outcome to the ACP stop reason, or to the editor-facing error.
+/// Kept pure so the message for each failure class is covered by unit tests.
+fn reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
+    match result {
+        Ok(Outcome::Answer) => Ok(StopReason::EndTurn),
+        Ok(Outcome::Refusal) => Ok(StopReason::Refusal),
+        Err(e) => match e.downcast_ref::<Limit>() {
+            Some(Limit::OutputTokens) => Ok(StopReason::MaxTokens),
+            Some(Limit::Steps(_)) => Ok(StopReason::MaxTurnRequests),
+            Some(Limit::Filtered) => Ok(StopReason::Refusal),
+            None if e.is::<crate::agent::WebSocketClosed>() => Err(Error::new(
+                -32603,
+                "Model connection interrupted. Check completed work before resuming.",
+            )),
+            None => Err(Error::new(
+                -32603,
+                "Turn failed. Check Freehands credentials, model and session logs.",
+            )),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(error: Error) -> (i32, String) {
+        let value = serde_json::to_value(&error).expect("serialize ACP error");
+        (
+            value["code"].as_i64().expect("code") as i32,
+            value["message"].as_str().expect("message").to_owned(),
+        )
+    }
+
+    #[test]
+    fn interrupt_is_its_own_message() {
+        let (code, text) = message(
+            reason(Err(anyhow::Error::new(crate::agent::WebSocketClosed::new(
+                "WebSocket closed; phase=waiting".into(),
+            ))))
+            .err()
+            .expect("interrupt must not be a stop reason"),
+        );
+        assert_eq!(code, -32603);
+        assert!(text.contains("connection interrupted"), "{text}");
+    }
+
+    #[test]
+    fn unknown_failure_keeps_the_generic_message() {
+        let (_, text) = message(reason(Err(anyhow::anyhow!("boom"))).err().expect("error"));
+        assert!(text.contains("Check Freehands credentials"), "{text}");
+    }
+
+    #[test]
+    fn answers_and_limits_map_to_stop_reasons() {
+        assert!(matches!(
+            reason(Ok(Outcome::Answer)),
+            Ok(StopReason::EndTurn)
+        ));
+        assert!(matches!(
+            reason(Ok(Outcome::Refusal)),
+            Ok(StopReason::Refusal)
+        ));
+        assert!(matches!(
+            reason(Err(Limit::OutputTokens.into())),
+            Ok(StopReason::MaxTokens)
+        ));
+        assert!(matches!(
+            reason(Err(Limit::Filtered.into())),
+            Ok(StopReason::Refusal)
+        ));
+    }
 }
