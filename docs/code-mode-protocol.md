@@ -25,6 +25,8 @@ flowchart LR
 
 ## Register a provider
 
+For a persistent symbolic notebook using a separately installed local kernel, see the optional [Wolfram Language example](../code_modes/examples/wolfram).
+
 **Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
 
 See [Optional code modes, provider registry & mise](optional-code-modes-mise.md) for registry locations, discovery precedence, installing shipped optional providers ([Babashka](../code_modes/optional/babashka/README.md) and [nbb](../code_modes/optional/nbb/README.md)), and registering custom providers via drop-in folders or `freehands code_mode add`.
