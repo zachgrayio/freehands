@@ -6,7 +6,7 @@ from zipfile import ZipFile
 from python.runfiles import runfiles
 
 
-with ZipFile(runfiles.Create().Rlocation(sys.argv[1])) as archive:
+with ZipFile(runfiles.Create().Rlocation(sys.argv[1], source_repo="")) as archive:
     names = archive.namelist()
     for name in names:
         parts = name.removesuffix("/").split("/")
