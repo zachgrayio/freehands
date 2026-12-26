@@ -7,12 +7,14 @@ Freehands · Blood preview (read-only)
   freehands sessions [list] [--all] [--limit N]
   freehands sessions export ID [--html]    Write the journal to stdout
   freehands sessions check ID              Inspect SELF recovery without writing
+  freehands code_mode list                  Read registrations without starting workers
+  freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
 Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Check, Help }
+priv enum Command { Tui, Gui, List, Export, Check, Providers, Help }
 
 priv struct Options {
     priv command: Command = .Tui
@@ -23,6 +25,7 @@ priv struct Options {
     priv html: bool = false
 }
 
+@derive(Copy)
 priv struct Usage {}
 
 priv fn parse(args: Vec<str>) -> Options fails { Usage } {
@@ -47,6 +50,11 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     }
     if words.is_empty() || words == ["tui"] { o.command = .Tui }
     else if words == ["--gui"] { o.command = .Gui }
+    else if words == ["code_mode", "list"] { o.command = .Providers }
+    else if words.len() == 3 && words[0] == "code_mode" && words[1] == "check" && valid_id(words[2]) {
+        o.command = .Providers
+        o.prefix = words[2].clone()
+    }
     else if words == ["sessions"] || words == ["sessions", "list"] { o.command = .List }
     else if words.len() == 3 && words[0] == "sessions" && (words[1] == "export" || words[1] == "check") && !words[2].starts_with("-") {
         o.command = if words[1] == "export" { .Export } else { .Check }
@@ -76,9 +84,10 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str {
 }
 
 priv fn run(o: Options, home: str) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
+    if o.command == .Providers { return provider_cli(home, o.prefix)? }
     if o.command == .Export || o.command == .Check {
         let rows = inventory(home, .None)?
         let index = try { resolve(rows, o.prefix)? } catch {
@@ -116,7 +125,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.os.Libc, std.os.ExitCleanup,
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
     } {
         let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }

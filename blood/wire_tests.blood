@@ -1,0 +1,105 @@
+namespace freehands
+
+priv const MANIFEST: str = """
+    protocol = 1
+    name = "demo"
+    command = "./worker"
+    """
+
+priv fn parse_reply(text: str) -> std.json.Value fails { WireError } {
+    let bytes = frame(text)?
+    take_frame(mut bytes)? ?? fail WireError.Invalid
+}
+
+test "mode names and capabilities are checked before discovery" {
+    for id in ["auto", "", "A", "a/b", "x.y", "a".repeat(65)] { assert !valid_id(id) }
+    assert valid_id("1-hello_world") && valid_id("x".repeat(64))
+    assert (try plugin(MANIFEST, "other")) is .Err(ProviderError.Identity)
+    for suffix in ["unknown = true", "[editor]\nsuffix = 1", "[capabilities]\nother = false",
+                   "[capabilities]\nstack = true", "[capabilities]\nbindings = true", "priority = 256",
+                   "turn_scoped = true\n[capabilities]\npersistent = true", "auto_description = ' '",
+                   "command_description = 'cmd'\nterminator = ';;'"] {
+        assert (try plugin("$MANIFEST\n$suffix", "demo")).ok() is .None
+    }
+    let p = plugin("$MANIFEST\n[capabilities]\npersistent = true\npop = true", "demo")?
+    assert p.capabilities.pop && !p.capabilities.diagnostics
+}
+
+test "mise executables substitute whole arguments only" {
+    assert placeholder("{tool:bb}")? && placeholder("{tool:C++-1.0}")?
+    assert !placeholder("{plugin}/worker.mjs")?
+    for bad in ["{tool:}", "{tool:../exe}", "{tool:/bin/sh}", "prefix{tool:bb}", "{tool:bb}x", "{tool:-x}"] {
+        assert (try placeholder(bad)) is .Err(ProviderError.Placeholder)
+    }
+}
+
+test "discovery distinguishes unresolved optional workers from installed registrations" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/code_modes/demo")?
+        let path = "/home/code_modes/demo/plugin.toml"
+        std.sys.write_text(path, MANIFEST.replace("./worker", "{tool:bb}"))?
+        assert (try registration(path, "demo", true, false)) is .Err(ProviderError.ToolMissing)
+        std.sys.write_text("/home/code_modes/demo/mise.toml", "[tools]")?
+        std.sys.write_text("/home/code_modes/demo.toml", MANIFEST.replace("./worker", "worker.exe"))?
+        std.sys.write_text("/home/code_modes/worker.exe", "not executable")?
+        let modes: Vec<Registration> = []
+        scan("/home", false, mut modes)?
+        assert modes.len() == 2 && modes[0].pending && !modes[1].pending
+        assert modes[1].mode.command.ends_with("worker.exe")
+    }
+}
+
+test "code mode frames use big endian UTF-8 byte lengths and incremental reads" {
+    let sample = "{\"text\":\"界\"}"
+    let full = frame(sample)?
+    assert full.len() == 18 && full.view_of()[3] == 14
+    let partial = std.bytes.Bytes.new()
+    for i in 0..full.len() {
+        assert take_frame(mut partial)? is .None
+        partial.push_byte(full.view_of()[i])
+    }
+    partial.push_u32_be(2)
+    partial.push_str("{}")
+    let result = take_frame(mut partial)? ?? fail WireError.Invalid
+    assert field(result, "text") == "界" && partial.len() == 6
+    assert take_frame(mut partial)? is .Some(_) && partial.len() == 0
+    partial.push_u32_be(2_000_001)
+    assert (try take_frame(mut partial)) is .Err(WireError.Size)
+    assert (try parse_reply("null")) is .Err(WireError.Invalid)
+    assert (try parse_reply("not json")) is .Err(WireError.Invalid)
+}
+
+test "workers confirm the registered name, version and capabilities" {
+    let p = plugin(MANIFEST, "demo")?
+    let msg = """
+        {"type":"ready","protocol":1,"name":"demo","capabilities":{}}
+        """
+    assert ready_response(p, parse_reply(msg)?)?.name == "demo"
+    for bad in [msg.replace("ready", "completed"), msg.replace("demo", "x"), msg.replace("1", "2"),
+                msg.replace("{}", "{\"diagnostics\":true}"), msg.replace("{}", "{\"typo\":true}")] {
+        assert (try ready_response(p, parse_reply(bad)?)).ok() is .None
+    }
+}
+
+test "worker instructions enforce name, byte budget and job policy" {
+    let p = plugin(MANIFEST, "demo")?
+    let msg = """
+        {"type":"prompt","protocol":1,"name":"demo","instructions":"parse","jobs":""}
+        """
+    assert prompt_response(p, parse_reply(msg)?)?.instructions == "parse"
+    for bad in [msg.replace("demo", "other"), msg.replace("parse", "  "), msg.replace("parse", "界".repeat(5500)),
+                msg.replace("\"\"", "\"jobs\"")] {
+        assert (try prompt_response(p, parse_reply(bad)?)).ok() is .None
+    }
+}
+
+test "diagnostic spans honor byte boundaries and empty draft syntax errors" {
+    let msg = """
+        {"type":"diagnostics","errors":[{"start":0,"end":0,"message":"Incomplete phrase"}]}
+        """
+    assert diagnostics("", parse_reply(msg)?)?.len() == 1
+    assert diagnostics("界", parse_reply(msg.replace("end\":0", "end\":3"))?)?.len() == 1
+    for bad in [msg.replace("end\":0", "end\":1"), msg.replace("end\":0", "end\":4"), msg.replace("Incomplete phrase", "")] {
+        assert (try diagnostics("界", parse_reply(bad)?)).ok() is .None
+    }
+}

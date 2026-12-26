@@ -1,0 +1,147 @@
+/// Only the trusted distribution and the explicitly selected user profile can
+/// register workers. Discovery never spawns a process or consults PATH.
+namespace freehands
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Capabilities {
+    priv persistent: bool = false
+    priv inspect: bool = false
+    priv stack: bool = false
+    priv pop: bool = false
+    priv bindings: bool = false
+    priv managed_jobs: bool = false
+    priv diagnostics: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Editor {
+    priv extension: str = ""
+    priv keywords: str = ""
+    priv example: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Plugin {
+    priv name: str
+    priv protocol: u32
+    priv command: str
+    priv args: Vec<str> = []
+    priv startup_timeout_s: u64 = 10
+    priv prewarm_inspect: bool = false
+    priv table_cache: bool = false
+    priv label: str = ""
+    priv description: str = ""
+    priv auto_description: Option<str> = .None
+    priv command_description: Option<str> = .None
+    priv turn_scoped: bool = false
+    priv priority: u8 = 0
+    priv terminator: str = ""
+    priv capabilities: Capabilities = Capabilities {}
+    priv editor: Editor = Editor {}
+}
+
+@derive(Show, Eq, Copy)
+priv enum ProviderError { Malformed, Identity, Capabilities, Metadata, Placeholder, ToolMissing, NotFound }
+
+priv fn valid_id(name: str) -> bool {
+    if name == "" || name == "auto" || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn plugin(text: str, id: str) -> Plugin fails { ProviderError } {
+    let table = toml.parse(text) ?? fail ProviderError.Malformed
+    let p = std.json.decode<Plugin>(toml.encode_json(table, false)) ?? fail ProviderError.Malformed
+    if !valid_id(id) || p.name != id || p.protocol != 1 || p.command.is_empty() { fail ProviderError.Identity }
+    if p.label.len() > 64 || single(p.label) != p.label || p.editor.extension.len() > 32 ||
+        p.editor.keywords.len() > 16384 || p.editor.example.len() > 1024 { fail ProviderError.Metadata }
+    if p.auto_description is .Some(s) && (s.trim_view().is_empty() || s.len() > 1024) { fail ProviderError.Metadata }
+    let caps = p.capabilities
+    if p.command_description is .Some(s) && (caps.persistent || p.terminator != "" || s.trim_view().is_empty()) {
+        fail ProviderError.Capabilities
+    }
+    if p.turn_scoped && caps.persistent || !caps.persistent && (caps.stack || caps.pop || caps.managed_jobs || caps.bindings) {
+        fail ProviderError.Capabilities
+    }
+    p
+}
+
+/// Placeholder substitutions are entire argv elements, never shell fragments.
+priv fn placeholder(word: str) -> bool fails { ProviderError } {
+    if !word.contains("{tool:") { return false }
+    if !word.starts_with("{tool:") || !word.ends_with("}") || word.len() < 8 { fail ProviderError.Placeholder }
+    for i in 6..word.len() - 1 {
+        let c = word.byte(i)
+        if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 { continue }
+        if i == 6 || !(c == 46 || c == 95 || c == 43 || c == 45) { fail ProviderError.Placeholder }
+    }
+    true
+}
+
+priv struct Registration {
+    priv mode: Plugin
+    priv directory: str
+    priv pending: bool
+    priv bundled: bool
+}
+
+priv fn registration(path: str, id: str, manual: bool, bundled: bool) -> Registration needs { std.sys.Fs } fails { ProviderError } {
+    let dir = std.path.parent(path) ?? fail ProviderError.NotFound
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20) ?? fail ProviderError.NotFound
+    let text = bytes.into_str() ?? fail ProviderError.Malformed
+    let p = plugin(text, id)?
+    let pending = placeholder(p.command)?
+    for arg in p.args { if placeholder(arg)? { pending = true } }
+    if pending {
+        if !manual || !(std.sys.Fs.exists(std.path.join(dir, "mise.toml")) ?? false) { fail ProviderError.ToolMissing }
+    } else {
+        let command = std.path.join(dir, p.command)
+        if std.os.target() is .Windows && (try std.path.extension(command)).ok() is .None { command.push(".exe") }
+        let file = std.sys.Fs.stat(std.sys.Fs.resolve(command) ?? fail ProviderError.NotFound) ?? fail ProviderError.NotFound
+        if file.kind != .File { fail ProviderError.NotFound }
+        p.command = command
+        for i in 0..p.args.len() { p.args[i] = p.args[i].replace("{plugin}", dir) }
+    }
+    Registration { mode: p, directory: dir, pending, bundled }
+}
+
+priv fn scan(root: str, bundled: bool, mut entries: Vec<Registration>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let modes = std.path.join(root, "code_modes")
+    if !std.sys.Fs.exists(modes)? { return }
+    let files = std.sys.Fs.list(modes)?
+    files.sort_by(|a, b| std.Ord.cmp(a.name, b.name))
+    for file in files {
+        let manual = file.kind == .Dir
+        if !manual && !file.name.ends_with(".toml") { continue }
+        let id = if manual { file.name.clone() } else { file.name[0..file.name.len() - 5].clone() }
+        if !valid_id(id) { continue }
+        let path = std.path.join(modes, file.name)
+        if manual { path = std.path.join(path, "plugin.toml") }
+        let candidate = registration(path, id, manual, bundled) ?? continue
+
+        let duplicate = for entry in entries {
+            if entry.mode.name == id && !entry.pending { break true }
+        } else { false }
+        if !duplicate { entries.push(candidate) }
+    }
+}
+
+priv fn registry(home: str) -> Vec<Registration> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let all: Vec<Registration> = []
+    if (try std.os.self_path()).ok() is .Some(exe) {
+        if (try std.path.parent(exe)).ok() is .Some(path) { scan(path, true, mut all)? }
+    }
+    if std.sys.Fs.exists(home)? { scan(std.sys.Fs.resolve(home)?, false, mut all)? }
+    all.sort_by(|a, b| {
+        if a.bundled != b.bundled { return std.Ord.cmp(b.bundled, a.bundled) }
+        if a.bundled && a.mode.priority != b.mode.priority { return std.Ord.cmp(b.mode.priority, a.mode.priority) }
+        std.Ord.cmp(a.mode.name, b.mode.name)
+    })
+    all
+}

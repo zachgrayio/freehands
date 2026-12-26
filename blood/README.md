@@ -8,11 +8,14 @@ Run these from the repository root:
 bazel test //blood:test
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
+bazel run //blood:freehands -- sessions check ID   # inspect SELF recovery, no writes
+bazel run //blood:freehands -- code_mode list      # manifest-only
+bazel run //blood:freehands -- code_mode check ID  # launches a trusted worker
 bazel run //blood:freehands -- --all        # terminal browser
 bazel run //blood:freehands -- --gui --all  # desktop browser
 ```
 
-For current-directory filtering use the built binary from that directory. Use
+Use
 `--home DIR` for a separate profile. The desktop preview requires native graphical
 support; the automated rendering tests encode a headless scene, not a live window.
 
@@ -31,7 +34,14 @@ encodes the cell grid through `tui.gpu` rather than spawning a terminal.
 `session.blood` projects `session.json` without persisting that partial model.
 `export.blood` renders `journal.jsonl` plus referenced diffs, never model-private
 transcript items. Directory names and IDs must match. Missing or malformed
-entries cannot supply a path outside the sessions directory.
+IDs are not used as arbitrary paths.
+
+`history.blood` inspects SELF checkpoints and pending v1/v2 batches, preserving
+both edited and rollback prefixes. Repairs are in memory only. `provider.blood`
+loads registrations beside the executable or under the profile. `wire.blood`
+checks prompt, initialization and draft diagnostics using separate short-lived
+workers. `code_mode check` executes installed programs as the current user;
+only check trusted providers. No mise installs or cell execution yet.
 
 ## Migration gates
 

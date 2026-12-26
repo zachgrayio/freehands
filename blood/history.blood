@@ -18,7 +18,7 @@ priv struct Pending {
     priv items: Vec<std.json.Value>
 }
 
-@derive(Show, Eq)
+@derive(Show, Eq, Copy)
 priv enum Broken { Document, Batch, Boundary, ForeignBase, Unavailable }
 
 priv struct History {

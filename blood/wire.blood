@@ -1,0 +1,157 @@
+/// Code-mode v1. Frames carry byte lengths, not Unicode scalar counts. A
+/// disposable probe never sends execute, grants a job, or enters the live pool.
+namespace freehands
+
+@derive(Show, Eq, Copy)
+priv enum WireError { Size, Invalid, Mismatch, Prompt, Diagnostics, Truncated, Io { kind: std.sys.IoKind } }
+
+@derive(std.Json)
+priv struct Prompt {
+    priv protocol: u32
+    priv name: str
+    priv instructions: str
+    priv jobs: str = ""
+}
+
+@derive(std.Json)
+priv struct Ready {
+    priv protocol: u32
+    priv name: str
+    priv capabilities: Capabilities
+    priv pid: Option<u32> = .None
+}
+
+priv fn frame(body: str) -> std.bytes.Bytes fails { WireError } {
+    if body.len() > 16 << 20 { fail WireError.Size }
+    let data = std.bytes.Bytes.new()
+    data.push_u32_be(body.len().to_u32())
+    data.push_str(body)
+    data
+}
+
+priv fn take_frame(mut data: std.bytes.Bytes) -> Option<std.json.Value> fails { WireError } {
+    if data.len() < 4 { return .None }
+    let n = std.bytes.load_u32_be(data.view_of(), 0).to_u64()
+    if n > 2_000_000 { fail WireError.Size }
+    if data.len() < n + 4 { return .None }
+    let response = std.json.decode_bytes<std.json.Value>(data.view_of()[4..n + 4]) ?? fail WireError.Invalid
+    if !response.is_object() { fail WireError.Invalid }
+    data.consume(n + 4)
+    .Some(response)
+}
+
+priv fn exchange(mut child: std.sys.IoChild, request: str) -> std.json.Value fails { WireError } {
+    let data = frame(request)?
+    let incoming = std.bytes.Bytes.new()
+    try {
+        child.write_all(data.view_of())?
+        loop {
+            if child.read_stdout_some(mut incoming)? == 0 { fail WireError.Truncated }
+            if take_frame(mut incoming)? is .Some(response) {
+                if incoming.len() != 0 { fail WireError.Invalid }
+                return response
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
+        _ => ?
+    }
+}
+
+priv fn prompt_response(p: Plugin, response: std.json.Value) -> Prompt fails { WireError } {
+    if field(response, "type") != "prompt" { fail WireError.Mismatch }
+    let reply = std.json.decode<Prompt>(std.json.encode(response)) ?? fail WireError.Invalid
+    if reply.protocol != 1 || reply.name != p.name { fail WireError.Mismatch }
+    if reply.instructions.trim_view().is_empty() || reply.instructions.len() + reply.jobs.len() > 16384 ||
+       (!reply.jobs.is_empty() && !p.capabilities.managed_jobs) { fail WireError.Prompt }
+    reply
+}
+
+priv fn ready_response(p: Plugin, response: std.json.Value) -> Ready fails { WireError } {
+    if field(response, "type") != "ready" { fail WireError.Mismatch }
+    let ready = std.json.decode<Ready>(std.json.encode(response)) ?? fail WireError.Invalid
+    if ready.protocol != 1 || ready.name != p.name || ready.capabilities != p.capabilities { fail WireError.Mismatch }
+    ready
+}
+
+@derive(Copy, Eq)
+priv enum Probe { Instructions, Handshake, Draft }
+
+@derive(std.Json)
+priv struct Diagnostic {
+    priv start: u64
+    priv end: u64
+    priv message: str
+}
+
+priv fn boundary(text: str, at: u64) -> bool {
+    at == text.len() || at < text.len() && (text.byte(at) & 0xc0) != 0x80
+}
+
+/// A diagnostic on an empty draft is valid (OCaml requires a terminator).
+priv fn diagnostics(code: str, reply: std.json.Value) -> Vec<Diagnostic> fails { WireError } {
+    let errors = reply.get_view("errors") ?? fail WireError.Diagnostics
+    if field(reply, "type") != "diagnostics" || !errors.is_array() || errors.len() > 64 { fail WireError.Diagnostics }
+    let result = std.json.decode<Vec<Diagnostic>>(std.json.encode(errors)) ?? fail WireError.Diagnostics
+    for e in result {
+        if e.message.is_empty() || e.message.len() > 4096 || e.start > e.end || !boundary(code, e.start) || !boundary(code, e.end) {
+            fail WireError.Diagnostics
+        }
+    }
+    result
+}
+
+priv fn probe(p: Plugin, purpose: Probe) needs { std.sys.Process } fails { WireError } {
+    let cmd = std.sys.command(p.command)
+    cmd.args = p.args.clone()
+    let seconds = match purpose {
+        .Instructions => 10u64
+        .Handshake => std.num.clamp(p.startup_timeout_s, 1, 60)
+        .Draft => 10u64
+    }
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
+    }
+    defer std.sys.IoChild.abort(move child)
+    if purpose == .Instructions {
+        let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?
+        let _ = prompt_response(p, response)?
+        return
+    }
+    let init = if purpose == .Draft {
+        "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
+    } else { "{\"type\":\"initialize\",\"protocol\":1}" }
+    let response = exchange(mut child, init)?
+    let _ = ready_response(p, response)?
+    if purpose == .Draft {
+        let report = exchange(mut child, "{\"type\":\"check\",\"code\":\"\"}")?
+        let _ = diagnostics("", report)?
+    }
+}
+
+priv fn provider_cli(home: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let entries = registry(home)?
+    for entry in entries {
+        let mode = entry.mode
+        if name == "" {
+            let source = if entry.bundled { "bundled" } else { "user" }
+            let state = if entry.pending { "pending mise installation" } else { source }
+            let _ = std.sys.Stdio.write_out_or_broken_pipe("${mode.name}\t${mode.label}\t$state\n")?
+        } else if mode.name == name && !entry.pending {
+            for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
+                if kind == .Draft && !mode.capabilities.diagnostics { continue }
+                if (try probe(mode, kind)) is .Err(error) {
+                    std.sys.Stdio.eprintln("$name: $error")
+                    return 1
+                }
+            }
+            let _ = std.sys.Stdio.write_out_or_broken_pipe("$name: protocol 1 OK\n")?
+            return 0
+        }
+    }
+    if name != "" { std.sys.Stdio.eprintln("Code mode not installed: $name"); return 1 }
+    0
+}
