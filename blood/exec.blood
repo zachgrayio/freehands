@@ -235,10 +235,11 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
     let retries = RetryBudget {}
     let calls: u64 = 0
     while steps < o.max_turns {
-        if socket_state.completed.len() >= 1024 {
+        let results_only = socket_state.steer is .Some(_)
+        if !results_only && socket_state.completed.len() >= 1024 {
             reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
         }
-        if prepare {
+        if prepare && !results_only {
             prepare = false
             recovered = false
             observe_notebooks(mut books, modes, mut jobs, mut prefix, stored)
@@ -246,23 +247,29 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         }
         let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental)
         let previous = if stored { chain.clone() } else { parent.clone() }
-        let body = request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions)
-        let (response, deltas) = try { api_call(mut conn, mut socket_state, jobs, r, body, parent)? } catch {
+        let body = if socket_state.steer is .Some(s) {
+            let results = required_results(s, prefix.items)?
+            request_body(r, policy, tools, prompt, budget, results, 0, s.parent, instructions)
+        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions) }
+        let segments = try { api_call(mut conn, mut socket_state, jobs, r, body, parent)? } catch {
+            // A pending or even rejected steer cannot be regenerated on
+            // a fresh connection. Leave its input available for review.
             ModelError.Rejected { status, after } => {
+                if socket_state.steered { fail ModelError.Rejected { status, after } }
                 event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
                 if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
                 reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
                 continue
             }
             ModelError.Closed { code } => {
-                if stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
+                if socket_state.steered || stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
                     fail ModelError.Closed { code }
                 }
                 reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
                 continue
             }
             ModelError.Overflow => {
-                if recovered || !compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
+                if socket_state.steered || recovered || !compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
                     fail ModelError.Overflow
                 }
                 recovered = true
@@ -275,7 +282,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
                 continue
             }
             ModelError.Http { status } => {
-                if stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
+                if socket_state.steered || stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
                 let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
@@ -288,35 +295,26 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         retries = RetryBudget {}
         prepare = true
         steps += 1
-        let accepted = envelope(response, prefix.items, stored)?
-        if !stored && (budget.proactive || !budget.fallback) {
+        let replies = validate_segments(segments, prefix, stored, results_only)?
+        let response = segments[0].response
+        if !stored && !results_only && segments[0].before is .None && (budget.proactive || !budget.fallback) {
             let tokens = if response.get_view("usage") is .Some(u) { count(u, "input_tokens") ?? 0u64 } else { 0u64 }
             r.meta.compaction_usage = measured_input(context, prefix.items, tokens)
         }
-        account(mut usage, policy, response)
-        log_response(r, response, accepted, usage, socket_state, body.len(), !stored && !previous.is_empty())?
-        if jobs.editor is .Some(u) {
-            if deltas.is_empty() && !accepted.text.trim_view().is_empty() { emit_text(u, accepted.text, false)? }
-            editor_usage(u, usage)?
-        }
-        // A charged empty reply isn't a parent. Resend the same stored
-        // delta or the full SELF input, never the already executed tools.
-        if accepted.calls.is_empty() && accepted.text.trim_view().is_empty() {
-            if accepted.compacted {
-                chain = field(response, "id")
-                prefix.items = [message("developer", "Continue and provide the final answer.")]
-            }
+        let accepted = record_segments(r, mut prefix, mut usage, mut chain, policy, jobs, socket_state, segments, replies,
+            body.len(), !stored && !previous.is_empty(), results_only)?
+        if accepted.retry {
             finish_response(r, mut prefix, usage)?
+            recorded(jobs, accepted.recorded)
             empty_count += 1
             if empty_count == 3 { fail ModelError.Empty }
             continue
         }
         empty_count = 0
-        begin_response(r, mut prefix, response, accepted, true)?
-        if stored { chain = field(response, "id") }
-        else if incremental && reproducible(response, modes) {
+        if incremental && !socket_state.steered && reproducible(response, modes) {
             socket_state.parent = .Some(Parent { signature, edits: prefix.edits, through: prefix.items.len(), id: field(response, "id") })
         }
+        if !accepted.calls.is_empty() { recorded(jobs, accepted.recorded) }
         let notes: Vec<str> = []
         let pending_calls: Vec<Dispatch> = []
         let results: Vec<Option<TimedOutcome>> = []
@@ -353,10 +351,18 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
             prefix.items.push(message("developer", meter))
         }
         if !stored && pending { let _ = apply_edits(r.dir, mut prefix)? }
+        if pending && !stopping(jobs) && socket_state.steer is .None {
+            while next_instruction(jobs) is .Some(text) {
+                prefix.items.push(message("user", text))
+                record_steer(r, text)?
+                recorded(jobs, 1)
+                show_instruction(jobs, text)?
+            }
+        }
         finish_response(r, mut prefix, usage)?
         if !pending {
-            let answer = if deltas.is_empty() { accepted.text } else { deltas }
-            return TurnResult { refused: accepted.refused, calls, answer }
+            recorded(jobs, accepted.recorded)
+            return TurnResult { refused: accepted.refused, calls, answer: accepted.answer }
         }
     }
     fail ModelError.Steps

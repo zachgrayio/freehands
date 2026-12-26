@@ -13,6 +13,9 @@ priv struct EditorDefaults {
 }
 
 priv linear struct Dispatcher {
+    // Like the console Control, the inbox survives automatically chained
+    // turns. ACP clients never enqueue instructions or open the window.
+    priv priority: std.sync.Shared<std.sync.Mutex<Priority>> = std.sync.Shared.new_mutex<Priority>(Priority {})
     priv defaults: EditorDefaults
     priv initialized: bool = false
     priv busy: Vec<ActiveTurn>
@@ -22,7 +25,8 @@ priv linear struct Dispatcher {
 }
 
 priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Dispatcher { ready, busy, output, .. } = move e
+    let Dispatcher { ready, busy, output, priority, .. } = move e
+    std.sync.Shared.release_mutex(move priority)
     for task in busy.view_linear() { task.cancel.close() }
     for task in move busy { release_lane(join_turn(move task)) }
     for lane in move ready { release_lane(move lane) }

@@ -189,7 +189,8 @@ priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
     let Jobs { pending, watch, stop, editor, slots, .. } = move jobs
     release_slots(move slots)
     if move editor is .Some(u) {
-        let Updates { out, .. } = move u
+        let Updates { out, priority, .. } = move u
+        std.sync.Shared.release_mutex(move priority)
         std.sync.Sink.release(move out)
     }
     if move stop is .Some(channel) { std.sync.Channel.release(move channel) }

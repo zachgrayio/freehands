@@ -6,6 +6,8 @@ namespace freehands
 /// typed messages in the same order, including the final lane handoff.
 priv enum TurnEvent {
     Frame { line: str },
+    Steering { live: bool, notice: str },
+    Steered { text: str },
     Text { text: str, thought: bool },
     Tool { title: str },
     Preview { text: str },
@@ -25,6 +27,7 @@ priv fn emit_text(u: Updates, text: str, thought: bool) fails { ModelError } {
 
 priv linear struct Updates {
     priv console: bool
+    priv priority: std.sync.Shared<std.sync.Mutex<Priority>>
     priv sid: str
     priv out: std.sync.Sink<TurnEvent>
     priv budget: EditorBudget

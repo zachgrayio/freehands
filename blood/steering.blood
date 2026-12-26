@@ -1,0 +1,119 @@
+/// src/agent/control.rs and transport/steering.rs. The controller retains
+/// the reserved prefix until its segments have reached the journal. An
+/// aborted turn therefore needs no special restoration or string matching.
+namespace freehands
+
+priv struct Priority {
+    priv queue: std.VecDeque<str> = std.VecDeque.new()
+    priv reserved: u64 = 0
+}
+
+priv fn recall_priority(mut q: Priority) -> Option<str> {
+    if q.queue.len() == q.reserved { return .None }
+    q.queue.pop_back()
+}
+
+priv fn Priority.reserve(mut q: Priority) -> Option<str> {
+    let text = q.queue.get(q.reserved) ?? return .None
+    q.reserved += 1
+    .Some(text.to_owned())
+}
+
+priv fn Priority.commit(mut q: Priority, count: u64) {
+    for _ in 0..count { let _ = q.queue.pop_front() }
+    q.reserved -= count
+}
+
+/// Only one instruction can be outstanding. Failure before acceptance
+/// carries no steer ID, so pipelining would make recovery ambiguous.
+priv struct Steer {
+    priv parent: str
+    priv text: str
+    priv accepted: str = ""
+    priv required: Vec<str> = []
+}
+
+priv struct Segment {
+    priv response: std.json.Value
+    priv before: Option<str> = .None
+    priv deltas: str = ""
+}
+
+priv fn accept_steer(mut s: Steer, frame: std.json.Value) fails { ModelError } {
+    let data = frame.get_view("steer") ?? fail ModelError.Correlation
+    let id = field(data, "id")
+    if !s.accepted.is_empty() || id.is_empty() || field(data, "previous_response_id") != s.parent { fail ModelError.Correlation }
+    s.accepted = id
+}
+
+priv fn reject_steer(s: Steer, frame: std.json.Value) fails { ModelError } {
+    if frame.get_view("steer") is .Some(data) {
+        if data.get_view("previous_response_id") is .Some(id) && id.as_str_view() != .Some(s.parent) { fail ModelError.Correlation }
+        if !s.accepted.is_empty() && field(data, "id") != s.accepted { fail ModelError.Correlation }
+    } else if !s.accepted.is_empty() { fail ModelError.Correlation }
+}
+
+priv fn check_successor(s: Steer, frame: std.json.Value, has_parent: bool) fails { ModelError } {
+    if s.accepted.is_empty() || !has_parent && s.required.is_empty() { fail ModelError.Correlation }
+    let response = frame.get_view("response") ?? fail ModelError.Correlation
+    if response.get_view("previous_response_id") is .Some(id) && !id.is_null() && id.as_str_view() != .Some(s.parent) { fail ModelError.Correlation }
+}
+
+priv fn require_tools(mut s: Steer, frame: std.json.Value, parent: std.json.Value) fails { ModelError } {
+    let data = frame.get_view("steer") ?? fail ModelError.Correlation
+    let required = frame.get_view("required_input") ?? fail ModelError.Correlation
+    if s.accepted.is_empty() || field(data, "id") != s.accepted || field(data, "previous_response_id") != s.parent ||
+        field(parent, "id") != s.parent || !s.required.is_empty() || !required.is_array() || required.len() == 0 { fail ModelError.Correlation }
+    let available: Map<str, bool> = Map.new()
+    let output = parent.get_view("output") ?? fail ModelError.Malformed
+    for i in 0..output.len() {
+        let item = output.at_view(i) ?? fail ModelError.Malformed
+        if field(item, "type") == "function_call" { available.put(field(item, "call_id"), true) }
+    }
+    for i in 0..required.len() {
+        let stub = required.at_view(i) ?? fail ModelError.Correlation
+        let id = field(stub, "call_id")
+        if field(stub, "type") != "function_call_output" || id.is_empty() || available.lookup_str(id) != .Some(true) { fail ModelError.Correlation }
+        available.put(id.clone(), false)
+        s.required.push(id)
+    }
+}
+
+/// src/session/input.rs: select only the requested results, in stub order,
+/// never the meter, a transcript edit or a second copy of the instruction.
+priv fn required_results(s: Steer, items: Vec<std.json.Value>) -> Vec<std.json.Value> fails { ModelError } {
+    if s.required.is_empty() { fail ModelError.Correlation }
+    let slots: Map<str, u64> = Map.new()
+    for i in 0..items.len() {
+        if field(items[i], "type") == "function_call_output" { slots.put(field(items[i], "call_id"), i) }
+    }
+    let results: Vec<std.json.Value> = []
+    for id in s.required {
+        let index = slots.lookup_str(id) ?? fail ModelError.Correlation
+        results.push(items[index].clone())
+    }
+    results
+}
+
+priv fn steering_window(jobs: Jobs, live: bool, notice: str = "") {
+    if jobs.editor is .Some(u) && u.console {
+        let _ = u.out.send(.Steering { live, notice: notice.clone() })
+    }
+}
+
+priv fn next_instruction(jobs: Jobs) -> Option<str> {
+    if jobs.editor is .Some(u) && u.console {
+        return u.priority.with_mutex(|mut q: Priority| -> Option<str> { q.reserve() })
+    }
+    .None
+}
+
+priv fn recorded(jobs: Jobs, n: u64) {
+    if n > 0 && jobs.editor is .Some(u) && u.console {
+        u.priority.with_mutex(|mut q: Priority| { q.commit(n) })
+    }
+}
+
+priv fn show_instruction(jobs: Jobs, text: str) fails { ModelError } {
+    if jobs.editor is .Some(u) && u.console { emit_live(u, .Steered { text: text.clone() })? }
+}

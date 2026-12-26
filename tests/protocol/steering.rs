@@ -409,3 +409,144 @@ async fn cancelled_steer_preserves_the_unsent_edit_and_recovery_on_resume() {
     );
     assert!(!recovered.to_string().contains("partial"));
 }
+
+// Exercise the very same mock server exchanges through either executable.
+// Opening a socket proves the first prompt is busy before Ctrl+G arrives.
+async fn terminal_turn(
+    dir: &std::path::Path,
+    home: &std::path::Path,
+) -> anyhow::Result<(pty::Terminal, TcpListener, Socket)> {
+    let (server, mut term) = pty::start_terminal(dir, home, false).await?;
+    term.skip_project().await;
+    term.type_keys("first\r");
+    let ws = accept_async(server.accept().await?.0).await?;
+    term.type_keys("change\x07");
+    Ok((term, server, ws))
+}
+
+#[tokio::test]
+async fn terminal_automatic_and_empty_successors_replay_the_steer_once() -> anyhow::Result<()> {
+    for empty in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let home = tempfile::tempdir()?;
+        let (mut term, _server, mut ws) = terminal_turn(dir.path(), home.path()).await?;
+        steer(&mut ws).await;
+        send(&mut ws,json!({"type":"response.incomplete","response":{"id":"r1","output":[],"incomplete_details":{"reason":"steered"}}})).await;
+        send(
+            &mut ws,
+            json!({"type":"response.created","response":{"id":"r2"}}),
+        )
+        .await;
+        if empty {
+            send(&mut ws, done("r2", json!([]))).await;
+        } else {
+            send(&mut ws, done("r2", say("finished"))).await;
+            term.until("Worked for").await;
+            term.type_keys("next\r");
+        }
+        let req = recv(&mut ws).await;
+        let history = self_history(&req);
+        assert_eq!(history[2]["content"][0]["text"], "change");
+        if empty {
+            assert_eq!(history.len(), 3);
+        } else {
+            assert_eq!(history.len(), 6);
+            assert!(history[3].get("id").is_none());
+            assert_eq!(history[3]["content"][0]["text"], "finished");
+            assert!(
+                history[4]["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("[harness] turn 2 | context 8 /"))
+            );
+            assert_eq!(history[5]["content"][0]["text"], "next");
+        }
+        send(&mut ws, done("r3", say("all done"))).await;
+        term.until("all done").await;
+        // The next request is a barrier for the previous turn's metadata
+        // write, independent of when the UI paints the answer.
+        term.type_keys("check\r");
+        let check = recv(&mut ws).await;
+        assert_eq!(check["previous_response_id"], "r3");
+        assert_eq!(
+            check["input"]
+                .as_array()
+                .and_then(|a| a.last())
+                .expect("prompt")["content"][0]["text"],
+            "check"
+        );
+        let rows = freehands::session::browse(home.path(), None)?;
+        assert_eq!(rows[0].calls, 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_result_only_successor_preserves_rollback_and_never_repeats_bash()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (mut term, server, mut ws) = terminal_turn(dir.path(), home.path()).await?;
+    edit_before_successor(&mut ws).await;
+    send(&mut ws, done("r2", say("finished"))).await;
+    term.until("Worked for").await;
+    term.type_keys("next\r");
+    let full = recv(&mut ws).await;
+    let items = self_history(&full);
+    assert_eq!(items[0]["content"], "unvalidated");
+    assert_eq!(items[1]["call_id"], "c1");
+    assert_eq!(items[2]["type"], "function_call_output");
+    assert_eq!(items[2]["call_id"], "c1");
+    assert_eq!(
+        items
+            .iter()
+            .filter(|v| v["content"][0]["text"] == "change")
+            .count(),
+        1
+    );
+    send(&mut ws, json!({"type":"error","status":400,"error":{"code":"invalid_request_error","message":"unsupported message"}})).await;
+    drop(ws);
+    let mut ws = accept_async(server.accept().await?.0).await?;
+    let retry = recv(&mut ws).await;
+    let restored = self_history(&retry);
+    assert_eq!(restored[1]["content"][0]["text"], "first");
+    assert_eq!(&restored[2..restored.len() - 1], &items[1..]);
+    send(&mut ws, done("r3", say("all done"))).await;
+    term.until("all done").await;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))?.trim(),
+        "once"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_interrupted_successor_restores_steer_before_followups() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (mut term, server, mut ws) = terminal_turn(dir.path(), home.path()).await?;
+    steer(&mut ws).await;
+    send(&mut ws, done("r1", json!([]))).await;
+    send(
+        &mut ws,
+        json!({"type":"response.created","response":{"id":"r2"}}),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({"type":"response.output_text.delta","delta":"partial\n\n"}),
+    )
+    .await;
+    term.until("partial").await;
+    term.type_keys("later\rtail\x03");
+    term.until("Interrupted").await;
+    term.type_keys("!\r");
+    let mut ws = accept_async(server.accept().await?.0).await?;
+    let req = recv(&mut ws).await;
+    let texts: Vec<_> = self_history(&req)
+        .iter()
+        .filter(|v| v["role"] == "user")
+        .map(|v| &v["content"][0]["text"])
+        .collect();
+    assert_eq!(texts, ["first", "change\nlater\ntail!"]);
+    Ok(())
+}

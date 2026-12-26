@@ -44,18 +44,37 @@ priv fn connect_responses(endpoint: ApiEndpoint, session: str) -> http.WsConn ne
     http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 20_000)) ?? fail ModelError.Connect
 }
 
-priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> (std.json.Value, str) needs {
+priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> Vec<Segment> needs {
     std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if stopping(jobs) { fail ModelError.Interrupted }
     if body.len() > 32 << 20 { fail ModelError.Limit }
     conn.send_text(body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
     let state = StreamState { parent: parent.clone() }
+    let segments: Vec<Segment> = []
+    let before: Option<str> = .None
+    let rejected = false
+    let live = false
+    defer { if live { steering_window(jobs, false) } }
     let answer = ""
     let budget: u64 = 32 << 20
     let deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
     loop {
         if stopping(jobs) { fail ModelError.Interrupted }
+        let ready = !quiet && !state.active.is_empty() && socket_state.steer is .None && !rejected
+        if live != ready { live = ready; steering_window(jobs, live) }
+        if live && next_instruction(jobs) is .Some(text) {
+            live = false
+            socket_state.parent = .None
+            socket_state.steered = true
+            let frame = """
+            {"type":"response.steer","previous_response_id":${std.json.encode(state.active)},"input":${std.json.encode(text)}}
+            """
+            socket_state.steer = .Some(Steer { parent: state.active.clone(), text })
+            conn.send_text(frame, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
+            steering_window(jobs, false, "Steering…")
+            continue
+        }
         let slice = std.num.min(deadline, std.sys.Clock.now().saturating_add(INTERRUPT_SLICE))
         let event = try { conn.next_event(slice)? } catch {
             http.WsConnError.Transport(.Timeout) => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
@@ -74,7 +93,8 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
         let frame = std.json.Value.parse(data) ?? fail ModelError.Malformed
         let initial = state.first
         socket_state.received = true
-        let update = try { model_update(mut state, frame)? } catch {
+        let kind = field(frame, "type")
+        let update = try { model_update(mut state, frame, socket_state.steer is .Some(_))? } catch {
             ModelError.Failed => {
                 if socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
                 if initial && retry_rejection(frame) is .Some(reason) { fail reason }
@@ -83,8 +103,7 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
             }
             _ => ?
         }
-        let kind = field(frame, "type")
-        if kind == "response.created" || kind == "response.output_item.added" || kind == "response.output_item.done" ||
+        if kind == "response.created" || kind == "response.steer.accepted" || kind == "response.output_item.added" || kind == "response.output_item.done" ||
             kind.starts_with("response.") && kind.ends_with(".delta") && !field(frame, "delta").is_empty() {
             socket_state.progress = true
             deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
@@ -97,11 +116,48 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
                 emit_text(editor, field(frame, "delta"), true)?
             }
         }
+        match kind {
+            "response.created" => {
+                let response = frame.get_view("response") ?? fail ModelError.Correlation
+                if field(response, "id").is_empty() { fail ModelError.Correlation }
+                if socket_state.steer.take() is .Some(s) {
+                    check_successor(s, frame, !segments.is_empty())?
+                    show_instruction(jobs, s.text)?
+                    before = .Some(s.text)
+                }
+            }
+            "response.steer.accepted" => {
+                let s = socket_state.steer.take() ?? fail ModelError.Correlation
+                accept_steer(mut s, frame)?
+                socket_state.steer = .Some(s)
+            }
+            "response.steer.failed" => {
+                let s = socket_state.steer.take() ?? fail ModelError.Correlation
+                reject_steer(s, frame)?
+                if jobs.editor is .Some(u) { u.priority.with_mutex(|mut q: Priority| { q.reserved -= 1 }) }
+                rejected = true
+                steering_window(jobs, false, "Steer rejected; queued for next step")
+                if state.active.is_empty() && !segments.is_empty() { return segments }
+            }
+            "response.steer.pending" => {
+                let s = socket_state.steer.take() ?? fail ModelError.Correlation
+                if !state.active.is_empty() || segments.is_empty() { fail ModelError.Correlation }
+                require_tools(mut s, frame, segments[segments.len() - 1].response)?
+                socket_state.steer = .Some(s)
+                return segments
+            }
+            _ => ()
+        }
         match move update {
             .Text { delta } => { if !quiet { answer.push(delta) } }
             .Complete { response } => {
+                if socket_state.steer is .Some(s) && (field(response, "id") != s.parent || !s.required.is_empty()) { fail ModelError.Correlation }
                 let _ = socket_state.completed.insert(state.active.clone())
-                return (response, answer)
+                segments.push(Segment { response, before: before.take(), deltas: std.mem.replace(mut answer, "") })
+                if socket_state.steer is .None { return segments }
+                // A successor has a new ID and its own stream, but is not a
+                // new submission eligible for first-event retry or rollback.
+                state = StreamState { first: false }
             }
             .Ignore => ()
         }

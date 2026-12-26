@@ -16,6 +16,7 @@ priv struct Chat {
     priv armed: u64 = 0
     priv started: Option<u64> = .None
     priv stopping: bool = false
+    priv live: bool = false
     priv preview: str = ""
     priv activity: str = ""
     priv context: str = ""
@@ -155,13 +156,15 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
     true
 }
 
-priv fn submit_chat(mut e: Dispatcher, mut s: Chat) -> tui.Action needs {
+priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> tui.Action needs {
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
     if expand_prompt(s.commands, text) is .Some(expanded) {
-        if s.started is .Some(_) { s.followups.push_back(expanded) }
+        if priority && s.started is .Some(_) {
+            e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(expanded.clone()) })
+        } else if s.started is .Some(_) { s.followups.push_back(expanded) }
         else if !start_chat_turn(mut e, mut s, expanded) { return .Redraw }
     } else if s.started is .Some(_) {
         s.notice = "Command unavailable during a turn"
@@ -217,10 +220,14 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             return .None
         }
         if code == terminal.KEY_UP && mods == terminal.MOD_ALT && s.draft.is_empty() {
+            if e.priority.with_mutex(|mut q: Priority| -> Option<str> { recall_priority(mut q) }) is .Some(item) {
+                s.draft.set_text(item)
+                return .Redraw
+            }
             if s.followups.pop_back() is .Some(text) { s.draft.set_text(text) }
             return .Redraw
         }
-        if code == terminal.KEY_ENTER && ctrl { return submit_chat(mut e, mut s) }
+        if ctrl && (code == terminal.KEY_ENTER || code == 103 || code == 71 || code == 7) { return submit_chat(mut e, mut s, true) }
         match s.draft.handle_key(tui.KeyEvent { code, mods, kind }) {
             .Submit => return submit_chat(mut e, mut s)
             .Cancel if s.started is .Some(_) => {
@@ -313,7 +320,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>) -> u8 need
         defer inbox.close()
         if app.chat.folder.trusted is .Some(trusted) { open_chat(mut app.editor, mut app.chat, trusted)? }
         let result = tui.run(mut rt, mut app, config, wake, inbox,
-            { mut state, mut v => draw_chat(mut state.chat, mut v) },
+            { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx => chat_keys(mut state.editor, mut state.chat, ev, rx) })
         (result, app.chat.sid.clone())

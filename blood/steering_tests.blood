@@ -1,0 +1,72 @@
+namespace freehands
+
+priv const STEER_DATA: str = r#"{"id":"s1","previous_response_id":"r1"}"#
+
+test "steer requires an accepted parent and a correlated successor or rejection" {
+    let s = Steer { parent: "r1", text: "change" }
+    let accepted = std.json.Value.parse("{\"steer\":$STEER_DATA}")?
+    let created = std.json.Value.parse(r#"{"response":{"id":"r2","previous_response_id":"r1"}}"#)?
+    let wrong = std.json.Value.parse(r#"{"steer":{"id":"s1","previous_response_id":"another"}}"#)?
+    assert (try check_successor(s, created, true)) is .Err(ModelError.Correlation)
+    assert (try accept_steer(mut s, wrong)) is .Err(ModelError.Correlation)
+    accept_steer(mut s, accepted)?
+    assert (try accept_steer(mut s, accepted)) is .Err(ModelError.Correlation)
+    assert (try reject_steer(s, wrong)) is .Err(ModelError.Correlation)
+    assert (try reject_steer(s, std.json.Value.parse(r#"{"steer":{"id":"s2"}}"#)?)) is .Err(ModelError.Correlation)
+    assert (try check_successor(s, created, false)) is .Err(ModelError.Correlation)
+    assert (try check_successor(s, std.json.Value.parse(r#"{"response":{"id":"r2","previous_response_id":"other"}}"#)?, true)) is .Err(ModelError.Correlation)
+    check_successor(s, created, true)?
+    reject_steer(s, accepted)?
+}
+
+test "only the required results in stub order can fill a pending steer" {
+    let parent = std.json.Value.parse("""
+        {"id":"r1","output":[$CALL,{"type":"function_call","call_id":"write"}]}
+        """)?
+    let a = r#"{"type":"function_call_output","call_id":"read"}"#
+    let b = r#"{"type":"function_call_output","call_id":"write"}"#
+    for invalid in ["", "$a,$a", r#"{"type":"function_call_output","call_id":"unknown"}"#, CALL] {
+        let s = Steer { parent: "r1", text: "change", accepted: "s1" }
+        let frame = std.json.Value.parse("{\"steer\":$STEER_DATA,\"required_input\":[$invalid]}")?
+        assert (try require_tools(mut s, frame, parent)) is .Err(ModelError.Correlation)
+    }
+    let s = Steer { parent: "r1", text: "change", accepted: "s1" }
+    let frame = std.json.Value.parse("{\"steer\":$STEER_DATA,\"required_input\":[$b,$a]}")?
+    require_tools(mut s, frame, parent)?
+    assert (try require_tools(mut s, frame, parent)) is .Err(ModelError.Correlation)
+    let read = tool_output("read", "text")
+    let write = tool_output("write", "done")
+    assert (try required_results(s, [read.clone()])) is .Err(ModelError.Correlation)
+    let results = required_results(s, [read.clone(), tool_output("other", "private"), write.clone(), message("developer", "meter")])?
+    assert results == [write, read]
+}
+
+test "batch validation rejects cross-segment and rollback-only duplicate calls before dispatch" {
+    let a = Segment { response: std.json.Value.parse("{\"id\":\"r1\",\"output\":[$CALL]}")? }
+    let b = Segment { response: std.json.Value.parse("{\"id\":\"r2\",\"output\":[$CALL]}")?, before: .Some("change") }
+    let prefix = SavedPrefix { items: [message("user", "new")] }
+    for stored in [true, false] {
+        assert (try validate_segments([a.clone(), b.clone()], prefix, stored, false)) is .Err(ModelError.DuplicateCall)
+    }
+    prefix.fallback = .Some(Fallback { items: [std.json.Value.parse(CALL)?, std.json.Value.parse(RESULT)?], tail: 1 })
+    assert validate_segments([a], prefix, false, false)?.len() == 1
+    assert (try validate_segments([b], prefix, false, true)) is .Err(ModelError.DuplicateCall)
+}
+
+test "second pending tool batch recovers both edited and unsubmitted rollback prefixes" {
+    provide { std.sys.MemFs } {
+        let edited = message("user", "edited")
+        let clean = message("user", "clean")
+        let prefix = SavedPrefix { items: [edited.clone()], fallback: .Some(Fallback { items: [message("developer", "context"), clean.clone()], tail: 1 }) }
+        publish_history("/", mut prefix)?
+        let steer = message("user", "change")
+        stage_calls("/", prefix, [steer.clone(), std.json.Value.parse(CALL)?], true)?
+        let pending = std.json.decode<Pending>(std.sys.Fs.read_text("/pending.json")?)?
+        assert pending.version == 2 && pending.through == 1 && pending.rollback_through == .Some(2)
+        let resumed = resume_prefix("/")?
+        assert resumed.items.len() == 4 && resumed.items[0] == edited && resumed.items[1] == steer
+        assert paired(resumed.items) && rollback_edit(mut resumed)
+        assert resumed.items.len() == 5 && resumed.items[1] == clean && resumed.items[2] == steer
+        assert paired(resumed.items) && field(resumed.items[4], "output") == "[interrupted before completion]"
+    }
+}

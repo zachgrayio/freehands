@@ -86,6 +86,10 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "javascript_timeout_drains_job_tree_before_reuse",
         "starlark_timeout_drains_job_tree_before_reuse",
     ]] + [
+        "steering::terminal_automatic_and_empty_successors_replay_the_steer_once",
+        "steering::terminal_result_only_successor_preserves_rollback_and_never_repeats_bash",
+        "steering::terminal_interrupted_successor_restores_steer_before_followups",
+        "terminal::ctrl_g_prioritizes_a_rejected_steer_without_draining_enter_followups",
         "terminal::multiline_paste_waits_for_explicit_submit",
         "terminal::switch_session_code_mode",
         "terminal::triple_ctrl_c_prints_resume_command_for_interrupted_session",

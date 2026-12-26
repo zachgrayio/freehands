@@ -37,7 +37,7 @@ priv fn model_event(mut s: StreamState, data: str) -> Update fails { ModelError 
     model_update(mut s, event)?
 }
 
-priv fn model_update(mut s: StreamState, event: std.json.Value) -> Update fails { ModelError } {
+priv fn model_update(mut s: StreamState, event: std.json.Value, steering: bool = false) -> Update fails { ModelError } {
     let kind = field(event, "type")
     let first = s.first
     s.first = false
@@ -63,6 +63,10 @@ priv fn model_update(mut s: StreamState, event: std.json.Value) -> Update fails 
         "response.incomplete" => {
             if event.get_view("response") is .Some(r) && r.get_view("incomplete_details") is .Some(details) {
                 match field(details, "reason") {
+                    "steered" if steering => {
+                        s.finished = true
+                        return .Complete { response: r.to_owned() }
+                    }
                     "content_filter" => fail ModelError.Filtered
                     "max_output_tokens" => fail ModelError.Limit
                     _ => ()
