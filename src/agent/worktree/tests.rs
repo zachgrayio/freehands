@@ -165,18 +165,16 @@ async fn worktree_peer_graduation_and_finish() -> Result<()> {
     );
     let sha = worktree::head(&r.root)?;
     let mut received = other.peer_view().context("peering required")?;
-    tokio::time::timeout(
-        std::time::Duration::from_secs(4),
-        received.wait_for(|v| {
+    received
+        .wait_for(|v| {
             v.peers.iter().any(|p| {
                 p.id == a.session.meta.id
                     && p.generation > 0
                     && p.edited == ["."]
                     && p.notes.iter().any(|msg| msg.contains(&sha))
             })
-        }),
-    )
-    .await??;
+        })
+        .await?;
     let db = Snapshots::new(&a.session)?;
     let plan = db.preview(None).await?;
     assert_eq!(plan.steps.len(), 1);
@@ -184,11 +182,8 @@ async fn worktree_peer_graduation_and_finish() -> Result<()> {
     assert_eq!(fs::read(r.root.join("a"))?, b"from peer");
     assert_eq!(fs::read(r.root.join("b"))?, b"baseline");
     let mut v = a.peer_view().context("peering required")?;
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        v.wait_for(|v| v.peers.iter().any(|p| p.id == other.session.meta.id)),
-    )
-    .await??;
+    v.wait_for(|v| v.peers.iter().any(|p| p.id == other.session.meta.id))
+        .await?;
     Ok(())
 }
 
@@ -471,10 +466,7 @@ async fn worktree_concurrent_finishes_and_main_edit_never_deadlock() -> Result<(
     assert!(one.is_err() && two.is_err());
     assert_eq!(worktree::head(main)?, before);
     guard.complete(None).await?;
-    let (one, two) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        tokio::join!(finish("one"), finish("two"))
-    })
-    .await?;
+    let (one, two) = tokio::join!(finish("one"), finish("two"));
     for (name, outcome) in [("one", one), ("two", two)] {
         if outcome.is_err() {
             finish(name).await?;
@@ -557,11 +549,7 @@ async fn worktree_four_agents_split_edit_merge_and_reassemble() -> Result<()> {
     for (a, file) in &team {
         assert_eq!(fs::read_to_string(r.root.join(file))?, *file);
         let mut view = a.peer_view().context("no peer view")?;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            view.wait_for(|v| v.peers.len() == 3),
-        )
-        .await??;
+        view.wait_for(|v| v.peers.len() == 3).await?;
     }
     assert_eq!(Layout::discover(&r.root)?.branches()?.len(), 1);
     assert!(!worktree::dirty(&r.root)?);

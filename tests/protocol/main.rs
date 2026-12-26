@@ -1,7 +1,11 @@
 //! Loopback-only Responses tests. Never use a real API key or external service.
+#[path = "../common/barrier.rs"]
+mod barrier;
 mod compaction;
 #[path = "../common/host.rs"]
 mod host;
+#[path = "../common/marker.rs"]
+mod marker;
 mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
@@ -16,11 +20,9 @@ use freehands::{
     session::{Mode, Session},
 };
 use futures_util::{SinkExt, StreamExt};
+use marker::wait_for_file;
 use serde_json::{Value, json};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    time::{Duration, timeout},
-};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 type Socket = WebSocketStream<TcpStream>;

@@ -157,27 +157,72 @@ pub(super) async fn turn(
     let reason = if c.cancel.is_cancelled() {
         StopReason::Cancelled
     } else {
-        match result {
-            Ok(Outcome::Answer) => StopReason::EndTurn,
-            Ok(Outcome::Refusal) => StopReason::Refusal,
-            Err(e) => match e.downcast_ref::<Limit>() {
-                Some(Limit::OutputTokens) => StopReason::MaxTokens,
-                Some(Limit::Steps(_)) => StopReason::MaxTurnRequests,
-                Some(Limit::Filtered) => StopReason::Refusal,
-                None if e.is::<crate::agent::WebSocketClosed>() => {
-                    return Err(Error::new(
-                        -32603,
-                        "Model connection interrupted. Check completed work before resuming.",
-                    ));
-                }
-                None => {
-                    return Err(Error::new(
-                        -32603,
-                        "Turn failed. Check Freehands credentials, model and session logs.",
-                    ));
-                }
-            },
-        }
+        stop_reason(result)?
     };
     Ok(json!(PromptResponse::new(reason)))
+}
+
+fn stop_reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
+    match result {
+        Ok(Outcome::Answer) => Ok(StopReason::EndTurn),
+        Ok(Outcome::Refusal) => Ok(StopReason::Refusal),
+        Err(e) => match e.downcast_ref::<Limit>() {
+            Some(Limit::OutputTokens) => Ok(StopReason::MaxTokens),
+            Some(Limit::Steps(_)) => Ok(StopReason::MaxTurnRequests),
+            Some(Limit::Filtered) => Ok(StopReason::Refusal),
+            None if e.is::<crate::agent::WebSocketClosed>() => Err(Error::new(
+                -32603,
+                "Model connection interrupted. Check completed work before resuming.",
+            )),
+            None if e.is::<crate::agent::SubmissionTimeout>() => Err(Error::new(
+                -32603,
+                "Model submission timed out. The server may have received the request. \
+                 Check completed work before retrying.",
+            )),
+            None => Err(Error::new(
+                -32603,
+                "Turn failed. Check Freehands credentials, model and session logs.",
+            )),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{SubmissionTimeout, WebSocketClosed};
+
+    #[test]
+    fn editor_errors_distinguish_transport_failures_without_exposing_diagnostics() {
+        for (cause, expected) in [
+            (
+                anyhow::Error::new(WebSocketClosed::default()),
+                "connection interrupted",
+            ),
+            (
+                anyhow::Error::new(SubmissionTimeout::default()),
+                "submission timed out",
+            ),
+            (anyhow::anyhow!("unknown"), "Check Freehands credentials"),
+        ] {
+            let error = stop_reason(Err(cause.context("private diagnostics")))
+                .expect_err("turn failure must be an ACP error");
+            assert_eq!(i32::from(error.code), -32603);
+            assert!(error.message.contains(expected), "{}", error.message);
+            assert!(!error.message.contains("private diagnostics"));
+        }
+    }
+
+    #[test]
+    fn answers_and_limits_map_to_stop_reasons() {
+        for (result, expected) in [
+            (Ok(Outcome::Answer), StopReason::EndTurn),
+            (Ok(Outcome::Refusal), StopReason::Refusal),
+            (Err(Limit::OutputTokens.into()), StopReason::MaxTokens),
+            (Err(Limit::Steps(1).into()), StopReason::MaxTurnRequests),
+            (Err(Limit::Filtered.into()), StopReason::Refusal),
+        ] {
+            assert_eq!(stop_reason(result).expect("stop reason"), expected);
+        }
+    }
 }

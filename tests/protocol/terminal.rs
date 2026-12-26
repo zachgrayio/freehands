@@ -2,7 +2,6 @@
 use super::pty::{Terminal, start_terminal};
 use super::*;
 use std::{fs, path::Path};
-use tokio::time::sleep;
 
 // Run this test executable again *inside* Bash. CREATE_NO_WINDOW can give a
 // program a private console, so check for the TUI's PID, not just a handle.
@@ -28,25 +27,19 @@ fn probe_console(pid: u32) {
 }
 
 async fn connect(server: &TcpListener) -> anyhow::Result<Socket> {
-    timeout(Duration::from_secs(10), async {
-        let (stream, _) = server.accept().await?;
-        Ok(accept_async(stream).await?)
-    })
-    .await?
+    let (stream, _) = server.accept().await?;
+    Ok(accept_async(stream).await?)
 }
 
-async fn wait_for_file(path: &Path) -> anyhow::Result<()> {
-    timeout(Duration::from_secs(10), async {
-        while !path.exists() {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    Ok(())
+async fn blocked_tool(ws: &mut Socket, id: &str, command: &str) -> anyhow::Result<TcpStream> {
+    let (code, listener) = barrier::command(command).await?;
+    run_tool(ws, id, &code).await;
+    Ok(listener.accept().await?.0)
 }
 
 async fn run_tool(ws: &mut Socket, id: &str, command: &str) {
-    let mut args = json!({"action":"eval","code": command, "description": "Check terminal isolation", "timeout_s": 20});
+    let mut args =
+        json!({"action":"eval","code": command, "description": "Check terminal isolation"});
     if id == "edit" {
         args["editing"] = json!(["keep.txt", "added.txt"]);
     }
@@ -84,13 +77,10 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     let probe = "if ! { : </dev/tty; } 2>/dev/null; then : >isolated; fi";
     let command = format!(
         r#"{probe}
-printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2
-: >ready
-while [[ ! -e release ]]; do sleep 0.05; done"#
+printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     );
     term.until("Thinking | ").await;
-    run_tool(&mut ws, "run", &command).await;
-    wait_for_file(&dir.path().join("ready")).await?;
+    let barrier = blocked_tool(&mut ws, "run", &command).await?;
     let folder = dir
         .path()
         .file_name()
@@ -116,7 +106,7 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     term.until("No match").await;
     term.type_keys("\x1b");
     term.until("draftZ").await;
-    fs::write(dir.path().join("release"), "")?;
+    drop(barrier);
     let next = recv(&mut ws).await;
     let result = next["input"]
         .as_array()
@@ -146,8 +136,7 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
     assert_eq!(last["content"][0]["text"], "literal [12;34R [200~draftZ ok");
     // Interrupt a second, running command, then submit the draft via a fresh
     // connection. No prior terminal report or stale input may appear in it.
-    run_tool(&mut ws, "cancel", ": >sleeping; sleep 30").await;
-    wait_for_file(&dir.path().join("sleeping")).await?;
+    let _blocked = blocked_tool(&mut ws, "cancel", "").await?;
     term.type_keys("retained\x03");
     term.until("Interrupted").await;
     term.type_keys(" text\r");
@@ -172,23 +161,14 @@ while [[ ! -e release ]]; do sleep 0.05; done"#
 }
 
 async fn wait_for_exit(term: &mut Terminal) -> anyhow::Result<()> {
-    timeout(Duration::from_secs(8), async {
-        loop {
-            if let Some(status) = term.child.try_wait()? {
-                anyhow::ensure!(status.success(), "{status:?}");
-                return anyhow::Ok(());
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?
+    let status = term.child.wait()?;
+    anyhow::ensure!(status.success(), "{status:?}");
+    Ok(())
 }
 
 async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Terminal)> {
     let (server, mut term) = start_terminal(dir, home, false).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     Ok((server, term))
 }
 
@@ -304,9 +284,7 @@ async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::
     let home = tempfile::tempdir()?;
     let (server, mut term) =
         super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("inspect while working\r");
     let mut ws = connect(&server).await?;
     recv(&mut ws).await;
@@ -379,9 +357,7 @@ async fn live_inspector_completes_and_checks_drafts_in_the_tui() -> anyhow::Resu
     let home = tempfile::tempdir()?;
     let (_server, mut term) =
         super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "ocaml"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("/code\r");
     term.until("Run cell").await;
     term.type_keys("List.ma");
@@ -407,8 +383,8 @@ async fn peer_inspector_keeps_plans_and_edits_while_closed() -> anyhow::Result<(
         r#"printf 'First plan' > "$FREEHANDS_SESSION/outbox.md"; printf changed >keep.txt"#,
     )
     .await;
-    wait_for_file(&dir.path().join("keep.txt")).await?;
     recv(&mut ws).await;
+    assert!(dir.path().join("keep.txt").exists());
     run_tool(
         &mut ws,
         "publish",
@@ -463,7 +439,7 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
     let (_server_a, mut a) = launch(dir.path(), home.path()).await?;
     // The first terminal already saved the folder trust decision.
     let (_server_b, mut b) = start_terminal(dir.path(), home.path(), false).await?;
-    b.until("Ask anything").await;
+    b.until("Untrusted folder").await;
     for term in [&mut a, &mut b] {
         term.type_keys("\x1bOQ"); // F2
         term.until("(1/1)").await;
@@ -530,10 +506,8 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     assert_eq!(fs::read_to_string(&keep)?, "original");
     assert!(!added.exists());
     drop(lock);
-    // Do not charge repository initialization and Bash startup to the
-    // WebSocket receive deadline, especially on Windows runners.
-    wait_for_file(&added).await?;
     recv(&mut ws).await;
+    assert!(added.is_file());
     send(&mut ws, done("changed", say("Finished edits"))).await;
     term.until("Worked for").await;
     term.type_keys("/undo\r");
@@ -678,16 +652,9 @@ async fn branch_footer_updates_while_model_command_is_still_running() -> anyhow:
     let mut ws = connect(&server).await?;
     recv(&mut ws).await;
     // Split the name so the echoed command cannot satisfy the footer assertion.
-    run_tool(
-        &mut ws,
-        "switch",
-        r#"git checkout -qb live'branch' && : >ready
-while [[ ! -e release ]]; do sleep 0.05; done"#,
-    )
-    .await;
-    wait_for_file(&repo.path().join("ready")).await?;
+    let barrier = blocked_tool(&mut ws, "switch", "git checkout -qb live'branch'").await?;
     term.until(" · livebranch").await;
-    fs::write(repo.path().join("release"), "")?;
+    drop(barrier);
     recv(&mut ws).await;
     send(&mut ws, done("end", say("done"))).await;
     term.until("Worked for").await;
@@ -819,8 +786,10 @@ async fn worktree_picker_names_validates_cancels_and_finishes() -> anyhow::Resul
     assert_eq!(layout.branches()?.len(), 1);
     term.type_keys("\r");
     term.until("Branch").await;
-    term.type_keys("discard-me\x1b");
-    sleep(Duration::from_millis(120)).await;
+    term.type_keys("discard-me");
+    term.until("discard-me").await;
+    term.type_keys("\x1b");
+    term.until_gone("discard-me").await;
     term.type_keys("/rename KeptHere\r");
     term.until("Renamed").await;
     assert_eq!(layout.branches()?.len(), 1);
@@ -930,9 +899,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     let branch = "feat/empty";
     let (_server, mut term) =
         super::pty::launch_terminal(&main, home, &["--worktree", branch, "--tool", "bash"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     let rows = session::browse(home, None)?;
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
@@ -1086,9 +1053,7 @@ async fn starlark_inspector_sees_model_bindings_and_unlocks() -> anyhow::Result<
     let home = tempfile::tempdir()?;
     let (server, mut term) =
         super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("start notebook\r");
     let mut ws = connect(&server).await?;
     let first = recv(&mut ws).await;
@@ -1384,9 +1349,7 @@ async fn default_auto_view_shows_inspections_without_replacing_live_bindings() -
         r#"{"auto_providers":["starlark","bash"]}"#,
     )?;
     let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("use both providers\r");
     let mut ws = connect(&server).await?;
     let first = recv(&mut ws).await;
@@ -1424,9 +1387,7 @@ async fn auto_apply_waits_for_turn_and_reload_uses_the_current_file() -> anyhow:
     let initial = r#"{"auto_providers":["starlark","bash"]}"#;
     fs::write(&config, initial)?;
     let (server, mut term) = super::pty::launch_terminal(dir.path(), home.path(), &[]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("first turn\r");
     let mut ws = connect(&server).await?;
     let first = recv(&mut ws).await;
@@ -1514,9 +1475,7 @@ async fn notebook_auto_renders_live_tables_and_toggles_without_changing_tools() 
         &["--auto-providers", "sql,starlark"],
     )
     .await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Filter bindings").await;
+    term.skip_project().await;
     term.type_keys("run both providers\r");
     let mut ws = connect(&server).await?;
     let first = recv(&mut ws).await;

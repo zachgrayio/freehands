@@ -156,4 +156,4 @@ bazel test //...
 bazel run //tools/distribution:package -- --check
 ```
 
-`--check` extracts the archive, verifies each provider with and without its siblings, then discards the archive. To keep a release archive, use `bazel run -c opt //tools/distribution:package`.
+`--check` extracts the Bazel-built archive and verifies each provider with and without its siblings, without copying the archive to the workspace root. To keep a release archive, use `bazel run -c opt //tools/distribution:package`.

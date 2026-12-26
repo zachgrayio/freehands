@@ -22,6 +22,7 @@ use websocket::Socket;
 
 /// Sanitized disconnect diagnostics. Never retain the peer's free-form reason.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct WebSocketClosed(String);
 
 impl std::fmt::Display for WebSocketClosed {
@@ -32,12 +33,30 @@ impl std::fmt::Display for WebSocketClosed {
 
 impl std::error::Error for WebSocketClosed {}
 
+/// The server may have processed the request. Never replay it automatically.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct SubmissionTimeout(String);
+
+impl std::fmt::Display for SubmissionTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SubmissionTimeout {}
+
 pub(crate) use http::client_builder as http_builder;
 
 const WRITE: Duration = Duration::from_secs(30);
 const FIRST: Duration = Duration::from_secs(120);
 const PROGRESS: Duration = Duration::from_secs(180);
 const RESPONSE_BYTES: usize = 32 << 20;
+
+// Allow one additional second per started MiB on slow uplinks.
+fn submission_budget(base: Duration, bytes: usize) -> Duration {
+    base + Duration::from_secs(u64::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u64::MAX))
+}
 
 async fn decode(bytes: impl AsRef<[u8]> + Send + 'static) -> Result<Value> {
     if bytes.as_ref().len() < 64 << 10 {

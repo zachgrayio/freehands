@@ -32,19 +32,20 @@ def _workers(modes):
     return ["//code_modes/%s:freehands_%s" % (m, m) for m in modes]
 
 def _manifests(modes):
-    return ["//code_modes/%s:plugin.toml" % m for m in modes]
+    return {"//code_modes/%s:plugin.toml" % m: m + ".toml" for m in modes}
 
 _NATIVE_MODES = MODES + ["blood"]
 WORKERS = with_blood(_workers(_NATIVE_MODES), _workers(MODES))
-MANIFESTS = with_blood(_manifests(_NATIVE_MODES), _manifests(MODES))
+MANIFESTS = with_blood(_manifests(_NATIVE_MODES).keys(), _manifests(MODES).keys())
+MANIFEST_RENAMES = with_blood(_manifests(_NATIVE_MODES), _manifests(MODES))
 
 def _environment(common, modes, notices):
     return common | {
-        "FH_PROVIDERS": ",".join([
-            "%s=$(rootpath //code_modes/%s:freehands_%s)|$(rootpath //code_modes/%s:plugin.toml)" % (m, m, m, m)
-            for m in modes
+        "FH_PROVIDERS": ",".join(modes),
+        "FH_NOTICES": ",".join(["LLVM-LICENSE.txt"] + [
+            notice.removeprefix("//").replace(":", "/").lstrip("/")
+            for notice in notices
         ]),
-        "FH_NOTICES": ",".join(["$(rootpath %s)" % notice for notice in notices]),
     }
 
 def distribution_env(common, notices, blood_notices):

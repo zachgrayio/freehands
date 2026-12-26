@@ -1,7 +1,8 @@
 //! Socket lifecycle and the duplex response loop.
 use super::{
-    Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transient, Transport,
-    WRITE, WebSocketClosed, correlate, decode, delta, failure, incomplete, progress,
+    Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, SubmissionTimeout,
+    Transient, Transport, WRITE, WebSocketClosed, correlate, decode, delta, failure, incomplete,
+    progress, submission_budget,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -18,6 +19,29 @@ use tokio_tungstenite::{
 // of life before committing to a connection-local continuation.
 pub(super) const PROBE_AFTER: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(super) async fn send_frame<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    body: String,
+    phase: &'static str,
+    incremental: bool,
+    opened: Instant,
+    idle: Option<Duration>,
+) -> Result<tokio_tungstenite::tungstenite::Result<()>, SubmissionTimeout> {
+    let bytes = body.len();
+    let budget = submission_budget(WRITE, bytes);
+    let started = Instant::now();
+    timeout(budget, ws.send(Message::text(body))).await.map_err(|_| {
+        SubmissionTimeout(format!(
+            "Model submission timed out; outcome unknown; phase={phase} request_bytes={bytes} incremental={incremental} reused={} idle_ms={} socket_age_ms={} submit_ms={} budget_ms={}",
+            idle.is_some(),
+            idle.unwrap_or_default().as_millis(),
+            opened.elapsed().as_millis(),
+            started.elapsed().as_millis(),
+            budget.as_millis(),
+        ))
+    })
+}
 
 #[derive(Clone, Copy, Default)]
 struct StreamProgress {
@@ -251,9 +275,8 @@ impl Transport {
                 _ => anyhow::Error::new(error),
             }
         };
-        timeout(WRITE, ws.send(Message::text(body)))
-            .await
-            .context("Model submission timed out; outcome unknown")?
+        send_frame(ws, body, "submit", incremental, socket.opened, idle)
+            .await?
             .map_err(|e| socket_error(observed, "submit", e))?;
         let mut deadline = Instant::now() + FIRST;
         let mut left = RESPONSE_BYTES;
@@ -279,7 +302,9 @@ impl Transport {
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
-                    timeout(WRITE, ws.send(Message::text(data))).await.context("Steer submission timed out; outcome unknown")?.map_err(|e| socket_error(observed, "steer", e))?;
+                    send_frame(ws, data, "steer", incremental, socket.opened, idle)
+                        .await?
+                        .map_err(|e| socket_error(observed, "steer", e))?;
                     c.emit(Event::Line("Steering…".into())).await;
                     continue;
                 }

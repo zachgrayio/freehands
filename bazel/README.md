@@ -8,7 +8,7 @@ See the [build commands](../README.md#getting-started) and [native prerequisites
 
 Use `bazel run //:freehands -- code_mode list` to inspect a development build. `bazel run //:freehands` opens the directory where you invoked Bazel, including subdirectories of this checkout. The workspace `.bazelrc` sets `--run_in_cwd`. Build, test and run default to `fastbuild`; keep the same compilation mode to reuse the build graph. To work in another project, run the installed `freehands` there or launch the executable in the build output by absolute path. Keep its workers, manifests and resources beside it.
 
-Use `bazel run -c opt //tools/distribution:install` (or `-- --root DIR`) to [install](../docs/getting-started.md#build-from-source), or `bazel run -c opt //tools/distribution:package` to create a verified archive. Append `-- --check` to the packaging command to discard the archive.
+Use `bazel run -c opt //tools/distribution:install` (or `-- --root DIR`) to [install](../docs/getting-started.md#build-from-source), or `bazel run -c opt //tools/distribution:package` to create a verified archive. Append `-- --check` to the packaging command to verify the archive without copying it to the workspace root.
 
 `MODULE.bazel` resolves Rust crates from the Cargo workspace and lockfile.
 The patches here are Bazel-only: use declared native tools, keep build-root

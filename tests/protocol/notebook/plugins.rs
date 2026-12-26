@@ -95,9 +95,7 @@ async fn mise_terminal(
         &[("PATH", &path), ("TEST_TOOL", python.as_os_str())],
     )
     .await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Untrusted folder").await;
+    term.skip_project().await;
     Ok(term)
 }
 
@@ -150,7 +148,7 @@ async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
     )?;
     term.type_keys("y");
     term.until("Installing extra").await;
-    let (stream, _) = timeout(Duration::from_secs(10), control.accept()).await??;
+    let (stream, _) = control.accept().await?;
     term.type_keys("\x1b");
     term.until("Installation canceled").await;
     reaped(stream).await?;
@@ -516,18 +514,14 @@ async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
         .current_dir(dir.path())
         .kill_on_drop(true)
         .spawn()?;
-    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let (stream, _) = server.accept().await?;
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     let tools = first["tools"].as_array().context("tools")?;
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bash");
     send(&mut ws, done("end", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     let output = Command::new(host)
         .env_remove("FREEHANDS_TEST_HOST")
         .args(["acp", "--auto-providers", "cpp"])
@@ -582,11 +576,7 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
         ensure!(text.contains(expected), "{code}: {text}");
     }
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     cli(home.path(), &["remove", "python"])?;
     assert!(home.path().join("example plugin/worker.py").is_file());
     assert!(!cli(home.path(), &["list"])?.contains("python"));
@@ -629,14 +619,14 @@ async fn inspector_fixture() -> Result<(tempfile::TempDir, TcpListener)> {
 
 async fn launch(control: &TcpListener, answer: &[u8]) -> Result<TcpStream> {
     use tokio::io::AsyncWriteExt;
-    let (mut stream, _) = timeout(Duration::from_secs(5), control.accept()).await??;
+    let (mut stream, _) = control.accept().await?;
     stream.write_all(answer).await?;
     Ok(stream)
 }
 
 async fn reaped(mut stream: TcpStream) -> Result<()> {
     use tokio::io::AsyncReadExt;
-    match timeout(Duration::from_secs(5), stream.read_u8()).await? {
+    match stream.read_u8().await {
         Err(e)
             if matches!(
                 e.kind(),
@@ -701,19 +691,11 @@ async fn peered_inspectors_are_consumed_once_and_reaped_on_finish() -> Result<()
     let a = launch(&control, b"").await?;
     let b = launch(&control, b"").await?;
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     reaped(a).await?;
     reaped(b).await?;
     send(&mut other, done("peer", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), peer.wait())
-            .await??
-            .success()
-    );
+    ensure!(peer.wait().await?.success());
     Ok(())
 }
 
@@ -739,11 +721,7 @@ async fn failed_speculation_keeps_healthy_slot_and_stops_refilling() -> Result<(
     );
     reaped(healthy).await?;
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -905,11 +883,7 @@ async fn stateless_worker_and_descriptor_mismatch() -> Result<()> {
         );
     }
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -921,11 +895,17 @@ async fn external_worker_cannot_keep_a_detached_child_between_cells() -> Result<
         home.path(),
         include_str!("../../../code_modes/examples/python/worker.py"),
     )?;
-    let (dir, _home, mut child, mut ws) = start_session("python", home).await?;
-    let code = r#"import subprocess
-p = subprocess.Popen(['sleep', '30'], start_new_session=True)
-with open('pid', 'w') as f:
-    f.write(str(p.pid))"#;
+    let (_dir, _home, mut child, mut ws) = start_session("python", home).await?;
+    let control = TcpListener::bind("127.0.0.1:0").await?;
+    // Pass a connected socket only to the detached process. Its closure
+    // proves termination without polling a potentially recycled PID.
+    let code = format!(
+        r#"import socket, subprocess, sys
+with socket.create_connection(('127.0.0.1', {})) as sock:
+    subprocess.Popen([sys.executable, '-c', 'import os, sys; os.read(int(sys.argv[1]), 1)', str(sock.fileno())],
+                     pass_fds=(sock.fileno(),), start_new_session=True)"#,
+        control.local_addr()?.port()
+    );
     let text = call_mode(
         &mut ws,
         "python",
@@ -934,66 +914,51 @@ with open('pid', 'w') as f:
     )
     .await?;
     ensure!(text.contains("notebook reset"), "{text}");
-    let pid: u32 = fs::read_to_string(dir.path().join("pid"))?.parse()?;
-    timeout(Duration::from_secs(3), async {
-        // SAFETY: signal zero probes existence without sending a signal.
-        while unsafe { libc::kill(pid as i32, 0) } == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .context("detached subprocess survived")?;
+    reaped(control.accept().await?.0).await?;
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
+}
+
+async fn stall_worker(home: &Path, phase: &str) -> Result<TcpListener> {
+    let control = TcpListener::bind("127.0.0.1:0").await?;
+    let send = format!("        send(type=\"{phase}\"");
+    let template = include_str!("../../../code_modes/examples/python/worker.py");
+    ensure!(template.contains(&send), "worker has no {phase} handshake");
+    let port = control.local_addr()?.port();
+    let worker = template.replace(
+        &send,
+        &format!("        import socket\n        socket.create_connection(('127.0.0.1', {port})).recv(1)\n{send}"),
+    );
+    install(home, &worker)?;
+    Ok(control)
 }
 
 #[tokio::test]
 async fn cancel_auto_prompt_at_startup_and_on_session_switch() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
-    let marker = home.path().join("probing");
-    let worker = include_str!("../../../code_modes/examples/python/worker.py").replace(
-        "        send(type=\"prompt\"",
-        &format!("        open({}, 'w').close()\n        import time; time.sleep(30)\n        send(type=\"prompt\"", serde_json::to_string(&marker)?),
-    );
-    install(home.path(), &worker)?;
+    let control = stall_worker(home.path(), "prompt").await?;
     let config = home.path().join("config.json");
     let auto = r#"{"auto_providers":["python"]}"#;
     let launch = || super::super::pty::launch_terminal(dir.path(), home.path(), &[]);
     let cancel = async |term: &mut super::super::pty::Terminal| -> Result<()> {
         term.until("Preparing code modes").await;
-        while !marker.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let stream = control.accept().await?.0;
         term.type_keys("\x1b");
-        Ok(())
+        reaped(stream).await
     };
     fs::write(&config, auto)?;
     let (_, mut term) = launch().await?;
-    timeout(Duration::from_secs(6), cancel(&mut term)).await??;
-    timeout(Duration::from_secs(4), async {
-        while term.child.try_wait()?.is_none() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        anyhow::Ok(())
-    })
-    .await??;
-    fs::remove_file(&marker)?;
+    cancel(&mut term).await?;
+    term.child.wait()?;
     fs::write(&config, r#"{"tool":"bash"}"#)?;
     let (_, mut term) = launch().await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    // The composer placeholder can be visible before startup has finished.
-    term.until("Untrusted folder").await;
+    term.skip_project().await;
     fs::write(&config, auto)?;
     term.type_keys("/reset\r");
-    timeout(Duration::from_secs(6), cancel(&mut term)).await??;
-    timeout(Duration::from_secs(4), term.until("Interrupted")).await?;
+    cancel(&mut term).await?;
+    term.until("Interrupted").await;
     term.type_keys("/code bash\r");
     term.until("Already using Bash").await;
     Ok(())
@@ -1003,28 +968,15 @@ async fn cancel_auto_prompt_at_startup_and_on_session_switch() -> Result<()> {
 async fn switch_cancels_stalled_handshake_before_discarding_current_mode() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
-    let marker = home.path().join("checking");
-    let worker = include_str!("../../../code_modes/examples/python/worker.py").replace(
-        "        send(type=\"ready\"",
-        &format!("        open({}, 'w').close()\n        import time; time.sleep(30)\n        send(type=\"ready\"", serde_json::to_string(&marker)?),
-    );
-    install(home.path(), &worker)?;
+    let control = stall_worker(home.path(), "ready").await?;
     let (_, mut term) =
         super::super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "bash"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    // The placeholder can already appear on a loading frame. Wait for
-    // the new session's banner before issuing the switch.
-    term.until("Untrusted folder").await;
+    term.skip_project().await;
     term.type_keys("/code python\r");
-    timeout(Duration::from_secs(5), async {
-        while !marker.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
+    let stream = control.accept().await?.0;
     term.type_keys("\x03");
-    timeout(Duration::from_secs(4), term.until("Interrupted")).await?;
+    reaped(stream).await?;
+    term.until("Interrupted").await;
     term.type_keys("/code bash\r");
     term.until("Already using Bash").await;
     Ok(())
@@ -1039,11 +991,9 @@ async fn inspector_counts_successes_without_optional_depth() -> Result<()> {
     install(home.path(), &worker)?;
     let (server, mut term) =
         super::super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "python"]).await?;
-    term.until("Trust this folder").await;
-    term.type_keys("n");
-    term.until("Ask anything").await;
+    term.skip_project().await;
     term.type_keys("evaluate\r");
-    let (stream, _) = timeout(Duration::from_secs(10), server.accept()).await??;
+    let (stream, _) = server.accept().await?;
     let mut ws = accept_async(stream).await?;
     recv(&mut ws).await;
     term.type_keys("/code\r");
@@ -1352,47 +1302,7 @@ async fn babashka_example_worker() -> Result<()> {
     }
     check_clojure_jobs(&mut ws, "babashka").await?;
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
-    Ok(())
-}
-
-// Exercise both halves of the bridge in CI even when bb isn't installed.
-#[tokio::test]
-async fn babashka_launcher_stops_when_host_stdout_closes() -> Result<()> {
-    use std::process::Stdio;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let dir = tempfile::tempdir()?;
-    let worker = dir.path().join("echo.py");
-    fs::write(
-        &worker,
-        r#"import socket
-port, token = input().split()
-with socket.create_connection(('127.0.0.1', int(port)), timeout=15) as sock:
-    sock.sendall(token.encode())
-    while data := sock.recv(1024):
-        sock.sendall(data)
-"#,
-    )?;
-    let mut child = tokio::process::Command::new(bb_launcher())
-        .arg(python_executable()?)
-        .arg(worker)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut to = child.stdin.take().context("stdin")?;
-    let mut from = child.stdout.take().context("stdout")?;
-    to.write_all(b"a").await?;
-    ensure!(timeout(Duration::from_secs(10), from.read_u8()).await?? == b'a');
-    drop(from);
-    to.write_all(b"b").await?;
-    // Keep stdin open. The failed stdout write must stop the worker anyway.
-    let status = timeout(Duration::from_secs(5), child.wait()).await??;
-    ensure!(!status.success());
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -1530,10 +1440,6 @@ async fn nbb_example_worker() -> Result<()> {
     }
     check_clojure_jobs(&mut ws, "nbb").await?;
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }

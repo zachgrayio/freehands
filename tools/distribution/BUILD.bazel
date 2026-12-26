@@ -1,8 +1,12 @@
 load("@crates//freehands:data.bzl", "all_crate_deps")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
-load("//code_modes:providers.bzl", "MANIFESTS", "WORKERS", "distribution_env", "with_blood")
+load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "WORKERS", "distribution_env", "with_blood")
 
 _NOTICES = [
     "//:LICENSE",
@@ -21,26 +25,74 @@ _NOTICES = [
 
 _BLOOD_NOTICES = ["//code_modes/blood:NOTICES.md"]
 
+# Map files directly, never a staging directory named ".": Windows Explorer
+# rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
+pkg_files(
+    name = "executables",
+    srcs = ["//src/bin:freehands"] + WORKERS,
+    attributes = pkg_attributes(mode = "0755"),
+)
+
+pkg_files(
+    name = "manifests",
+    srcs = MANIFESTS,
+    prefix = "code_modes",
+    renames = MANIFEST_RENAMES,
+)
+
+pkg_files(
+    name = "resources",
+    srcs = ["//src/bin:clang_headers", "//src/bin:optional_code_modes"],
+)
+
+pkg_files(
+    name = "notices",
+    srcs = _NOTICES + with_blood(_BLOOD_NOTICES, []) + ["//src/bin:llvm_license"],
+    prefix = "notices",
+    renames = {"//src/bin:llvm_license": "LLVM-LICENSE.txt"},
+    strip_prefix = strip_prefix.from_root(),
+)
+
+_CONTENTS = [":executables", ":manifests", ":resources", ":notices"]
+
+pkg_zip(
+    name = "freehands-windows-x64",
+    srcs = _CONTENTS,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+)
+
+[pkg_tar(
+    name = name,
+    srcs = _CONTENTS,
+    extension = "tar.gz",
+    tags = ["manual"],
+    target_compatible_with = constraints,
+) for name, constraints in {
+    "freehands-linux-x86_64": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    "freehands-macos-arm64": ["@platforms//os:macos", "@platforms//cpu:aarch64"],
+}.items()]
+
+alias(
+    name = "archive",
+    actual = select({
+        "//bazel:linux_x86_64": ":freehands-linux-x86_64",
+        "//bazel:macos_aarch64": ":freehands-macos-arm64",
+        "//bazel:windows_x86_64": ":freehands-windows-x64",
+    }),
+    tags = ["manual"],
+)
+
 rust_library(
     name = "distribution",
-    srcs = ["lib.rs", "archive.rs", "//bazel:runfiles.rs"],
+    srcs = ["lib.rs"],
     crate_root = "lib.rs",
     compile_data = ["//code_modes/cpp:licenses.json"],
-    data = [
-        "//src/bin:clang_headers",
-        "//src/bin:freehands",
-        "//src/bin:llvm_license",
-        "//src/bin:optional_code_modes",
-    ] + WORKERS + MANIFESTS + _NOTICES + with_blood(_BLOOD_NOTICES, []),
     rustc_env = distribution_env({
         "FH_PROFILE": "$(COMPILATION_MODE)",
-        "FH_HOST": "$(rootpath //src/bin:freehands)",
-        "FH_CLANG_HEADERS": "$(rootpath //src/bin:clang_headers)",
-        "FH_LLVM_LICENSE": "$(rootpath //src/bin:llvm_license)",
-        "FH_OPTIONAL": "$(rootpath //src/bin:optional_code_modes)",
     }, _NOTICES, _BLOOD_NOTICES),
     tags = ["manual"],
-    deps = all_crate_deps(normal = True, cargo_only = True),
+    deps = ["@rules_rust//rust/runfiles"] + all_crate_deps(normal = True, cargo_only = True),
 )
 
 [rust_binary(
@@ -48,6 +100,8 @@ rust_library(
     args = [task],
     srcs = ["main.rs"],
     crate_root = "main.rs",
+    data = [":archive"],
+    rustc_env = {"FH_ARCHIVE": "$(rlocationpath :archive)"},
     tags = ["manual"],
     deps = [":distribution"],
 ) for task in ["install", "package"]]
@@ -55,4 +109,14 @@ rust_library(
 rust_test(
     name = "package_test",
     crate = ":distribution",
+)
+
+py_test(
+    name = "zip_paths_test",
+    size = "small",
+    srcs = ["zip_paths_test.py"],
+    args = ["$(rlocationpath :archive)"],
+    data = [":archive"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["@rules_python//python/runfiles"],
 )

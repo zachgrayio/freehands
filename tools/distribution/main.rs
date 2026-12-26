@@ -1,3 +1,3 @@
 fn main() -> distribution::Result<()> {
-    distribution::run()
+    distribution::run(env!("FH_ARCHIVE"))
 }

@@ -1,6 +1,6 @@
 //! A loopback Responses endpoint captures exactly what the agent sends. No API
 //! credentials, provider calls, or access to private reservation state.
-use super::{Group, WAIT};
+use super::Group;
 use anyhow::{Context, Result, ensure};
 use freehands::{
     agent::{Agent, Control},
@@ -9,10 +9,7 @@ use freehands::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::{
-    net::{TcpListener, TcpStream},
-    time::timeout,
-};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
     WebSocketStream, accept_async,
     tungstenite::{Error as WsError, Message, error::ProtocolError},
@@ -148,11 +145,7 @@ impl Model {
         } else {
             None
         };
-        let (tail, ()) = timeout(WAIT * 2, async {
-            tokio::try_join!(server, agent.turn("coordinate", &control))
-        })
-        .await
-        .context("provider deadline")??;
+        let (tail, ()) = tokio::try_join!(server, agent.turn("coordinate", &control))?;
         if let Some(turn) = turn {
             turn.finish().await?;
         }
@@ -202,10 +195,7 @@ impl Model {
             ensure!(output.contains("eval 0"), "{command}: {output}");
             self.reply(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await
         };
-        timeout(WAIT, async {
-            tokio::try_join!(server, agent.turn("private request", &control))
-        })
-        .await??;
+        tokio::try_join!(server, agent.turn("private request", &control))?;
         turn.finish().await?;
         Ok(())
     }
@@ -231,7 +221,7 @@ async fn loopback_accepts_idle_socket_replacement() -> Result<()> {
         }
         anyhow::Ok(())
     };
-    timeout(WAIT, async { tokio::try_join!(client, server) }).await??;
+    tokio::try_join!(client, server)?;
     Ok(())
 }
 
@@ -256,6 +246,6 @@ async fn loopback_answers_binary_idle_probe_before_next_request() -> Result<()> 
         assert_eq!(model.request().await?, 2);
         anyhow::Ok(())
     };
-    timeout(WAIT, async { tokio::try_join!(client, server) }).await??;
+    tokio::try_join!(client, server)?;
     Ok(())
 }
