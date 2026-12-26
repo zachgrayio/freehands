@@ -19,7 +19,7 @@ pub use control::{Control, Event};
 use reply::Step;
 use std::time::Instant;
 use transport::Transport;
-pub(crate) use transport::{WebSocketClosed, http_builder};
+pub(crate) use transport::{SubmissionTimeout, WebSocketClosed, http_builder};
 
 // These interruptions require the same transcript repair as any other error,
 // but a protocol frontend can report their specific stop reasons.

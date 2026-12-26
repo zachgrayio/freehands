@@ -1,7 +1,11 @@
 //! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local tools.
+#[path = "../common/barrier.rs"]
+mod barrier;
 mod edits;
 #[path = "../common/host.rs"]
 mod host;
+#[path = "../common/marker.rs"]
+mod marker;
 mod mcp;
 mod notebook;
 #[path = "../common/pty.rs"]
@@ -10,17 +14,16 @@ mod reconnect;
 mod sessions;
 
 use futures_util::{SinkExt, StreamExt};
+use marker::wait_for_file;
 use serde_json::{Value, json};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     net::{TcpListener, TcpStream},
     process::{Child, ChildStdout, Command},
-    time::timeout,
 };
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
-const WAIT: Duration = Duration::from_secs(12);
 struct Peer {
     child: Child,
     reader: Lines<BufReader<ChildStdout>>,
@@ -47,6 +50,10 @@ impl Peer {
     ) -> Self {
         let mut child = Command::new(crate::host::executable())
             .current_dir(root)
+            .env(
+                "FREEHANDS_TEST_PROBE",
+                std::env::current_exe().expect("test binary"),
+            )
             .env("FREEHANDS_HOME", home)
             .args(args)
             .env_remove("FREEHANDS_PEERING")
@@ -88,9 +95,10 @@ impl Peer {
             .expect("failed to write JSON-RPC line to child stdin");
     }
     async fn read(&mut self) -> Value {
-        let line = timeout(WAIT, self.reader.next_line())
+        let line = self
+            .reader
+            .next_line()
             .await
-            .expect("timed out waiting for ACP output")
             .expect("failed to read ACP stdout line")
             .expect("unexpected ACP EOF");
         let msg: Value = serde_json::from_str(&line).expect("ACP stdout line should be valid JSON");
@@ -146,9 +154,9 @@ impl Peer {
     async fn close(mut self) {
         drop(self.child.stdin.take());
         assert!(
-            timeout(WAIT, self.child.wait())
+            self.child
+                .wait()
                 .await
-                .expect("timed out waiting for ACP child exit")
                 .expect("failed to wait for ACP child")
                 .success()
         );
@@ -156,22 +164,18 @@ impl Peer {
 }
 type Ws = WebSocketStream<TcpStream>;
 async fn accept(server: &TcpListener) -> Ws {
-    timeout(WAIT, async {
-        let (stream, _) = server
-            .accept()
-            .await
-            .expect("failed to accept mock WebSocket TCP connection");
-        accept_async(stream)
-            .await
-            .expect("failed to complete mock WebSocket handshake")
-    })
-    .await
-    .expect("timed out waiting for mock WebSocket connection")
+    let (stream, _) = server
+        .accept()
+        .await
+        .expect("failed to accept mock WebSocket TCP connection");
+    accept_async(stream)
+        .await
+        .expect("failed to complete mock WebSocket handshake")
 }
 async fn request(ws: &mut Ws) -> Value {
-    let msg = timeout(WAIT, ws.next())
+    let msg = ws
+        .next()
         .await
-        .expect("timed out waiting for mock WebSocket frame")
         .expect("WebSocket stream closed unexpectedly")
         .expect("failed to read WebSocket message");
     serde_json::from_str(msg.to_text().expect("WebSocket frame should be text"))

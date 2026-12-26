@@ -6,9 +6,10 @@ load("@rules_rs//rs:rust_test.bzl", "rust_test")
 _HOST = "//src/bin:freehands"
 _ENV = ["PATH", "USERPROFILE", "HOME", "PATHEXT", "ComSpec", "COMSPEC", "FREEHANDS_BASH", "PYTHON3"]
 
-def host_test(name, data = [], **kwargs):
+def host_test(name, data = [], size = "medium", **kwargs):
     rust_test(
         name = name,
+        size = size,
         data = [_HOST] + data,
         env_inherit = _ENV,
         env = {"FREEHANDS_TEST_HOST": "$(rootpath %s)" % _HOST},
@@ -17,6 +18,7 @@ def host_test(name, data = [], **kwargs):
     )
     py_test(
         name = name + "_windows",
+        size = size,
         main = "//bazel:windows_test.py",
         srcs = ["//bazel:windows_test.py"],
         args = ["$(rlocationpath :%s)" % name, "$(rlocationpath %s)" % _HOST],

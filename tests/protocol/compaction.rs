@@ -2,7 +2,7 @@
 use super::*;
 use freehands::agent::Event;
 use freehands::session::message;
-use std::fs;
+use std::{fs, time::Duration};
 
 async fn seeded() -> (tempfile::TempDir, TcpListener, Agent) {
     let (temp, listener, mut agent) = setup(Mode::Local).await;
@@ -52,7 +52,8 @@ async fn fallback_isolated_accounted_archived_and_resumable() {
             json!({"type":"response.output_text.delta","delta":"hidden"}),
         )
         .await;
-        assert!(timeout(Duration::from_millis(60), ws.next()).await.is_err());
+        // The next frame must include the completed handoff (asserted below),
+        // so an early request cannot pass even if the server is descheduled.
         send(&mut ws, done("summary", say("handoff"))).await;
         let request = recv(&mut ws).await;
         assert_eq!(
@@ -122,13 +123,10 @@ async fn rejected_summary_shrinks_without_replaying_the_turn() {
         assert!(recv(&mut ws).await.to_string().contains("handoff"));
         send(&mut ws, done("answer", say("done"))).await;
     });
-    timeout(
-        Duration::from_secs(10),
-        agent.turn("current request", &Control::new().0),
-    )
-    .await
-    .expect("summary timed out")
-    .expect("summary retry failed");
+    agent
+        .turn("current request", &Control::new().0)
+        .await
+        .expect("summary retry failed");
     server.await.expect("mock server task panicked");
 }
 
@@ -172,13 +170,9 @@ async fn overflow_after_tool(id: Option<&'static str>, incremental: bool) {
         assert!(!retry.to_string().contains("old history"));
         send(&mut ws, done("answer", say("done"))).await;
     });
-    timeout(
-        Duration::from_secs(10),
-        a.turn("current request", &Control::new().0),
-    )
-    .await
-    .expect("turn timed out")
-    .expect("turn should succeed after compaction retry");
+    a.turn("current request", &Control::new().0)
+        .await
+        .expect("turn should succeed after compaction retry");
     server.await.expect("mock server task panicked");
     assert_eq!(
         fs::read_to_string(temp.path().join("marker"))
@@ -202,9 +196,9 @@ async fn second_overflow_surfaces_instead_of_rolling_back() {
         recv(&mut ws).await;
         send(&mut ws, error).await;
     });
-    let err = timeout(Duration::from_secs(5), a.turn("latest", &Control::new().0))
+    let err = a
+        .turn("latest", &Control::new().0)
         .await
-        .expect("turn timed out")
         .expect_err("second overflow should fail");
     assert!(err.to_string().contains("context_length_exceeded"));
     server.await.expect("mock server task panicked");
@@ -315,11 +309,7 @@ async fn overflow_with_generation_evidence_never_replays() {
                 .expect("failed to read events.jsonl");
             assert!(!events.contains("compaction_start"));
         };
-        timeout(Duration::from_secs(6), async {
-            tokio::join!(server, client)
-        })
-        .await
-        .expect("overflow test timed out");
+        tokio::join!(server, client);
     }
 }
 
@@ -543,10 +533,7 @@ async fn temporary_summary_rejection_waits_and_retries_the_same_summary() -> any
         send(&mut ws, done("answer", say("done"))).await;
         Ok::<_, anyhow::Error>(())
     };
-    timeout(Duration::from_secs(10), async {
-        tokio::try_join!(server, agent.turn("current request", &control))
-    })
-    .await??;
+    tokio::try_join!(server, agent.turn("current request", &control))?;
     assert!(
         std::iter::from_fn(|| events.try_recv().ok())
             .any(|e| matches!(e, Event::Retry(s) if s.contains("429")))

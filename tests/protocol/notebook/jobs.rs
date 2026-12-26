@@ -1,13 +1,22 @@
-//! Process ownership checks run against a fresh loopback CLI. A grandchild
+//! Process ownership checks run against a fresh loopback agent. A grandchild
 //! holds an OS file lock so the assertion doesn't depend on PID reuse.
 use super::*;
-use std::{fs, path::Path, process::Command, time::Instant};
+use std::{fs, path::Path, process::Command};
+
+// Keep descendants blocked until their supervisor kills them. If a test
+// aborts (including a Bazel timeout), releasing this lock frees any orphan.
+fn fixture_lease(dir: &Path, mode: &str) -> Result<fs::File> {
+    fs::write(dir.join("fixture-mode"), mode)?;
+    let lease = fs::File::create(dir.join("lease"))?;
+    lease.lock()?;
+    Ok(lease)
+}
 
 #[test]
 #[ignore = "subprocess fixture for the process-tree tests"]
 fn tree_fixture() -> Result<()> {
     // Only the nested test invocation should launch a process.
-    if std::env::var_os("FREEHANDS_TREE_FIXTURE").is_none() {
+    if !Path::new("fixture-mode").is_file() {
         return Ok(());
     }
     let mode = fs::read_to_string("fixture-mode")?;
@@ -21,37 +30,26 @@ fn tree_fixture() -> Result<()> {
     #[cfg(unix)]
     if mode == "direct-session" {
         // A direct child, not an orphan. Darwin doesn't adopt grandchildren.
-        // SAFETY: only change this fixture's session and query its parent.
-        let parent = unsafe {
-            ensure!(
-                libc::setsid() > 0,
-                "setsid: {}",
-                std::io::Error::last_os_error()
-            );
-            libc::getppid()
-        };
-        let file = fs::File::create("leaf-lock")?;
-        file.lock()?;
-        fs::write("leaf-ready", b"ready")?;
-        // Bound the fixture even on a broken worker that exits before draining.
-        let until = Instant::now() + Duration::from_secs(10);
-        // SAFETY: getppid takes no arguments.
-        while unsafe { libc::getppid() } == parent && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        return Ok(());
+        // SAFETY: only change the session of this disposable fixture.
+        let sid = unsafe { libc::setsid() };
+        ensure!(sid > 0, "setsid: {}", std::io::Error::last_os_error());
     }
-    if std::env::var_os("FREEHANDS_FIXTURE_LEAF").is_some() {
+    if mode == "direct-session" || std::env::var_os("FREEHANDS_FIXTURE_LEAF").is_some() {
         let file = fs::File::create("leaf-lock")?;
         file.lock()?;
-        #[cfg(windows)]
         fs::write("leaf-pid", std::process::id().to_string())?;
         fs::write("leaf-ready", b"ready")?;
-        let until = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < until {
-            std::hint::spin_loop();
+        if let Ok(addr) = std::env::var("FREEHANDS_LEAF_READY") {
+            std::net::TcpStream::connect(addr)?;
         }
-        drop(file);
+        if matches!(mode.as_str(), "sample" | "finish") {
+            std::thread::spawn(|| {
+                loop {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        fs::File::open("lease")?.lock_shared()?;
         return Ok(());
     }
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -74,17 +72,14 @@ fn tree_fixture() -> Result<()> {
     if matches!(mode.as_str(), "exit" | "escape") {
         cmd.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-    }
-    let mut leaf = cmd.spawn()?;
-    if mode == "exit" || mode == "escape" {
-        let until = Instant::now() + Duration::from_secs(5);
-        while !Path::new("leaf-ready").exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let ready = std::net::TcpListener::bind("127.0.0.1:0")?;
+        cmd.env("FREEHANDS_LEAF_READY", ready.local_addr()?.to_string());
+        let _leaf = cmd.spawn()?;
+        ready.accept()?;
         // Deliberately exit without waiting for the helper.
         return Ok(());
     }
-    leaf.wait()?;
+    cmd.spawn()?.wait()?;
     Ok(())
 }
 
@@ -139,11 +134,15 @@ async fn tree(mode: &str) -> Result<()> {
         _ => "ocaml",
     })
     .await?;
-    fs::write(dir.path().join("fixture-mode"), mode)?;
+    let _lease = fixture_lease(dir.path(), mode)?;
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
-    let seconds = if mode == "timeout" { 2 } else { 30 };
+    let deadline = if mode == "timeout" {
+        " ~timeout_s:2"
+    } else {
+        ""
+    };
     let code = format!(
-        r#"let build = spawn ~timeout_s:{seconds} {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
+        r#"let build = spawn{deadline} {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
     );
     if mode == "bash" {
         let path = std::env::current_exe()?
@@ -169,7 +168,7 @@ async fn tree(mode: &str) -> Result<()> {
         .await?;
         ensure!(text.contains("[new notebook 0]"), "{text}");
     } else if mode == "foreground" {
-        let code = code.replace(&format!("spawn ~timeout_s:{seconds}"), "run");
+        let code = code.replace("spawn", "run");
         let args = json!({"action":"eval", "description":"foreground", "code":code});
         let calls = json!([{"type":"function_call", "name":"ocaml", "call_id":"launch", "arguments":args.to_string()}]);
         send(&mut ws, done("launch", calls)).await;
@@ -177,13 +176,7 @@ async fn tree(mode: &str) -> Result<()> {
         let text = eval(&mut ws, "launch", &code).await?;
         ensure!(text.contains("val build : int"), "{text}");
     }
-    timeout(Duration::from_secs(5), async {
-        while !dir.path().join("leaf-ready").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .context("grandchild did not start")?;
+    wait_for_file(&dir.path().join("leaf-ready")).await?;
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -201,13 +194,7 @@ async fn tree(mode: &str) -> Result<()> {
             if mode == "interrupt-await" {
                 let args = json!({"action":"eval","description":"wait for job","code":r#"let () = write "collecting" "yes" in await build;;"#});
                 send(&mut ws,done("collect",json!([{"type":"function_call","name":"ocaml","call_id":"collect","arguments":args.to_string()}]))).await;
-                timeout(Duration::from_secs(5), async {
-                    while !dir.path().join("collecting").exists() {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .context("await cell never started")?;
+                wait_for_file(&dir.path().join("collecting")).await?;
             }
             let pid = child.id().context("CLI exited early")?;
             // SAFETY: signal only our own unreaped test CLI, never a shared group.
@@ -251,7 +238,7 @@ async fn tree(mode: &str) -> Result<()> {
             } else if mode == "cancel" {
                 let text = eval(&mut ws, "kill", "cancel build;;").await?;
                 ensure!(text.contains("unit = ()"), "{text}");
-            } else if !matches!(mode, "finish" | "sample") {
+            } else {
                 let text = eval(&mut ws, "collect", "await build;;").await?;
                 let expected = if mode == "timeout" {
                     "int = 124"
@@ -259,39 +246,21 @@ async fn tree(mode: &str) -> Result<()> {
                     "int = 0"
                 };
                 ensure!(text.contains(expected), "{text}");
-            } else {
-                // A build can stay busy while the agent waits for a model reply.
-                tokio::time::sleep(Duration::from_millis(1100)).await;
             }
             send(&mut ws, done("finish", say("done"))).await;
         }
     }
-    let status = timeout(Duration::from_secs(6), child.wait()).await??;
+    let status = child.wait().await?;
     if !matches!(mode, "death" | "foreground" | "bash") && !mode.starts_with("interrupt") {
         ensure!(status.success(), "{status}");
     }
-    timeout(Duration::from_secs(3), async {
-        while lock.try_lock().is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .with_context(|| format!("{mode}: grandchild survived"))?;
+    lock.lock()
+        .with_context(|| format!("{mode}: grandchild lock"))?;
     if !matches!(mode, "death" | "foreground" | "bash") {
         let jobs = job_events(home.path())?;
         ensure!(jobs.len() == 1, "{mode}: {jobs:?}");
         let job = &jobs[0];
         ensure!(job["cpu_seconds"].is_number(), "{job}");
-        if matches!(mode, "finish" | "sample") {
-            ensure!(job["cpu"].as_f64().is_some_and(|x| x > 0.));
-            ensure!(job["ram"].as_f64().is_some_and(|x| x > 0.));
-            let peak = if cfg!(windows) {
-                "peak_job_commit_bytes"
-            } else {
-                "max_child_rss_bytes"
-            };
-            ensure!(job[peak].as_u64().is_some_and(|x| x > 0), "{job}");
-        }
         let reason = match mode {
             "exit" | "escape" => "exit",
             "timeout" => "timeout",
@@ -310,34 +279,85 @@ async fn javascript_timeout_drains_job_tree_before_reuse() -> Result<()> {
 async fn starlark_timeout_drains_job_tree_before_reuse() -> Result<()> {
     tree("starlark").await
 }
+// Run the agent in-process so the mock model can see the same live samples
+// as the inspector. Only finish the turn after observing this exact leaf.
+async fn measured_tree(mode: &str) -> Result<()> {
+    let (root, server, mut agent) = setup(Mode::Local).await;
+    agent.settings.tool = "ocaml".parse().expect("OCaml provider");
+    agent.settings.peering = false;
+    let _lease = fixture_lease(root.path(), mode)?;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let model = async {
+        let mut ws = accept_async(server.accept().await?.0).await?;
+        recv(&mut ws).await;
+        let code = format!(
+            r#"let build = spawn {exe} ["--ignored"; "--exact"; "notebook::jobs::tree_fixture"];;"#
+        );
+        let text = eval(&mut ws, "launch", &code).await?;
+        ensure!(text.contains("val build : int"), "{text}");
+        wait_for_file(&root.path().join("leaf-ready")).await?;
+        let pid: u32 = fs::read_to_string(root.path().join("leaf-pid"))?.parse()?;
+        loop {
+            let sampled = freehands::shell::active_processes().iter().any(|job| {
+                job["cpu"].as_f64().is_some_and(|x| x > 0.)
+                    && job["ram"].as_f64().is_some_and(|x| x > 0.)
+                    && job["members"].as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row["pid"] == pid && row["running"] == true)
+                    })
+            });
+            if sampled {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        send(&mut ws, done("finish", say("done"))).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (control, _) = Control::new();
+    tokio::try_join!(agent.turn("measure job", &control), model)?;
+    fs::File::open(root.path().join("leaf-lock"))?.lock_shared()?;
+    let jobs = job_events(&root.path().join("home"))?;
+    ensure!(jobs.len() == 1, "{mode}: {jobs:?}");
+    let job = &jobs[0];
+    ensure!(
+        job["reason"] == "cancelled" && job["cpu_seconds"].is_number(),
+        "{job}"
+    );
+
+    ensure!(job["cpu"].as_f64().is_some_and(|x| x > 0.));
+    ensure!(job["ram"].as_f64().is_some_and(|x| x > 0.));
+    let peak = if cfg!(windows) {
+        "peak_job_commit_bytes"
+    } else {
+        "max_child_rss_bytes"
+    };
+    ensure!(job[peak].as_u64().is_some_and(|x| x > 0), "{job}");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn job_samples_busy_grandchild_in_another_session() -> Result<()> {
-    tree("sample").await
+    measured_tree("sample").await
 }
 #[tokio::test]
 async fn turn_end_drains_and_measures_uncollected_jobs() -> Result<()> {
-    tree("finish").await
+    measured_tree("finish").await
 }
 #[cfg(unix)]
 #[tokio::test]
 async fn solo_bash_background_work_spans_fresh_shells_and_stops_at_turn_end() -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("bash").await?;
     let launch = r#"export ONLY_HERE=1
-nohup bash -c 'while ! test -e go; do sleep 0.05; done; echo ready; exec sleep 30' </dev/null >log 2>&1 & echo $! >pid"#;
+mkfifo go ready hold
+nohup bash -c 'read -r _ <go; echo ready >ready; read -r _ <hold' </dev/null >log 2>&1 & echo $! >pid"#;
     let output = call_mode(&mut ws, "bash", "start", json!({"command":launch})).await?;
     ensure!(output.contains("[eval 0]"), "{output}");
     let check = r#"test -z "$ONLY_HERE" || exit 1
-: >go
-for i in {1..40}; do grep -q ready log && break; sleep 0.05; done
-cat log"#;
-    let output = call_mode(
-        &mut ws,
-        "bash",
-        "check",
-        json!({"command":check,"timeout_s":5}),
-    )
-    .await?;
+echo go >go
+cat ready"#;
+    let output = call_mode(&mut ws, "bash", "check", json!({"command":check})).await?;
     ensure!(
         output.contains("ready") && output.contains("[eval 0]"),
         "{output}"
@@ -350,11 +370,7 @@ cat log"#;
     let running = || unsafe { libc::kill(pid, 0) == 0 };
     ensure!(running());
     send(&mut ws, done("end", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     ensure!(!running(), "Bash job outlived its turn");
     Ok(())
 }
@@ -364,8 +380,7 @@ cat log"#;
 async fn peered_bash_drains_detached_writers_before_returning() -> Result<()> {
     let (dir, _home, mut child, mut ws) =
         start_exec("bash", tempfile::tempdir()?, false, &["--peer"]).await?;
-    let args =
-        json!({"action":"eval", "code":"nohup sleep 30 </dev/null >log 2>&1 & echo $! >pid"});
+    let args = json!({"action":"eval", "code":"mkfifo hold; nohup bash -c 'read -r _ <hold' </dev/null >log 2>&1 & echo $! >pid"});
     let output = call_mode(&mut ws, "bash", "start", args).await?;
     ensure!(output.contains("[eval 0]"), "{output}");
     let pid = fs::read_to_string(dir.path().join("pid"))?
@@ -376,11 +391,7 @@ async fn peered_bash_drains_detached_writers_before_returning() -> Result<()> {
         "Writer survived a peered tool call"
     );
     send(&mut ws, done("end", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
@@ -446,11 +457,7 @@ async fn launch_failures_release_slots_and_simultaneous_exits_preserve_history()
     .await?;
     ensure!(text.contains("unit = ()"), "{text}");
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(6), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     let jobs = job_events(home.path())?;
     assert_eq!(jobs.len(), 9);
     let mut outputs = std::collections::HashSet::new();
@@ -479,7 +486,12 @@ async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()>
             "1",
             "/bin/sh",
             "-c",
-            "trap 'sleep 0.4; exit 23' TERM; while :; do sleep 0.05; done",
+            // Block in a shell builtin (not a child that could swallow TERM).
+            // Require the supervisor to let the handler finish after TERM.
+            r#"mkfifo hold release
+exec 3<>hold
+trap ': >handling; read -r _ <release; exit 23' TERM
+read -r _ <&3"#,
         ])
         .env("FREEHANDS_JOB_GRACE_MS", "2000")
         .stdin(Stdio::piped())
@@ -501,16 +513,13 @@ async fn supervisor_unblocks_signals_and_allows_graceful_timeout() -> Result<()>
     let mut supervisor = command.spawn()?;
     let lease = supervisor.stdin.take().context("supervisor lease")?;
     let mut reply = supervisor.stdout.take().context("supervisor reply")?;
-    let result = timeout(Duration::from_secs(7), async {
-        let pid = reply.read_u32().await?;
-        let code = reply.read_i32().await?;
-        let timed_out = reply.read_u8().await?;
-        Ok::<_, std::io::Error>((pid, code, timed_out))
-    })
-    .await;
+    let pid = reply.read_u32().await?;
+    wait_for_file(&dir.path().join("handling")).await?;
+    tokio::fs::write(dir.path().join("release"), b"go\n").await?;
+    let code = reply.read_i32().await?;
+    let timed_out = reply.read_u8().await?;
     drop(lease);
     ensure!(supervisor.wait().await?.success());
-    let (pid, code, timed_out) = result??;
     ensure!(
         pid > 0 && code == 23 && timed_out == 1,
         "pid={pid} exit={code} timeout={timed_out}"
@@ -539,7 +548,7 @@ async fn detached_foreground_helper_preserves_bindings_and_managed_build() -> Re
 #[tokio::test]
 async fn starlark_drains_detached_helper_ignoring_term() -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("starlark").await?;
-    fs::write(dir.path().join("fixture-mode"), "escape")?;
+    let _lease = fixture_lease(dir.path(), "escape")?;
     fs::write(dir.path().join("ignore-term"), b"")?;
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
     let code = format!(
@@ -565,30 +574,30 @@ run({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
         ensure!(lock.try_lock().is_ok(), "detached helper survived cell");
     }
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(6), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }
 
 async fn foreground_cleanup(mode: &str) -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("ocaml").await?;
-    fs::write(dir.path().join("fixture-mode"), mode)?;
-    let start = r#"let build = spawn "git" ["-c"; "alias.probe=!while test ! -f go; do sleep 0.05; done; exit 7"; "probe"];;"#;
-    let text = eval(&mut ws, "start", start).await?;
+    let _lease = fixture_lease(dir.path(), mode)?;
+    let hold = hold_job(dir.path())?;
+    let start = format!("let build = spawn {};;", held_command()?);
+    let text = eval(&mut ws, "start", &start).await?;
     ensure!(text.contains("val build : int"), "{text}");
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
     let code = if mode == "direct-session" {
         format!(
             r#"let result =
+  let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let port = match Unix.getsockname listener with Unix.ADDR_INET (_, p) -> p | _ -> assert false in
+  Unix.putenv "FREEHANDS_LEAF_READY" (Printf.sprintf "127.0.0.1:%d" port);
   let _pid = Unix.create_process {exe} [|{exe}; "--ignored"; "--exact"; "notebook::jobs::tree_fixture"|]
     Unix.stdin Unix.stdout Unix.stderr in
-  let rec ready n = if Sys.file_exists "leaf-ready" then 0
-    else if n = 0 then failwith "helper did not start"
-    else (Unix.sleepf 0.01; ready (n - 1)) in
-  ready 400;;"#
+  let ready, _ = Unix.accept listener in
+  Unix.close ready; Unix.close listener; 0;;"#
         )
     } else {
         format!(
@@ -605,16 +614,15 @@ async fn foreground_cleanup(mode: &str) -> Result<()> {
     ensure!(lock.try_lock().is_ok(), "foreground helper survived cell");
     let text = eval(
         &mut ws,
-        "collect",
-        r#"assert (not (poll build)); write "go" "yes"; result + await build;;"#,
+        "poll",
+        r#"assert (not (poll build)); write "go" "yes";;"#,
     )
     .await?;
+    ensure!(text.contains("unit = ()"), "{text}");
+    drop(hold);
+    let text = eval(&mut ws, "collect", "result + await build;;").await?;
     ensure!(text.contains("int = 7"), "{text}");
     send(&mut ws, done("finish", say("done"))).await;
-    ensure!(
-        timeout(Duration::from_secs(6), child.wait())
-            .await??
-            .success()
-    );
+    ensure!(child.wait().await?.success());
     Ok(())
 }

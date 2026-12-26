@@ -1,9 +1,25 @@
 use super::super::{client::PeerHandle, *};
 use crate::shell::{Args, Local, Runner, writers};
-use std::{fs, process::Command as Process};
+use std::{fs, process::Stdio};
+use tokio::{
+    net::TcpListener,
+    process::{ChildStdin, Command as Process},
+};
 use tokio_util::sync::CancellationToken;
 const CHILD: &str = "FH_TEST_INTERRUPTED_WRITER";
 const WAIT: Duration = Duration::from_secs(12);
+
+// Called from the real Bash tool after its write. The controlling test keeps
+// the socket open until the owner has died; supervisor cleanup stops us.
+#[test]
+fn writer_ready() -> Result<()> {
+    use std::io::Read;
+    if let Ok(addr) = std::env::var("FH_WRITER_READY") {
+        let mut socket = std::net::TcpStream::connect(addr)?;
+        socket.read_exact(&mut [0])?;
+    }
+    Ok(())
+}
 
 // Exercise the production owner, client and Bash runner in a separate process.
 #[tokio::test]
@@ -28,16 +44,20 @@ async fn writer_process() -> Result<()> {
     // exercise the gate with a tracked writer outside that lease, so a real
     // orphan must still drain before the workspace can be verified.
     #[cfg(unix)]
-    let _orphan = g.track(async {
-        let mut cmd = crate::shell::command("/bin/bash");
-        cmd.command_mut().current_dir(&root).args([
-            "-c",
-            "for i in {1..400}; do if test -e ../release; then printf second >> edit; exit 0; fi; sleep 0.05; done",
-        ]);
-        cmd.spawn()
-    }).await?;
+    let _orphan = g
+        .track(async {
+            let mut cmd = crate::shell::command("/bin/bash");
+            // Only the orphan inherits the release pipe. EOF on test failure
+            // also stops it without an arbitrary lifetime limit.
+            cmd.command_mut()
+                .current_dir(&root)
+                .stdin(Stdio::inherit())
+                .args(["-c", "read -r release && printf second >> edit"]);
+            cmd.spawn()
+        })
+        .await?;
     let args: Args = serde_json::from_value(serde_json::json!({
-        "command": "printf first > edit; sleep 20",
+        "command": r#"printf first > edit; "$FH_WRITER_PROBE" --exact peer::roster::gate::worker::tests::crash::writer_ready"#,
         "editing": ["edit"]
     }))?;
     g.track(Local::new(1).execute(&args, &root, &dir, &dir.join("out"), &cancel))
@@ -45,7 +65,8 @@ async fn writer_process() -> Result<()> {
     anyhow::bail!("expected parent to terminate owner")
 }
 
-async fn kill_writer(dir: &FsPath, sid: Uuid) -> Result<u64> {
+async fn kill_writer(dir: &FsPath, sid: Uuid) -> Result<(u64, ChildStdin)> {
+    let ready = TcpListener::bind("127.0.0.1:0").await?;
     fs::write(dir.join("sid"), sid.to_string())?;
     let mut child = Process::new(std::env::current_exe()?)
         .args([
@@ -54,41 +75,57 @@ async fn kill_writer(dir: &FsPath, sid: Uuid) -> Result<u64> {
             "--nocapture",
         ])
         .env(CHILD, dir)
+        .env("FH_WRITER_READY", ready.local_addr()?.to_string())
+        .env("FH_WRITER_PROBE", std::env::current_exe()?)
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
-    let deadline = Instant::now() + WAIT;
-    while fs::read(dir.join("work/edit")).unwrap_or_default() != b"first" {
-        ensure!(child.try_wait()?.is_none(), "child exited before editing");
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            child.wait()?;
-            anyhow::bail!("no Bash writer");
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let release = child.stdin.take().context("writer release pipe")?;
+    let _probe = tokio::select! {
+        connection = ready.accept() => connection?,
+        status = child.wait() => anyhow::bail!("writer exited before editing: {}", status?),
+    };
+    assert_eq!(fs::read(dir.join("work/edit"))?, b"first");
     let token = fs::read_to_string(dir.join("token"))?.parse()?;
     let quiet = writers::quiet(token, sid);
-    child.kill()?;
-    child.wait()?;
+    child.kill().await?;
     ensure!(!quiet?, "running writer was not tracked");
-    Ok(token)
+    Ok((token, release))
+}
+
+async fn release_writer(pipe: ChildStdin, token: u64, sid: Uuid) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut pipe = pipe;
+        pipe.write_all(b"release\n").await?;
+    }
+    #[cfg(windows)]
+    drop(pipe);
+    while !writers::quiet(token, sid)? {
+        tokio::task::yield_now().await;
+    }
+    Ok(())
 }
 
 #[tokio::test]
 async fn interrupted_writer_waits_for_children_and_reverification() -> Result<()> {
+    if crate::peer::roster::isolated_crash_case()? {
+        return Ok(());
+    }
     let dir = tempfile::tempdir()?;
     let resolved = crate::session::undo::resolved(dir.path())?;
     let home = resolved.as_path();
     let root = home.join("work");
     fs::create_dir(&root)?;
-    let mut survivor = PeerHandle::connect(home, &root, Uuid::new_v4()).await?;
+    let worker = Worker::start(home).await?;
+    let sid = Uuid::new_v4();
+    let mut survivor = worker.join(&root, sid).await?;
     let mut view = survivor.view().await?;
     let victim = Uuid::new_v4();
-    let token = kill_writer(home, victim).await?;
-    tokio::time::timeout(
-        WAIT,
-        view.wait_for(|v| v.peers.iter().any(|p| p.paths == ["."])),
-    )
-    .await??;
+    let (token, release) = kill_writer(home, victim).await?;
+    view.wait_for(|v| v.peers.iter().any(|p| p.paths == ["."]))
+        .await?;
     let old = survivor.observe().await?;
     let cancel = CancellationToken::new();
     let hash = <sha2::Sha256 as sha2::Digest>::digest(root.to_str().context("root")?);
@@ -102,7 +139,8 @@ async fn interrupted_writer_waits_for_children_and_reverification() -> Result<()
         // Force at least one sweep with no Git lock held. The orphan is
         // allowed to finish its last write even after its owner has died.
         drop(lock);
-        tokio::time::sleep(SWEEP + CONTROL_RETRY).await;
+        let sweep = worker.request(|r| Command::Sweep(sid, r)).await?;
+        assert!(matches!(sweep, Sweep::Interrupted(_)), "{sweep:?}");
         ensure!(!writers::quiet(token, victim)? && !git.join("HEAD").exists());
         assert!(
             survivor
@@ -113,12 +151,7 @@ async fn interrupted_writer_waits_for_children_and_reverification() -> Result<()
     }
     #[cfg(unix)]
     let lock = crate::storage::lock(&git.join("freehand.lock"))?;
-    fs::write(home.join("release"), b"")?;
-    let deadline = Instant::now() + WAIT;
-    while !writers::quiet(token, victim)? {
-        ensure!(Instant::now() < deadline, "orphan still active");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    release_writer(release, token, victim).await?;
     let blocked = survivor
         .reserve(
             &old,
@@ -161,16 +194,19 @@ async fn interrupted_writer_waits_for_children_and_reverification() -> Result<()
 
 #[tokio::test]
 async fn restart_after_sole_writer_crash_rechecks_before_resume() -> Result<()> {
+    if crate::peer::roster::isolated_crash_case()? {
+        return Ok(());
+    }
     let dir = tempfile::tempdir()?;
     let resolved = crate::session::undo::resolved(dir.path())?;
     let home = resolved.as_path();
     let root = home.join("work");
     fs::create_dir(&root)?;
     let sid = Uuid::new_v4();
-    kill_writer(home, sid).await?;
+    let (token, release) = kill_writer(home, sid).await?;
     #[cfg(unix)]
     assert!(PeerHandle::connect(home, &root, sid).await.is_err());
-    fs::write(home.join("release"), b"")?;
+    release_writer(release, token, sid).await?;
     let mut restarted = PeerHandle::connect(home, &root, sid).await?;
     assert!(restarted.observe().await?.alone());
     ensure!(home.join("snapshots").exists(), "missing verification");
@@ -261,12 +297,15 @@ async fn orphaned_roster_preserves_possible_survivor_then_recovers_once() -> Res
 async fn orphaned_roster_waits_for_surviving_writer_without_state() -> Result<()> {
     use crate::peer::roster::named_node;
     use sha2::{Digest, Sha256};
+    if crate::peer::roster::isolated_crash_case()? {
+        return Ok(());
+    }
     let dir = tempfile::tempdir()?;
     let home = crate::session::undo::resolved(dir.path())?;
     let root = home.join("work");
     fs::create_dir(&root)?;
     let sid = Uuid::new_v4();
-    let command = kill_writer(&home, sid).await?;
+    let (command, release) = kill_writer(&home, sid).await?;
     let hash = Sha256::digest(root.to_str().context("root")?);
     let scope = format!("fh/{}", &format!("{hash:x}")[..16]);
     let restore = preserve_roster(&home)?;
@@ -280,14 +319,9 @@ async fn orphaned_roster_waits_for_surviving_writer_without_state() -> Result<()
     }
     let path = restore()?;
     let result = PeerHandle::connect(&home, &root, sid).await;
-    fs::write(home.join("release"), b"")?;
     assert!(result.is_err_and(|e| e.to_string().contains("writer still active")));
     assert!(path.exists());
-    let deadline = Instant::now() + WAIT;
-    while !writers::quiet(command, sid)? {
-        ensure!(Instant::now() < deadline, "orphan still active");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    release_writer(release, command, sid).await?;
     let mut restarted = PeerHandle::connect(&home, &root, sid).await?;
     assert!(restarted.observe().await?.alone());
     assert!(home.join("snapshots").exists());

@@ -170,6 +170,13 @@ pub(super) async fn turn(
                         "Model connection interrupted. Check completed work before resuming.",
                     ));
                 }
+                None if e.is::<crate::agent::SubmissionTimeout>() => {
+                    return Err(Error::new(
+                        -32603,
+                        "Model submission timed out. The server may have received the request. \
+                         Check completed work before retrying.",
+                    ));
+                }
                 None => {
                     return Err(Error::new(
                         -32603,

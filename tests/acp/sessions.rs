@@ -157,7 +157,11 @@ async fn concurrent_sessions_reject_overlap_and_cancel_independently() {
     peer.ask(6, &first).await;
     let mut ws = accept(&server).await;
     request(&mut ws).await;
-    bash(&mut ws, "printf active; sleep 30").await;
+    let (code, ready) = barrier::command("printf active")
+        .await
+        .expect("tool barrier");
+    bash(&mut ws, &code).await;
+    let _blocked = ready.accept().await.expect("tool started");
     loop {
         let update = peer.read().await;
         if update["params"]["update"]["content"][0]["content"]["text"] == "active" {
@@ -187,7 +191,11 @@ async fn model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command() {
     peer.ask(4, &id).await;
     let mut ws = accept(&server).await;
     request(&mut ws).await;
-    bash(&mut ws, "echo started; sleep 30").await;
+    let (code, ready) = barrier::command("echo started")
+        .await
+        .expect("tool barrier");
+    bash(&mut ws, &code).await;
+    let _blocked = ready.accept().await.expect("tool started");
     loop {
         let msg = peer.read().await;
         if msg["params"]["update"]["sessionUpdate"] == "tool_call_update" {
@@ -223,20 +231,17 @@ async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
     let a = peer.new_session(&workspace, json!([])).await;
     let b = peer.new_session(&workspace, json!([])).await;
     let cli = async |args: &[&str]| -> anyhow::Result<String> {
-        let result = timeout(
-            WAIT,
-            Command::new(crate::host::executable())
-                .current_dir(&workspace)
-                .env("FREEHANDS_HOME", root.path().join("home"))
-                .env(
-                    "FREEHANDS_SESSION",
-                    root.path().join("home/sessions").join(&a),
-                )
-                .arg("peer")
-                .args(args)
-                .output(),
-        )
-        .await??;
+        let result = Command::new(crate::host::executable())
+            .current_dir(&workspace)
+            .env("FREEHANDS_HOME", root.path().join("home"))
+            .env(
+                "FREEHANDS_SESSION",
+                root.path().join("home/sessions").join(&a),
+            )
+            .arg("peer")
+            .args(args)
+            .output()
+            .await?;
         anyhow::ensure!(
             result.status.success(),
             "{:?}: {}",
@@ -299,9 +304,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     finish(&mut editor, "done").await;
     assert!(acp.reply(3).await.get("error").is_none());
     let (tui_server, mut terminal) = pty::start_terminal(&workspace, &home, false).await?;
-    terminal.until("Trust this folder").await;
-    terminal.type_keys("n");
-    terminal.until("Ask anything").await;
+    terminal.skip_project().await;
     terminal.type_keys("\x1bOQ"); // F2: live peer pane
     terminal.until("retire legacy_codec").await;
     terminal.type_keys("plan\r");
@@ -340,13 +343,7 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     terminal.until("A foo.md").await;
     acp.close().await;
     terminal.type_keys("/quit\r");
-    timeout(WAIT, async {
-        while terminal.child.try_wait()?.is_none() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        anyhow::Ok(())
-    })
-    .await??;
+    assert!(terminal.child.wait()?.success());
     assert_eq!(
         freehands::peer::run(&home, &workspace, freehands::peer::Command::List)?,
         "[]"

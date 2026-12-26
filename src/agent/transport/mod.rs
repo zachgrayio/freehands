@@ -32,6 +32,18 @@ impl std::fmt::Display for WebSocketClosed {
 
 impl std::error::Error for WebSocketClosed {}
 
+/// The server may have processed the request. Never replay it automatically.
+#[derive(Debug)]
+pub(crate) struct SubmissionTimeout(String);
+
+impl std::fmt::Display for SubmissionTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SubmissionTimeout {}
+
 pub(crate) use http::client_builder as http_builder;
 
 const WRITE: Duration = Duration::from_secs(30);
