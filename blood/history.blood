@@ -1,0 +1,203 @@
+/// SELF recovery is independent of the display journal. This reader never publishes
+/// a repaired document: only the eventual exclusive session owner may do that.
+namespace freehands
+
+@derive(std.Json)
+priv struct Document {
+    priv items: Vec<std.json.Value>
+    priv pending_tools: bool = false
+}
+
+@derive(std.Json)
+priv struct Pending {
+    priv version: u8
+    priv base: Option<Vec<u8>> = .None
+    priv full: bool = false
+    priv through: u64
+    priv rollback_through: Option<u64> = .None
+    priv items: Vec<std.json.Value>
+}
+
+@derive(Show, Eq)
+priv enum Broken { Document, Batch, Boundary, ForeignBase, Unavailable }
+
+priv struct History {
+    priv items: Vec<std.json.Value>
+    priv rollback: Option<Vec<std.json.Value>> = .None
+    priv repaired: u64 = 0
+}
+
+priv fn field(item: std.json.Value, key: str) -> str {
+    let v = item.get_view(key) ?? return ""
+    v.as_str() ?? ""
+}
+
+priv fn document(bytes: [u8]) -> Document fails { Broken } {
+    let doc = std.json.decode_bytes<Document>(bytes) ?? Document {
+        items: std.json.decode_bytes<Vec<std.json.Value>>(bytes) ?? fail Broken.Document,
+    }
+    for item in doc.items { if !item.is_object() { fail Broken.Document } }
+    doc
+}
+
+/// Consumed IDs stay in the index. Keep a separate order so synthesized
+/// interruptions always follow call order, independent of map internals.
+priv struct Pairs {
+    priv done: Map<str, bool> = Map.new<str, bool>()
+    priv order: Vec<str> = []
+}
+
+priv fn Pairs.accept(mut p: Pairs, item: std.json.Value) -> bool {
+    let kind = field(item, "type")
+    if kind != "function_call" && kind != "function_call_output" { return true }
+    let id = field(item, "call_id")
+    if id == "" { return false }
+    if kind == "function_call" {
+        if p.done.contains_str(id) { return false }
+        p.order.push(id.clone())
+        p.done.put(id, false)
+    } else {
+        if p.done.lookup_str(id) != .Some(false) { return false }
+        p.done.put(id, true)
+    }
+    true
+}
+
+priv fn paired(items: Vec<std.json.Value>) -> bool {
+    let p = Pairs {}
+    for item in items { if !p.accept(item) { return false } }
+    for id in p.order { if p.done.lookup_str(id) != .Some(true) { return false } }
+    true
+}
+
+priv fn repair(mut items: Vec<std.json.Value>) -> u64 {
+    let p = Pairs {}
+    let original = items.len()
+    items.retain(|item| p.accept(item))
+    let changes = original - items.len()
+    for id in p.order {
+        if p.done.lookup_str(id) == .Some(false) {
+            let output = std.json.object()
+            output.push("type", .Str { value: "function_call_output" })
+            output.push("call_id", .Str { value: id.clone() })
+            output.push("output", .Str { value: "[interrupted before completion]" })
+            items.push(output.finish())
+            changes += 1
+        }
+    }
+    changes
+}
+
+priv fn checkpoint(dir: str, name: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { Broken } {
+    let path = std.path.join(dir, name)
+    try { .Some(std.sys.Fs.read_regular_bounded_nofollow(path, 32 << 20)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .None }
+            fail Broken.Unavailable
+        }
+    }
+}
+
+priv fn Pending.suffix(p: Pending) -> u64 fails { Broken } {
+    let start = if p.full { p.through } else { 0 }
+    if start >= p.items.len() { fail Broken.Boundary }
+    if p.base is .Some(hash) && hash.len() != 32 { fail Broken.Batch }
+    if p.base is .None && !p.full { fail Broken.Batch }
+    match p.rollback_through {
+        .Some(_) => if p.version != 2 || !p.full || p.base is .None { fail Broken.Batch }
+        .None => if p.version != 1 { fail Broken.Batch }
+    }
+    let call = false
+    for i in 0..p.items.len() {
+        if !p.items[i].is_object() { fail Broken.Batch }
+        if i < start { continue }
+        let kind = field(p.items[i], "type")
+        if kind == "function_call_output" { fail Broken.Batch }
+        if kind == "function_call" { call = true }
+    }
+    if !call { fail Broken.Batch }
+    start
+}
+
+priv fn matches_at(items: Vec<std.json.Value>, offset: u64, other: Vec<std.json.Value>, start: u64) -> bool {
+    if start > other.len() || offset > items.len() || other.len() - start > items.len() - offset { return false }
+    for i in 0..other.len() - start { if items[offset + i] != other[start + i] { return false } }
+    true
+}
+
+priv fn append_from(mut items: Vec<std.json.Value>, other: Vec<std.json.Value>, start: u64) {
+    for i in start..other.len() { items.push(other[i].clone()) }
+}
+
+/// Before the first rename, replay exactly the suffix anchored to the bytes of
+/// last_good. After it, require the whole batch plus completed, paired results.
+priv fn recover_batch(move p: Pending, good: Option<std.bytes.Bytes>, live: Option<Document>) -> Option<History> fails { Broken } {
+    let start = p.suffix()?
+    let bytes = good ?? {
+        if p.base is .Some(_) { fail Broken.ForeignBase }
+        return .Some(History { items: move p.items })
+    }
+    let through = p.rollback_through ?? p.through
+    let digest = std.crypto.sha256(bytes.view_of())
+    if p.base is .Some(hash) && digest[0..32] == hash.view_of() {
+        if p.full && p.rollback_through is .None { return .Some(History { items: move p.items }) }
+        let base = document(bytes.view_of())?
+        if base.items.len() != through { fail Broken.Boundary }
+        append_from(mut base.items, p.items, start)
+        if p.rollback_through is .None { return .Some(History { items: move base.items }) }
+        return .Some(History { items: move p.items, rollback: .Some(move base.items) })
+    }
+    let completed = document(bytes.view_of())?
+    if completed.items.len() < through { fail Broken.Boundary }
+    let same = if p.full && p.rollback_through is .None {
+        matches_at(completed.items, 0, p.items, 0)
+    } else { matches_at(completed.items, through, p.items, start) }
+    if !same || !paired(completed.items) { fail Broken.ForeignBase }
+    let tail = completed.items.len() - through
+    if live is .Some(doc) && doc.items.len() >= tail && matches_at(doc.items, doc.items.len() - tail, completed.items, through) {
+        return .None
+    }
+    if p.rollback_through is .None { return .Some(History { items: move completed.items }) }
+    p.items.truncate(p.through)
+    append_from(mut p.items, completed.items, through)
+    .Some(History { items: move p.items, rollback: .Some(move completed.items) })
+}
+
+priv fn recover(dir: str) -> History needs { std.sys.Fs } fails { Broken } {
+    let live_bytes = checkpoint(dir, "transcript.json") ?? .None
+    let live: Option<Document> = if live_bytes is .Some(bytes) { (try document(bytes.view_of())).ok() } else { .None }
+    let pending = checkpoint(dir, "pending.json")?
+    let good_bytes = checkpoint(dir, "last_good.json") ?? {
+        if pending is .Some(_) { fail Broken.Unavailable }
+        .None
+    }
+    if pending is .Some(bytes) {
+        let p = std.json.decode_bytes<Pending>(bytes.view_of()) ?? fail Broken.Batch
+        if recover_batch(move p, good_bytes, live)? is .Some(history) { return history }
+    }
+    if live is .Some(doc) {
+        if good_bytes is .Some(bytes) && live_bytes is .Some(original) && original.view_of() != bytes.view_of() {
+            if (try document(bytes.view_of())).ok() is .Some(good) {
+                if good.pending_tools { return History { items: move good.items } }
+                if good.items != doc.items { return History { items: move doc.items, rollback: .Some(move good.items) } }
+            }
+        }
+        return History { items: move doc.items }
+    }
+    let bytes = good_bytes ?? fail Broken.Unavailable
+    let good = document(bytes.view_of())?
+    History { items: move good.items }
+}
+
+priv fn load_history(dir: str) -> History needs { std.sys.Fs } fails { Broken } {
+    let h = recover(dir)?
+    h.repaired = repair(mut h.items)
+    match move h.rollback {
+        .Some(items) => {
+            let fixed = items
+            let added = repair(mut fixed)
+            History { items: move h.items, repaired: h.repaired + added, rollback: .Some(move fixed) }
+        }
+        .None => History { items: move h.items, repaired: h.repaired }
+    }
+}

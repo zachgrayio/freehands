@@ -6,12 +6,13 @@ Freehands · Blood preview (read-only)
   freehands [--gui]                         Browse local sessions
   freehands sessions [list] [--all] [--limit N]
   freehands sessions export ID [--html]    Write the journal to stdout
+  freehands sessions check ID              Inspect SELF recovery without writing
 
 Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Help }
+priv enum Command { Tui, Gui, List, Export, Check, Help }
 
 priv struct Options {
     priv command: Command = .Tui
@@ -47,8 +48,8 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     if words.is_empty() || words == ["tui"] { o.command = .Tui }
     else if words == ["--gui"] { o.command = .Gui }
     else if words == ["sessions"] || words == ["sessions", "list"] { o.command = .List }
-    else if words.len() == 3 && words[0] == "sessions" && words[1] == "export" && !words[2].starts_with("-") {
-        o.command = .Export
+    else if words.len() == 3 && words[0] == "sessions" && (words[1] == "export" || words[1] == "check") && !words[2].starts_with("-") {
+        o.command = if words[1] == "export" { .Export } else { .Check }
         o.prefix = words[2].clone()
     } else { fail Usage {} }
     if o.html && o.command != .Export { fail Usage {} }
@@ -78,12 +79,24 @@ priv fn run(o: Options, home: str) -> u8 needs {
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
-    if o.command == .Export {
+    if o.command == .Export || o.command == .Check {
         let rows = inventory(home, .None)?
         let index = try { resolve(rows, o.prefix)? } catch {
             Lookup.Empty => { std.sys.Stdio.eprintln("Expected a session ID"); return 1 }
             Lookup.Missing => { std.sys.Stdio.eprintln("No matching session"); return 1 }
             Lookup.Ambiguous => { std.sys.Stdio.eprintln("Ambiguous session prefix"); return 1 }
+        }
+        if o.command == .Check {
+            if rows[index].mode != .Local { std.sys.Stdio.eprintln("Expected a SELF session"); return 1 }
+            let dir = std.path.join(std.path.join(home, "sessions"), rows[index].id)
+            let history = match try load_history(dir) {
+                .Ok(h) => h
+                .Err(reason) => { std.sys.Stdio.eprintln("Cannot recover session: $reason"); return 1 }
+            }
+            let fallback = history.rollback is .Some(_)
+            let report = "${history.items.len()} items, ${history.repaired} repairs in memory, rollback: $fallback\n"
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(report)?
+            return 0
         }
         fill_title(mut rows[index], std.path.join(home, "sessions"))
         let _ = std.sys.Stdio.write_out_or_broken_pipe(export_session(home, rows[index], o.html)?)?
