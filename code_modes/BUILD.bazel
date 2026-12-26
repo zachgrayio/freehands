@@ -3,8 +3,6 @@ load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 
 exports_files([
     "bundle.rs",
-    "examples/python/plugin.toml",
-    "examples/python/worker.py",
     "optional/babashka/mise.lock",
     "optional/babashka/mise.toml",
     "optional/babashka/plugin.toml",
@@ -60,6 +58,7 @@ py_test(
 filegroup(
     name = "optional_sources",
     srcs = [
+        "//code_modes/optional/python:provider",
         "optional/babashka/mise.lock",
         "optional/babashka/mise.toml",
         "optional/babashka/worker.clj",

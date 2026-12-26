@@ -316,21 +316,25 @@ fn auto_boot_and_code_menu_offer_only_missing_optional_workers() -> anyhow::Resu
     assert!(!snapshot(&mut ui, 100, 24).contains("Optional code modes"));
     ui.offer_optional_modes(home, ToolMode::auto());
     let screen = snapshot(&mut ui, 100, 24);
-    assert!(screen.contains("Optional code modes: babashka, nbb"));
+    assert!(screen.contains("Optional code modes: babashka, nbb, python"));
     assert!(screen.contains("/settings"));
     ui.prompt.set("/code ");
     ui.prompt.suggest();
-    let screen = snapshot(&mut ui, 80, 24);
-    for id in ["babashka", "nbb"] {
+    for id in ["babashka", "nbb", "python"] {
+        assert!(ui.prompt.menu.contains(&format!("/code {id}")));
+        assert!(!ui.prompt.menu.contains(&format!("/code view {id}")));
+    }
+    // The complete menu can span more than one page.
+    for id in ["babashka", "nbb", "python"] {
         let command = format!("/code {id}");
+        ui.prompt.set(&command);
+        ui.prompt.suggest();
+        let screen = snapshot(&mut ui, 80, 24);
         assert!(
             screen
                 .lines()
                 .any(|row| row.contains(&command) && row.contains("Install via mise"))
         );
-        assert!(!ui.prompt.menu.contains(&format!("/code view {id}")));
-        ui.prompt.set(&command);
-        ui.prompt.suggest();
         let submit = ui.input(InputEvent::Key(KeyEvent::new(
             KeyCode::Enter,
             KeyModifiers::NONE,
@@ -352,7 +356,7 @@ fn auto_boot_and_code_menu_offer_only_missing_optional_workers() -> anyhow::Resu
     (ui.prompt.code_modes, ui.prompt.pending_modes) = ToolMode::catalog(home, |_| {})?;
     ui.offer_optional_modes(home, ToolMode::auto());
     let screen = snapshot(&mut ui, 100, 24);
-    assert!(screen.contains("Optional code modes: nbb") && !screen.contains("babashka"));
+    assert!(screen.contains("Optional code modes: nbb, python") && !screen.contains("babashka"));
     assert_eq!(
         ui.prompt
             .pending_provider("babashka")
@@ -382,7 +386,11 @@ fn code_menu_promotes_newly_registered_modes_before_auto() -> anyhow::Result<()>
             .iter()
             .map(|m| format!("/code {}", m.name()))
             .collect();
-        expected.extend(["/code auto".into(), "/code nbb".into()]);
+        expected.extend([
+            "/code auto".into(),
+            "/code nbb".into(),
+            "/code python".into(),
+        ]);
         assert_eq!(ui.prompt.menu, expected);
     }
     Ok(())

@@ -84,9 +84,9 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ### Pluggable Code Mode Protocol
 
-Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [protocol v1 reference](docs/code-mode-protocol.md).
 
-Freehands also ships optional [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
+Freehands also ships optional [Python](code_modes/optional/python/README.md) (NumPy and Polars), [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
 
 ### Peering
 

@@ -1,0 +1,23 @@
+name = "python"
+label = "Python"
+protocol = 1
+command = "{tool:python}"
+args = ["-I", "-B", "-u", "-X", "utf8", "{plugin}/worker.py"]
+python_requirements = true
+table_cache = true
+description = "Evaluate Python in a persistent notebook with NumPy, Polars and native Freehands helpers."
+auto_description = "Persistent CPython for dataframes, numerical work, scripting and file edits. NumPy (np), Polars (pl), Path, json, re and native helpers are ready. Example: df = pl.read_parquet('data.parquet')\ndf.group_by('kind').len()"
+
+[editor]
+extension = "py"
+example = "x = np.arange(10)\nx.mean()"
+keywords = "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield print len range list dict enumerate zip np pl Path json re fh read write read_lines read_many replace_once count_matches parallel parallel_capture run spawn poll wait cancel"
+
+[capabilities]
+persistent = true
+bindings = true
+diagnostics = true
+inspect = true
+stack = true
+pop = true
+managed_jobs = true

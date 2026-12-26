@@ -73,6 +73,16 @@ python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11")
 use_repo(python, "python_3_11")
 
+# Test the data prelude with locked wheels. These are not bundled with Freehands.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip", dev_dependency = True)
+pip.parse(
+    hub_name = "notebook_wheels",
+    python_version = "3.11",
+    requirements_lock = "//code_modes/optional/python:requirements.txt",
+    download_only = True,
+)
+use_repo(pip, "notebook_wheels")
+
 optional_runtimes = use_extension("//bazel:optional_runtimes.bzl", "optional_runtimes", dev_dependency = True)
 use_repo(optional_runtimes, "optional_bb", "optional_nbb")
 
@@ -254,6 +264,12 @@ crate.annotation(crate = "xkbcommon", link_deps = ["@system_xkb//:xkb"])
     "zgui-wgpu",
     "zgui-wgsl",
 ]]
+
+# Build an importable stable-ABI extension; never probe host Python or link libpython on Unix.
+[crate.annotation(
+    crate = name,
+    build_script_env = {"PYO3_NO_PYTHON": "1", "PYO3_BUILD_EXTENSION_MODULE": "1"},
+) for name in ["pyo3-build-config", "pyo3-ffi", "pyo3"]]
 
 # Use declared tool and data inputs rather than machine-specific paths.
 crate.annotation(

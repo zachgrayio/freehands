@@ -32,7 +32,7 @@ fn install(home: &Path, script: &str) -> Result<()> {
     } else {
         python
     };
-    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+    let spec = include_str!("fixture/plugin.toml")
         .replace("\"/usr/bin/python3\"", &serde_json::to_string(&python)?);
     fs::write(dir.join("plugin.toml"), spec)?;
     fs::write(dir.join("worker.py"), script)?;
@@ -104,7 +104,7 @@ async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
     let workspace = tempfile::tempdir()?;
-    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    let worker = include_str!("fixture/worker.py");
     install(home, worker)?;
     let config = home.join("config.json");
     let initial = r#"{"auto_providers":["python"]}"#;
@@ -114,7 +114,7 @@ async fn mise_settings_can_extend_a_live_custom_registry() -> Result<()> {
     // Drop in a new worker *after* the initial custom registry was loaded.
     let dir = home.join("code_modes/extra");
     fs::create_dir(&dir)?;
-    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
+    let spec = include_str!("fixture/plugin.toml")
         .replace("/usr/bin/python3", "{tool:python}")
         .replace("name = \"python\"", "name = \"extra\"");
     fs::write(dir.join("plugin.toml"), spec)?;
@@ -184,7 +184,7 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
     let bin = home.join("bin");
     fs::create_dir(&dir)?;
     fs::create_dir(&bin)?;
-    let manifest = include_str!("../../../code_modes/examples/python/plugin.toml")
+    let manifest = include_str!("fixture/plugin.toml")
         .replace("/usr/bin/python3", "{tool:python}")
         .replace("worker.py\"]", "worker.py\", \"{tool:python}\"]");
     fs::write(dir.join("plugin.toml"), &manifest)?;
@@ -231,6 +231,12 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
     fake_mise(&bin)?;
     fs::write(
         dir.join("plugin.toml"),
+        format!("python_requirements = true\n{manifest}"),
+    )?;
+    rejected(add()?, "Missing requirements.txt")?;
+    ensure!(!calls.exists());
+    fs::write(
+        dir.join("plugin.toml"),
         manifest.replace("{tool:python}", "{tool:--help}"),
     )?;
     rejected(add()?, "Invalid tool name")?;
@@ -267,7 +273,7 @@ sys.exit(1)
     fs::remove_file(script)?;
     rejected(run(&args, Path::new("plugin.toml"))?, "absolute path")?;
     // A valid prompt is insufficient: the handshake must match the manifest.
-    let worker = include_str!("../../../code_modes/examples/python/worker.py");
+    let worker = include_str!("fixture/worker.py");
     fs::write(
         dir.join("worker.py"),
         worker.replace("\"bindings\": True", "\"bindings\": False"),
@@ -350,14 +356,10 @@ fn private_host(dir: &Path) -> Result<std::path::PathBuf> {
 }
 
 fn pending_python(dir: &Path) -> Result<()> {
-    let spec = include_str!("../../../code_modes/examples/python/plugin.toml")
-        .replace("/usr/bin/python3", "{tool:python}");
+    let spec = include_str!("fixture/plugin.toml").replace("/usr/bin/python3", "{tool:python}");
     fs::create_dir_all(dir)?;
     fs::write(dir.join("plugin.toml"), spec)?;
-    fs::write(
-        dir.join("worker.py"),
-        include_str!("../../../code_modes/examples/python/worker.py"),
-    )?;
+    fs::write(dir.join("worker.py"), include_str!("fixture/worker.py"))?;
     fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
     fs::write(dir.join("mise.lock"), "fixture")?;
     Ok(())
@@ -474,7 +476,7 @@ async fn auto_skips_bundled_cpp_when_only_the_prompt_works() -> Result<()> {
     // Stage a private bundle so this works both with and without a system SDK.
     let dir = tempfile::tempdir()?;
     let home = dir.path().join("home");
-    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+    let worker = include_str!("fixture/worker.py")
         .replace("name=\"python\"", "name=\"cpp\"")
         .replace(
             "        send(type=\"ready\"",
@@ -545,10 +547,7 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
             .status()?
             .success()
     );
-    install(
-        home.path(),
-        include_str!("../../../code_modes/examples/python/worker.py"),
-    )?;
+    install(home.path(), include_str!("fixture/worker.py"))?;
     assert!(cli(home.path(), &["list"])?.lines().any(|s| s == "python"));
     cli(home.path(), &["check", "python"])?;
     let (_dir, home, mut child, mut ws) = start_session("python", home).await?;
@@ -579,7 +578,7 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
     ensure!(child.wait().await?.success());
     cli(home.path(), &["remove", "python"])?;
     assert!(home.path().join("example plugin/worker.py").is_file());
-    assert!(!cli(home.path(), &["list"])?.contains("python"));
+    assert!(cli(home.path(), &["list"])?.contains("python (pending"));
     Ok(())
 }
 // Control actual interpreter handshakes over a second pipe. No polling or
@@ -587,7 +586,7 @@ async fn external_worker_registration_capabilities_and_reset() -> Result<()> {
 async fn inspector_fixture() -> Result<(tempfile::TempDir, TcpListener)> {
     let home = tempfile::tempdir()?;
     let control = TcpListener::bind("127.0.0.1:0").await?;
-    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+    let worker = include_str!("fixture/worker.py")
         .replace("name=\"python\"", "name=\"warm\"")
         .replace(
             "\"persistent\": True",
@@ -853,7 +852,7 @@ fn worker_rejects_invalid_or_oversized_greetings() -> Result<()> {
 #[tokio::test]
 async fn stateless_worker_and_descriptor_mismatch() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let worker = include_str!("../../../code_modes/examples/python/worker.py")
+    let worker = include_str!("fixture/worker.py")
         .replace(
             "\"persistent\": True, \"bindings\": True, \"diagnostics\": True",
             "",
@@ -891,10 +890,7 @@ async fn stateless_worker_and_descriptor_mismatch() -> Result<()> {
 #[tokio::test]
 async fn external_worker_cannot_keep_a_detached_child_between_cells() -> Result<()> {
     let home = tempfile::tempdir()?;
-    install(
-        home.path(),
-        include_str!("../../../code_modes/examples/python/worker.py"),
-    )?;
+    install(home.path(), include_str!("fixture/worker.py"))?;
     let (_dir, _home, mut child, mut ws) = start_session("python", home).await?;
     let control = TcpListener::bind("127.0.0.1:0").await?;
     // Pass a connected socket only to the detached process. Its closure
@@ -923,7 +919,7 @@ with socket.create_connection(('127.0.0.1', {})) as sock:
 async fn stall_worker(home: &Path, phase: &str) -> Result<TcpListener> {
     let control = TcpListener::bind("127.0.0.1:0").await?;
     let send = format!("        send(type=\"{phase}\"");
-    let template = include_str!("../../../code_modes/examples/python/worker.py");
+    let template = include_str!("fixture/worker.py");
     ensure!(template.contains(&send), "worker has no {phase} handshake");
     let port = control.local_addr()?.port();
     let worker = template.replace(
@@ -986,8 +982,7 @@ async fn switch_cancels_stalled_handshake_before_discarding_current_mode() -> Re
 async fn inspector_counts_successes_without_optional_depth() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
-    let worker =
-        include_str!("../../../code_modes/examples/python/worker.py").replace("depth=depth, ", "");
+    let worker = include_str!("fixture/worker.py").replace("depth=depth, ", "");
     install(home.path(), &worker)?;
     let (server, mut term) =
         super::super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "python"]).await?;
@@ -1073,10 +1068,10 @@ fn install_shipped(home: &Path, id: &str, runtime: &Path, nbb: Option<&Path>) ->
 }
 
 #[test]
-fn mise_babashka_and_nbb_are_pending_without_setup() -> Result<()> {
+fn shipped_mise_providers_are_pending_without_setup() -> Result<()> {
     let home = tempfile::tempdir()?;
     let list = cli(home.path(), &["list"])?;
-    for id in ["babashka", "nbb"] {
+    for id in ["babashka", "nbb", "python"] {
         let expected = format!("{id} (pending: code_mode install {id})");
         ensure!(list.lines().any(|line| line == expected), "{list}");
         let error = cli(home.path(), &["install", id]).expect_err("approval required");
@@ -1136,6 +1131,12 @@ fn mise_shipped_manifests_and_locks_stay_in_sync() -> Result<()> {
             include_str!("../../../code_modes/optional/nbb/mise.toml"),
             include_str!("../../../code_modes/optional/nbb/mise.lock"),
             "node",
+        ),
+        (
+            "python",
+            include_str!("../../../code_modes/optional/python/mise.toml"),
+            include_str!("../../../code_modes/optional/python/mise.lock"),
+            "python",
         ),
     ] {
         let config: toml::Table = toml::from_str(config_src)?;
@@ -1212,6 +1213,70 @@ fn locked_runtime(rlocation: &str) -> Result<std::path::PathBuf> {
         path.display()
     );
     Ok(path)
+}
+
+// Install the staged Python provider against local, locked wheels. Only mise's
+// interpreter lookup is faked; venv, pip, the extension and the host are real.
+#[tokio::test]
+async fn python_notebook() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = home.path().join("code_modes/python");
+    fs::create_dir_all(&dir)?;
+    let shipped = Path::new(crate::host::executable())
+        .parent()
+        .context("host dir")?
+        .join("optional_code_modes/python");
+    for entry in fs::read_dir(shipped)? {
+        let entry = entry?;
+        if entry.path().is_file() {
+            fs::copy(entry.path(), dir.join(entry.file_name()))?;
+        }
+    }
+    for wheel in [
+        env!("FREEHANDS_TEST_NUMPY"),
+        env!("FREEHANDS_TEST_POLARS"),
+        env!("FREEHANDS_TEST_POLARS_RUNTIME"),
+    ] {
+        let wheel = locked_runtime(wheel)?;
+        fs::copy(&wheel, dir.join(wheel.file_name().context("wheel name")?))?;
+    }
+    let lock = dir.join("requirements.txt");
+    let requirements = fs::read_to_string(&lock)?;
+    fs::remove_file(&lock)?;
+    fs::write(lock, format!("--no-index\n--find-links .\n{requirements}"))?;
+    let python = locked_runtime(env!("FREEHANDS_TEST_PYTHON"))?;
+    install_shipped(home.path(), "python", &python, None)?;
+    let (_dir, _home, mut child, mut ws) = start_exec("python", home, true, &[]).await?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            "x = np.arange(6); df = pl.DataFrame({'n': x}); df.height",
+            "6",
+        ),
+        (
+            "eval",
+            "job = spawn('rg', ['--version']); print(wait(job).output)",
+            "ripgrep",
+        ),
+        ("inspect", "'df' in globals()", "False"),
+        ("pop", "", "Popped"),
+        ("eval", "df['n'].sum()", "15"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = call_mode(
+            &mut ws,
+            "python",
+            &format!("py{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(text.contains(expected), "{code}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
 }
 
 fn babashka() -> Result<std::path::PathBuf> {

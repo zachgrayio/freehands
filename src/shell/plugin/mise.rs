@@ -65,6 +65,53 @@ impl Plugin {
         Ok(tools)
     }
 
+    // Install into a fresh, private location, never the shared mise interpreter or
+    // a workspace environment. A venv must stay at its original absolute path.
+    async fn python_env(&mut self, home: &Path, dir: &Path) -> Result<tempfile::TempDir> {
+        let root = std::path::absolute(home.join("runtimes"))?;
+        std::fs::create_dir_all(&root)?;
+        let env = tempfile::Builder::new()
+            .prefix("python-")
+            .tempdir_in(root)?;
+        let mut create = command(&self.command);
+        create
+            .command_mut()
+            .args(["-I", "-m", "venv", "--without-pip"])
+            .arg(env.path());
+        run(create, "Creating Python environment").await?;
+        let python = env.path().join(if cfg!(windows) {
+            "Scripts/python.exe"
+        } else {
+            "bin/python"
+        });
+        // Use the locked interpreter's pip to install only hash-pinned wheels.
+        let mut install = command(&self.command);
+        install
+            .command_mut()
+            .current_dir(dir)
+            .args([
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "--disable-pip-version-check",
+                "--python",
+            ])
+            .arg(&python)
+            .args([
+                "install",
+                "--no-input",
+                "--no-deps",
+                "--only-binary=:all:",
+                "--require-hashes",
+                "-r",
+                "requirements.txt",
+            ]);
+        run(install, "Installing Python runtime wheels").await?;
+        self.command = python;
+        Ok(env)
+    }
+
     async fn provision(&mut self, dir: &Path, stage: &Path) -> Result<()> {
         let tools = self.tools()?;
         ensure!(
@@ -78,6 +125,11 @@ impl Plugin {
                 dir.display()
             );
         }
+        ensure!(
+            !self.python_requirements || dir.join("requirements.txt").is_file(),
+            "Missing requirements.txt in {}",
+            dir.display()
+        );
         let mise = which::which("mise").context(
             "Install mise (https://mise.jdx.dev) and put it on PATH before installing this provider",
         )?;
@@ -140,6 +192,7 @@ pub struct VerifiedInstall {
     mode: ToolMode,
     plugin: Plugin,
     target: PathBuf,
+    environment: Option<tempfile::TempDir>,
     registry: &'static Registry,
 }
 
@@ -147,6 +200,9 @@ impl VerifiedInstall {
     /// Publish only after the UI has accepted the result of the cancellable job.
     pub fn publish(self) -> Result<ToolMode> {
         self.plugin.persist(&self.target)?;
+        if let Some(env) = self.environment {
+            let _ = env.keep();
+        }
         self.registry.append(self.mode, self.plugin);
         Ok(self.mode)
     }
@@ -178,6 +234,11 @@ impl ToolMode {
         let mut plugin = Plugin::parse(&dir.join("plugin.toml"), self.name())?;
         let stage = tempfile::tempdir()?;
         plugin.provision(&dir, stage.path()).await?;
+        let environment = if plugin.python_requirements {
+            Some(plugin.python_env(home, &dir).await?)
+        } else {
+            None
+        };
         plugin.resolve(&dir)?;
 
         // A separate check process has its own immutable registry. Check the
@@ -194,6 +255,7 @@ impl ToolMode {
             mode: self,
             plugin,
             target,
+            environment,
             registry: Registry::user(home)?,
         })
     }

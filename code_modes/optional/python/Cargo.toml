@@ -1,0 +1,18 @@
+[package]
+name = "freehands_python"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "native.rs"
+
+[dependencies]
+anyhow.workspace = true
+freehands_code_mode = { workspace = true, features = ["worker"] }
+pyo3 = { workspace = true, features = ["abi3-py311", "anyhow"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
