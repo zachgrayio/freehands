@@ -7,6 +7,7 @@ Run these from the repository root:
 ```sh
 bazel test //blood:test //blood:workers_test
 bazel test //tests:blood_acp //tests:blood_state //tests:blood_mcp //tests:blood_protocol
+bazel run //blood:freehands -- worktree list  # status, active and recent sessions
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
 bazel run //blood:freehands -- sessions check ID   # inspect SELF recovery, no writes

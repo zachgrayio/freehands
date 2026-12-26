@@ -5,6 +5,7 @@ Freehands · Blood preview
 
   freehands rg [ARGS]...                    Search with the bundled Blood bgrep engine
   freehands [--gui]                         Browse local sessions
+  freehands worktree [list]                 Show checkout status, open and recent sessions
   freehands sessions [list] [--all] [--limit N]
   freehands sessions export ID [--html] [-o FILE]
   freehands sessions rename ID TITLE        Rename a closed session
@@ -33,7 +34,7 @@ Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
+priv enum Command { Tui, Gui, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
 
 priv struct Options {
     priv command: Command = .Tui
@@ -122,6 +123,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.prefix = words[1].clone()
     }
     else if words == ["--gui"] { o.command = .Gui }
+    else if words == ["worktree"] || words == ["worktree", "list"] { o.command = .Worktrees }
     else if words.len() == 2 && words[0] == "notebook" && valid_id(words[1]) {
         o.command = .Notebook
         o.prefix = words[1].clone()
@@ -197,6 +199,10 @@ priv fn run(o: Options, home: str) -> u8 needs { DarwinProcesses,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
     if o.command == .Exec || o.command == .Acp { return exec_cli(o, home)? }
+    if o.command == .Worktrees {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(worktree_report(home, std.sys.Fs.resolve(".")?)?)?
+        return 0
+    }
     if o.command == .Mcp {
         if o.mcp is .Invoke { query } { return invoke_cli(home, query)? }
         return mcp(home, o.mcp)?

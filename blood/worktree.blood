@@ -1,0 +1,52 @@
+/// src/workspace/worktree.rs: report only checkouts still registered with Git.
+namespace freehands
+
+priv fn worktree_dirty(tree: git.Repo) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    // An in-progress operation can have an empty diff, e.g. after resolving
+    // a merge by taking our copy. The state belongs to the individual checkout.
+    for marker in ["MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer/todo"] {
+        if std.sys.Fs.exists(std.path.join(tree.git_dir, marker))? { return true }
+    }
+    let entries = git.status.status(tree, git.status.Options {}) ?? fail std.sys.io(.Invalid, "Git status: ${tree.root}")
+    !entries.is_empty()
+}
+
+/// Match active_under: subdirectories and aliases count for active sessions,
+/// whereas only an exact checkout match belongs in the recent list.
+priv fn active_under(home: str, root: str, rows: Vec<Meta>) -> Vec<str> needs { std.sys.Fs, std.os.Libc } {
+    let active: Vec<str> = []
+    let sessions = std.path.join(home, "sessions")
+    for m in rows {
+        if !under_root(root, m.cwd) && !under_root(root, std.os.physical_path(m.cwd) ?? continue) { continue }
+        let path = std.path.join(std.path.join(sessions, m.id), "session.lock")
+        match try acquire(path, .ExclusiveNonBlocking) {
+            .Ok(lock) => release(move lock)
+            .Err(_) => active.push(m.id.clone())
+        }
+    }
+    active
+}
+
+priv fn worktree_report(home: str, cwd: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let repo = git.discover(cwd) ?? fail std.sys.io(.Invalid, "Not a Git repository")
+    if repo.bare { fail std.sys.io(.Invalid, "Bare repository") }
+    let trees = repo.worktrees()?
+    trees.sort_by(|a, b| std.Ord.cmp(a.root, b.root))
+    let rows = matching_sessions(home, .None)?
+    let lines: Vec<str> = []
+    for tree in trees {
+        let root = std.os.physical_path(tree.root) ?? fail std.sys.io(.Invalid, tree.root)
+        let name = (git.refs.head_branch(tree) ?? .None) ?? "detached"
+        let ids = active_under(home, root, rows)
+        let recent: Vec<str> = []
+        for m in inventory(home, .Some(root.clone()))? {
+            if ids.contains(m.id) || m.calls == 0 && m.title.is_empty() { continue }
+            recent.push(m.id[0..8].clone())
+            if recent.len() == 3 { break }
+        }
+        let suffix = if recent.is_empty() { "" } else { " · recent ${std.text.join(recent, " ")}" }
+        let state = if worktree_dirty(tree)? { "dirty" } else { "clean" }
+        lines.push("[$name] $root · $state · ${ids.len()} active ${std.text.join(ids, " ")}$suffix")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}

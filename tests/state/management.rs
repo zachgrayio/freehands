@@ -159,3 +159,84 @@ async fn removal_requires_unique_id_exclusive_access_and_confirmation() -> anyho
     assert!(home.join("trash").join(&id).exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn worktree_report_matches_registered_roots_and_nested_session_locks() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("home");
+    let main = tmp.path().join("main");
+    let linked = tmp.path().join("other checkout");
+    let nested = linked.join("nested");
+    fs::create_dir_all(&main)?;
+    let git = |args: &[&str]| -> anyhow::Result<()> {
+        let out = Command::new("git").current_dir(&main).args(args).output()?;
+        anyhow::ensure!(out.status.success(), "{args:?}: {out:?}");
+        Ok(())
+    };
+    git(&["init", "-q", "-b", "trunk"])?;
+    fs::write(main.join(".gitignore"), "ignored\n")?;
+    git(&["add", ".gitignore"])?;
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "base",
+    ])?;
+    git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "feat/report",
+        "--",
+        linked.to_str().unwrap(),
+    ])?;
+    fs::create_dir_all(&nested)?;
+    fs::write(linked.join("ignored"), "untracked but ignored")?;
+    let check = |args: &[&str]| -> anyhow::Result<String> {
+        let expected = freehands::workspace::worktree::list(&home, &nested)?;
+        let out = Command::new(crate::host::executable())
+            .current_dir(&nested)
+            .env("FREEHANDS_HOME", &home)
+            .args(args)
+            .output()?;
+        assert_eq!(success(out), format!("{expected}\n"));
+        Ok(expected)
+    };
+    let open = |cwd: &Path| {
+        Session::open(
+            &home,
+            cwd,
+            Mode::Local,
+            "model".into(),
+            "medium".into(),
+            None,
+        )
+    };
+    let linked = freehands::workspace::worktree::Layout::discover(&linked)?.current;
+    let resolved_nested = linked.join("nested");
+    let mut recent = open(&linked)?;
+    recent.meta.title = "linked session".into();
+    recent.save().await?;
+    let prefix = recent.meta.id[..8].to_owned();
+    drop(recent);
+    let mut live = open(&resolved_nested)?;
+    live.save().await?;
+    let report = check(&["worktree"])?;
+    assert!(
+        report.contains(&live.meta.id) && report.contains(&format!("recent {prefix}")),
+        "{report}"
+    );
+    assert_eq!(report.matches("· clean").count(), 2);
+    drop(live);
+    fs::write(nested.join("change"), "new file")?;
+    fs::write(main.join(".gitignore"), "changed\n")?;
+    git(&["add", ".gitignore"])?;
+    let report = check(&["worktree", "list"])?;
+    assert_eq!(report.matches("· dirty · 0 active").count(), 2);
+    Ok(())
+}
