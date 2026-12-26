@@ -20,7 +20,7 @@ def stage(dest: Path) -> None:
         files = runfiles.Create()
         dest.mkdir()
         for path in sys.argv[1:]:
-            shutil.copy(files.Rlocation(path), dest)
+            shutil.copy(files.Rlocation(path, source_repo=""), dest)
 
 
 class Worker(unittest.TestCase):
