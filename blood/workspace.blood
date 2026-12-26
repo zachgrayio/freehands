@@ -1,4 +1,4 @@
 /// Built in a disposable workspace with the pinned Blood sources, not the user's store.
 Workspace {
-    members: ["std", "pkg/toml", "pkg/verify", "pkg/ansi", "pkg/ui/tokens", "pkg/terminal", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/tui/gpu", "pkg/tui", "pkg/fuzzy", "freehands"]
+    members: ["std", "pkg/git", "pkg/walk", "pkg/diff", "pkg/toml", "pkg/verify", "pkg/ansi", "pkg/ui/tokens", "pkg/terminal", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/tui/gpu", "pkg/tui", "pkg/fuzzy", "freehands"]
 }

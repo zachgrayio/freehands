@@ -95,6 +95,7 @@ priv fn fill_title(mut m: Meta, root: str) needs { std.sys.Fs } {
         m.title = short_title(entry.text)
         false
     })).ok()
+    if m.title == "" && m.calls == 0 { m.title = badge(m.cwd) ?? "" }
 }
 
 /// Folder filtering and UUID verification happen before reading any journal.
@@ -115,13 +116,6 @@ priv fn inventory(home: str, cwd: Option<str>) -> Vec<Meta> needs { std.sys.Fs }
     rows
 }
 
-priv fn browse(home: str, cwd: Option<str>) -> Vec<Meta> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let root = std.path.join(home, "sessions")
-    let rows = inventory(home, cwd)?
-    for i in 0..rows.len() { fill_title(mut rows[i], root) }
-    rows.retain(|m| m.calls > 0 || m.title != "")
-    rows
-}
 
 @derive(Eq, Copy, Show)
 priv enum Lookup { Empty, Missing, Ambiguous }

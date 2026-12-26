@@ -71,12 +71,14 @@ priv fn home_dir() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(dir, ".freehands"))
 }
 
-priv fn list(rows: Vec<Meta>, o: Options) -> str {
+priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
     if rows.is_empty() { return if o.all { "No sessions yet.\n" } else { "No sessions here yet.\n" } }
     let out = ""
     for i in 0..std.num.min(rows.len(), o.limit) {
         let m = rows[i]
-        out.push("${m.id}  ${m.updated}  ${m.calls} calls  ${m.input} in  ${title(m)}")
+        let calls = pad("${m.calls}", 4)
+        let tokens = pad(std.text.fmt_f64_fixed_ties_even(m.input.to_f64() / 1e6, 2), 6)
+        out.push("${m.id}  ${timestamp(m.updated)}  $calls calls  ${tokens}M in  ${display_name(m)}")
         if o.all { out.push("  ${single(m.cwd)}") }
         out.push("\n")
     }
@@ -84,7 +86,7 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str {
 }
 
 priv fn run(o: Options, home: str) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.os.ExitCleanup,
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
     if o.command == .Providers { return provider_cli(home, o.prefix)? }
@@ -111,8 +113,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(export_session(home, rows[index], o.html)?)?
         return 0
     }
-    let cwd: Option<str> = if o.all { .None } else { .Some(std.sys.Fs.resolve(".")?) }
-    let rows = browse(home, cwd)?
+    let rows = project_rows(home, std.sys.Fs.resolve(".")?, o.all)?
     if o.command == .List {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(list(rows, o))?
         return 0
@@ -125,7 +126,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.os.ExitCleanup,
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
     } {
         let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }

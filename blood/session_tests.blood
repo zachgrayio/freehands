@@ -62,7 +62,7 @@ test "title fallback stops at first user and clips Unicode by scalar" {
             {"role":"user","text":"  $long\\nnot the title"}
             {"role":"user","text":"wrong title"}
             """)?
-        let rows = browse("/home", .None)?
+        let rows = project_rows("/home", "/repo", true)?
         assert rows[0].title == "${"界".repeat(79)}…"
     }
 }
@@ -81,7 +81,7 @@ test "journal export handles split rows, console fences, controls and HTML" {
             {"role":"diff","text":"../bad"}
             {"role":"assistant","text":"done"}
             """)?
-        let rows = browse("/home", .None)?
+        let rows = project_rows("/home", "/repo", true)?
         let md = export_session("/home", rows[0], false)?
         assert md.starts_with("# <hello>&\n\nFreehands session $FIRST")
         assert md.contains(long) && md.contains("````console\n$$ echo hi\n  ```\nred\n````")
@@ -90,6 +90,7 @@ test "journal export handles split rows, console fences, controls and HTML" {
         assert md.ends_with("## Model\n\ndone\n\n")
         let html = export_session("/home", rows[0], true)?
         assert html.contains("<title>&lt;hello&gt;&amp;</title>") && !html.contains("<hello>")
+        assert html.contains("</p>\n<h2>You</h2>")
         assert html.contains("<details><summary>shell</summary>")
     }
 }
@@ -124,5 +125,45 @@ test "TUI and desktop share selection and a sanitized cell grid" {
         let view = ui.View.new<Action>(32, 480.0, 216.0)
         desktop_draw(d, mut view)
         assert view.decl.paint_texts.len() > 0
+    }
+}
+
+test "registered sibling checkout is included and stale backlinks are ignored" {
+    provide { std.sys.MemFs } {
+        let admin = "/repo/.git/worktrees/topic"
+        std.sys.Fs.make_dir_all(admin)?
+        std.sys.Fs.make_dir_all("/linked")?
+        std.sys.write_text("/repo/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.write_text("/linked/.git", "gitdir: ../repo/.git/worktrees/topic\n")?
+        std.sys.write_text("$admin/gitdir", "../../../../linked/.git\n")?
+        std.sys.write_text("$admin/commondir", "../..\n")?
+        std.sys.write_text("$admin/HEAD", "ref: refs/heads/topic\n")?
+        let main = std.sys.Fs.resolve("/repo")?
+        let linked = std.sys.Fs.resolve("/linked")?
+        fixture(FIRST, main.replace("\\", "\\\\"), 1)?
+        fixture(SECOND, linked.replace("\\", "\\\\"), 2)?
+        let rows = project_rows("/home", main, false)?
+        assert rows.len() == 2 && rows[0].title == "[topic] (untitled)"
+        assert badge(linked) == .Some("topic")
+        assert project_rows("/home", linked, false)?[1].title == "[main] (untitled)"
+        std.sys.write_text("$admin/gitdir", "../missing/.git\n")?
+        assert project_rows("/home", main, false)?.len() == 1
+        assert project_rows("/home", main, true)?.len() == 2
+    }
+}
+
+test "session list column widths and scalar truncation are stable" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 0)?
+        let rows = inventory("/home", .None)?
+        rows[0].title = "界".repeat(61)
+        assert display_name(rows[0]) == "界".repeat(60)
+        assert pad("12345", 4) == "12345" && pad("5", 4) == "   5"
+        provide { std.sys.Clock.Fixed } {
+            let output = list(rows, Options { all: true })
+            assert output.contains("     2 calls    0.00M in  ")
+            assert output.ends_with("  /repo\n")
+            assert timestamp(std.u64.MAX) == "unknown date"
+        }
     }
 }

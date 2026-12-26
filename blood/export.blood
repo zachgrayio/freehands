@@ -78,6 +78,7 @@ priv fn export_session(home: str, m: Meta, html: bool) -> str needs { std.sys.Fs
         <h1>$heading</h1><p>${escape(info)}</p>
         """
     } else { "# $name\n\n$info\n\n" }
+    if html { out.push("\n") }
     let e = Export { html, out }
     replay(dir, |entry| {
         match entry.role {

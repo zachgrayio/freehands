@@ -81,7 +81,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     }
     execute(compiler, ["load", "--stage-only", "."], cwd, env)?
     if operation == "test" {
-        execute(compiler, ["test", "freehands/", "pkg/tui/gpu/"], cwd, env)?
+        execute(compiler, ["test", "freehands/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood"], cwd, env)?
         execute(input(args[4], manifest)?, ["--home", dir.clone(), "sessions", "list", "--all"], cwd, env)?
     } else {
         execute(compiler, ["build", operation.clone(), "freehands.main", "-o", input(args[4], manifest)?], cwd, env)?

@@ -5,6 +5,7 @@ Package {
     test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock]
     ffi: Ffi {}
     deps: [
+        Dep { name: "git", caps: [.Env, .Fs] }
         Dep { name: "toml" }
         Dep { name: "terminal", caps: [.Env], allow_ffi: true }
         Dep { name: "tui", caps: [.Env], allow_ffi: true }

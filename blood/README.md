@@ -31,7 +31,8 @@ bridge tests, and the built executable with a disposable home.
 
 `browser.blood` uses one `tui.View` for the console and desktop. The latter
 encodes the cell grid through `tui.gpu` rather than spawning a terminal.
-`session.blood` projects `session.json` without persisting that partial model.
+`workspace_sessions.blood` uses the fork’s pure Blood Git reader to validate
+registered sibling checkouts and attach branch labels. `session.blood` projects `session.json` without persisting that partial model.
 `export.blood` renders `journal.jsonl` plus referenced diffs, never model-private
 transcript items. Directory names and IDs must match. Missing or malformed
 IDs are not used as arbitrary paths.
