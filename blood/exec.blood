@@ -1,0 +1,182 @@
+/// Noninteractive SELF frontend. Keep provider IDs on disk, not in replayed
+/// model input. A continuation is local to this socket and this launch.
+namespace freehands
+
+priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
+    let o = Options { command: .Exec }
+    let e = ExecOptions {}
+    let action = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--self-continuation=true" => e.continuation = true
+            "--self-continuation=false" => e.continuation = false
+            "--json" => e.json = true
+            "--auth" | "--memory" | "--tool" | "--auto-providers" | "--home" | "--model" | "--effort" | "--max-turns" => {
+                if i >= args.len() || args[i].is_empty() { fail Usage {} }
+                let value = args[i].clone()
+                i += 1
+                match flag {
+                    "--home" => o.home = .Some(value)
+                    "--auth" => e.auth = value
+                    "--memory" => e.memory = value
+                    "--model" => e.model = value
+                    "--effort" => e.effort = value
+                    "--tool" if e.tool.is_empty() => e.tool = value
+                    "--auto-providers" if e.providers is .None => e.providers = .Some(value)
+                    "--max-turns" => { e.max_turns = std.num.parse_u64(value) ?? fail Usage {}; if e.max_turns == 0 { fail Usage {} } }
+                    _ => fail Usage {}
+                }
+            }
+            "exec" | "acp" if action.is_empty() => action = flag.clone()
+            _ => {
+                if action != "exec" || !e.prompt.is_empty() || flag.starts_with("-") && flag != "-" { fail Usage {} }
+                e.prompt = flag.clone()
+            }
+        }
+    }
+    if action.is_empty() { fail Usage {} }
+    if action == "acp" { o.command = .Acp }
+    if e.prompt.is_empty() { e.prompt = "-" }
+    o.exec = e
+    o
+}
+
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, history: Vec<std.json.Value>, start: u64, previous: str) -> str {
+    let input: Vec<std.json.Value> = []
+    if previous.is_empty() { input.push(message("developer", prompt)) }
+    for i in start..history.len() {
+        if replay_item(history[i]) is .Some(item) { input.push(item) }
+    }
+    let continuation = if previous.is_empty() { "" } else { "\"previous_response_id\":${std.json.encode(previous)}," }
+    """
+    {"type":"response.create","stream_id":"main","store":false,"include":["reasoning.encrypted_content"],
+     "prompt_cache_key":${std.json.encode(r.meta.id)},"model":${std.json.encode(r.meta.model)},
+     ${model_fields(policy, r.meta.effort)}
+     "tools":${std.json.encode(tools)},"parallel_tool_calls":true,${continuation}"input":${std.json.encode(input)}}
+    """
+}
+
+priv fn dispatch(mut slots: Vec<Option<std.sys.IoChild>>, r: Recording, modes: Route, call: Invocation, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs {
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let number = "0".repeat(3u64.saturating_sub("$turn".len()))
+    let path = std.path.join(r.dir, "outputs/t${number}${turn}_c$i.txt")
+    let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
+    match arguments(modes, call) {
+        .Invalid { text } => return text
+        .Help { index } => {
+            let p = modes.modes[index]
+            let instructions = provider_instructions(p, r.dir) ?? fail ModelError.Worker
+            row.output = instructions.replace("Your only tool is", "This provider is")
+            row.text = "${provider_label(p)} provider help"
+            row.command = "help ${p.name}"
+            std.sys.Fs.write_atomic(path, row.output)?
+        }
+        .Run { index, cell, seconds } => {
+            let p = modes.modes[index]
+            let start = std.sys.Clock.now()
+            let outcome = invoke_cell(mut slots, index, p, cell, seconds, r, path)?
+            let elapsed = std.text.fmt_f64_fixed_ties_even(std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9, 1)
+            if outcome.reset {
+                notes.push("[harness] The ${provider_label(p)} notebook was reset. Previous bindings are gone. File and process effects are unchanged.")
+            }
+            row.command = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
+            let title = if cell.description.trim_view().is_empty() { tool_title(row.command) } else { tool_title(cell.description) }
+            row.text = "$title · exit ${outcome.status} · ${elapsed}s"
+            row.exit = outcome.status
+            row.output = outcome.output
+        }
+    }
+    row.ts = now_ms() / 1000
+    append_row(r, row)?
+    calls += 1
+    row.output
+}
+
+priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTotals, calls: u64, answer: str) -> str {
+    if !o.json { return answer.clone() }
+    let cost = if usage.calls == usage.priced { std.json.encode(usage.cost) } else { "null" }
+    let name = if modes.auto { "auto" } else { modes.modes[0].name.clone() }
+    "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":0,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
+}
+
+priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, r: Recording, context: str) -> u8 needs {
+    std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let prompt = solo_prompt(modes, r.dir) ?? fail ModelError.Worker
+    let tools: Vec<std.json.Value> = []
+    let slots = Vec.new_linear<Option<std.sys.IoChild>>()
+    defer close_slots(move slots)
+    for p in modes.modes {
+        tools.push(headless_schema(p, modes.auto)?)
+        slots.push_linear(.None)
+    }
+    let prefix = begin_save(r, o.prompt, context)?
+    let conn = connect_responses(port)?
+    defer http.WsConn.abort(move conn)
+    let previous = ""
+    let start: u64 = 0
+    let usage = UsageTotals {}
+    let calls: u64 = 0
+    while usage.calls < o.max_turns {
+        let body = request_body(r, policy, tools, prompt, prefix.items, start, previous)
+        let (response, deltas) = socket_response(mut conn, body)?
+        let accepted = envelope(response, prefix.items)?
+        account(mut usage, policy, response)
+        begin_response(r, mut prefix, response, accepted)?
+        if o.continuation {
+            previous = field(response, "id")
+            start = prefix.items.len()
+        }
+        let notes: Vec<str> = []
+        for i in 0..accepted.calls.len() {
+            let call = accepted.calls[i]
+            let output = dispatch(mut slots, r, modes, call, usage.calls, i, mut notes, mut calls)?
+            prefix.items.push(tool_output(call.id, output))
+        }
+        for note in notes { prefix.items.push(message("developer", note)) }
+        prefix.items.push(message("developer", compact_meter(usage, r.meta.started)))
+        let pending = !accepted.calls.is_empty()
+        finish_response(r, mut prefix, usage, pending)?
+        if !pending {
+            let answer = if deltas.is_empty() { accepted.text } else { deltas }
+            let line = final_answer(o, r, modes, usage, calls, answer)
+            std.sys.Stdio.write_out("$line\n")?
+            return if accepted.refused { 1 } else { 0 }
+        }
+    }
+    fail ModelError.Limit
+}
+
+priv fn exec_cli(options: Options, home: str) -> u8 needs {
+    std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let o = options.exec.clone()
+    let cfg = config(home)?
+    let modes = route(o, cfg, registry(home)?)?
+    if options.command == .Acp { fail provider_error("ACP transport not yet available") }
+    if o.auth != "api" || o.memory != "self" { fail provider_error("Blood exec currently requires --auth api and --memory self") }
+    let port = loopback_port(std.sys.Env.var("OPENAI_BASE_URL") ?? "")?
+    if o.prompt == "-" {
+        let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
+        o.prompt = raw.into_str() ?? fail provider_error("Expected UTF-8")
+    }
+    if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
+    let cwd = std.sys.Fs.resolve(".")?
+    let context = solo_context(modes, home, cwd)
+    let id = std.Uuid.v4() ?? fail provider_error("session UUID")
+    if o.model.is_empty() { o.model = field(cfg, "model") }
+    if o.model.is_empty() { o.model = "gpt-6.3-astra" }
+    let policy = model_policy(o.model, cfg)?
+    let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?
+    defer close_recording(move r)
+    r.meta.title = ""
+    r.meta.effort = o.effort.clone()
+    try { exec_turn(o, policy, port, modes, r, context)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        reason => { std.sys.Stdio.eprintln("exec failed: $reason"); 1 }
+    }
+}

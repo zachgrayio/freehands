@@ -91,16 +91,8 @@ blood_build(
     mode = "--dev",
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
-    srcs = SOURCES,
-    visibility = ["//tools/distribution:__pkg__", "//tests:__pkg__"],
-)
-
-copy_to_directory(
-    name = "optional_code_modes",
-    srcs = ["//src/bin:optional_code_modes"],
-    root_paths = ["src/bin/optional_code_modes"],
-    out = "optional_code_modes",
-    visibility = ["//tests:__pkg__"],
+    srcs = SOURCES + ["//src:request_templates", "//src:session/models.json"],
+    visibility = ["//tools/distribution:__pkg__", "//src/bin:__pkg__"],
 )
 
 native_binary(
@@ -115,8 +107,8 @@ native_test(
     args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", ":host"]] + select({
         "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
         "//conditions:default": [],
-    }) + ["$(rlocationpath %s)" % f for f in SOURCES],
-    data = ["@blood_source//file", ":compiler", ":host"] + TOOLS + WINDOWS_CRT + SOURCES,
+    }) + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
+    data = ["@blood_source//file", ":compiler", ":host"] + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json"],
     src = ":driver",
 )
 

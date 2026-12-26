@@ -18,6 +18,7 @@ Freehands · Blood preview
   freehands code_mode remove NAME           Remove a managed registration
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
+  freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback SELF only)
   freehands ask MODEL --port PORT          Send stdin to a loopback Responses server
     --save                                 Record a new SELF session
     --allow-tool NAME                      Allow unsandboxed model code in a temporary directory
@@ -27,10 +28,11 @@ Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Help }
+priv enum Command { Tui, Gui, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
 
 priv struct Options {
     priv command: Command = .Tui
+    priv exec: ExecOptions = ExecOptions {}
     priv home: Option<str> = .None
     priv prefix: str = ""
     priv all: bool = false
@@ -51,6 +53,17 @@ priv struct Options {
 priv struct Usage {}
 
 priv fn parse(args: Vec<str>) -> Options fails { Usage } {
+    // Route global options before the command, never reinterpret positional
+    // arguments such as a session title or an MCP executable named "exec".
+    let first: u64 = 0
+    while first + 1 < args.len() && args[first] == "--home" { first += 2 }
+    if first < args.len() {
+        match args[first] {
+            "exec" | "acp" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
+            _ => ()
+        }
+    }
     let o = Options {}
     let words: Vec<str> = []
     let tail: Vec<str> = []
@@ -177,6 +190,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
     std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
+    if o.command == .Exec || o.command == .Acp { return exec_cli(o, home)? }
     if o.command == .Mcp { return mcp(home, o.mcp)? }
     if o.command == .Ask { return ask(o, home)? }
     if o.command == .AddMode || o.command == .InstallMode || o.command == .RemoveMode { return manage_provider(o, home)? }

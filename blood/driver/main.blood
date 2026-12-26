@@ -79,6 +79,16 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     for i in sources..args.len() {
         let src = input(args[i], manifest)?
         let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+        // Embed the same prompt assets as the Rust include_str! calls, without
+        // interpreting provider instructions or paths as template source.
+        if name.ends_with(".txt") || name == "models.json" {
+            let text = std.sys.Fs.read_text(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+            let key = name.split(".")[0].clone()
+            let literal = std.json.encode(text).replace("$$", "$$$$")
+            let code = "namespace freehands\npriv const ${key}_template: str = ${literal}\n"
+            std.sys.Fs.write_atomic(std.path.join(root, "${key}_template.blood"), code)?
+            continue
+        }
         let dest = match name {
             "host.blood" => std.path.join(cwd, "package.blood")
             "workspace.blood" => std.path.join(cwd, name)

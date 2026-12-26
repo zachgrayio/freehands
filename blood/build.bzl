@@ -33,6 +33,6 @@ blood_build = rule(
         "link_tools": attr.label_list(allow_files = True),
         "mode": attr.string(mandatory = True, values = ["compiler", "--dev", "--release"]),
         "out": attr.string(mandatory = True),
-        "srcs": attr.label_list(allow_files = [".blood"]),
+        "srcs": attr.label_list(allow_files = [".blood", ".txt", ".json"]),
     },
 )

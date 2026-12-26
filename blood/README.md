@@ -188,3 +188,21 @@ source and its tools untouched. See [optional providers](../docs/optional-code-m
 `mcp list`, `mcp add NAME --url URL`, `mcp add NAME -- COMMAND [ARGS]...` and
 `mcp remove NAME` share the reference `config.json` and `config.lock`. Registry
 edits do not start servers. MCP calls and the ACP host are not yet ported.
+
+### Noninteractive SELF compatibility
+
+Use the extracted host with a **trusted** local Responses WebSocket server:
+
+```sh
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$preview/freehands-blood.exe" \
+  --auth api --memory self --tool javascript --self-continuation=true exec 'Task'
+```
+
+Unlike the disposable `ask` fixture, `exec` permits **unsandboxed execution in
+the current directory** and writes a new locked session. Use a disposable
+checkout and separate `FREEHANDS_HOME`. No remote TLS or credentials, peer
+coordination, snapshots, live transcript edits or resume are supported here.
+Unsupported `--peer` is rejected, never silently treated as solo. The host
+uses the original prompt templates and model catalog compiled into the binary.
+The original Auto routing and external Python worker fixtures exercise the
+CLI, WebSocket requests, continuation, provider-specific state and reset.

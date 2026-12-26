@@ -1,0 +1,125 @@
+/// src/shell/cell.rs and src/agent/tools.rs: an invalid invocation is a
+/// paired model result, not a fatal transport error or a worker reset.
+namespace freehands
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CommandArgs { priv command: str, priv timeout_s: Option<u64> = .None }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CellArgs {
+    priv action: str
+    priv code: str = ""
+    priv description: str = ""
+    priv editing: Vec<str> = []
+    priv timeout_s: Option<u64> = .None
+}
+
+priv enum Dispatch {
+    Invalid { text: str }, Help { index: u64 }, Run { index: u64, cell: Cell, seconds: u64 },
+}
+
+priv fn arguments(r: Route, call: Invocation) -> Dispatch {
+    let index: u64 = 0
+    while index < r.modes.len() && r.modes[index].name != call.name { index += 1 }
+    if index == r.modes.len() {
+        let names: Vec<str> = []
+        for p in r.modes { names.push(p.name.clone()) }
+        return .Invalid { text: "Unknown tool: use ${std.text.join(names, ", ")}" }
+    }
+    let p = r.modes[index]
+    let prefix = "Invalid ${p.name} arguments: "
+    let a = if command_only(r) {
+        let cmd = std.json.decode<CommandArgs>(call.arguments) ?? return .Invalid { text: "${prefix}expected command" }
+        if cmd.command.trim_view().is_empty() { return .Invalid { text: "${prefix}Provide a command" } }
+        CellArgs { action: "eval", code: cmd.command, timeout_s: cmd.timeout_s }
+    } else { std.json.decode<CellArgs>(call.arguments) ?? return .Invalid { text: "${prefix}invalid cell" } }
+    let seconds = a.timeout_s ?? 120
+    if seconds < 1 || seconds > 86400 { return .Invalid { text: "${prefix}timeout_s must be 1..=86400" } }
+    if a.action == "help" {
+        if r.auto && a.code.trim_view().is_empty() && a.editing.is_empty() { return .Help { index } }
+        return .Invalid { text: "${prefix}Help requires auto mode and accepts neither code nor edits" }
+    }
+    let caps = p.capabilities
+    let action: CellAction = match a.action {
+        "eval" => .Eval
+        "inspect" if caps.inspect => .Inspect
+        "stack" if caps.stack => .Stack
+        "pop" if caps.pop => .Pop
+        _ => return .Invalid { text: "${prefix}Unsupported notebook action" }
+    }
+    if action == .Inspect || action == .Eval {
+        if a.code.trim_view().is_empty() { return .Invalid { text: "${prefix}Provide code for eval or inspect" } }
+        if action == .Inspect && !a.editing.is_empty() { return .Invalid { text: "${prefix}Use eval for edits; inspect is read-only" } }
+        if !p.terminator.is_empty() && !a.code.trim_end().ends_with(p.terminator) {
+            return .Invalid { text: "${prefix}Submit one phrase ending in ${p.terminator}" }
+        }
+    } else if !a.code.is_empty() || !a.editing.is_empty() {
+        return .Invalid { text: "${prefix}Stack and pop accept neither code nor edits" }
+    }
+    let cell = Cell { action, code: a.code, description: a.description, editing: a.editing }
+    .Run { index, cell, seconds }
+}
+
+priv fn preview_output(text: str, path: str) -> str {
+    if text.len() <= 40000 { return text.clone() }
+    let count: u64 = 0
+    let i: u64 = 0
+    let cut: u64 = 0
+    while i < text.len() {
+        i += std.bytes.utf8_step(text, i) ?? 1
+        count += 1
+        if count == 20000 { cut = i }
+        if text.len() > 160000 && cut > 0 { break }
+    }
+    if text.len() <= 160000 && count <= 40000 { return text.clone() }
+    let omitted = if text.len() > 160000 { "middle" } else { "${count - 40000} chars" }
+    let start = text.len()
+    for _ in 0..20000 {
+        start -= 1
+        while !boundary(text, start) { start -= 1 }
+    }
+    "${text[0..cut]}\n[$omitted truncated; full output: $path]\n${text[start..text.len()]}"
+}
+
+priv struct Outcome {
+    priv output: str
+    priv status: i32
+    priv reset: bool = false
+}
+
+/// Inspect never borrows the live child. Discard an unresponsive live
+/// interpreter before accepting another cell, not the other providers.
+priv fn invoke_cell(mut slots: Vec<Option<std.sys.IoChild>>, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str) -> Outcome needs {
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { ModelError } {
+    let slot = slots.swap_remove(index) ?? fail ModelError.Worker
+    let fresh = slot is .None
+    let inspect = cell.action == .Inspect
+    let deadline = std.sys.Clock.now().saturating_add(seconds * 1_000_000_000)
+    let result = try execute_cell(mut slot, p, r.meta.cwd, r.dir, cell, path, deadline)
+    if result is .Err(_) && !inspect { discard_worker(slot.take()) }
+    slots.push_linear(move slot)
+    slots.swap(index, slots.len_linear() - 1)
+    match move result {
+        .Ok(done) => {
+            let label = if inspect { "inspect" } else if !p.capabilities.persistent { "eval" } else if fresh { "new notebook" } else { "cell" }
+            let status = done.completed.status
+            Outcome { output: "${preview_output(done.output, path)}\n[$label $status]", status }
+        }
+        .Err(e) => {
+            let reason = if e is .Io { kind: .TimedOut } { "Timeout" } else { "Worker protocol error: $e" }
+            let note = if inspect { "inspect worker discarded" } else if p.turn_scoped { "background commands stopped" }
+                else if p.capabilities.persistent { "notebook reset, effects may persist" } else { "worker discarded" }
+            let partial = if (try std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20)).ok() is .Some(raw) {
+                preview_output(raw.into_str_lossy(), path)
+            } else { "" }
+            Outcome { output: "$partial\n[$reason; $note 124]", status: 124, reset: !inspect && p.capabilities.persistent }
+        }
+    }
+}
+
+priv fn close_slots(move slots: Vec<Option<std.sys.IoChild>>) needs { std.sys.Process } {
+    for slot in move slots { discard_worker(move slot) }
+}

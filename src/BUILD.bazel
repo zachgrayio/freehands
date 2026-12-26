@@ -3,10 +3,12 @@ load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("//bazel:host_test.bzl", "host_test")
 load("//code_modes:providers.bzl", "MODES")
 
+exports_files(["session/models.json"], visibility = ["//blood:__pkg__"])
+
 filegroup(
     name = "request_templates",
     srcs = glob(["agent/request/*.txt"]),
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//blood:__pkg__", "//tests:__pkg__"],
 )
 
 [rust_library(

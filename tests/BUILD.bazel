@@ -4,7 +4,7 @@ load("//bazel:host_test.bzl", "host_test")
 # Reuse the actual black-box tests and their Rust fixtures. Only the host
 # changes. Keep the complete reference suites enabled throughout the port.
 _RUST = "//src/bin:freehands"
-_BLOOD = "//blood:host"
+_BLOOD = "//src/bin:blood_test_host"
 
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
     ("state", _BLOOD, ["management::"]),
@@ -16,7 +16,12 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "mise_shipped_definitions_are_pending_until_installed_per_user",
         "mise_babashka_and_nbb_are_pending_without_setup",
         "worker_rejects_invalid_or_oversized_greetings",
-    ]]),
+        "external_worker_registration_capabilities_and_reset",
+        "stateless_worker_and_descriptor_mismatch",
+    ]] + [
+        "notebook::auto_provider_overrides_are_ordered_and_process_local",
+        "notebook::auto_cli_preserves_sql_across_other_calls_and_isolated_reset",
+    ]),
 ]
 
 [host_test(
@@ -42,7 +47,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
-    data = (["//blood:optional_code_modes"] if host == _BLOOD else []) + [
+    data = (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD else []) + [
         "//code_modes:bb-launcher",
         "@optional_bb//:bb",
         "@optional_nbb//:node",

@@ -36,10 +36,15 @@ priv struct DisplayRow {
     priv command: str = ""
     priv output: str = ""
     priv exit: i32 = 0
+    priv tool: str = ""
 }
 
 priv fn append_row(r: Recording, row: DisplayRow) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let data = std.json.encode(row)
+    let data = if row.role == "user" {
+        "{\"ts\":${row.ts},\"role\":\"user\",\"text\":${std.json.encode(row.text)},\"images\":[]}"
+    } else if row.role == "assistant" {
+        "{\"ts\":${row.ts},\"role\":\"assistant\",\"text\":${std.json.encode(row.text)}}"
+    } else { std.json.encode(row) }
     if data.len() >= 32 << 20 { fail std.sys.io(.Invalid, "journal row exceeds 32 MiB") }
     data.push("\n")
     std.sys.Fs.write_all(r.journal, data)?
@@ -52,7 +57,8 @@ priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Cloc
     meta.cached = u.cached
     meta.output = u.output
     meta.context = u.context
-    meta.cost_unknown = u.calls != 0
+    meta.cost = u.cost
+    meta.cost_unknown = u.calls != u.priced
     meta.updated = now_ms()
     std.sys.Fs.write_atomic(std.path.join(r.dir, "session.json"), std.json.encode(meta))?
 }
@@ -90,7 +96,7 @@ priv fn create_recording(home: str, source: NewSession, question: str) -> Record
 
 priv fn doc_bytes(items: Vec<std.json.Value>) -> str fails { std.sys.IoError } {
     if !paired(items) { fail std.sys.io(.Invalid, "unpaired transcript") }
-    let bytes = "{\"items\":${std.json.encode(items)}}"
+    let bytes = std.json.format_pretty("{\"items\":${std.json.encode(items)}}") ?? fail std.sys.io(.Invalid, "invalid transcript")
     if bytes.len() > 32 << 20 { fail std.sys.io(.Invalid, "transcript exceeds 32 MiB") }
     bytes
 }
@@ -127,8 +133,10 @@ priv struct SavedPrefix {
     priv hash: Option<[u8; 32]> = .None
 }
 
-priv fn begin_save(r: Recording, question: str) -> SavedPrefix needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let items: Vec<std.json.Value> = [message("user", question)]
+priv fn begin_save(r: Recording, question: str, context: str = "") -> SavedPrefix needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let items: Vec<std.json.Value> = []
+    if !context.is_empty() { items.push(message("developer", context)) }
+    items.push(message("user", question))
     append_row(r, DisplayRow { ts: now_ms() / 1000, role: "user", text: question.clone() })?
     let hash = mirror(r.dir, items, .None)?
     save_meta(r, UsageTotals {})?

@@ -1,0 +1,174 @@
+/// src/agent/request/{mod,body}.rs, headless SELF. One advertised route per
+/// launch. Neither historical tool names nor a model response can extend it.
+namespace freehands
+
+priv struct ExecOptions {
+    priv auth: str = ""
+    priv memory: str = "self"
+    priv tool: str = ""
+    priv providers: Option<str> = .None
+    priv continuation: bool = false
+    priv model: str = ""
+    priv prompt: str = ""
+    priv max_turns: u64 = 1000
+    priv json: bool = false
+    priv effort: str = "medium"
+}
+
+priv struct Route {
+    priv modes: Vec<Plugin> = []
+    priv auto: bool
+}
+
+priv fn command_only(r: Route) -> bool {
+    !r.auto && r.modes[0].command_description is .Some(_)
+}
+
+priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>) -> Route needs { std.sys.Env } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let tool = opts.tool.clone()
+    let list = opts.providers.clone()
+    if tool.is_empty() && list is .None { tool = std.sys.Env.var_non_empty("FREEHANDS_TOOL") ?? "" }
+    if opts.tool.is_empty() || opts.tool == "auto" {
+        if list is .None { list = std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") }
+    }
+    if list is .Some(csv) {
+        if !tool.is_empty() && tool != "auto" { fail provider_error("--auto-providers requires Auto; remove --tool or use --tool auto") }
+        tool = "auto"
+        for part in csv.split(",") {
+            let name = part.trim()
+            if name.is_empty() { fail provider_error("--auto-providers requires a comma-separated list of provider IDs") }
+            if name == "auto" { fail provider_error("auto is not a provider ID") }
+            if names.contains(name) { fail provider_error("Duplicate auto provider: $name") }
+            names.push(name)
+        }
+    } else {
+        if tool.is_empty() { tool = field(cfg, "tool") }
+        if tool.is_empty() { tool = "auto" }
+        if tool != "auto" { names.push(tool.clone()) }
+        else if cfg.get_view("auto_providers") is .Some(ids) && !ids.is_null() {
+            names = std.json.decode<Vec<str>>(std.json.encode(ids)) ?? fail provider_error("Invalid auto_providers")
+        } else {
+            for e in entries { if e.bundled && !e.pending { names.push(e.mode.name.clone()) } }
+        }
+    }
+    let r = Route { auto: tool == "auto" }
+    for name in names {
+        let before = r.modes.len()
+        for e in entries {
+            if e.mode.name == name && !e.pending { r.modes.push(e.mode.clone()); break }
+        }
+        if r.modes.len() == before { fail provider_error("Code mode not installed: $name") }
+    }
+    if r.modes.is_empty() { fail provider_error("No code modes installed") }
+    r
+}
+
+priv fn provider_label(p: Plugin) -> str { if p.label.is_empty() { p.name.clone() } else { p.label.clone() } }
+
+priv fn tool_description(p: Plugin, auto: bool) -> str {
+    if auto && p.auto_description is .Some(text) { return text.clone() }
+    if !p.description.is_empty() { return p.description.clone() }
+    let caps = p.capabilities
+    let where_ = if caps.persistent { "in the persistent notebook" } else { "in a fresh worker" }
+    let text = "Evaluate ${provider_label(p)} code $where_. The host provides ripgrep as `freehands rg` (executable path in FREEHANDS_EXE)."
+    if caps.inspect { text.push(" Use inspect for independent read-only evaluations in fresh workers.") }
+    if caps.stack { text.push(" Use stack to list cells.") }
+    if caps.pop { text.push(" Use pop to restore previous bindings.") }
+    text
+}
+
+priv fn headless_schema(p: Plugin, auto: bool) -> std.json.Value fails { ModelError } {
+    let desc = tool_description(p, auto)
+    let params = if !auto && p.command_description is .Some(text) {
+        desc = text.clone()
+        r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","description":"seconds before the command is killed"}},"required":["command"],"additionalProperties":false}"#
+    } else {
+        let caps = p.capabilities
+        let actions: Vec<str> = ["eval"]
+        let code = "${provider_label(p)} source for eval"
+        if caps.inspect { actions.push("inspect"); code.push(" or inspect") }
+        if caps.stack { actions.push("stack") }
+        if caps.pop { actions.push("pop") }
+        if auto { actions.push("help") }
+        code.push(".")
+        if !p.terminator.is_empty() { code.push(" End with ${p.terminator}.") }
+        if auto || caps.stack || caps.pop { code.push(" Use an empty string for other actions.") }
+        let timeout = "Timeout in seconds. Default: 120."
+        if caps.persistent {
+            timeout.push(if caps.inspect { " An inspect timeout discards only that worker. Other timeouts reset the notebook." } else { " A timeout resets the notebook." })
+        }
+        """
+        {"type":"object","description":"Model request validated against the selected provider's capabilities.",
+         "additionalProperties":false,"required":["action"],"properties":{
+         "action":{"type":"string","enum":${std.json.encode(actions)}},
+         "code":{"type":"string","description":${std.json.encode(code)}},
+         "timeout_s":{"type":"integer","format":"uint64","minimum":1,"maximum":86400,"description":${std.json.encode(timeout)}}}}
+        """
+    }
+    let tool = std.json.object()
+    tool.push("type", .Str { value: "function" })
+    tool.push("name", .Str { value: p.name.clone() })
+    tool.push("description", .Str { value: desc })
+    tool.push("parameters", std.json.Value.parse(params) ?? fail ModelError.Malformed)
+    tool.finish()
+}
+
+priv fn provider_instructions(p: Plugin, dir: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    let child = worker(p, dir, dir, 10)?
+    defer std.sys.IoChild.abort(move child)
+    let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?)?
+    if !reply.jobs.is_empty() { reply.instructions.push("\n${reply.jobs}") }
+    reply.instructions
+}
+
+priv fn solo_prompt(r: Route, dir: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    let tool = if r.auto {
+        let text = auto_template.trim_end()
+        let jobs: Vec<str> = []
+        for p in r.modes { if p.capabilities.managed_jobs { jobs.push(p.name.clone()) } }
+        if !jobs.is_empty() {
+            text.push("\nOverlap slow builds or tests with independent work using managed jobs in ${std.text.join(jobs, ", ")}. Use spawn in an eval without edits; collect or cancel in the same notebook and turn. See help for syntax.")
+        }
+        text
+    } else if command_only(r) { "Tool: ${r.modes[0].name}." }
+    else { provider_instructions(r.modes[0], dir)? }
+    // Expand only template slots, never braces in a path or provider text.
+    let parts = prompt_template.split("{tool}")
+    let tail = parts[1].replace("{edit_hint}", "").replace("{image_instruction}", "add it as an input_image part")
+    let start = parts[0].replace("{guidance}", "")
+    start.push(tool)
+    start.push(tail.replace("{transcript_path}", std.path.join(dir, "transcript.json")))
+    start
+}
+
+priv fn solo_context(r: Route, home: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let text = "<context>\n<environment>cwd: $cwd"
+    if !command_only(r) {
+        let os = if std.os.target() is .Windows { "windows" } else if std.os.target() is .MacOs { "macos" } else { "linux" }
+        let name = if r.auto { "auto (choose an advertised provider per call)" } else {
+            let p = r.modes[0]
+            if p.capabilities.persistent { "${provider_label(p)} notebook" } else { "${provider_label(p)} (stateless)" }
+        }
+        let present = if (try git.discover(cwd)).ok() is .Some(_) { "present" } else { "absent" }
+        let found: Vec<str> = []
+        let missing: Vec<str> = []
+        for command in ["git", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm", "go"] {
+            if std.sys.which(command, .AllowScripts) is .Some(_) { found.push(command.clone()) } else { missing.push(command.clone()) }
+        }
+        text.push("\nos: $os\ntool: $name\nAvailable via freehands: rg\n.git in cwd or ancestors: $present\nOn PATH: ${std.text.join(found, ", ")}\nNot on PATH: ${std.text.join(missing, ", ")}")
+    }
+    text.push("</environment>\n")
+    let path = std.path.join(home, "AGENTS.md")
+    if (try std.sys.Fs.read_regular_bounded_nofollow(path, 32000)).ok() is .Some(raw) {
+        if (try raw.into_str()).ok() is .Some(user) { text.push("<user_instructions>$user</user_instructions>\n") }
+    }
+    text.push("<skills>\n</skills>\n</context>")
+    text
+}
+
+priv fn compact_meter(u: UsageTotals, started: u64) -> str needs { std.sys.Clock } {
+    let minutes = (now_ms() / 1000).saturating_sub(started).to_f64() / 60.0
+    let elapsed = std.text.fmt_f64_fixed_ties_even(minutes, 1)
+    "[harness] turn ${u.calls} | context ${u.context} tokens | total in ${u.input} (cached ${u.cached}) out ${u.output} | $elapsed min elapsed"
+}

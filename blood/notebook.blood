@@ -109,12 +109,28 @@ priv struct CellResult {
     priv output: str
 }
 
-priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, output: str) -> CellResult needs { std.sys.Fs } fails { WireError } {
+priv fn tool_title(text: str) -> str {
+    let title = std.text.join(std.text.split_whitespace(text), " ")
+    let end: u64 = 0
+    for _ in 0..120 {
+        if end == title.len() { return title }
+        end += std.bytes.utf8_step(title, end) ?? 1
+    }
+    title[0..end].clone()
+}
+
+priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Clock, std.sys.Fs } fails { WireError } {
     let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
-    let reply = exchange(mut child, std.json.encode(request))?
+    if cell.action == .Inspect {
+        request.description = ""
+        request.env.push(["GIT_OPTIONAL_LOCKS", "0"])
+    } else if request.description.trim_view().is_empty() {
+        request.description = tool_title(cell.code)
+    }
+    let reply = exchange(mut child, std.json.encode(request), deadline)?
     // Never leave a worker waiting for a job grant. This preview owns no job pool.
     while field(reply, "type") == "job" && caps.managed_jobs {
-        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":{\"error\":\"Jobs unavailable in direct notebooks\"}}")?
+        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":{\"error\":\"Jobs unavailable in direct notebooks\"}}", deadline)?
     }
     let done = completed(caps, reply)?
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(output, 16 << 20)? } catch {
@@ -123,11 +139,11 @@ priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, outpu
     CellResult { completed: done, output: bytes.into_str_lossy() }
 }
 
-priv fn isolated(p: Plugin, cwd: str, session: str, cell: Cell, output: str) -> CellResult needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
-    let child = worker(p, cwd, session, 120)?
+priv fn isolated(p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    let child = worker(p, cwd, session, if deadline == 0 { 120 } else { 0 })?
     defer std.sys.IoChild.abort(move child)
-    initialize(p, mut child, false)?
-    submit(mut child, p.capabilities, cell, output)?
+    initialize(p, mut child, false, deadline)?
+    submit(mut child, p.capabilities, cell, output, deadline)?
 }
 
 priv fn discard_worker(move slot: Option<std.sys.IoChild>) needs { std.sys.Process } {
@@ -144,17 +160,17 @@ priv struct CellReport {
     priv changes: Vec<Change>
 }
 
-priv fn execute_cell(mut live: Option<std.sys.IoChild>, p: Plugin, cwd: str, session: str, cell: Cell, path: str) -> CellResult needs {
-    std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+priv fn execute_cell(mut live: Option<std.sys.IoChild>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs {
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { WireError } {
     if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
-        return isolated(p, cwd, session, cell, path)?
+        return isolated(p, cwd, session, cell, path, deadline)?
     }
     let ready = live is .Some(_)
-    let child = live.take() ?? worker(p, cwd, session, 120)?
+    let child = live.take() ?? worker(p, cwd, session, if deadline == 0 { 120 } else { 0 })?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
-    if !ready { initialize(p, mut child, false)? }
-    submit(mut child, p.capabilities, cell, path)?
+    if !ready { initialize(p, mut child, false, deadline)? }
+    submit(mut child, p.capabilities, cell, path, deadline)?
 }
 
 /// Keep one live interpreter per batch. Inspection always gets its own process.

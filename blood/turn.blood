@@ -63,6 +63,8 @@ priv fn replay_item(item: std.json.Value) -> Option<std.json.Value> {
 
 @derive(Copy)
 priv struct UsageTotals {
+    priv cost: f64 = 0.0
+    priv priced: u64 = 0
     priv calls: u64 = 0
     priv input: u64 = 0
     priv cached: u64 = 0
@@ -88,7 +90,7 @@ priv fn record_usage(mut u: UsageTotals, response: std.json.Value) {
     u.output = u.output.saturating_add(count(usage, "output_tokens") ?? 0)
 }
 
-priv struct Invocation { priv id: str, priv cell: Cell }
+priv struct Invocation { priv id: str, priv name: str, priv arguments: str, priv cell: Cell = Cell { action: .Eval } }
 priv struct Reply {
     priv items: Vec<std.json.Value> = []
     priv calls: Vec<Invocation> = []
@@ -103,6 +105,19 @@ priv struct Arguments { priv action: CellAction, priv code: str }
 /// Preflight the entire response, including the last call, before the first
 /// side effect. Reject worker-supplied results and IDs reused on earlier rounds.
 priv fn reply(response: std.json.Value, history: Vec<std.json.Value>, allowed: Option<Plugin>) -> Reply fails { ModelError } {
+    let result = envelope(response, history)?
+    for i in 0..result.calls.len() {
+        let p = allowed ?? fail ModelError.ToolUnavailable
+        if result.calls[i].name != p.name { fail ModelError.ToolUnavailable }
+        let args = std.json.decode<Arguments>(result.calls[i].arguments) ?? fail ModelError.InvalidCall
+        let cell = Cell { action: args.action, code: args.code }
+        if !valid_cell(cell, p.capabilities) { fail ModelError.InvalidCall }
+        result.calls[i].cell = cell
+    }
+    result
+}
+
+priv fn envelope(response: std.json.Value, history: Vec<std.json.Value>) -> Reply fails { ModelError } {
     let output = response.get_view("output") ?? fail ModelError.Malformed
     if !output.is_array() { fail ModelError.Malformed }
     let tracker = Pairs {}
@@ -113,13 +128,8 @@ priv fn reply(response: std.json.Value, history: Vec<std.json.Value>, allowed: O
         if !item.is_object() { fail ModelError.Malformed }
         match field(item, "type") {
             "function_call" => {
-                let p = allowed ?? fail ModelError.ToolUnavailable
-                if field(item, "name") != p.name { fail ModelError.ToolUnavailable }
                 if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall }
-                let args = std.json.decode<Arguments>(field(item, "arguments")) ?? fail ModelError.InvalidCall
-                let cell = Cell { action: args.action, code: args.code }
-                if !valid_cell(cell, p.capabilities) { fail ModelError.InvalidCall }
-                result.calls.push(Invocation { id: field(item, "call_id"), cell })
+                result.calls.push(Invocation { id: field(item, "call_id"), name: field(item, "name"), arguments: field(item, "arguments") })
             }
             "message" => {
                 if field(item, "role") != "assistant" { fail ModelError.Malformed }
@@ -149,15 +159,19 @@ priv fn result_item(id: str, result: CellResult) -> std.json.Value {
     while !boundary(result.output, end) { end -= 1 }
     let text = "[exit ${result.completed.status}]\n${result.output[0..end]}"
     if end < result.output.len() { text.push("\n[truncated]") }
+    tool_output(id, text)
+}
+
+priv fn tool_output(id: str, text: str) -> std.json.Value {
     let item = std.json.object()
     item.push("type", .Str { value: "function_call_output" })
     item.push("call_id", .Str { value: id.clone() })
-    item.push("output", .Str { value: text })
+    item.push("output", .Str { value: text.clone() })
     item.finish()
 }
 
 priv fn start_turn(model: str, question: str, mode: Option<Plugin>, dir: str) -> Request needs {
-    std.sys.Process, std.sys.Env, std.os.Libc,
+    std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc,
 } fails { ModelError } {
     let request = Request { model: model.clone(), input: [] }
     if mode is .Some(p) {

@@ -1,0 +1,70 @@
+namespace freehands
+
+test "exec selects the headless route without interpreting other subcommand arguments" {
+    let o = parse(["--auth", "api", "--memory", "self", "--tool", "sql", "--self-continuation=true", "exec", "task"])?
+    assert o.command == .Exec && o.exec.prompt == "task" && o.exec.tool == "sql" && o.exec.continuation
+    assert parse(["exec", "--auth", "api", "--json", "--max-turns", "4"])?.exec.max_turns == 4
+    assert parse(["sessions", "rename", "123", "exec"])?.label == "exec"
+    assert (try parse(["exec", "--peer", "task"])) is .Err
+    assert (try parse(["exec", "--max-turns", "0"])) is .Err
+    assert loopback_port("http://127.0.0.1:4567/v1/")? == 4567
+    for bad in ["http://127.0.0.1:0/v1", "http://127.0.0.1:80@other/v1", "http://localhost:80/v1", "https://127.0.0.1:1/v1", "http://127.0.0.1:1/v1/extra"] {
+        assert (try loopback_port(bad)) is .Err
+    }
+}
+
+test "headless tools omit editing and description, validate calls independently and do not require stack source" {
+    let p = plugin("$MANIFEST\n[capabilities]\npersistent = true\ninspect = true\nstack = true", "demo")?
+    let modes = Route { modes: [p.clone()], auto: true }
+    let tool = headless_schema(p, true)?
+    let params = tool.get_view("parameters") ?? fail Usage {}
+    let props = params.get_view("properties") ?? fail Usage {}
+    assert props.get_view("description") is .None && props.get_view("editing") is .None && tool.get_view("strict") is .None
+    assert std.json.encode(params).contains(r#""required":["action"]"#)
+    let call = Invocation { id: "x", name: "demo", arguments: r#"{"action":"help"}"# }
+    assert arguments(modes, call) is .Help { index: 0 }
+    call.arguments = r#"{"action":"stack"}"#
+    assert arguments(modes, call) is .Run { seconds: 120, .. }
+    for invalid in [r#"{"action":"pop"}"#, r#"{"action":"help","code":"run"}"#, r#"{"action":"eval","code":"  "}"#,
+        r#"{"action":"eval","code":"hi","output":"bad"}"#, r#"{"action":"inspect","editing":["a"],"code":"hi"}"#,
+        r#"{"action":"eval","code":"hi","timeout_s":0}"#, r#"{"action":"eval","code":"hi","timeout_s":86401}"#] {
+        call.arguments = invalid.clone()
+        assert arguments(modes, call) is .Invalid { .. }
+    }
+}
+
+test "exact model catalog applies the full long-context rate only above the threshold" {
+    let empty = std.json.object().finish()
+    let unknown = model_policy("gpt-6.3-astra-suffix", empty)?
+    assert model_fields(unknown, "low") == r#""reasoning":{"effort":"low"},"#
+    let policy = model_policy("gpt-6.3-astra", empty)?
+    assert policy.verbosity == "low" && policy.reasoning == "all_turns"
+    let short = std.json.Value.parse(r#"{"input_tokens":272000,"output_tokens":0}"#)?
+    let long = std.json.Value.parse(r#"{"input_tokens":272001,"output_tokens":0}"#)?
+    assert price_call(policy, short) == .Some(2.176)
+    assert price_call(policy, long) == .Some(4.352016)
+    assert price_call(unknown, short) is .None
+    let cfg = std.json.Value.parse(r#"{"pricing_per_token":{"input":3,"cached_input":1,"cache_write":4,"output":2},"model_overrides":{"custom":{"reasoning_context":"current_turn","verbosity":"high"}}}"#)?
+    let custom = model_policy("custom", cfg)?
+    assert custom.reasoning == "current_turn" && custom.verbosity == "high"
+    let usage = std.json.Value.parse(r#"{"input_tokens":5,"output_tokens":1,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":8}}"#)?
+    assert price_call(custom, usage) == .Some(16.0)
+    assert (try model_policy("x", std.json.Value.parse(r#"{"pricing_per_token":{"input":-1,"cached_input":1,"output":2}}"#)?)) is .Err
+}
+
+test "metering distinguishes a missing price from zero and honors explicit provider cost" {
+    let total = UsageTotals {}
+    let response = std.json.Value.parse(r#"{"usage":{"input_tokens":9,"output_tokens":2,"cost_usd":0.125}}"#)?
+    account(mut total, ModelPolicy {}, response)
+    assert total.priced == 1 && total.cost == 0.125
+    account(mut total, ModelPolicy {}, std.json.object().finish())
+    assert total.priced == 1 && total.calls == 2 && total.cost == 0.125
+}
+
+test "tool output preview counts Unicode scalars, not bytes" {
+    let head = "λ".repeat(20000)
+    let tail = "🍉".repeat(20000)
+    assert preview_output("$head$tail", "out") == "$head$tail"
+    assert preview_output("${head}z$tail", "out") == "$head\n[1 chars truncated; full output: out]\n$tail"
+    assert preview_output("${head}${tail}$tail", "out") == "$head\n[middle truncated; full output: out]\n$tail"
+}

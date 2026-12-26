@@ -1,0 +1,104 @@
+/// src/session/models.rs. Exact IDs only: no family or prefix matching.
+namespace freehands
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Rates {
+    priv input: f64
+    priv cached_input: f64
+    priv cache_write: Option<f64> = .None
+    priv output: f64
+}
+
+priv struct ModelPolicy {
+    priv verbosity: str = ""
+    priv reasoning: str = ""
+    priv custom: Option<Rates> = .None
+    priv normal: Option<Rates> = .None
+    priv above: u64 = 0
+    priv long: Option<Rates> = .None
+}
+
+priv fn rates(data: std.json.Value, key: str) -> Option<Rates> fails { std.sys.IoError } {
+    let value = data.get_view(key) ?? return .None
+    if value.is_null() { return .None }
+    let price = std.json.decode<Rates>(std.json.encode(value)) ?? fail provider_error("Invalid $key")
+    for n in [price.input, price.cached_input, price.cache_write ?? price.input, price.output] {
+        if !n.is_finite() || n < 0.0 { fail provider_error("Expected nonnegative USD per token") }
+    }
+    .Some(price)
+}
+
+priv fn preference(model: std.json.Value, cfg: std.json.Value, local: std.json.Value, key: str) -> str {
+    let setting = field(local, key)
+    if !setting.is_empty() { return setting }
+    let default = field(model, key)
+    if default.is_empty() { return "" }
+    let global = field(cfg, key)
+    if global.is_empty() { default } else { global }
+}
+
+priv fn model_policy(id: str, cfg: std.json.Value) -> ModelPolicy fails { std.sys.IoError } {
+    let catalog = std.json.Value.parse(models_template) ?? fail provider_error("Invalid bundled model catalog")
+    let empty = std.json.object().finish()
+    let model = catalog.get(id) ?? empty.clone()
+    let overrides = cfg.get("model_overrides") ?? empty.clone()
+    let local = overrides.get(id) ?? empty.clone()
+    let verbosity = preference(model, cfg, local, "verbosity")
+    let reasoning = preference(model, cfg, local, "reasoning_context")
+    match verbosity {
+        "auto" | "provider" => verbosity = ""
+        "" | "low" | "medium" | "high" => ()
+        _ => fail provider_error("Invalid verbosity")
+    }
+    match reasoning {
+        "auto" => reasoning = ""
+        "" | "all_turns" | "current_turn" => ()
+        _ => fail provider_error("Invalid reasoning_context")
+    }
+    let custom = rates(cfg, "pricing_per_token")?
+    if overrides is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let price = rates(values[i], "pricing_per_token")?
+            if keys[i] == id && price is .Some(_) { custom = price }
+        }
+    }
+    let tier = model.get("long_context") ?? empty
+    ModelPolicy { verbosity, reasoning, custom, normal: rates(model, "pricing_per_million")?,
+        above: count(tier, "above_input_tokens") ?? 0, long: rates(tier, "pricing_per_million")? }
+}
+
+priv fn model_fields(policy: ModelPolicy, effort: str) -> str {
+    let context = if policy.reasoning.is_empty() { "" } else { ",\"context\":${std.json.encode(policy.reasoning)}" }
+    let fields = "\"reasoning\":{\"effort\":${std.json.encode(effort)}$context},"
+    if !policy.verbosity.is_empty() { fields.push("\"text\":{\"verbosity\":${std.json.encode(policy.verbosity)}},") }
+    fields
+}
+
+priv fn price_call(policy: ModelPolicy, usage: std.json.Value) -> Option<f64> {
+    let input = count(usage, "input_tokens") ?? return .None
+    let output = count(usage, "output_tokens") ?? return .None
+    let tier = if input > policy.above && policy.long is .Some(_) { policy.long } else { policy.normal }
+    let price = policy.custom ?? tier ?? return .None
+    let unit = if policy.custom is .Some(_) { 1.0 } else { 1e6 }
+    let cached: u64 = 0
+    let written: u64 = 0
+    if usage.get_view("input_tokens_details") is .Some(details) {
+        cached = std.num.min(input, count(details, "cached_tokens") ?? 0)
+        written = std.num.min(input - cached, count(details, "cache_write_tokens") ?? 0)
+    }
+    .Some(((input - cached - written).to_f64() * price.input + cached.to_f64() * price.cached_input +
+        written.to_f64() * (price.cache_write ?? price.input) + output.to_f64() * price.output) / unit)
+}
+
+priv fn account(mut total: UsageTotals, policy: ModelPolicy, response: std.json.Value) {
+    record_usage(mut total, response)
+    if response.get_view("usage") is .Some(usage) {
+        let cost = price_call(policy, usage)
+        if cost is .None && usage.get_view("cost_usd") is .Some(value) { cost = value.as_f64() }
+        if cost is .Some(price) && price >= 0.0 && (total.cost + price).is_finite() {
+            total.cost += price
+            total.priced += 1
+        }
+    }
+}

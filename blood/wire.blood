@@ -40,13 +40,18 @@ priv fn take_frame(mut data: std.bytes.Bytes) -> Option<std.json.Value> fails { 
     .Some(response)
 }
 
-priv fn exchange(mut child: std.sys.IoChild, request: str) -> std.json.Value fails { WireError } {
+priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64 = 0) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
     let data = frame(request)?
     let incoming = std.bytes.Bytes.new()
     try {
         child.write_all(data.view_of())?
         loop {
-            if child.read_stdout_some(mut incoming)? == 0 { fail WireError.Truncated }
+            let n = if deadline == 0 { child.read_stdout_some(mut incoming)? } else {
+                let now = std.sys.Clock.now()
+                if now >= deadline { fail WireError.Io { kind: .TimedOut } }
+                child.read_stdout_within(mut incoming, deadline - now)?
+            }
+            if n == 0 { fail WireError.Truncated }
             if take_frame(mut incoming)? is .Some(response) {
                 if incoming.len() != 0 { fail WireError.Invalid }
                 return response
@@ -131,15 +136,15 @@ priv fn worker(p: Plugin, dir: str, session: str, seconds: u64, capture: bool = 
     }
 }
 
-priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool) fails { WireError } {
+priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool, deadline: u64 = 0) needs { std.sys.Clock } fails { WireError } {
     let init = if draft {
         "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
     } else { "{\"type\":\"initialize\",\"protocol\":1}" }
-    let response = exchange(mut child, init)?
+    let response = exchange(mut child, init, deadline)?
     let _ = ready_response(p, response)?
 }
 
-priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let seconds = match purpose {
         .Instructions => 10u64
         .Handshake => std.num.clamp(p.startup_timeout_s, 1, 60)
@@ -159,7 +164,7 @@ priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Stdio, std.sy
     }
 }
 
-priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) fails { WireError } {
+priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) needs { std.sys.Clock } fails { WireError } {
     if purpose == .Instructions {
         let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?
         if field(response, "type").is_empty() { fail WireError.Invalid }
