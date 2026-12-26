@@ -199,7 +199,7 @@ TOOL [JSON]` support stdio and loopback HTTP JSON responses. User config
 expands `${NAME}` at connection time. Binary results go to session outputs
 (or the temporary directory). Remote TLS and streaming SSE are not supported.
 
-### Noninteractive SELF compatibility
+### Noninteractive compatibility
 
 Use the extracted host with a **trusted** local Responses WebSocket server:
 
@@ -259,7 +259,15 @@ content blocks, tool progress, model budgets and costs, connection loss,
 lock handoff and session management. `session/load` replays public history;
 `session/resume` does not. Both require the full session UUID and original
 working directory. ACP reopens SELF histories, including interrupted tool
-batches and edits awaiting provider validation. API-mode history is not adopted.
+batches and edits awaiting provider validation. API-mode sessions resume by clean server ID.
+
+With `--memory api`, both ACP and `exec` use stored Responses. The server receives
+instructions on every call and only the new input since the previous response.
+No SELF transcript, mirror or pending batch is written. The public journal,
+tool output and usage log are still local. Only a completed answer advances
+`clean`, `clean_context` and `clean_tool`. Cancellation drops the unfinished chain,
+not the usage already charged. Compaction is performed by the server, using the
+same model catalog, reserve and threshold settings as the reference host.
 
 Both ACP and `exec` check SELF edits after tools. User and developer appends
 follow the entire pending exchange. Invalid call/output pairs produce the

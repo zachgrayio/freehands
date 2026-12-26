@@ -23,6 +23,10 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "inactive_ids_and_idempotent_cleanup",
         "socket_close_after_tool_reports_interruption_without_replay",
     ]] + [
+        "stored::three_empty_replies_fail_without_advancing_stored_memory",
+        "stored::stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements",
+        "stored::stored_mode_sends_deltas_and_cancellation_restores_clean_id",
+        "stored::api_compaction_only_response_continues_chain_without_local_estimates",
         "mcp::editor_stdio_servers_are_literal_private_reusable_and_not_restored",
         "mcp::http_session_credentials_stay_isolated_and_literal",
         "mcp::cancelling_an_inflight_mcp_call_drops_that_connection_before_reuse",

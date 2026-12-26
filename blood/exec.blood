@@ -1,5 +1,5 @@
-/// Noninteractive SELF frontend. Keep provider IDs on disk, not in replayed
-/// model input. A continuation is local to this socket and this launch.
+/// Shared Responses loop for exec and ACP. Only SELF continuations are
+/// socket-local; API sessions resume from the last clean server response.
 namespace freehands
 
 priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
@@ -54,9 +54,9 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     o
 }
 
-priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "") -> str {
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "") -> str {
     let input: Vec<std.json.Value> = []
-    if previous.is_empty() {
+    if r.meta.mode == .Local && previous.is_empty() {
         input.push(message("developer", prompt))
         if !instructions.is_empty() { input.push(message("developer", instructions)) }
     }
@@ -64,8 +64,14 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
         if replay_item(history[i]) is .Some(item) { input.push(item) }
     }
     let continuation = if previous.is_empty() { "" } else { "\"previous_response_id\":${std.json.encode(previous)}," }
+    let memory = if r.meta.mode == .Api {
+        let text = std.json.encode("$prompt$instructions")
+        """
+        "store":true,"instructions":$text,"context_management":[{"type":"compaction","compact_threshold":${budget.compact_threshold}}],
+        """
+    } else { r#""store":false,"include":["reasoning.encrypted_content"],"# }
     """
-    {"type":"response.create","stream_id":"main","store":false,"include":["reasoning.encrypted_content"],
+    {"type":"response.create","stream_id":"main",$memory
      "prompt_cache_key":${std.json.encode(r.meta.id)},"model":${std.json.encode(r.meta.model)},
      ${model_fields(policy, r.meta.effort)}
      "tools":${std.json.encode(tools)},"parallel_tool_calls":true,${continuation}"input":${std.json.encode(input)}}
@@ -154,11 +160,11 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
 priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTotals, calls: u64, edits: u64, answer: str) -> str {
     if !o.json { return answer.clone() }
     let cost = if usage.calls == usage.priced { std.json.encode(usage.cost) } else { "null" }
-    let name = if modes.auto { "auto" } else { modes.modes[0].name.clone() }
+    let name = route_name(modes)
     "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":$edits,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
 }
 
-priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, r: Recording, context: str) -> u8 needs { DarwinProcesses,
+priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, port: u16, modes: Route, mut r: Recording, context: str) -> u8 needs { DarwinProcesses,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
@@ -169,7 +175,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
     defer http.WsConn.abort(move conn)
     let usage = UsageTotals {}
     let times = SocketTimes {}
-    let result = run_model(o, port, policy, modes, r, mut jobs, mut prefix, mut usage, mut conn, mut times)?
+    let result = run_model(o, port, policy, modes, mut r, mut jobs, mut prefix, mut usage, mut conn, mut times, budget)?
     let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
     std.sys.Stdio.write_out("$line\n")?
     if result.refused { 1 } else { 0 }
@@ -177,11 +183,12 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
 
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
-priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, r: Recording, mut jobs: Jobs,
-    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes, instructions: str = "") -> TurnResult needs {
+priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
+    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
     DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    let prompt = solo_prompt(modes, r.dir, jobs.env) ?? fail ModelError.Worker
+    let stored = r.meta.mode == .Api
+    let prompt = solo_prompt(modes, r.dir, jobs.env, r.meta.mode) ?? fail ModelError.Worker
     let tools: Vec<std.json.Value> = []
     let slots = Vec.new_linear<Option<Interpreter>>()
     defer close_slots(move slots)
@@ -189,15 +196,16 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         tools.push(tool_schema(p, modes.auto, modes.interactive)?)
         slots.push_linear(.None)
     }
-    let previous = ""
+    let previous = if stored { r.meta.clean.clone() ?? "" } else { "" }
     let start: u64 = 0
     let initial = usage.calls
+    let empty_count = 0u64
     let calls: u64 = 0
     while usage.calls - initial < o.max_turns {
-        let body = request_body(r, policy, tools, prompt, prefix.items, start, previous, instructions)
+        let body = request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions)
         let (response, deltas) = try { api_call(mut conn, mut times, jobs, r, body)? } catch {
             ModelError.Http { status } => {
-                if !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
+                if stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
                 let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
@@ -209,14 +217,31 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
             }
             _ => ?
         }
-        let accepted = envelope(response, prefix.items)?
+        let accepted = envelope(response, prefix.items, stored)?
         account(mut usage, policy, response)
+        log_response(r, response, accepted, usage, times, body.len(), !stored && !previous.is_empty())?
         if jobs.editor is .Some(u) {
-            if deltas.is_empty() && !accepted.text.is_empty() { editor_emit(u, text_chunk("agent_message_chunk", accepted.text))? }
+            if deltas.is_empty() && !accepted.text.trim_view().is_empty() { editor_emit(u, text_chunk("agent_message_chunk", accepted.text))? }
             editor_usage(u, usage)?
         }
+        // A charged empty reply isn't a parent. Resend the same stored
+        // delta or the full SELF input, never the already executed tools.
+        if accepted.calls.is_empty() && accepted.text.trim_view().is_empty() {
+            if accepted.compacted {
+                previous = field(response, "id")
+                prefix.items = [message("developer", "Continue and provide the final answer.")]
+            } else if !stored {
+                previous = ""
+                start = 0
+            }
+            finish_response(r, mut prefix, usage)?
+            empty_count += 1
+            if empty_count == 3 { fail ModelError.Empty }
+            continue
+        }
+        empty_count = 0
         begin_response(r, mut prefix, response, accepted, true)?
-        if o.continuation {
+        if stored || o.continuation {
             previous = field(response, "id")
             start = prefix.items.len()
         }
@@ -236,7 +261,7 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
             for i in first..std.num.max(first + 1, end) {
                 let call = accepted.calls[i]
                 let output = dispatch(mut jobs, mut slots, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
-                if modes.interactive {
+                if modes.interactive && !stored {
                     for j in 0..output.len() { if boundary(output, j) { chars += 1 } }
                 }
                 prefix.items.push(tool_output(call.id, output))
@@ -244,11 +269,18 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
             first = std.num.max(first + 1, end)
         }
         for note in notes { prefix.items.push(message("developer", note)) }
-        let meter = if jobs.editor is .Some(u) { editor_meter(usage, u.budget, r.meta.started, chars) }
-            else { compact_meter(usage, r.meta.started) }
-        prefix.items.push(message("developer", meter))
         let pending = !accepted.calls.is_empty()
-        if pending && apply_edits(r.dir, mut prefix)? {
+        if stored && !pending {
+            // Never persist a tool-call or compaction ID as a resume point.
+            r.meta.clean = .Some(previous.clone())
+            r.meta.clean_context = .Some(usage.context)
+            r.meta.clean_tool = .Some(route_name(modes))
+        } else {
+            let meter = if stored || modes.interactive { editor_meter(usage, budget, r.meta.started, chars) }
+                else { compact_meter(usage, r.meta.started) }
+            prefix.items.push(message("developer", meter))
+        }
+        if !stored && pending && apply_edits(r.dir, mut prefix)? {
             previous = ""
             start = 0
         }
@@ -267,7 +299,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     let o = options.exec.clone()
     let cfg = config(home)?
     let modes = route(o, cfg, registry(home)?)?
-    if o.auth != "api" || o.memory != "self" { fail provider_error("Blood exec currently requires --auth api and --memory self") }
+    if o.auth != "api" || o.memory != "self" && o.memory != "api" { fail provider_error("Expected --auth api and --memory self or api") }
     let port = loopback_port(std.sys.Env.var("OPENAI_BASE_URL") ?? "")?
     if o.parallel_reads is .None {
         if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {
@@ -295,7 +327,10 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     defer close_recording(move r)
     r.meta.title = ""
     r.meta.effort = o.effort.clone()
-    try { exec_turn(o, policy, port, modes, r, context)? } catch {
+    if o.memory == "api" { r.meta.mode = .Api }
+    r.meta.compaction = compaction_policy(cfg)?
+    let budget = editor_budget(r.meta, o.window, cfg)
+    try { exec_turn(o, policy, budget, port, modes, mut r, context)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
         reason => { std.sys.Stdio.eprintln("exec failed: $reason"); 1 }
     }

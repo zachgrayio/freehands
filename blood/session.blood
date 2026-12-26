@@ -1,5 +1,5 @@
 /// Read-only projection of session.json. Do not reserialize this over the original:
-/// compaction, clean API checkpoints and provider extensions are deliberately opaque.
+/// provider extensions not modeled here must survive saves on resume.
 namespace freehands
 
 @derive(std.Json, Eq, Copy)
@@ -10,6 +10,7 @@ priv enum Mode { @std.Json(rename: "self") Local, Api }
 priv struct Meta {
     priv id: str
     priv cwd: str
+    @std.Json(omit_empty: true)
     priv title: str = ""
     priv mode: Mode
     priv model: str
@@ -23,6 +24,11 @@ priv struct Meta {
     priv context: u64
     priv cost: f64
     priv cost_unknown: bool = false
+    priv clean: Option<str> = .None
+    priv clean_context: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    priv clean_tool: Option<str> = .None
+    priv compaction: Compaction = Compaction {}
 }
 
 @derive(std.Json)

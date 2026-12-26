@@ -102,6 +102,7 @@ priv struct Reply {
     priv calls: Vec<Invocation> = []
     priv text: str = ""
     priv refused: bool = false
+    priv compacted: bool = false
 }
 
 @derive(std.Json)
@@ -112,6 +113,7 @@ priv struct Arguments { priv action: CellAction, priv code: str }
 /// side effect. Reject worker-supplied results and IDs reused on earlier rounds.
 priv fn reply(response: std.json.Value, history: Vec<std.json.Value>, allowed: Option<Plugin>) -> Reply fails { ModelError } {
     let result = envelope(response, history)?
+    if result.calls.is_empty() && result.text.trim_view().is_empty() { fail ModelError.Empty }
     for i in 0..result.calls.len() {
         let p = allowed ?? fail ModelError.ToolUnavailable
         if result.calls[i].name != p.name { fail ModelError.ToolUnavailable }
@@ -123,11 +125,14 @@ priv fn reply(response: std.json.Value, history: Vec<std.json.Value>, allowed: O
     result
 }
 
-priv fn envelope(response: std.json.Value, history: Vec<std.json.Value>) -> Reply fails { ModelError } {
+priv fn envelope(response: std.json.Value, history: Vec<std.json.Value>, stored: bool = false) -> Reply fails { ModelError } {
     let output = response.get_view("output") ?? fail ModelError.Malformed
     if !output.is_array() { fail ModelError.Malformed }
     let tracker = Pairs {}
-    for item in history { if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall } }
+    // In API mode the server owns the preceding calls, not our result delta.
+    if !stored {
+        for item in history { if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall } }
+    }
     let result = Reply {}
     for i in 0..output.len() {
         let item = output.at_view(i) ?? fail ModelError.Malformed
@@ -149,11 +154,11 @@ priv fn envelope(response: std.json.Value, history: Vec<std.json.Value>) -> Repl
                 }
             }
             "reasoning" => ()
+            "compaction" if stored => result.compacted = true
             _ => fail ModelError.Malformed
         }
-        if replay_item(item) is .Some(wire) { result.items.push(wire) }
+        if !stored && replay_item(item) is .Some(wire) { result.items.push(wire) }
     }
-    if result.calls.is_empty() && result.text.trim_view().is_empty() { fail ModelError.Empty }
     if result.refused && !result.calls.is_empty() { fail ModelError.InvalidCall }
     result
 }

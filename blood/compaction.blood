@@ -1,0 +1,57 @@
+/// src/session/compaction/policy.rs. An omitted threshold inherits; explicit
+/// null in the per-provider override selects the window-minus-reserve budget.
+namespace freehands
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Compaction {
+    priv enabled: bool = false
+    priv threshold_tokens: Option<u64> = .None
+    priv reserve_tokens: u64 = 16_384
+    priv keep_recent_tokens: u64 = 20_000
+    priv model_overrides: std.json.Value = empty_overrides()
+}
+
+priv fn empty_overrides() -> std.json.Value { std.json.object().finish() }
+
+priv fn valid_budget(fixed: Option<u64>, reserve: u64, keep: u64) -> bool {
+    fixed != .Some(0) && (fixed ?? 0) < 1 << 53 && reserve < 1 << 53 && keep < 1 << 53
+}
+
+priv fn compaction_policy(cfg: std.json.Value) -> Compaction fails { std.sys.IoError } {
+    let raw = cfg.get_view("compaction") ?? return Compaction {}
+    let error = "Invalid compaction settings"
+    let p = std.json.decode<Compaction>(std.json.encode(raw)) ?? fail provider_error(error)
+    if !valid_budget(p.threshold_tokens, p.reserve_tokens, p.keep_recent_tokens) { fail provider_error(error) }
+    if p.model_overrides is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let slash = keys[i].find("/") ?? fail provider_error(error)
+            if slash == 0 || slash + 1 == keys[i].len() { fail provider_error(error) }
+            let v = values[i]
+            if v is .Object { keys: names, values: data } {
+                for j in 0..names.len() {
+                    match names[j] {
+                        "threshold_tokens" | "reserve_tokens" | "keep_recent_tokens" => ()
+                        _ => fail provider_error(error)
+                    }
+                    if !data[j].is_null() && data[j].as_u64() is .None { fail provider_error(error) }
+                }
+            } else { fail provider_error(error) }
+            if !valid_budget(count(v, "threshold_tokens"), count(v, "reserve_tokens") ?? 0, count(v, "keep_recent_tokens") ?? 0) { fail provider_error(error) }
+        }
+    } else { fail provider_error(error) }
+    p
+}
+
+priv fn compaction_limit(p: Compaction, model: str, window: u64) -> u64 {
+    let reserve = p.reserve_tokens
+    let fixed = p.threshold_tokens
+    let custom = (try p.model_overrides.get("openai-responses/$model")).ok()
+    if custom is .None { custom = (try p.model_overrides.get("openai/$model")).ok() }
+    if custom is .Some(m) {
+        reserve = count(m, "reserve_tokens") ?? reserve
+        if m.get_view("threshold_tokens") is .Some(_) { fixed = count(m, "threshold_tokens") }
+    }
+    let limit = std.num.max(1u64, window.saturating_sub(reserve))
+    if p.enabled { std.num.min(limit, fixed ?? limit) } else { limit }
+}

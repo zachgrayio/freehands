@@ -26,7 +26,7 @@ priv fn connect_responses(port: u16) -> http.WsConn needs {
     http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 15_000)) ?? fail ModelError.Connect
 }
 
-priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs) -> (std.json.Value, str) needs {
+priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut times: SocketTimes) -> (std.json.Value, str) needs {
     std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if stopping(jobs) { fail ModelError.Interrupted }
@@ -55,6 +55,7 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs) -> (std.js
         if data.len() > budget { fail ModelError.Limit }
         budget -= data.len()
         let update = model_event(mut state, data)?
+        if update is .Text { .. } && times.first is .None { times.first = .Some(std.sys.Clock.now()) }
         if jobs.editor is .Some(editor) {
             if update is .Text { delta } { editor_emit(editor, text_chunk("agent_message_chunk", delta))? }
             else if update is .Ignore && data.contains("reasoning_summary_text.delta") {

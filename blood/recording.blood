@@ -1,4 +1,4 @@
-/// SELF sessions. Preserve extension fields when updating existing metadata. The writer owns the same session.lock as the reference host, and
+/// SELF and API sessions. Preserve extension fields when updating existing metadata. The writer owns the same session.lock as the reference host, and
 /// the display journal is append-only and independent of model history.
 namespace freehands
 
@@ -187,7 +187,7 @@ priv fn begin_save(r: Recording, question: str, context: str = "") -> SavedPrefi
     items.push(message("user", question))
     append_row(r, DisplayRow { ts: now_ms() / 1000, role: "user", text: question.clone() })?
     let prefix = SavedPrefix { items }
-    publish_history(r.dir, mut prefix)?
+    if r.meta.mode == .Local { publish_history(r.dir, mut prefix)? }
     save_meta(r, UsageTotals {})?
     prefix
 }
@@ -197,6 +197,13 @@ priv fn begin_save(r: Recording, question: str, context: str = "") -> SavedPrefi
 priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json.Value, accepted: Reply, editable: bool = false) needs {
     std.sys.Fs, std.sys.Clock,
 } fails { std.sys.IoError } {
+    if !accepted.text.is_empty() {
+        append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: accepted.text.clone() })?
+    }
+    if r.meta.mode == .Api {
+        prefix.items.clear()
+        return
+    }
     let output = response.get_view("output") ?? fail std.sys.io(.Invalid, "missing model output")
     let items: Vec<std.json.Value> = []
     for i in 0..output.len() { items.push(output.at(i) ?? fail std.sys.io(.Invalid, "response item")) }
@@ -206,14 +213,11 @@ priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json
     }
     prefix.fallback = .None
     append_from(mut prefix.items, items, 0)
-    if !accepted.text.is_empty() {
-        append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: accepted.text.clone() })?
-    }
 }
 
 priv fn finish_response(r: Recording, mut prefix: SavedPrefix, usage: UsageTotals) needs {
     std.sys.Fs, std.sys.Clock,
 } fails { std.sys.IoError } {
-    publish_history(r.dir, mut prefix)?
+    if r.meta.mode == .Local { publish_history(r.dir, mut prefix)? }
     save_meta(r, usage)?
 }

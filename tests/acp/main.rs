@@ -12,6 +12,7 @@ mod notebook;
 mod pty;
 mod reconnect;
 mod sessions;
+mod stored;
 
 use futures_util::{SinkExt, StreamExt};
 use marker::wait_for_file;
@@ -48,6 +49,16 @@ impl Peer {
         args: &[&str],
         stderr: Stdio,
     ) -> Self {
+        Self::with_memory(root, home, server, args, stderr, "self")
+    }
+    fn with_memory(
+        root: &Path,
+        home: &Path,
+        server: &TcpListener,
+        args: &[&str],
+        stderr: Stdio,
+        memory: &str,
+    ) -> Self {
         let mut child = Command::new(crate::host::executable())
             .current_dir(root)
             .env(
@@ -70,7 +81,7 @@ impl Peer {
                         .expect("mock server should have a local address")
                 ),
             )
-            .args(["--auth", "api", "--memory", "self", "acp"])
+            .args(["--auth", "api", "--memory", memory, "acp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)

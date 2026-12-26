@@ -1,4 +1,4 @@
-/// src/agent/request/{mod,body}.rs, headless SELF. One advertised route per
+/// src/agent/request/{mod,body}.rs, headless requests. One advertised route per
 /// launch. Neither historical tool names nor a model response can extend it.
 namespace freehands
 
@@ -22,6 +22,8 @@ priv struct Route {
     priv interactive: bool = false
     priv auto: bool
 }
+
+priv fn route_name(r: Route) -> str { if r.auto { "auto" } else { r.modes[0].name.clone() } }
 
 priv fn command_only(r: Route) -> bool {
     !r.interactive && !r.auto && r.modes[0].command_description is .Some(_)
@@ -128,7 +130,7 @@ priv fn provider_instructions(p: Plugin, dir: str, env: Vec<(str, str)>) -> str 
     reply.instructions
 }
 
-priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
+priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>, mode: Mode) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
     let tool = if r.auto {
         let text = auto_template.trim_end()
         let jobs: Vec<str> = []
@@ -139,6 +141,7 @@ priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>) -> str needs { std
         text
     } else if command_only(r) { "Tool: ${r.modes[0].name}." }
     else { provider_instructions(r.modes[0], dir, env)? }
+    if mode == .Api { return "You are a coding assistant. When done, answer without a tool call.\n\n$tool" }
     // Expand only template slots, never braces in a path or provider text.
     let parts = prompt_template.split("{tool}")
     let edit = if r.interactive { " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning." } else { "" }
@@ -182,4 +185,18 @@ priv fn compact_meter(u: UsageTotals, started: u64) -> str needs { std.sys.Clock
     let minutes = (now_ms() / 1000).saturating_sub(started).to_f64() / 60.0
     let elapsed = std.text.fmt_f64_fixed_ties_even(minutes, 1)
     "[harness] turn ${u.calls} | context ${u.context} tokens | total in ${u.input} (cached ${u.cached}) out ${u.output} | $elapsed min elapsed"
+}
+
+/// src/session/environment.rs. Stored history can't be rewritten. Only send
+/// the new execution hints; the saved project instructions belong to the user.
+priv fn environment_update(context: str) -> str {
+    let env = context.split("</environment>\n")[0].replace("<context>\n", "")
+    let block = "[harness] The current environment and MCP instructions replace earlier ones.\n$env</environment>\n"
+    if context.ends_with("</mcp_servers>\n</context>") {
+        let sections = context.split("<mcp_servers>")
+        block.push("<mcp_servers>")
+        let tail = sections[sections.len() - 1]
+        block.push(tail[0..tail.len() - "</context>".len()])
+    }
+    block
 }

@@ -1,0 +1,27 @@
+namespace freehands
+
+test "compaction overrides inherit fixed thresholds or explicitly revert to the window" {
+    let cfg = std.json.Value.parse(r#"{"compaction":{"enabled":true,"threshold_tokens":5000,"model_overrides":{"openai/m":{"threshold_tokens":4000},"openai-responses/m":{"threshold_tokens":null,"reserve_tokens":500},"openai/old":{"reserve_tokens":30}}}}"#)?
+    let p = compaction_policy(cfg)?
+    assert compaction_limit(p, "m", 10000) == 9500
+    assert compaction_limit(p, "old", 10000) == 5000
+    assert compaction_limit(p, "old", 1000) == 970
+    assert compaction_limit(p, "other", 100000) == 5000
+    assert compaction_limit(p, "other", 100) == 1
+    p.enabled = false
+    assert compaction_limit(p, "old", 10000) == 9970
+}
+
+test "compaction settings reject invalid thresholds, keys and unsafe JSON numbers" {
+    for value in [r#"{"threshold_tokens":0}"#,r#"{"reserve_tokens":9007199254740992}"#,
+        r#"{"model_overrides":{"oops":{}}}"#,r#"{"model_overrides":{"p/m":{"threshold_tokens":0}}}"#,
+        r#"{"model_overrides":{"p/m":{"reserve_tokens":-1}}}"#,r#"{"model_overrides":{"p/m":{"unknown":1}}}"#] {
+        let cfg = std.json.Value.parse("{\"compaction\":$value}")?
+        assert (try compaction_policy(cfg)) is .Err
+    }
+}
+
+test "changed API tool refreshes environment and MCP guidance without resending workspace text" {
+    let changed = environment_update("<context>\n<environment>cwd: /repo\ntool: X</environment>\nsecret project text\n<mcp_servers>a</mcp_servers>\n</context>")
+    assert changed == "[harness] The current environment and MCP instructions replace earlier ones.\n<environment>cwd: /repo\ntool: X</environment>\n<mcp_servers>a</mcp_servers>\n"
+}

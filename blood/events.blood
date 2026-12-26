@@ -24,23 +24,58 @@ priv fn append_locked(fd: std.os.Fd, data: str) needs { std.sys.Fs } fails { std
 priv struct SocketTimes {
     priv opened: u64 = 0
     priv last: u64 = 0
+    priv started: u64 = 0
+    priv first: Option<u64> = .None
 }
 
 priv fn api_call(mut conn: http.WsConn, mut times: SocketTimes, jobs: Jobs, r: Recording, body: str) -> (std.json.Value, str) needs {
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError } {
     let now = std.sys.Clock.now()
+    times.started = now
+    times.first = .None
     let reused = times.last != 0
     let idle = if reused { now.saturating_sub(times.last) / 1_000_000 } else { 0u64 }
     if !reused { times.opened = now }
     defer { times.last = std.sys.Clock.now() }
-    try { socket_response(mut conn, body, jobs)? } catch {
+    try { socket_response(mut conn, body, jobs, mut times)? } catch {
         ModelError.Closed { code } => {
             let age = std.sys.Clock.now().saturating_sub(times.opened) / 1_000_000
             let error = "WebSocket closed (code $code); phase=waiting request_bytes=${body.len()} reused=$reused idle_ms=$idle socket_age_ms=$age"
-            let _ = (try event_row(r.dir, "api_error", "{\"error\":${std.json.encode(error)}}")).ok()
+            let _ = (try event_row(r.dir, "api_error", "{\"status\":null,\"error\":${std.json.encode(error)}}")).ok()
             fail ModelError.Closed { code }
         }
         _ => ?
     }
+}
+
+/// src/session/events.rs: usage is opaque billing data. Never log response
+/// items (in particular reasoning or server compaction blobs).
+@derive(std.Json)
+priv struct ApiResponse {
+    priv id: str
+    priv model: str
+    priv effort: str
+    priv mode: Mode
+    priv tool_calls: u64
+    priv incremental: bool
+    priv request_bytes: u64
+    priv ttft_s: Option<f64>
+    priv duration_s: f64
+    priv usage: Option<std.json.Value>
+    priv cost_usd: Option<f64>
+    priv server_compacted: bool
+}
+
+priv fn log_response(r: Recording, response: std.json.Value, accepted: Reply, u: UsageTotals, times: SocketTimes,
+    bytes: u64, incremental: bool) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let first: Option<f64> = if times.first is .Some(t) { .Some(t.saturating_sub(times.started).to_f64() / 1e9) } else { .None }
+    let row = ApiResponse {
+        id: field(response, "id"), model: r.meta.model.clone(), effort: r.meta.effort.clone(), mode: r.meta.mode,
+        tool_calls: accepted.calls.len(), incremental, request_bytes: bytes, ttft_s: first,
+        duration_s: times.last.saturating_sub(times.started).to_f64() / 1e9,
+        usage: (try response.get("usage")).ok(), cost_usd: if u.priced == u.calls { .Some(u.cost) } else { .None },
+        server_compacted: accepted.compacted,
+    }
+    event_row(r.dir, "api_response", std.json.encode(row))?
 }

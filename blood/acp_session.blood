@@ -49,7 +49,7 @@ priv fn wrong_folder() -> RpcError {
     RpcError { code: -32602, reason: "Session requires its original working directory" }
 }
 
-priv fn reopen(home: str, sid: str, cwd: str, context: str) -> Lane needs { std.sys.Fs, std.sys.Clock } fails { RpcError } {
+priv fn reopen(home: str, sid: str, cwd: str, context: str, settings: std.json.Value) -> Lane needs { std.sys.Fs, std.sys.Clock } fails { RpcError } {
     let root = std.path.join(home, "sessions")
     let selected = metadata(root, sid) ?? fail missing(sid)
     if selected.cwd != cwd { fail wrong_folder() }
@@ -57,9 +57,16 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str) -> Lane needs { std.
     errdefer release(move lock)
     let m = metadata(root, sid) ?? fail missing(sid)
     if m.cwd != cwd { fail wrong_folder() }
-    if m.mode != .Local { fail bad_params() }
+    // Preserve a pinned policy only when there is no current config file.
+    if (std.sys.Fs.exists(std.path.join(home, "config.json")) ?? fail RpcError {}) {
+        m.compaction = compaction_policy(settings) ?? fail RpcError {}
+    }
+    if m.mode == .Api {
+        if m.clean is .Some(_) && m.clean_context is .None { m.clean_context = .Some(m.context) }
+        m.context = m.clean_context ?? 0
+    }
     let dir = std.path.join(root, sid)
-    let prefix = resume_prefix(dir) ?? fail RpcError {}
+    let prefix = if m.mode == .Api { SavedPrefix {} } else { resume_prefix(dir) ?? fail RpcError {} }
     let journal = std.sys.Fs.open(std.path.join(dir, "journal.jsonl"), .ReadWriteCreateNoFollow) ?? fail RpcError {}
     errdefer std.sys.Fs.close_quiet(move journal)
     let stat = std.sys.Fs.stat_fd(journal) ?? fail RpcError {}
@@ -70,7 +77,7 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str) -> Lane needs { std.
     Lane { record: move record, prefix, usage: totals, socket: .None, context: context.clone() }
 }
 
-priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str) -> Lane needs {
+priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str, settings: std.json.Value) -> Lane needs {
     std.sys.Random, std.sys.Clock, std.sys.Fs,
 } fails { RpcError } {
     let id = std.Uuid.v4() ?? fail RpcError {}
@@ -78,9 +85,11 @@ priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str) -> L
     let record = create_recording(home, src, "") ?? fail RpcError {}
     errdefer close_recording(move record)
     record.meta.title = ""
+    if options.memory == "api" { record.meta.mode = .Api }
+    record.meta.compaction = compaction_policy(settings) ?? fail RpcError {}
     record.meta.effort = options.effort.clone()
     let prefix = SavedPrefix {}
-    publish_history(record.dir, mut prefix) ?? fail RpcError {}
+    if record.meta.mode == .Local { publish_history(record.dir, mut prefix) ?? fail RpcError {} }
     save_meta(record, UsageTotals {}) ?? fail RpcError {}
     Lane { record: move record, prefix, usage: UsageTotals {}, socket: .None, context: context.clone() }
 }

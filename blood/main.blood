@@ -21,8 +21,9 @@ Freehands · Blood preview
   freehands code_mode remove NAME           Remove a managed registration
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
-  freehands --auth api --tool NAME acp         Serve editor requests on stdio (loopback SELF only)
-  freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback SELF only)
+  freehands --auth api --tool NAME acp         Serve editor requests on stdio (loopback only)
+  freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback only)
+    --memory self|api                        Editable local history (default) or server history
   freehands ask MODEL --port PORT          Send stdin to a loopback Responses server
     --save                                 Record a new SELF session
     --allow-tool NAME                      Allow unsandboxed model code in a temporary directory
