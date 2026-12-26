@@ -114,20 +114,20 @@ In **Context** (`/context`), remove noisy tool calls and outputs from the model'
 
 Single-run comparisons with GPT-6.3-Astra (high reasoning effort). Times exclude setup and grading; costs are API-price estimates. See [docs/benchmarks.md](docs/benchmarks.md) for full methodology, caveats and per-task breakdowns.
 
-### Code modes vs Codex (16 SWE-bench Verified & SWE-Gen Rust tasks)
+### Code modes vs Codex (14 shared SWE-bench Verified & SWE-Gen Rust completions)
 
-Pass rates cover all 16 tasks; time, calls, input tokens and cost cover the 14 tasks all configurations finished. Blood, Bash and Codex ran at commit `29ffa7c`; the other five modes come from earlier runs.
+All columns cover the 14 tasks completed by every configuration (excluding two tasks with single-run timeouts or provider refusals; full 16-task outcomes are in [docs/benchmarks.md](docs/benchmarks.md#single-agent-tasks)). Blood, Bash and Codex ran at commit `29ffa7c`; the other five modes come from earlier runs.
 
 | Code mode | Pass rate | Total time | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
-| Bash | 11/16 (68.75%) | 2514.9 s | 249 | 6.66M | $9.70 |
-| Starlark | 11/16 (68.75%) | 2321.9 s | 286 | 7.94M | $9.67 |
-| OCaml | **13/16 (81.25%)** | **2138.6 s** | **211** | 6.14M | $8.93 |
-| JavaScript | 10/16 (62.50%) | 2275.6 s | 239 | 7.29M | $9.72 |
-| C++ | 10/16 (62.50%) | 2385.9 s | 252 | 6.53M | $8.78 |
-| Blood | 10/16 (62.50%) | 2355.8 s | 269 | 6.59M | $8.81 |
-| Auto | 11/16 (68.75%) | 2259.7 s | 226 | **6.11M** | **$8.66** |
-| Codex | 12/16 (75.00%) | 2716.0 s | 344 | 15.34M | $14.33 |
+| Bash | 10/14 (71.4%) | 2514.9 s | 249 | 6.66M | $9.70 |
+| Starlark | 10/14 (71.4%) | 2321.9 s | 286 | 7.94M | $9.67 |
+| OCaml | **11/14 (78.6%)** | **2138.6 s** | **211** | 6.14M | $8.93 |
+| JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7.29M | $9.72 |
+| C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6.53M | $8.78 |
+| Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6.59M | $8.81 |
+| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6.11M** | **$8.66** |
+| Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15.34M | $14.33 |
 
 - **[SQL data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all six configurations passed 8/9 questions; Auto was fastest (**224.1 s** vs 273.7 s for Codex), Blood had the lowest estimated cost (**$0.91** vs $1.43), and Freehands modes cut input tokens by 51–69%.
 - **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and cut reasoning tokens by **14–27%** across all five modes (OCaml, C++, Auto, Bash and Blood).
