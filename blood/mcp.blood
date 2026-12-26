@@ -6,6 +6,7 @@ priv enum Mcp {
     List,
     Add { server: str, spec: std.json.Value },
     Remove { server: str },
+    Invoke { query: McpQuery },
 }
 
 priv fn parse_mcp(words: Vec<str>, tail: Vec<str>) -> Mcp fails { Usage } {
@@ -13,6 +14,14 @@ priv fn parse_mcp(words: Vec<str>, tail: Vec<str>) -> Mcp fails { Usage } {
     if words.len() < 3 || words[2].starts_with("-") { fail Usage {} }
     let server = words[2].clone()
     if words[1] == "remove" && words.len() == 3 { return .Remove { server } }
+    if words[1] == "tools" && words.len() <= 4 {
+        let tool: Option<str> = if words.len() == 4 { .Some(words[3].clone()) } else { .None }
+        return .Invoke { query: McpQuery { server, tool } }
+    }
+    if words[1] == "call" && words.len() >= 4 && words.len() <= 5 {
+        let text = if words.len() == 5 { words[4].clone() } else { "{}" }
+        return .Invoke { query: McpQuery { server, tool: .Some(words[3].clone()), arguments: .Some(text) } }
+    }
     if words[1] != "add" { fail Usage {} }
     let spec = std.json.object()
     if words.len() == 5 && words[3] == "--url" && tail.is_empty() {
@@ -46,19 +55,20 @@ priv fn replace_key(obj: std.json.Value, key: str, value: Option<std.json.Value>
     updated.finish()
 }
 
-priv fn mcp_names(data: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn global_servers(data: std.json.Value) -> Vec<str> {
     let names: Vec<str> = []
     if data.get_view("mcp_servers") is .Some(servers) && servers is .Object { keys, .. } {
         for i in 0..keys.len() { names.push(keys[i].clone()) }
     }
     names.sort_by(|a, b| std.Ord.cmp(a, b))
+    names
+}
+
+priv fn mcp_names(data: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let names = global_servers(data)
     let dir = std.sys.Env.var("FREEHANDS_SESSION") ?? std.sys.Env.var("ASSISTANT_SESSION") ?? return names
-    let path = std.path.join(dir, "acp_names.json")
-    if std.sys.Fs.exists(path)? {
-        let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20)?
-        let reserved = std.json.decode_bytes<Vec<str>>(raw.view_of()) ?? fail std.sys.io(.Invalid, path)
-        names.retain(|name| !reserved.contains(name))
-    }
+    let reserved = reserved_names(dir)?
+    names.retain(|name| !reserved.contains(name))
     let endpoint = std.sys.Env.var("FREEHANDS_ACP_BRIDGE") ?? return names
     let fields = endpoint.split(":")
     if fields.len() >= 3 {
@@ -89,7 +99,7 @@ priv fn mcp(home: str, command: Mcp) -> u8 needs { std.sys.Env, std.sys.Stdio, s
             if servers.get_view(server) is .None { return 0 }
             replace_key(servers, server, .None)
         }
-        .List => return 0
+        .List | .Invoke { .. } => return 0
     }
     let next = replace_key(data, "mcp_servers", .Some(updated))
     std.sys.Fs.write_atomic(std.path.join(home, "config.json"), std.json.encode_pretty(next))?

@@ -1,0 +1,95 @@
+/// Each open editor owns one channel per name. A queued None is an unused
+/// slot; an empty channel is busy. A caller must return the token, but only
+/// returns a connection after a complete invocation. No locks across I/O.
+namespace freehands
+
+priv linear struct McpSlot {
+    priv spec: McpServer
+    priv idle: std.sync.Receiver<Option<McpClient>>
+    priv give: std.sync.Sink<Option<McpClient>>
+}
+
+priv linear struct McpPool {
+    priv slots: Vec<McpSlot>
+    priv queues: Vec<std.sync.Channel<Option<McpClient>>>
+}
+
+priv fn return_client(slot: McpSlot, move client: Option<McpClient>) needs { std.sys.Process } {
+    match slot.give.try_send(move client) {
+        .Ok(_) => ()
+        .Err(.Closed { item }) | .Err(.Full { item }) => { if move item is .Some(c) { drop_client(move c) } }
+    }
+}
+
+priv fn make_pool(servers: Vec<McpServer>) -> McpPool needs { std.sys.Process } {
+    let slots = Vec.new_linear<McpSlot>()
+    let queues = Vec.new_linear<std.sync.Channel<Option<McpClient>>>()
+    for spec in servers {
+        let queue = std.sync.Channel.new<Option<McpClient>>(1)
+        let slot = McpSlot { spec: spec.clone(), idle: queue.with_receiver(|r| r.share()), give: queue.sink() }
+        return_client(slot, .None)
+        slots.push_linear(move slot)
+        queues.push_linear(move queue)
+    }
+    McpPool { slots: move slots, queues: move queues }
+}
+
+priv fn share_slots(slots: Vec<McpSlot>) -> Vec<McpSlot> {
+    let result = Vec.new_linear<McpSlot>()
+    for s in slots.view_linear() {
+        result.push_linear(McpSlot { spec: s.spec.clone(), idle: s.idle.share(), give: s.give.share() })
+    }
+    move result
+}
+
+priv fn release_slots(move slots: Vec<McpSlot>) {
+    for s in move slots {
+        let McpSlot { idle, give, .. } = move s
+        std.sync.Receiver.release(move idle)
+        std.sync.Sink.release(move give)
+    }
+}
+
+priv fn release_pool(move pool: McpPool) needs { std.sys.Process } {
+    let McpPool { slots, queues } = move pool
+    release_slots(move slots)
+    for queue in move queues {
+        for item in move std.sync.Channel.into_vec(move queue) {
+            if move item is .Some(c) { drop_client(move c) }
+        }
+    }
+}
+
+priv fn reuse_client(move cached: Option<McpClient>) -> McpClient needs { std.sys.Process } {
+    let client = move cached ?? return McpClient { child: .None }
+    if client.child.take() is .Some(proc) {
+        if (try proc.try_wait()) is .Ok(.None) {
+            let old = std.mem.replace(mut client.child, .Some(move proc))
+            if move old is .Some(unused) { std.sys.IoChild.abort(move unused) }
+        } else {
+            std.sys.IoChild.abort(move proc)
+            drop_client(move client)
+            return McpClient { child: .None }
+        }
+    }
+    move client
+}
+
+priv fn pooled_call(slots: Vec<McpSlot>, q: McpQuery, cwd: str, env: Vec<(str,str)>, stop: || -> bool) -> std.json.Value needs {
+    std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock,
+} fails { std.sys.IoError } {
+    for slot in slots.view_linear() {
+        if slot.spec.name != q.server { continue }
+        let idle = match slot.idle.try_recv() {
+            .Ok(value) => value
+            .Err(_) => fail provider_error("Server busy")
+        }
+        let client = reuse_client(move idle)
+        errdefer { drop_client(move client); return_client(slot,.None) }
+        let data = invoke_mcp(mut client,slot.spec,cwd,env,q,stop)?
+        if stop() { fail mcp_error() }
+        return_client(slot,.Some(move client))
+        return data
+    }
+    fail provider_error("Missing server")
+}

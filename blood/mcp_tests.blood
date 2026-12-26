@@ -1,0 +1,60 @@
+namespace freehands
+
+test "MCP bridge follows the externally tagged Rust command format and accepts only its nonce and call surface" {
+    let tools = McpQuery { server: "a" }
+    let call = McpQuery { server: "b", tool: .Some("run"), arguments: .Some("{}") }
+    assert bridge_frame("k", tools).trim() == r#"["k",{"Tools":{"server":"a","tool":null}}]"#
+    assert bridge_frame("k", call).trim() == r#"["k",{"Call":{"server":"b","tool":"run","arguments":"{}"}}]"#
+    for q in [tools, call.clone(), McpQuery { server: "a", tool: .Some("named") }] {
+        assert bridge_query("k", bridge_frame("k", q))? == q
+        assert (try bridge_query("wrong", bridge_frame("k", q))) is .Err
+    }
+    for bad in [r#"["k","List"]"#,r#"["k",{"Remove":{"server":"a"}}]"#,r#"["k",{"Tools":{"server":"a","tool":1}}]"#] {
+        assert (try bridge_query("k",bad)) is .Err
+    }
+    assert parse(["mcp","call","b","run"])?.mcp is .Invoke { query } && query == call
+    assert (try parse(["mcp","call","a"])) is .Err
+    assert (try parse(["mcp","tools","a","b","extra"])) is .Err
+}
+
+test "editor MCP validates names, literal values, transport and duplicate headers before starting anything" {
+    for spec in [
+        r#"{"name":"-bad","command":"echo"}"#,
+        r#"{"name":"a","command":""}"#,
+        r#"{"name":"a","command":"x"},{"name":"a","command":"y"}"#,
+        r#"{"name":"a","command":"x","env":[{"name":"A=B","value":"z"}]}"#,
+        r#"{"name":"a","command":"x","env":[{"name":"A","value":"z"},{"name":"A","value":"z"}]}"#,
+        r#"{"name":"a","type":"sse","url":"http://localhost/"}"#,
+        r#"{"name":"a","type":"http","url":"http://user@localhost/"}"#,
+        r#"{"name":"a","type":"http","url":"http://localhost/","headers":[{"name":"X","value":"abc\r\ndef"}]}"#,
+        r#"{"name":"a","type":"http","url":"http://localhost/","headers":[{"name":"X","value":"a"},{"name":"x","value":"b"}]}"#,
+    ] {
+        let args = std.json.Value.parse("{\"mcpServers\":[$spec]}")?
+        assert (try editor_servers(args)) is .Err
+    }
+    let src = r#"{"mcpServers":[{"name":"a","type":"http","url":"http://localhost/","headers":[{"name":"X","value":"${UNSET}"}]}]}"#
+    let slots = editor_servers(std.json.Value.parse(src)?)?
+    assert slots[0].headers == [("x",r#"${UNSET}"#)]
+    assert editor_servers(std.json.Value.parse(src.replace("X","x"))?)? == slots
+}
+
+test "only user MCP values expand and substitution is single pass" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("A", r#"${B}"#)
+        std.sys.Env.Test.set("B", "done")
+        assert mcp_expand(r#"$var:${A}:${B}:$"#)? == r#"$var:${B}:done:$"#
+        assert (try mcp_expand(r#"${MISSING}"#)) is .Err
+        assert (try mcp_expand(r#"${A"#)) is .Err
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/config.json",r#"{"mcp_servers":{"s":{"command":"${B}","args":["${A}"],"env":{"V":"${B}"}}}}"#)?
+        let s = user_server("/home","s")?
+        assert s.command == "done" && s.args == [r#"${B}"#] && s.env == [("V","done")]
+    }
+}
+
+test "unexpected JSON-RPC IDs and error responses are not accepted as MCP results" {
+    assert rpc_result(std.json.Value.parse(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#)?,3)?.is_object()
+    for bad in [r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,r#"{"jsonrpc":"2.0","id":3,"error":{"message":"private"}}"#,r#"{"id":3,"result":{}}"#] {
+        assert (try rpc_result(std.json.Value.parse(bad)?,3)) is .Err
+    }
+}

@@ -150,7 +150,7 @@ priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>) -> str needs { std
     start
 }
 
-priv fn solo_context(r: Route, home: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+priv fn solo_context(r: Route, home: str, cwd: str, servers: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     let text = "<context>\n<environment>cwd: $cwd"
     if !command_only(r) {
         let os = if std.os.target() is .Windows { "windows" } else if std.os.target() is .MacOs { "macos" } else { "linux" }
@@ -171,7 +171,11 @@ priv fn solo_context(r: Route, home: str, cwd: str) -> str needs { std.sys.Fs, s
     if (try std.sys.Fs.read_regular_bounded_nofollow(path, 32000)).ok() is .Some(raw) {
         if (try raw.into_str()).ok() is .Some(user) { text.push("<user_instructions>$user</user_instructions>\n") }
     }
-    text.push("<skills>\n</skills>\n</context>")
+    text.push("<skills>\n</skills>\n")
+    if !servers.is_empty() {
+        text.push("<mcp_servers>${std.text.join(servers, ", ")}. ${mcp_usage(r)}</mcp_servers>\n")
+    }
+    text.push("</context>")
     text
 }
 

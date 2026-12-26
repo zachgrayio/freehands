@@ -20,6 +20,8 @@ priv struct TimedOutcome { priv result: Outcome, priv elapsed: u64 }
 
 priv linear struct Inspection {
     priv at: u64
+    priv slots: Vec<McpSlot>
+    priv home: str
     priv env: Vec<(str, str)>
     priv provider: Plugin
     priv cell: Cell
@@ -37,14 +39,16 @@ priv linear struct RunningRead {
     priv thread: std.sys.Thread<Option<TimedOutcome>>
 }
 
-priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs {
+priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { std.sys.Net, std.sys.Poll,
     DarwinProcesses, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
-    let Inspection { at, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
+    let Inspection { at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
     defer std.sync.Sink.release(move finished)
     defer { let _ = finished.send(at) }
     let jobs = job_pool(.None, move env, .Some(move stop))
     defer close_jobs(move jobs)
+    jobs.home = home
+    release_slots(std.mem.replace(mut jobs.slots, move slots))
     let start = std.sys.Clock.now()
     let end = start.saturating_add(seconds * 1_000_000_000)
     let result = try isolated(mut jobs, provider, cwd, dir, cell, path, end)
@@ -64,7 +68,7 @@ priv fn cancel_reads(move running: Vec<RunningRead>) {
 }
 
 priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, modes: Route,
-    r: Recording, turn: u64, jobs: Jobs, mut results: Vec<Option<TimedOutcome>>) needs {
+    r: Recording, turn: u64, jobs: Jobs, mut results: Vec<Option<TimedOutcome>>) needs { std.sys.Net, std.sys.Poll,
     DarwinProcesses, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError } {
     let finished = std.sync.Channel.new<u64>(end - first)
@@ -82,14 +86,15 @@ priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, m
             if pending[at] is .Run { index, cell, seconds } {
                 let stop = std.sync.Channel.new<()>(1)
                 let cancel = stop.sink()
-                let task = Inspection { at, env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
+                let task = Inspection { at, slots: share_slots(jobs.slots), home: jobs.home.clone(), env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
                     cwd: r.meta.cwd.clone(), dir: r.dir.clone(), path: output_path(r.dir, turn, at),
                     seconds, stop: move stop, finished: notify.share() }
                 let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, inspect_one) {
                     .Ok(handle) => handle
                     .Err(error) => {
                         let std.sys.Thread.SpawnError { arg, .. } = move error
-                        let Inspection { stop, finished: sink, .. } = move arg
+                        let Inspection { stop, slots, finished: sink, .. } = move arg
+                        release_slots(move slots)
                         std.sync.Sink.release(move sink)
                         std.sync.Sink.release(move cancel)
                         std.sync.Channel.release(move stop)

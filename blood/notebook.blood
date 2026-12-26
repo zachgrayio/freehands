@@ -119,7 +119,7 @@ priv fn tool_title(text: str) -> str {
     title[0..end].clone()
 }
 
-priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
     if cell.action == .Inspect {
         request.description = ""
@@ -127,6 +127,10 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
     } else if request.description.trim_view().is_empty() {
         request.description = tool_title(cell.code)
     }
+    if !jobs.home.is_empty() { request.env.push(["FREEHANDS_HOME", jobs.home.clone()]) }
+    let bridge = open_bridge(jobs.slots, cwd, jobs.env)?
+    defer close_bridge(move bridge)
+    if bridge is .Some(active) { request.env.push(["FREEHANDS_ACP_BRIDGE", active.endpoint.clone()]) }
     let preview = Preview { next: std.sys.Clock.now().saturating_add(200_000_000) }
     let reply = exchange(mut worker.child, std.json.encode(request), deadline, { => editor_progress(jobs, output, mut preview) })?
     while field(reply, "type") == "job" && p.capabilities.managed_jobs {
@@ -142,7 +146,7 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
     CellResult { completed: done, output: bytes.into_str_lossy() }
 }
 
-priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc } fails { WireError } {
+priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc } fails { WireError } {
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }
     let child = open_interpreter(p, cwd, session, jobs.env)?
     defer stop_interpreter(move child)
@@ -164,7 +168,7 @@ priv struct CellReport {
     priv changes: Vec<Change>
 }
 
-priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses,
+priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
@@ -180,7 +184,7 @@ priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, c
 
 /// Keep one live interpreter per batch. Inspection always gets its own process.
 /// A framing/transport failure unwinds both handles; a failed cell is never replayed.
-priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 needs { DarwinProcesses,
+priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 needs { DarwinProcesses, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, std.sys.Clock,
 } fails { WireError, std.sys.IoError, git.Error } {
     let cwd = std.path.join(dir, "work")
@@ -221,7 +225,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
     status
 }
 
-priv fn notebook_cli(p: Plugin, cwd: str, report: bool) -> u8 needs { DarwinProcesses, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn notebook_cli(p: Plugin, cwd: str, report: bool) -> u8 needs { DarwinProcesses, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let raw = std.sys.Stdio.read_all_bytes(8 << 20)?
     let cells = batch(p.capabilities, raw.view_of()) ?? {
         std.sys.Stdio.eprintln("${p.name}: invalid notebook batch")

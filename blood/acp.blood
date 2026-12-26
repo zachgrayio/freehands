@@ -2,7 +2,7 @@
 /// thread owns it, with only a cancellation handle left in the dispatcher.
 namespace freehands
 
-priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.1.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":false,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
+priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.1.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":true,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
 
 priv struct EditorDefaults {
     priv home: str
@@ -21,7 +21,7 @@ priv linear struct Dispatcher {
     priv output: std.sync.Sink<str>
 }
 
-priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
     let Dispatcher { ready, busy, output, .. } = move e
     for task in busy.view_linear() { task.cancel.close() }
     for task in move busy { release_lane(join_turn(move task)) }
@@ -108,21 +108,34 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
         }
         "session/new" | "session/load" | "session/resume" => {
             if !fresh { let _ = full_id(sid)? }
-            for key in ["systemPrompt", "additionalDirectories", "configOptions", "mcpServers"] {
+            for key in ["systemPrompt", "additionalDirectories", "configOptions"] {
                 if args.get_view(key) is .Some(v) && !v.is_null() && (key == "systemPrompt" || !v.is_array() || v.len() != 0) { fail bad_params() }
             }
             let cwd = required_text(args, "cwd")?
             if !absolute_dir(cwd) || (std.sys.Fs.stat(cwd) ?? fail bad_params()).kind != .Dir { fail bad_params() }
+            let servers = editor_servers(args)?
             if open {
                 let record = e.ready.view_linear()[index].record
                 if record.meta.cwd != cwd { fail wrong_folder() }
+                if e.ready.view_linear()[index].servers != servers {
+                    fail RpcError { code: -32602, reason: "MCP bindings changed; close the session before reopening it" }
+                }
                 if method == "session/load" { replay_editor(record, e.output)? }
                 return .Some(acp_config(record.meta, d.cfg))
             }
             if e.ready.len_linear() + e.busy.len_linear() >= 64 { fail RpcError { code: 1002, reason: "Too many open sessions or pending requests" } }
-            let context = solo_context(d.modes, d.home, cwd)
+            let settings = config(d.home) ?? fail RpcError {}
+            let globals = global_servers(settings)
+            for server in servers { if globals.contains(server.name) { fail bad_params() } }
+            let context = solo_context(d.modes, d.home, cwd, globals)
             let lane = if fresh { fresh_lane(d.home, cwd, d.options, context)? } else { reopen(d.home, sid, cwd, context)? }
             errdefer release_lane(move lane)
+            lane.instructions = reserve_servers(lane.record.dir, servers, d.modes)?
+            if !servers.is_empty() {
+                let old = std.mem.replace(mut lane.pool, .Some(make_pool(servers)))
+                if move old is .Some(p) { release_pool(move p) }
+            }
+            lane.servers = servers
             if method == "session/load" { replay_editor(lane.record, e.output)? }
             let config = acp_config(lane.record.meta, d.cfg, fresh)
             e.ready.push_linear(move lane)

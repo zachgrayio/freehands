@@ -10,6 +10,8 @@ Freehands · Blood preview
   freehands sessions rename ID TITLE        Rename a closed session
   freehands sessions rm ID [--yes]           Delete a closed session
   freehands sessions check ID              Inspect SELF recovery without writing
+  freehands mcp tools SERVER [TOOL]         List tools or inspect one schema
+  freehands mcp call SERVER TOOL [JSON]     Call a tool with an argument object
   freehands mcp list                        List configured and active MCP servers
   freehands mcp add NAME (--url URL | -- COMMAND [ARGS]...)
   freehands mcp remove NAME                 Remove a configured MCP server
@@ -194,7 +196,10 @@ priv fn run(o: Options, home: str) -> u8 needs { DarwinProcesses,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
     if o.command == .Exec || o.command == .Acp { return exec_cli(o, home)? }
-    if o.command == .Mcp { return mcp(home, o.mcp)? }
+    if o.command == .Mcp {
+        if o.mcp is .Invoke { query } { return invoke_cli(home, query)? }
+        return mcp(home, o.mcp)?
+    }
     if o.command == .Ask { return ask(o, home)? }
     if o.command == .AddMode || o.command == .InstallMode || o.command == .RemoveMode { return manage_provider(o, home)? }
     if o.command == .Providers || o.command == .Notebook { return provider_cli(home, o.prefix, o.command == .Notebook, o.changes)? }

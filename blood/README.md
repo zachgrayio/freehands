@@ -187,7 +187,10 @@ source and its tools untouched. See [optional providers](../docs/optional-code-m
 
 `mcp list`, `mcp add NAME --url URL`, `mcp add NAME -- COMMAND [ARGS]...` and
 `mcp remove NAME` share the reference `config.json` and `config.lock`. Registry
-edits do not start servers. MCP calls are not yet ported.
+edits do not start servers. `mcp tools SERVER [TOOL]` and `mcp call SERVER
+TOOL [JSON]` support stdio and loopback HTTP JSON responses. User config
+expands `${NAME}` at connection time. Binary results go to session outputs
+(or the temporary directory). Remote TLS and streaming SSE are not supported.
 
 ### Noninteractive SELF compatibility
 
@@ -235,8 +238,14 @@ or model output order. Both hosts run the same OCaml barrier fixture.
 `OPENAI_BASE_URL=http://127.0.0.1:PORT/v1`. As in `exec`, only use a trusted
 server and disposable workspaces: **model tools run unsandboxed**. This is
 not yet a replacement for the production host. The preview does not support
-MCP bindings, live peering, or editor notices. It rejects setup
-with nonempty `mcpServers` rather than silently ignoring them.
+live peering or editor notices.
+
+Editor `mcpServers` are literal, separate from user configuration and bound
+until the editor closes that lane. Each execute frame gets a fresh loopback
+endpoint. Idle clients are reused within that session only; cancelling an
+in-flight call discards its connection. Only the names are reserved on disk
+so a disconnected editor server cannot silently route to a global one.
+Treat editor commands as trusted executables, just like configured workers.
 
 The shared `tests/acp` harness covers parallel sessions and cancellation,
 content blocks, tool progress, model budgets and costs, connection loss,

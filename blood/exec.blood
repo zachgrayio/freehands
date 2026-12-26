@@ -54,9 +54,12 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     o
 }
 
-priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, history: Vec<std.json.Value>, start: u64, previous: str) -> str {
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "") -> str {
     let input: Vec<std.json.Value> = []
-    if previous.is_empty() { input.push(message("developer", prompt)) }
+    if previous.is_empty() {
+        input.push(message("developer", prompt))
+        if !instructions.is_empty() { input.push(message("developer", instructions)) }
+    }
     for i in start..history.len() {
         if replay_item(history[i]) is .Some(item) { input.push(item) }
     }
@@ -74,7 +77,7 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     std.path.join(dir, "outputs/t${number}${turn}_c$i.txt")
 }
 
-priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses,
+priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let path = output_path(r.dir, turn, i)
@@ -175,7 +178,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
 priv fn run_model(o: ExecOptions, policy: ModelPolicy, modes: Route, r: Recording, mut jobs: Jobs,
-    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes) -> TurnResult needs {
+    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes, instructions: str = "") -> TurnResult needs {
     DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let prompt = solo_prompt(modes, r.dir, jobs.env) ?? fail ModelError.Worker
@@ -191,7 +194,7 @@ priv fn run_model(o: ExecOptions, policy: ModelPolicy, modes: Route, r: Recordin
     let initial = usage.calls
     let calls: u64 = 0
     while usage.calls - initial < o.max_turns {
-        let body = request_body(r, policy, tools, prompt, prefix.items, start, previous)
+        let body = request_body(r, policy, tools, prompt, prefix.items, start, previous, instructions)
         let (response, deltas) = api_call(mut conn, mut times, jobs, r, body)?
         let accepted = envelope(response, prefix.items)?
         account(mut usage, policy, response)
@@ -268,7 +271,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     }
     if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
     let cwd = std.sys.Fs.resolve(".")?
-    let context = solo_context(modes, home, cwd)
+    let context = solo_context(modes, home, cwd, global_servers(cfg))
     let id = std.Uuid.v4() ?? fail provider_error("session UUID")
     let policy = model_policy(o.model, cfg)?
     let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?

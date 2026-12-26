@@ -1,0 +1,182 @@
+/// src/mcp/client.rs. Never replay an invocation on connection loss. A
+/// failed client is consumed by the caller, not returned to an idle slot.
+namespace freehands
+
+priv const MCP_BYTES: u64 = 10 << 20
+
+priv linear struct McpClient {
+    priv child: Option<std.sys.IoChild>
+    priv buffered: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv session_id: str = ""
+    priv version: str = ""
+    priv next: u64 = 1
+}
+
+priv fn drop_client(move c: McpClient) needs { std.sys.Process } {
+    let McpClient { child, .. } = move c
+    if move child is .Some(process) { std.sys.IoChild.abort(move process) }
+}
+
+priv fn mcp_process(spec: McpServer, cwd: str, vars: Vec<(str,str)>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(spec.command)
+    cmd.args = spec.args.clone()
+    cmd.cwd = cwd.clone()
+    let env: Vec<str> = []
+    for (name,value) in vars {
+        let key = std.text.ascii_upper_str(name)
+        if name.is_empty() || name.contains("=") || key == "OPENAI_API_KEY" || key == "FREEHANDS_ACP_BRIDGE" { continue }
+        let keep = true
+        for (k,_) in spec.env {
+            if name == k || std.os.target() is .Windows && key == std.text.ascii_upper_str(k) { keep = false; break }
+        }
+        if keep { env.push("$name=$value") }
+    }
+    for (name,value) in spec.env { env.push("$name=$value") }
+    cmd.env = .Some(env)
+    let io = std.sys.SpawnOptions.piped()
+    io.stderr = .Null
+    io.own_group = true
+    std.sys.spawn_io(cmd,io) ?? fail mcp_error()
+}
+
+priv fn rpc_result(reply: std.json.Value, id: u64) -> std.json.Value fails { std.sys.IoError } {
+    if field(reply,"jsonrpc") != "2.0" || count(reply,"id") != .Some(id) || reply.get_view("error") is .Some(_) { fail mcp_error() }
+    let result = reply.get("result") ?? fail mcp_error()
+    if !result.is_object() { fail mcp_error() }
+    result
+}
+
+priv fn mcp_step(end: u64, stop: || -> bool) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if now >= end { fail provider_error("MCP command deadline exceeded") }
+    if stop() { fail mcp_error() }
+    std.num.min(end-now, INTERRUPT_SLICE)
+}
+
+priv fn stdio_rpc(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, text: str, id: u64, end: u64, stop: || -> bool) -> std.json.Value needs {
+    std.sys.Clock,
+} fails { std.sys.IoError } {
+    child.write_all("$text\n") ?? fail mcp_error()
+    if id == 0 { return .Null }
+    let start = 0u64
+    loop {
+        let slice = mcp_step(end, stop)?
+        let at = std.bytes.find_byte(bytes.view_of(),start,bytes.len(),10)
+        if at > MCP_BYTES { fail mcp_error() }
+        if at < bytes.len() {
+            let reply = std.json.Value.parse_bytes(bytes.view_of()[0..at]) ?? fail mcp_error()
+            bytes.consume(at+1)
+            start = 0
+            if field(reply,"jsonrpc") == "2.0" && reply.get_view("method") is .Some(_) && reply.get_view("id") is .None { continue }
+            return rpc_result(reply,id)?
+        }
+        start = bytes.len()
+        match try child.read_stdout_within(mut bytes,slice) {
+            .Err(std.sys.IoError { kind: .TimedOut, .. }) => continue
+            .Ok(n) if n > 0 => ()
+            _ => fail mcp_error()
+        }
+    }
+}
+
+/// Use the Blood HTTP codec for framing, with no redirect, DNS or TLS
+/// downgrade. Like the model preview, this transport is loopback only.
+priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end: u64, stop: || -> bool) -> std.json.Value needs {
+    std.sys.Clock, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let url = http.parse_url(spec.url) ?? fail mcp_error()
+    if url.scheme != .Http || url.host != "127.0.0.1" && url.host != "localhost" { fail provider_error("Blood MCP currently requires loopback HTTP") }
+    let headers = "Content-Type: application/json\r\n"
+    for (key,value) in spec.headers {
+        if key == "mcp-session-id" || key == "mcp-protocol-version" { fail mcp_error() }
+        headers.push("$key: $value\r\n")
+    }
+    if !client.version.is_empty() { headers.push("MCP-Protocol-Version: ${client.version}\r\n") }
+    if !client.session_id.is_empty() { headers.push("Mcp-Session-Id: ${client.session_id}\r\n") }
+    let request = http.request_text_accept(.Post,url,"application/json, text/event-stream",headers,text) ?? fail mcp_error()
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(url.port),.Some(std.os.Timespec { sec: 15,nsec: 0 })) ?? fail mcp_error()
+    let wire = http.Socket.from_fd(move fd)?
+    defer http.Socket.close(move wire)
+    wire.write_all(request,end) ?? fail mcp_error()
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() <= MCP_BYTES + http.MAX_REPLY_HEAD {
+        let slice = mcp_step(end,stop)?
+        let until = std.num.min(end,std.sys.Clock.now().saturating_add(slice))
+        let n = try { wire.read(mut bytes,65536,until)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            _ => fail mcp_error()
+        }
+        if n == 0 { break }
+    }
+    let reply = http.parse_reply_bounded(bytes.view_of(),false,MCP_BYTES) ?? fail mcp_error()
+    if reply.status < 200 || reply.status >= 300 { fail mcp_error() }
+    if id == 0 { return .Null }
+    if client.version.is_empty() {
+        let sid = http.reply_header(reply,"mcp-session-id") ?? ""
+        for i in 0..sid.len() { if sid.byte(i) < 33 || sid.byte(i) > 126 { fail mcp_error() } }
+        client.session_id = sid
+    }
+    rpc_result(std.json.Value.parse_bytes(reply.body) ?? fail mcp_error(), id)?
+}
+
+priv fn mcp_rpc(mut client: McpClient, spec: McpServer, method: str, params: str, end: u64, stop: || -> bool) -> std.json.Value needs {
+    std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
+} fails { std.sys.IoError } {
+    let _ = mcp_step(end,stop)?
+    let id = if method == "notifications/initialized" { 0u64 } else { client.next }
+    let tag = if id == 0 { "" } else { client.next += 1; "\"id\":$id," }
+    let text = "{\"jsonrpc\":\"2.0\",${tag}\"method\":\"$method\",\"params\":$params}"
+    if !spec.url.is_empty() { return http_rpc(mut client,spec,text,id,end,stop)? }
+    let child = client.child.take() ?? fail mcp_error()
+    let result = try stdio_rpc(mut child,mut client.buffered,text,id,end,stop)
+    let old = std.mem.replace(mut client.child,.Some(move child))
+    if move old is .Some(unused) { std.sys.IoChild.abort(move unused) }
+    match move result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn invoke_mcp(mut client: McpClient, spec: McpServer, cwd: str, env: Vec<(str,str)>, q: McpQuery, stop: || -> bool) -> std.json.Value needs {
+    std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
+} fails { std.sys.IoError } {
+    let end = http.read_deadline(std.sys.Clock.now(),110_000)
+    if client.version.is_empty() {
+        if spec.url.is_empty() {
+            let child = mcp_process(spec,cwd,env)?
+            let old = std.mem.replace(mut client.child,.Some(move child))
+            if move old is .Some(unused) { std.sys.IoChild.abort(move unused) }
+        }
+        let init = r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"freehands","version":"0.1.0"}}"#
+        let reply = mcp_rpc(mut client,spec,"initialize",init,end,stop)?
+        let version = field(reply,"protocolVersion")
+        if version != "2025-11-25" && version != "2025-06-18" && version != "2025-03-26" && version != "2024-11-05" { fail mcp_error() }
+        client.version = version
+        let _ = mcp_rpc(mut client,spec,"notifications/initialized","{}",end,stop)?
+    }
+    if q.arguments is .Some(text) {
+        let tool = q.tool ?? fail mcp_error()
+        let args = std.json.Value.parse(text) ?? fail provider_error("Expected JSON arguments")
+        if !args.is_object() { fail provider_error("Expected JSON object") }
+        let params = "{\"name\":${std.json.encode(tool)},\"arguments\":${std.json.encode(args)}}"
+        return mcp_rpc(mut client,spec,"tools/call",params,end,stop)?
+    }
+    let remaining = MCP_BYTES
+    let params = "{}"
+    let items = std.buf.new<std.json.Value>()
+    for _ in 0..64 {
+        let page = mcp_rpc(mut client,spec,"tools/list",params,end,stop)?
+        let tools = page.get_view("tools") ?? fail mcp_error()
+        if !tools.is_array() { fail mcp_error() }
+        let size = std.json.encode(tools).len()
+        if size > remaining { fail provider_error("MCP tool list too large") }
+        remaining -= size
+        for i in 0..tools.len() {
+            let item = tools.at(i) ?? fail mcp_error()
+            if q.tool is .Some(name) && field(item,"name") != name { continue }
+            items.push(item)
+        }
+        if page.get_view("nextCursor") is .Some(next) && !next.is_null() {
+            if !next.is_str() { fail mcp_error() }
+            params = "{\"cursor\":${std.json.encode(next)}}"
+        } else { return .List { items: move items } }
+    }
+    fail provider_error("Too many MCP tool pages")
+}

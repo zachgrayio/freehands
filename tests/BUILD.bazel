@@ -18,9 +18,13 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command",
     ]] + ["reconnect::" + case for case in [
         "replacing_editor_respects_locks_and_reopens_after_exit",
+        "repeated_setup_preserves_idle_session_and_checks_bindings",
         "inactive_ids_and_idempotent_cleanup",
         "socket_close_after_tool_reports_interruption_without_replay",
     ]] + [
+        "mcp::editor_stdio_servers_are_literal_private_reusable_and_not_restored",
+        "mcp::http_session_credentials_stay_isolated_and_literal",
+        "mcp::cancelling_an_inflight_mcp_call_drops_that_connection_before_reuse",
         "edits::command_diffs_survive_later_changes_and_load",
         "edits::command_checkpoint_reopens_and_restores_only_the_declared_file",
         "edits::ignored_writes_report_locations_without_content_on_completion_and_load",
