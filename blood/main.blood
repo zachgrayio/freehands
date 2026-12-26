@@ -1,7 +1,7 @@
 namespace freehands
 
 priv const HELP: str = """
-Freehands · Blood preview (read-only sessions)
+Freehands · Blood preview (existing sessions are read-only)
 
   freehands [--gui]                         Browse local sessions
   freehands sessions [list] [--all] [--limit N]
@@ -11,6 +11,7 @@ Freehands · Blood preview (read-only sessions)
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
   freehands ask MODEL --port PORT          Send stdin to a loopback Responses server
+    --save                                 Record a new SELF session
     --allow-tool NAME                      Allow unsandboxed model code in a temporary directory
   freehands notebook NAME [--changes]       Run a JSON cell array from stdin in a temporary directory
 
@@ -27,6 +28,7 @@ priv struct Options {
     priv all: bool = false
     priv limit: u64 = 30
     priv html: bool = false
+    priv save: bool = false
     priv port: u16 = 0
     priv allow_tool: str = ""
     priv changes: bool = false
@@ -49,6 +51,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
                 else { o.limit = std.num.parse_u64(args[i]) ?? fail Usage {} }
                 i += 1
             }
+            "--save" => o.save = true
             "--port" => {
                 if i >= args.len() || o.port != 0 { fail Usage {} }
                 let n = std.num.parse_u64(args[i]) ?? fail Usage {}
@@ -89,7 +92,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.command = if words[1] == "export" { .Export } else { .Check }
         o.prefix = words[2].clone()
     } else { fail Usage {} }
-    if o.command != .Ask && (o.port != 0 || !o.allow_tool.is_empty()) { fail Usage {} }
+    if o.command != .Ask && (o.save || o.port != 0 || !o.allow_tool.is_empty()) { fail Usage {} }
     if o.changes && o.command != .Notebook { fail Usage {} }
     if o.html && o.command != .Export { fail Usage {} }
     o
@@ -117,7 +120,7 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
 }
 
 priv fn run(o: Options, home: str) -> u8 needs {
-    std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
+    std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
     if o.command == .Ask { return ask(o, home)? }
@@ -158,7 +161,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
     } {
         let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }

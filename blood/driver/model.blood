@@ -64,7 +64,7 @@ priv fn model_smoke(mut cmd: std.sys.Command, dir: str) needs { std.sys.Process,
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer { let _ = (try std.sys.Net.close(move listener)).ok() }
     let port = std.sys.Net.local_port(listener)?
-    cmd.args = ["--home", std.path.join(dir, "empty"), "ask", "fixture", "--port", "$port", "--allow-tool", "javascript"]
+    cmd.args = ["--home", std.path.join(dir, "empty"), "ask", "fixture", "--save", "--port", "$port", "--allow-tool", "javascript"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     try {
         child.write_all("Compute the answer")?
@@ -77,4 +77,14 @@ priv fn model_smoke(mut cmd: std.sys.Command, dir: str) needs { std.sys.Process,
     if result.status != (.Code { code: 0 }) || result.stdout.trim() != "done" || !result.stderr.contains("3 calls") {
         fail invalid("model smoke: ${result.stderr}")
     }
+    cmd.args = ["--home", std.path.join(dir, "empty"), "sessions", "list", "--all"]
+    let listing = std.sys.Process.run(cmd) ?? fail invalid("list saved turn")
+    let id = listing.stdout.split(" ")[0].clone()
+    cmd.args = ["--home", std.path.join(dir, "empty"), "sessions", "check", id.clone()]
+    let checked = std.sys.Process.run(cmd) ?? fail invalid("check saved turn")
+    if checked.stdout.trim() != "6 items, 0 repairs in memory, rollback: false" { fail invalid(checked.stdout) }
+    cmd.args = ["--home", std.path.join(dir, "empty"), "sessions", "export", id]
+    let history = std.sys.Process.run(cmd) ?? fail invalid("export saved turn")
+    if !history.stdout.contains("Compute the answer") || !history.stdout.contains("42") || !history.stdout.contains("done") ||
+        history.stdout.contains("server-only-id") { fail invalid("journal replay") }
 }

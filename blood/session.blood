@@ -15,6 +15,7 @@ priv struct Meta {
     priv model: str
     priv effort: str
     priv updated: u64
+    priv started: u64 = 0
     priv calls: u64
     priv input: u64
     priv cached: u64

@@ -1,0 +1,162 @@
+/// Fresh SELF sessions only. Never serialize a projection read from another
+/// session. The writer owns the same session.lock as the reference host, and
+/// the display journal is append-only and independent of model history.
+namespace freehands
+
+priv linear struct Recording {
+    priv lock: std.os.Fd
+    priv journal: std.os.Fd
+    priv dir: str
+    priv meta: Meta
+}
+
+priv fn close_recording(move r: Recording) needs { std.sys.Fs } {
+    let Recording { journal, lock, .. } = move r
+    std.sys.Fs.close_quiet(move journal)
+    std.sys.Fs.lock(lock, .Unlock) ?? ()
+    std.sys.Fs.close_quiet(move lock)
+}
+
+priv fn finish_recording(move recording: Option<Recording>) needs { std.sys.Fs } {
+    match move recording {
+        .Some(r) => close_recording(move r)
+        .None => ()
+    }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(0i64, std.sys.Clock.wall().ns / 1_000_000).to_u64()
+}
+
+@derive(std.Json)
+priv struct DisplayRow {
+    priv ts: u64
+    priv role: str
+    priv text: str
+    priv command: str = ""
+    priv output: str = ""
+    priv exit: i32 = 0
+}
+
+priv fn append_row(r: Recording, row: DisplayRow) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.json.encode(row)
+    if data.len() >= 32 << 20 { fail std.sys.io(.Invalid, "journal row exceeds 32 MiB") }
+    data.push("\n")
+    std.sys.Fs.write_all(r.journal, data)?
+}
+
+priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let meta = r.meta.clone()
+    meta.calls = u.calls
+    meta.input = u.input
+    meta.cached = u.cached
+    meta.output = u.output
+    meta.context = u.context
+    meta.cost_unknown = u.calls != 0
+    meta.updated = now_ms()
+    std.sys.Fs.write_atomic(std.path.join(r.dir, "session.json"), std.json.encode(meta))?
+}
+
+priv struct NewSession {
+    priv id: str
+    priv cwd: str
+    priv model: str
+}
+
+/// The directory is never reused, and it isn't discoverable until the initial
+/// mirror, journal and exclusive lock are ready and session.json is published.
+priv fn create_recording(home: str, source: NewSession, question: str) -> Recording needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let id = source.id
+    let uuid = std.Uuid.parse(id) ?? fail std.sys.io(.Invalid, "session id")
+    if uuid.text() != id { fail std.sys.io(.Invalid, "session id") }
+    let root = std.path.join(home, "sessions")
+    std.sys.Fs.make_dir_all(root)?
+    if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.io(.Invalid, root) }
+    let dir = std.path.join(root, id)
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    errdefer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    std.sys.Fs.create_dir(std.path.join(dir, "outputs"))?
+    let lock = std.sys.Fs.open(std.path.join(dir, "session.lock"), .ReadWriteCreateNew)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    let journal = std.sys.Fs.open(std.path.join(dir, "journal.jsonl"), .CreateNew)?
+    let m = Meta { id: id.clone(), title: short_title(question), cwd: source.cwd.clone(), mode: .Local,
+        model: source.model.clone(), effort: "medium", started: now_ms() / 1000, updated: now_ms(),
+        calls: 0, input: 0, cached: 0, output: 0, context: 0, cost: 0.0 }
+    Recording { lock: move lock, journal: move journal, meta: m, dir }
+}
+
+priv fn doc_bytes(items: Vec<std.json.Value>) -> str fails { std.sys.IoError } {
+    if !paired(items) { fail std.sys.io(.Invalid, "unpaired transcript") }
+    let bytes = "{\"items\":${std.json.encode(items)}}"
+    if bytes.len() > 32 << 20 { fail std.sys.io(.Invalid, "transcript exceeds 32 MiB") }
+    bytes
+}
+
+/// Require both original mirrors before advancing. A live edit is never used
+/// as the base of an already dispatched batch. A mismatch stops the turn.
+priv fn verify_mirrors(dir: str, expected: [u8; 32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["last_good.json", "transcript.json"] {
+        let path = std.path.join(dir, name)
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 32 << 20)?
+        if std.crypto.sha256(bytes.view_of()) != expected { fail std.sys.io(.Invalid, "checkpoint changed: $path") }
+    }
+}
+
+priv fn mirror(dir: str, items: Vec<std.json.Value>, previous: Option<[u8; 32]>) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = doc_bytes(items)?
+    if previous is .Some(hash) { verify_mirrors(dir, hash)? }
+    // Recovery recognizes the prefix and paired tail after the first rename.
+    std.sys.Fs.write_atomic(std.path.join(dir, "last_good.json"), data)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "transcript.json"), data)?
+    std.crypto.sha256(data)
+}
+
+priv fn stage_calls(dir: str, base: [u8; 32], through: u64, batch: Vec<std.json.Value>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pending = Pending { version: 1, through, base: .Some(base[0..32].to_vec()), items: batch.clone() }
+    let encoded = std.json.encode(pending)
+    if encoded.len() > 32 << 20 { fail std.sys.io(.Invalid, "pending batch exceeds 32 MiB") }
+    verify_mirrors(dir, base)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "pending.json"), encoded)?
+}
+
+priv struct SavedPrefix {
+    priv items: Vec<std.json.Value> = []
+    priv hash: Option<[u8; 32]> = .None
+}
+
+priv fn begin_save(r: Recording, question: str) -> SavedPrefix needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let items: Vec<std.json.Value> = [message("user", question)]
+    append_row(r, DisplayRow { ts: now_ms() / 1000, role: "user", text: question.clone() })?
+    let hash = mirror(r.dir, items, .None)?
+    save_meta(r, UsageTotals {})?
+    SavedPrefix { items, hash: .Some(hash) }
+}
+
+/// Preserve original output IDs in the private history, but never the
+/// generated developer prefix. Only public text appears in journal.jsonl.
+priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json.Value, accepted: Reply) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let output = response.get_view("output") ?? fail std.sys.io(.Invalid, "missing model output")
+    let items: Vec<std.json.Value> = []
+    for i in 0..output.len() { items.push(output.at(i) ?? fail std.sys.io(.Invalid, "response item")) }
+    if !accepted.calls.is_empty() {
+        let base = prefix.hash ?? fail std.sys.io(.Invalid, "missing session base")
+        stage_calls(r.dir, base, prefix.items.len(), items)?
+    }
+    append_from(mut prefix.items, items, 0)
+    if !accepted.text.is_empty() {
+        append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: accepted.text.clone() })?
+    }
+}
+
+priv fn finish_response(r: Recording, mut prefix: SavedPrefix, usage: UsageTotals, pending: bool) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    prefix.hash = .Some(mirror(r.dir, prefix.items, prefix.hash)?)
+    if pending { std.sys.Fs.remove(std.path.join(r.dir, "pending.json"))? }
+    save_meta(r, usage)?
+}

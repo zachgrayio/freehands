@@ -119,7 +119,7 @@ and restore still require peer ownership and recovery checks.
 
 `ask MODEL --port N` sends a UTF-8 prompt from stdin to a **trusted local**
 Responses server at `http://127.0.0.1:N/v1/responses`. It does not use the
-profile's sign-in, send an API key, follow redirects, or write session history.
+profile's sign-in, send an API key, follow redirects, or write session history by default.
 Remote HTTPS is not enabled: the pinned Blood TLS package is pre-alpha. This
 command is for the streaming Responses API, not Chat Completions.
 
@@ -142,3 +142,19 @@ Responses are capped at 32 MiB (also subject to the HTTP package's SSE limits),
 with at most 32 requests and 128 calls per turn. `//blood:workers_test` runs a
 local fixture through the extracted executable and two real JavaScript cells,
 including response streaming, history replay and persistent bindings.
+
+Add `--save` to record the turn in a **new** SELF session. The host prints its
+UUID to stderr. The caller's directory is the session's listing location;
+worker files are still temporary and are not saved or restored. This option
+persists prompts, model responses, code and worker output in the selected
+profile. Use `--home DIR` to keep experiments separate.
+
+The writer creates a private directory and owns `session.lock` until exit.
+`session.json` is published only after the initial public journal and private
+transcript mirrors. Each batch of calls gets a `pending.json` anchored to the
+previous `last_good.json` before execution. Both paired checkpoints are
+published before clearing pending. A detected edit stops the turn rather than
+adopting a different history. The preview does not resume or mutate existing
+sessions, process live transcript edits, or estimate prices. `sessions check`
+can inspect a saved session without writing it. The archive test also reads,
+checks and exports the new session.

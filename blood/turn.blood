@@ -176,9 +176,14 @@ priv fn start_turn(model: str, question: str, mode: Option<Plugin>, dir: str) ->
 priv const ROUND_LIMIT: u64 = 32
 priv const CALL_LIMIT: u64 = 128
 
-priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str) -> u8 needs {
+priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, recording: Option<Recording>) -> u8 needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
+    let prefix = if recording is .Some(r) {
+        let saved = begin_save(r, question)?
+        std.sys.Stdio.eprintln("Session ${r.meta.id}")
+        saved
+    } else { SavedPrefix {} }
     let request = start_turn(o.prefix, question, mode, dir)?
     let cwd = std.path.join(dir, "work")
     let session = std.path.join(dir, "session")
@@ -194,26 +199,39 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str) -> u
         let (response, streamed) = local_response(o.port, std.json.encode(request))?
         let accepted = reply(response, request.input, mode)?
         record_usage(mut usage, response)
+        let final_reply = accepted.calls.is_empty()
+        if !final_reply && (round + 1 == ROUND_LIMIT || serial + accepted.calls.len() > CALL_LIMIT) { fail ModelError.Limit }
+        if recording is .Some(r) {
+            begin_response(r, mut prefix, response, accepted)?
+            if final_reply { finish_response(r, mut prefix, usage, false)? }
+        }
         if !streamed && !accepted.text.is_empty() { std.sys.Stdio.write_out(terminal.sanitize(accepted.text))? }
         if streamed || !accepted.text.is_empty() { std.sys.Stdio.write_out("\n")? }
-        if accepted.calls.is_empty() {
+        if final_reply {
             std.sys.Stdio.eprintln("${usage.calls} calls | context ${usage.context} | in ${usage.input} (cached ${usage.cached}) out ${usage.output}")
             return if accepted.refused { 1 } else { 0 }
         }
-        if round + 1 == ROUND_LIMIT || serial + accepted.calls.len() > CALL_LIMIT { fail ModelError.Limit }
         let p = mode ?? fail ModelError.ToolUnavailable
         append_from(mut request.input, accepted.items, 0)
         for call in accepted.calls {
             let path = std.path.join(session, "output-$serial.txt")
             serial += 1
             let result = execute_cell(mut live, p, cwd, session, call.cell, path) ?? fail ModelError.Worker
-            request.input.push(result_item(call.id, result))
+            let item = result_item(call.id, result)
+            if recording is .Some(r) {
+                prefix.items.push(item.clone())
+                append_row(r, DisplayRow { ts: now_ms() / 1000, role: "tool", text: p.name.clone(),
+                    command: call.cell.code.clone(), output: result.output.clone(), exit: result.completed.status })?
+            }
+            request.input.push(item)
         }
+        if recording is .Some(r) { finish_response(r, mut prefix, usage, true)? }
     }
     fail ModelError.Limit
 }
 
 priv fn ask(o: Options, home: str) -> u8 needs {
+    std.sys.Random,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let raw = std.sys.Stdio.read_all_bytes(1 << 20)?
@@ -228,7 +246,13 @@ priv fn ask(o: Options, home: str) -> u8 needs {
     }
     let dir = std.os.temp_dir(std.sys.temp_dir(), "turn") ?? return 1
     defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
-    try { run_turn(o, question, mode, std.sys.Fs.resolve(dir)?)? } catch {
+    let recording: Option<Recording> = if o.save {
+        let id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "session UUID")
+        let source = NewSession { id: id.text(), cwd: std.sys.Fs.resolve(".")?, model: o.prefix.clone() }
+        .Some(create_recording(home, source, question)?)
+    } else { .None }
+    defer finish_recording(move recording)
+    try { run_turn(o, question, mode, std.sys.Fs.resolve(dir)?, recording)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
         reason => { std.sys.Stdio.eprintln("Local turn failed: $reason"); 1 }
     }

@@ -1,0 +1,112 @@
+namespace freehands
+
+test "recording is opt-in and never reopens an existing directory" {
+    assert !parse(["ask", "fixture", "--port", "1"])?.save
+    assert parse(["ask", "fixture", "--port", "1", "--save"])?.save
+    assert (try parse(["sessions", "list", "--save"])) is .Err
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        fixture(FIRST, "/repo", 3)?
+        for id in [FIRST, "../not-a-session", ""] {
+            match try create_recording("/home", NewSession { id: id.clone(), cwd: "/repo", model: "x" }, "new") {
+                .Err(_) => ()
+                .Ok(writer) => { close_recording(move writer); assert false }
+            }
+        }
+        let original = inventory("/home", .None)?
+        assert original.len() == 1 && original[0].updated == 3
+        assert !std.sys.Fs.exists("/home/sessions/$FIRST/session.lock")?
+    }
+}
+
+test "new session lock excludes another writer until close and metadata publishes last" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let _ = {
+            let writer = create_recording("/home", NewSession { id: FIRST.clone(), cwd: "/repo", model: "m" }, "title\nalso here")?
+            defer close_recording(move writer)
+            assert inventory("/home", .None)?.is_empty()
+            let other = std.sys.Fs.open(std.path.join(writer.dir, "session.lock"), .ReadWriteNoFollow)?
+            defer std.sys.Fs.close_quiet(move other)
+            assert (try std.sys.Fs.lock(other, .ExclusiveNonBlocking)) is .Err(_)
+            let _ = begin_save(writer, "title\nalso here")?
+            let rows = inventory("/home", .Some("/repo"))?
+            assert rows.len() == 1 && rows[0].title == "title" && rows[0].mode == .Local
+        }
+        let other = std.sys.Fs.open("/home/sessions/$FIRST/session.lock", .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move other)
+        std.sys.Fs.lock(other, .ExclusiveNonBlocking)?
+    }
+}
+
+test "recorded calls recover once before dispatch and across both mirror renames" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let writer = create_recording("/home", NewSession { id: FIRST.clone(), cwd: "/repo", model: "m" }, "hi")?
+        defer close_recording(move writer)
+        let prefix = begin_save(writer, "hi")?
+        let pending = std.path.join(writer.dir, "pending.json")
+        let response = model_output(MODEL_CALL)?
+        let p = plugin(MANIFEST, "demo")?
+        let accepted = reply(response, [], .Some(p))?
+        begin_response(writer, mut prefix, response, accepted)?
+        let interrupted = load_history(writer.dir)?
+        assert interrupted.repaired == 1 && interrupted.items.len() == 3 && paired(interrupted.items)
+        assert field(interrupted.items[1], "id") == "hidden"
+        assert field(interrupted.items[2], "output") == "[interrupted before completion]"
+        let result = result_item("c", CellResult { completed: Completed { status: 0 }, output: "42" })
+        prefix.items.push(result)
+        let saved_batch = std.sys.Fs.read_text(pending)?
+        let path = std.path.join(writer.dir, "transcript.json")
+        let initial = std.sys.Fs.read_text(path)?
+        finish_response(writer, mut prefix, UsageTotals { calls: 1, input: 30, context: 30 }, true)?
+        assert !std.sys.Fs.exists(pending)?
+        let rows = inventory("/home", .None)?
+        assert rows[0].input == 30 && rows[0].calls == 1 && rows[0].cost_unknown
+        assert load_history(writer.dir)?.items == prefix.items
+        std.sys.write_text(pending, saved_batch)?
+        assert load_history(writer.dir)?.items == prefix.items
+        std.sys.write_text(path, initial)?
+        let recovered = load_history(writer.dir)?
+        assert recovered.items == prefix.items && recovered.repaired == 0
+    }
+}
+
+test "conflicting live edits are preserved before dispatch and while calls are outstanding" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let writer = create_recording("/home", NewSession { id: FIRST.clone(), cwd: "/repo", model: "m" }, "q")?
+        defer close_recording(move writer)
+        let prefix = begin_save(writer, "q")?
+        let path = std.path.join(writer.dir, "transcript.json")
+        let pending = std.path.join(writer.dir, "pending.json")
+        let initial = std.sys.Fs.read_text(path)?
+        let edited = "[{\"role\":\"user\"}]"
+        std.sys.write_text(path, edited)?
+        let response = model_output(MODEL_CALL)?
+        let accepted = reply(response, [], .Some(plugin(MANIFEST, "demo")?))?
+        assert (try begin_response(writer, mut prefix, response, accepted)) is .Err(_)
+        assert !std.sys.Fs.exists(pending)? && prefix.items.len() == 1
+        std.sys.write_text(path, initial)?
+        begin_response(writer, mut prefix, response, accepted)?
+        prefix.items.push(result_item("c", CellResult { completed: Completed { status: 0 }, output: "ok" }))
+        std.sys.write_text(path, edited)?
+        assert (try finish_response(writer, mut prefix, UsageTotals {}, true)) is .Err(_)
+        assert std.sys.Fs.read_text(path)? == edited && std.sys.Fs.exists(pending)?
+        assert std.sys.Fs.read_text(std.path.join(writer.dir, "last_good.json"))? == initial
+    }
+}
+
+test "recording exports only public messages; model-only state stays out of journal" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let writer = create_recording("/home", NewSession { id: SECOND.clone(), cwd: "/repo", model: "test" }, "ask")?
+        defer close_recording(move writer)
+        let prefix = begin_save(writer, "ask")?
+        let response = model_output("""
+            {"type":"reasoning","encrypted_content":"private-token"},
+            {"type":"message","role":"assistant","content":[{"text":"hello world"}]}
+            """)?
+        let accepted = reply(response, [], .None)?
+        begin_response(writer, mut prefix, response, accepted)?
+        finish_response(writer, mut prefix, UsageTotals { calls: 1 }, false)?
+        let md = export_session("/home", inventory("/home", .None)?[0], false)?
+        assert md.contains("## You\n\nask") && md.contains("## Model\n\nhello world") && !md.contains("private-token")
+        assert field(load_history(writer.dir)?.items[1], "encrypted_content") == "private-token"
+    }
+}
