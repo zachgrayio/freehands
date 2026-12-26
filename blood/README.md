@@ -269,6 +269,13 @@ tool output and usage log are still local. Only a completed answer advances
 not the usage already charged. Compaction is performed by the server, using the
 same model catalog, reserve and threshold settings as the reference host.
 
+SELF continuation is single-use and local to a live socket. Tool results and
+follow-up prompts can use a delta if the request settings and transcript prefix
+still match. A definitive first-frame cache miss retries the full local input,
+not the tools. Quota failures and ambiguous disconnects are not replayed.
+Only SELF can replay after a service restart (1012/1013) during generation;
+explicit pre-generation transient rejections have a separate retry budget.
+
 Both ACP and `exec` check SELF edits after tools. User and developer appends
 follow the entire pending exchange. Invalid call/output pairs produce the
 reference warning. Until the model accepts an edit, `last_good.json` retains

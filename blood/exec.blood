@@ -174,8 +174,8 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, por
     let conn = connect_responses(port)?
     defer http.WsConn.abort(move conn)
     let usage = UsageTotals {}
-    let times = SocketTimes {}
-    let result = run_model(o, port, policy, modes, mut r, mut jobs, mut prefix, mut usage, mut conn, mut times, budget)?
+    let socket_state = SocketState {}
+    let result = run_model(o, port, policy, modes, mut r, mut jobs, mut prefix, mut usage, mut conn, mut socket_state, budget)?
     let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
     std.sys.Stdio.write_out("$line\n")?
     if result.refused { 1 } else { 0 }
@@ -184,7 +184,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, por
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
 priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
-    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
+    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
     DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let stored = r.meta.mode == .Api
@@ -196,30 +196,55 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         tools.push(tool_schema(p, modes.auto, modes.interactive)?)
         slots.push_linear(.None)
     }
-    let previous = if stored { r.meta.clean.clone() ?? "" } else { "" }
-    let start: u64 = 0
+    let incremental = !stored && o.continuation
+    let signature = request_signature(r.meta, prompt, instructions, tools)
+    let chain = if stored { r.meta.clean.clone() ?? "" } else { "" }
     let initial = usage.calls
     let empty_count = 0u64
+    let retries = RetryBudget {}
     let calls: u64 = 0
     while usage.calls - initial < o.max_turns {
+        if socket_state.completed.len() >= 1024 {
+            reconnect(mut conn, mut socket_state, port)?
+        }
+        let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental)
+        let previous = if stored { chain.clone() } else { parent.clone() }
         let body = request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions)
-        let (response, deltas) = try { api_call(mut conn, mut times, jobs, r, body)? } catch {
+        let (response, deltas) = try { api_call(mut conn, mut socket_state, jobs, r, body, parent)? } catch {
+            ModelError.Rejected { status, after } => {
+                event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
+                if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
+                reconnect(mut conn, mut socket_state, port)?
+                continue
+            }
+            ModelError.Closed { code } => {
+                if stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
+                    fail ModelError.Closed { code }
+                }
+                reconnect(mut conn, mut socket_state, port)?
+                continue
+            }
+            ModelError.ParentMiss => {
+                event_row(r.dir, "api_error", r#"{"status":400,"error":"WebSocket previous_response_not_found"}"#)?
+                // A fresh socket has no parent, so the same miss can't loop.
+                reconnect(mut conn, mut socket_state, port)?
+                continue
+            }
             ModelError.Http { status } => {
                 if stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
                 let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
                 finish_response(r, mut prefix, usage)?
-                let fresh = connect_responses(port)?
-                http.WsConn.abort(std.mem.replace(mut conn, move fresh))
-                times = SocketTimes {}
+                reconnect(mut conn, mut socket_state, port)?
                 continue
             }
             _ => ?
         }
+        retries = RetryBudget {}
         let accepted = envelope(response, prefix.items, stored)?
         account(mut usage, policy, response)
-        log_response(r, response, accepted, usage, times, body.len(), !stored && !previous.is_empty())?
+        log_response(r, response, accepted, usage, socket_state, body.len(), !stored && !previous.is_empty())?
         if jobs.editor is .Some(u) {
             if deltas.is_empty() && !accepted.text.trim_view().is_empty() { editor_emit(u, text_chunk("agent_message_chunk", accepted.text))? }
             editor_usage(u, usage)?
@@ -228,11 +253,8 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         // delta or the full SELF input, never the already executed tools.
         if accepted.calls.is_empty() && accepted.text.trim_view().is_empty() {
             if accepted.compacted {
-                previous = field(response, "id")
+                chain = field(response, "id")
                 prefix.items = [message("developer", "Continue and provide the final answer.")]
-            } else if !stored {
-                previous = ""
-                start = 0
             }
             finish_response(r, mut prefix, usage)?
             empty_count += 1
@@ -241,9 +263,9 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         }
         empty_count = 0
         begin_response(r, mut prefix, response, accepted, true)?
-        if stored || o.continuation {
-            previous = field(response, "id")
-            start = prefix.items.len()
+        if stored { chain = field(response, "id") }
+        else if incremental && reproducible(response, modes) {
+            socket_state.parent = .Some(Parent { signature, edits: prefix.edits, through: prefix.items.len(), id: field(response, "id") })
         }
         let notes: Vec<str> = []
         let pending_calls: Vec<Dispatch> = []
@@ -272,7 +294,7 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         let pending = !accepted.calls.is_empty()
         if stored && !pending {
             // Never persist a tool-call or compaction ID as a resume point.
-            r.meta.clean = .Some(previous.clone())
+            r.meta.clean = .Some(chain.clone())
             r.meta.clean_context = .Some(usage.context)
             r.meta.clean_tool = .Some(route_name(modes))
         } else {
@@ -280,10 +302,7 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
                 else { compact_meter(usage, r.meta.started) }
             prefix.items.push(message("developer", meter))
         }
-        if !stored && pending && apply_edits(r.dir, mut prefix)? {
-            previous = ""
-            start = 0
-        }
+        if !stored && pending { let _ = apply_edits(r.dir, mut prefix)? }
         finish_response(r, mut prefix, usage)?
         if !pending {
             let answer = if deltas.is_empty() { accepted.text } else { deltas }

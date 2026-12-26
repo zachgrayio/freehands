@@ -26,13 +26,13 @@ priv fn connect_responses(port: u16) -> http.WsConn needs {
     http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 15_000)) ?? fail ModelError.Connect
 }
 
-priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut times: SocketTimes) -> (std.json.Value, str) needs {
+priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str) -> (std.json.Value, str) needs {
     std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if stopping(jobs) { fail ModelError.Interrupted }
     if body.len() > 32 << 20 { fail ModelError.Limit }
     conn.send_text(body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
-    let state = StreamState {}
+    let state = StreamState { parent: parent.clone() }
     let answer = ""
     let budget: u64 = 32 << 20
     let deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
@@ -43,7 +43,6 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut times:
             http.WsConnError.Transport(.Timeout) => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
             _ => fail ModelError.Transport
         }
-        deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
         let data = match move event {
             .Some(.Message(.Text(text))) => text
             .Some(.Ping(_)) | .Some(.Pong(_)) => continue
@@ -54,21 +53,46 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut times:
         }
         if data.len() > budget { fail ModelError.Limit }
         budget -= data.len()
-        let update = model_event(mut state, data)?
-        if update is .Text { .. } && times.first is .None { times.first = .Some(std.sys.Clock.now()) }
+        let frame = std.json.Value.parse(data) ?? fail ModelError.Malformed
+        let initial = state.first
+        socket_state.received = true
+        let update = try { model_update(mut state, frame)? } catch {
+            ModelError.Failed => {
+                if socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
+                if initial && retry_rejection(frame) is .Some(reason) { fail reason }
+                fail ModelError.Failed
+            }
+            _ => ?
+        }
+        let kind = field(frame, "type")
+        if kind == "response.created" || kind == "response.output_item.added" || kind == "response.output_item.done" ||
+            kind.starts_with("response.") && kind.ends_with(".delta") && !field(frame, "delta").is_empty() {
+            socket_state.progress = true
+            deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
+        }
+        if !state.active.is_empty() && socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
+        if update is .Text { .. } && socket_state.first is .None { socket_state.first = .Some(std.sys.Clock.now()) }
         if jobs.editor is .Some(editor) {
             if update is .Text { delta } { editor_emit(editor, text_chunk("agent_message_chunk", delta))? }
-            else if update is .Ignore && data.contains("reasoning_summary_text.delta") {
-                let event = std.json.Value.parse(data) ?? fail ModelError.Malformed
-                if field(event, "type") == "response.reasoning_summary_text.delta" {
-                    editor_emit(editor, text_chunk("agent_thought_chunk", field(event, "delta")))?
-                }
+            else if kind == "response.reasoning_summary_text.delta" {
+                editor_emit(editor, text_chunk("agent_thought_chunk", field(frame, "delta")))?
             }
         }
         match move update {
             .Text { delta } => answer.push(delta)
-            .Complete { response } => return (response, answer)
+            .Complete { response } => {
+                let _ = socket_state.completed.insert(state.active.clone())
+                return (response, answer)
+            }
             .Ignore => ()
         }
     }
+}
+
+priv fn reconnect(mut conn: http.WsConn, mut state: SocketState, port: u16) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} fails { ModelError } {
+    let fresh = connect_responses(port)?
+    http.WsConn.abort(std.mem.replace(mut conn, move fresh))
+    state = SocketState {}
 }

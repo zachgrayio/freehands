@@ -50,7 +50,7 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     let conn = lane.socket.take() ?? connect_responses(d.port)?
     errdefer http.WsConn.abort(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
-    let result = run_model(d.options, d.port, policy, d.modes, mut lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.times, budget, lane.instructions)?
+    let result = run_model(d.options, d.port, policy, d.modes, mut lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
     let previous = std.mem.replace(mut lane.socket, .Some(move conn))
     if move previous is .Some(old) { http.WsConn.abort(move old) }
     result
@@ -84,7 +84,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
     let checkpoint = jobs.checkpoint.take()
     close_jobs(move jobs)
     if checkpoint is .Some(turn) { let _ = (try finish_checkpoint(move turn)).ok() }
-    if lane.socket is .None { lane.times = SocketTimes {} }
+    if lane.socket is .None { lane.socket_state = SocketState {} }
     if stopped || reply is .Err(_) {
         if lane.record.meta.mode == .Api {
             lane.prefix = SavedPrefix {}

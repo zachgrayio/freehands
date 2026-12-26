@@ -6,7 +6,7 @@ priv linear struct Lane {
     priv record: Recording
     priv prefix: SavedPrefix
     priv usage: UsageTotals
-    priv times: SocketTimes = SocketTimes {}
+    priv socket_state: SocketState = SocketState {}
     priv socket: Option<http.WsConn>
     priv context: str
     priv servers: Vec<McpServer> = []

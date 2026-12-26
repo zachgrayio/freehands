@@ -244,3 +244,34 @@ async fn stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements()
     assert_eq!(results[1]["usage"]["input_tokens"], 4300);
     Ok(())
 }
+
+#[tokio::test]
+async fn service_restart_does_not_replay_stored_history() -> anyhow::Result<()> {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = stored(root.path(), &server);
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    assert_eq!(request(&mut ws).await["store"], true);
+    send(
+        &mut ws,
+        json!({"type":"response.output_text.delta","delta":"discarded fragment"}),
+    )
+    .await;
+    ws.close(Some(CloseFrame {
+        code: CloseCode::Restart,
+        reason: "".into(),
+    }))
+    .await?;
+    tokio::select! {
+        result = peer.reply(3) => assert!(result.get("error").is_some()),
+        _ = server.accept() => panic!("replayed stored memory after restart"),
+    }
+    peer.close().await;
+    let dir = root.path().join("home/sessions").join(sid);
+    assert!(metadata(&dir)?["clean"].is_null());
+    Ok(())
+}

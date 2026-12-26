@@ -1,0 +1,46 @@
+namespace freehands
+
+test "first-frame cache miss requires incremental input, matching stream, code, status and parameter" {
+    let miss = r#"{"type":"error","stream_id":"main","status":400,"error":{"code":"previous_response_not_found","param":"previous_response_id"}}"#
+    let incremental = StreamState { parent: "parent" }
+    assert (try model_event(mut incremental, miss)) is .Err(ModelError.ParentMiss)
+    let plain = StreamState {}
+    assert (try model_event(mut plain, miss)) is .Err(ModelError.Http { status: 400 })
+    let started = StreamState { parent: "parent" }
+    let _ = model_event(mut started, r#"{"type":"response.created","response":{"id":"next"}}"#)?
+    assert (try model_event(mut started, miss)) is .Err(ModelError.Failed)
+    for other in [miss.replace("main", "other"), miss.replace("400", "500"), miss.replace("previous_response_id", "model"),
+        miss.replace("code", "message"), miss.replace("\"type\":", "\"response_id\":\"started\",\"type\":"),
+        miss.replace("\"type\":", "\"response\":{},\"type\":")] {
+        let s = StreamState { parent: "parent" }
+        let result = try model_event(mut s, other)
+        assert result is .Err(_) && !(result is .Err(ModelError.ParentMiss))
+    }
+}
+
+test "transient incremental rejections only retry before generation" {
+    provide { std.sys.Clock.Fixed } {
+        for status in [429u64, 503] {
+            let data = "{\"status\":$status,\"response\":{\"usage\":{\"output_tokens\":0}}}"
+            assert retry_rejection(std.json.Value.parse(data)?) is .Some(_)
+            assert retry_rejection(std.json.Value.parse(data.replace(":0", ":1"))?) is .None
+        }
+        for data in [r#"{"status":429,"error":{"type":"insufficient_quota"}}"#,
+            r#"{"status":500,"error":{"code":"previous_response_not_found"}}"#,
+            r#"{"status":503,"response":{"output":[{}]}}"#,
+            r#"{"status":503,"response":{"status":"completed"}}"#,
+            r#"{"status":429,"response":{"error":{"code":"insufficient_quota"}}}"#] {
+            assert retry_rejection(std.json.Value.parse(data)?) is .None
+        }
+    }
+}
+
+test "retry-after honors case-insensitive headers, seconds, dates and overflows" {
+    provide { std.sys.Clock.Fixed } {
+        let event = std.json.Value.parse(r#"{"status":429,"headers":{"ReTrY-AfTeR":" 7 "}}"#)?
+        assert retry_rejection(event) == .Some(.Rejected { status: 429, after: 7_000_000_000 })
+        assert retry_after("invalid") == 0
+        assert retry_after("9999999999999999999999999999") > RETRY_WINDOW
+        assert retry_after("Thu, 01 Jan 1970 00:00:20 GMT") == 20_000_000_000
+    }
+}

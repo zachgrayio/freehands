@@ -1,0 +1,80 @@
+/// src/agent/transport/retry.rs. Budgets are scoped to a model request,
+/// not a whole turn. A close frame alone never proves replay is safe.
+namespace freehands
+
+priv const RETRY_WINDOW: u64 = 60_000_000_000
+
+priv struct RetryBudget {
+    priv connects: u64 = 0
+    priv rejections: u64 = 0
+    priv started: Option<u64> = .None
+}
+
+priv fn no_generation(event: std.json.Value) -> bool {
+    let response = event.get_view("response") ?? return true
+    if response.get_view("status") is .Some(s) && s.as_str() != .Some("failed") { return false }
+    if response.get_view("output") is .Some(items) && (!items.is_array() || items.len() != 0) { return false }
+    if response.get_view("usage") is .Some(u) && u.get_view("output_tokens") is .Some(n) && n.as_u64() != .Some(0) { return false }
+    true
+}
+
+priv fn permanent_error(err: std.json.Value) -> bool {
+    match field(err, "code") {
+        "insufficient_quota" | "previous_response_not_found" | "invalid_api_key" | "invalid_token" |
+        "invalid_access_token" | "token_expired" | "unauthorized" => true
+        _ => field(err, "type") == "insufficient_quota"
+    }
+}
+
+priv fn retry_after(raw: str) -> u64 needs { std.sys.Clock } {
+    if http.parse_retry_after_secs(raw) is .Some(n) { return std.num.min(n, 61u64) * 1_000_000_000 }
+    let text = raw.trim()
+    if text.is_empty() { return 0 }
+    // Decimal seconds too large for u64 exceed the window, not a short retry.
+    let decimal = true
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { decimal = false; break } }
+    if decimal { return RETRY_WINDOW + 1 }
+    let now = std.sys.Clock.wall()
+    let date = http.parse_date_at(text, now) ?? return 0
+    if date.ns <= now.ns { 0 } else { date.ns.to_u64().wrapping_sub(now.ns.to_u64()) }
+}
+
+priv fn retry_rejection(event: std.json.Value) -> Option<ModelError> needs { std.sys.Clock } {
+    let status = count(event, "status") ?? return .None
+    if status != 429 && (status < 500 || status > 599) { return .None }
+    if !no_generation(event) || permanent_error(event) { return .None }
+    if event.get_view("error") is .Some(e) && permanent_error(e) { return .None }
+    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && permanent_error(e) { return .None }
+    let after = 0u64
+    if event.get_view("headers") is .Some(headers) && headers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if std.text.ascii_lower_str(keys[i]) == "retry-after" {
+                after = retry_after(values[i].as_str() ?? "")
+                break
+            }
+        }
+    }
+    .Some(.Rejected { status: status.to_u16(), after })
+}
+
+priv fn wait_retry(mut budget: RetryBudget, jobs: Jobs, rejection: bool, after: u64) -> bool needs {
+    std.sys.Clock, std.sys.Random, std.sys.Process,
+} fails { ModelError } {
+    let count = if rejection { budget.rejections } else { budget.connects }
+    if count >= 2 || after > RETRY_WINDOW { return false }
+    let now = std.sys.Clock.now()
+    let started = budget.started ?? now
+    budget.started = .Some(started)
+    let half = 250_000_000u64 << count
+    let bytes = std.sys.Random.bytes(1) ?? fail ModelError.Connect
+    let delay = std.num.max(after, half + half * bytes[0].to_u64() / 255)
+    let end = now.saturating_add(delay)
+    if end.saturating_sub(started) > RETRY_WINDOW { return false }
+    if rejection { budget.rejections += 1 } else { budget.connects += 1 }
+    loop {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        let current = std.sys.Clock.now()
+        if current >= end { return current.saturating_sub(started) <= RETRY_WINDOW }
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(INTERRUPT_SLICE, end - current).to_i64() })
+    }
+}

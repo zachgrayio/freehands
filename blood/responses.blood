@@ -5,11 +5,12 @@ namespace freehands
 @derive(Show, Eq, Copy)
 priv enum ModelError {
     Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
-    Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
+    Rejected { status: u16, after: u64 }, ParentMiss, Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
 }
 
 priv struct StreamState {
     priv active: str = ""
+    priv parent: str = ""
     priv first: bool = true
     priv created: bool = false
     priv streamed: bool = false
@@ -33,10 +34,21 @@ priv fn model_event(mut s: StreamState, data: str) -> Update fails { ModelError 
     if s.finished { fail ModelError.Correlation }
     if data == "[DONE]" { fail ModelError.Truncated }
     let event = std.json.Value.parse(data) ?? fail ModelError.Malformed
+    model_update(mut s, event)?
+}
+
+priv fn model_update(mut s: StreamState, event: std.json.Value) -> Update fails { ModelError } {
     let kind = field(event, "type")
     let first = s.first
     s.first = false
     if kind.is_empty() { fail ModelError.Malformed }
+    if event.get_view("stream_id") is .Some(stream) && stream.as_str() != .Some("main") { fail ModelError.Correlation }
+    if !s.parent.is_empty() {
+        if first && parent_miss(event) { fail ModelError.ParentMiss }
+        if event.get_view("response") is .Some(r) && r.get_view("previous_response_id") is .Some(id) && id.as_str() != .Some(s.parent.clone()) {
+            fail ModelError.Correlation
+        }
+    }
     if kind == "response.created" {
         if s.created || s.active != "" { fail ModelError.Correlation }
         s.created = true
@@ -110,11 +122,7 @@ priv fn local_response(port: u16, body: str) -> (std.json.Value, bool) needs {
 priv fn edit_rejection(event: std.json.Value) -> Option<u16> {
     let status = count(event, "status") ?? return .None
     if status != 400 && status != 422 { return .None }
-    if event.get_view("response") is .Some(r) {
-        if r.get_view("status") is .Some(s) && s.as_str() != .Some("failed") { return .None }
-        if r.get_view("output") is .Some(items) && (!items.is_array() || items.len() != 0) { return .None }
-        if r.get_view("usage") is .Some(u) && u.get_view("output_tokens") is .Some(n) && n.as_u64() != .Some(0) { return .None }
-    }
+    if !no_generation(event) { return .None }
     let error = event.get_view("error") ?? event
     let message = field(error, "message")
     if field(error, "code") == "context_length_exceeded" || field(event, "code") == "context_length_exceeded" { return .None }

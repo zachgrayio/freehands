@@ -21,27 +21,34 @@ priv fn append_locked(fd: std.os.Fd, data: str) needs { std.sys.Fs } fails { std
     }
 }
 
-priv struct SocketTimes {
+priv struct SocketState {
+    priv parent: Option<Parent> = .None
+    priv progress: bool = false
+    priv received: bool = false
+    priv completed: std.Set<str> = std.Set.new()
     priv opened: u64 = 0
     priv last: u64 = 0
     priv started: u64 = 0
     priv first: Option<u64> = .None
 }
 
-priv fn api_call(mut conn: http.WsConn, mut times: SocketTimes, jobs: Jobs, r: Recording, body: str) -> (std.json.Value, str) needs {
+priv fn api_call(mut conn: http.WsConn, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str) -> (std.json.Value, str) needs {
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError } {
     let now = std.sys.Clock.now()
-    times.started = now
-    times.first = .None
-    let reused = times.last != 0
-    let idle = if reused { now.saturating_sub(times.last) / 1_000_000 } else { 0u64 }
-    if !reused { times.opened = now }
-    defer { times.last = std.sys.Clock.now() }
-    try { socket_response(mut conn, body, jobs, mut times)? } catch {
+    socket_state.progress = false
+    socket_state.received = false
+    socket_state.started = now
+    socket_state.first = .None
+    let reused = socket_state.last != 0
+    let idle = if reused { now.saturating_sub(socket_state.last) / 1_000_000 } else { 0u64 }
+    if !reused { socket_state.opened = now }
+    defer { socket_state.last = std.sys.Clock.now() }
+    try { socket_response(mut conn, body, jobs, mut socket_state, parent)? } catch {
         ModelError.Closed { code } => {
-            let age = std.sys.Clock.now().saturating_sub(times.opened) / 1_000_000
-            let error = "WebSocket closed (code $code); phase=waiting request_bytes=${body.len()} reused=$reused idle_ms=$idle socket_age_ms=$age"
+            let age = std.sys.Clock.now().saturating_sub(socket_state.opened) / 1_000_000
+            let phase = if socket_state.received { "streaming" } else { "waiting" }
+            let error = "WebSocket closed (code $code); phase=$phase request_bytes=${body.len()} reused=$reused idle_ms=$idle socket_age_ms=$age"
             let _ = (try event_row(r.dir, "api_error", "{\"status\":null,\"error\":${std.json.encode(error)}}")).ok()
             fail ModelError.Closed { code }
         }
@@ -67,13 +74,13 @@ priv struct ApiResponse {
     priv server_compacted: bool
 }
 
-priv fn log_response(r: Recording, response: std.json.Value, accepted: Reply, u: UsageTotals, times: SocketTimes,
+priv fn log_response(r: Recording, response: std.json.Value, accepted: Reply, u: UsageTotals, socket_state: SocketState,
     bytes: u64, incremental: bool) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    let first: Option<f64> = if times.first is .Some(t) { .Some(t.saturating_sub(times.started).to_f64() / 1e9) } else { .None }
+    let first: Option<f64> = if socket_state.first is .Some(t) { .Some(t.saturating_sub(socket_state.started).to_f64() / 1e9) } else { .None }
     let row = ApiResponse {
         id: field(response, "id"), model: r.meta.model.clone(), effort: r.meta.effort.clone(), mode: r.meta.mode,
         tool_calls: accepted.calls.len(), incremental, request_bytes: bytes, ttft_s: first,
-        duration_s: times.last.saturating_sub(times.started).to_f64() / 1e9,
+        duration_s: socket_state.last.saturating_sub(socket_state.started).to_f64() / 1e9,
         usage: (try response.get("usage")).ok(), cost_usd: if u.priced == u.calls { .Some(u.cost) } else { .None },
         server_compacted: accepted.compacted,
     }

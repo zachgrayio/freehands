@@ -198,3 +198,244 @@ async fn socket_close_after_tool_reports_interruption_without_replay() {
         b"x"
     );
 }
+
+fn parent_miss() -> Value {
+    json!({"type":"error","status":400,"stream_id":"main","error":{"code":"previous_response_not_found","param":"previous_response_id"}})
+}
+
+async fn answer(ws: &mut Ws, id: &str) {
+    send(ws, json!({"type":"response.completed","response":{"id":id,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}})).await;
+}
+
+// src/agent/transport/tests/continuation.rs through the public editor protocol.
+#[tokio::test]
+async fn self_continuation_respects_edits_and_only_replays_a_definitive_miss() -> anyhow::Result<()>
+{
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let first = request(&mut ws).await;
+    bash(&mut ws, "printf x >> marker").await;
+    let delta = request(&mut ws).await;
+    assert!(delta["previous_response_id"].is_string());
+    assert_eq!(delta["input"].as_array().map(Vec::len), Some(2));
+    send(&mut ws, parent_miss()).await;
+    let mut ws = tokio::select! {
+        next = accept(&server) => next,
+        result = peer.reply(3) => panic!("no replay: {result}"),
+    };
+    let retry = request(&mut ws).await;
+    assert!(retry.get("previous_response_id").is_none());
+    let items = retry["input"].as_array().expect("history");
+    assert_eq!(json!(items[4..]), delta["input"]);
+    answer(&mut ws, "two").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    assert_eq!(std::fs::read(root.path().join("marker"))?, b"x");
+    peer.ask(4, &sid).await;
+    let user = request(&mut ws).await;
+    assert_eq!(user["previous_response_id"], "two");
+    assert_eq!(user["input"].as_array().map(Vec::len), Some(2));
+    assert!(
+        user["input"][0]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("[harness] turn 2"))
+    );
+    assert_eq!(user["input"][1], first["input"][2]);
+    answer(&mut ws, "three").await;
+    assert_eq!(peer.reply(4).await["result"]["stopReason"], "end_turn");
+    let path = root
+        .path()
+        .join("home/sessions")
+        .join(&sid)
+        .join("transcript.json");
+    let edited = freehands::session::message("user", "edited");
+    std::fs::write(path, json!({"items":[edited]}).to_string())?;
+    peer.ask(5, &sid).await;
+    let edit = request(&mut ws).await;
+    assert!(edit.get("previous_response_id").is_none());
+    assert_eq!(edit["input"][0], first["input"][0]);
+    assert_eq!(edit["input"][1], edited);
+    answer(&mut ws, "four").await;
+    assert_eq!(peer.reply(5).await["result"]["stopReason"], "end_turn");
+    peer.ask(6, &sid).await;
+    assert_eq!(request(&mut ws).await["previous_response_id"], "four");
+    send(
+        &mut ws,
+        json!({"type":"response.created","response":{"id":"five"}}),
+    )
+    .await;
+    send(&mut ws, parent_miss()).await;
+    tokio::select! {
+        result = peer.reply(6) => assert!(result.get("error").is_some()),
+        _ = server.accept() => panic!("retried after progress"),
+    }
+    peer.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn continuation_requires_the_same_socket_settings_and_replayable_output() {
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let first = request(&mut ws).await;
+    answer(&mut ws, "one").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.send(
+        4,
+        "session/set_config_option",
+        json!({"sessionId":sid,"configId":"effort","value":"high"}),
+    )
+    .await;
+    assert!(peer.reply(4).await.get("result").is_some());
+    peer.ask(5, &sid).await;
+    let changed = request(&mut ws).await;
+    assert!(changed.get("previous_response_id").is_none());
+    assert_eq!(changed["input"][2], first["input"][2]);
+    assert_eq!(changed["reasoning"]["effort"], "high");
+    answer(&mut ws, "two").await;
+    assert_eq!(peer.reply(5).await["result"]["stopReason"], "end_turn");
+    peer.ask(6, &sid).await;
+    assert_eq!(request(&mut ws).await["previous_response_id"], "two");
+    send(&mut ws,json!({"type":"response.completed","response":{"id":"three","output":[{"type":"reasoning","summary":[]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}})).await;
+    assert_eq!(peer.reply(6).await["result"]["stopReason"], "end_turn");
+    peer.ask(7, &sid).await;
+    let filtered = request(&mut ws).await;
+    assert!(filtered.get("previous_response_id").is_none());
+    assert_eq!(filtered["input"][2], first["input"][2]);
+    answer(&mut ws, "four").await;
+    assert_eq!(peer.reply(7).await["result"]["stopReason"], "end_turn");
+    peer.ask(8, &sid).await;
+    assert_eq!(request(&mut ws).await["previous_response_id"], "four");
+    answer(&mut ws, "one").await;
+    assert!(
+        peer.reply(8).await.get("error").is_some(),
+        "accepted duplicate response id"
+    );
+    peer.close().await;
+}
+
+#[tokio::test]
+async fn transient_incremental_error_retries_with_full_input() {
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let first = request(&mut ws).await;
+    answer(&mut ws, "parent").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.ask(4, &sid).await;
+    assert_eq!(request(&mut ws).await["previous_response_id"], "parent");
+    send(
+        &mut ws,
+        json!({"type":"error","status":429,"error":{"message":"busy"}}),
+    )
+    .await;
+    drop(ws);
+    let mut ws = tokio::select! {
+        next = accept(&server) => next,
+        result = peer.reply(4) => panic!("no replay: {result}"),
+    };
+    let replay = request(&mut ws).await;
+    assert!(replay.get("previous_response_id").is_none());
+    assert_eq!(replay["input"][2], first["input"][2]);
+    assert_eq!(
+        replay["input"].as_array().and_then(|a| a.last()),
+        Some(&first["input"][2])
+    );
+    answer(&mut ws, "fresh").await;
+    assert_eq!(peer.reply(4).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+}
+
+#[tokio::test]
+async fn service_restart_replays_history_without_rerunning_the_tool() -> anyhow::Result<()> {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    bash(&mut ws, "printf x >> marker").await;
+    let delta = request(&mut ws).await;
+    assert!(delta["previous_response_id"].is_string());
+    send(
+        &mut ws,
+        json!({"type":"response.output_text.delta","delta":"discarded fragment"}),
+    )
+    .await;
+    ws.close(Some(CloseFrame {
+        code: CloseCode::Restart,
+        reason: "".into(),
+    }))
+    .await?;
+    let mut ws = tokio::select! {
+        next = accept(&server) => next,
+        result = peer.reply(3) => panic!("no replay: {result}"),
+    };
+    let full = request(&mut ws).await;
+    assert!(full.get("previous_response_id").is_none());
+    assert!(!full.to_string().contains("discarded fragment"));
+    assert_eq!(
+        json!(full["input"].as_array().expect("history")[4..]),
+        delta["input"]
+    );
+    answer(&mut ws, "two").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+    assert_eq!(std::fs::read(root.path().join("marker"))?, b"x");
+    let path = root
+        .path()
+        .join("home/sessions")
+        .join(sid)
+        .join("transcript.json");
+    assert!(!std::fs::read_to_string(path)?.contains("discarded fragment"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() {
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    let mut wrong = parent_miss();
+    wrong["error"]["param"] = json!("model");
+    let mut foreign = parent_miss();
+    foreign["stream_id"] = json!("other");
+    let mut started = parent_miss();
+    started["response_id"] = json!("started");
+    let mut wrong_status = parent_miss();
+    wrong_status["status"] = json!(500);
+    for event in [
+        wrong,
+        foreign,
+        started,
+        wrong_status,
+        json!({"type":"error","status":429,"error":{"code":"insufficient_quota"}}),
+        json!({"type":"error","status":503,"headers":{"Retry-After":"120"}}),
+        json!({"type":"error","status":400,"error":{"message":"previous_response_not_found"}}),
+        json!({"type":"response.created","response":{"id":"new","previous_response_id":"foreign"}}),
+    ] {
+        peer.ask(3, &sid).await;
+        let mut ws = accept(&server).await;
+        let req = request(&mut ws).await;
+        assert!(req.get("previous_response_id").is_none());
+        answer(&mut ws, "parent").await;
+        assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+        peer.ask(4, &sid).await;
+        assert_eq!(request(&mut ws).await["previous_response_id"], "parent");
+        send(&mut ws, event.clone()).await;
+        drop(ws);
+        tokio::select! {
+            result = peer.reply(4) => assert!(result.get("error").is_some(),"{event}: {result}"),
+            _ = server.accept() => panic!("retried ambiguous failure: {event}"),
+        }
+    }
+    peer.close().await;
+}
