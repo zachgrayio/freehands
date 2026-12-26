@@ -6,6 +6,21 @@ load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 # Default bundle: also used by the host for missing Auto provider warnings.
 MODES = ["bash", "cpp", "javascript", "ocaml", "sql", "starlark"]
 
+# Strip symbols and debug info from -c opt release binaries at link time.
+# Keeps fastbuild symbols intact, preserves C++ ORC JIT dynamic exports, and
+# runs before macOS arm64 ad-hoc signing.
+OPT_STRIP_LINKOPTS = select({
+    "//bazel:linux_opt": ["-Wl,--strip-all"],
+    "//bazel:macos_opt": ["-Wl,-S", "-Wl,-x"],
+    "//conditions:default": [],
+})
+
+OPT_STRIP_RUSTC_FLAGS = select({
+    "//bazel:linux_opt": ["-Clink-arg=-Wl,--strip-all"],
+    "//bazel:macos_opt": ["-Clink-arg=-Wl,-S", "-Clink-arg=-Wl,-x"],
+    "//conditions:default": [],
+})
+
 # The bootstrap compiler must match both the build host and target.
 def _blood_platform():
     if "@platforms//cpu:x86_64" in HOST_CONSTRAINTS:

@@ -3,7 +3,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
-load("//code_modes:providers.bzl", "BLOOD_PLATFORM", "with_blood")
+load("//code_modes:providers.bzl", "BLOOD_PLATFORM", "OPT_STRIP_LINKOPTS", "with_blood")
 
 _NATIVE = with_blood([], ["@platforms//:incompatible"])
 _WINDOWS = BLOOD_PLATFORM == "//bazel:windows_x86_64"
@@ -82,7 +82,7 @@ cc_binary(
         "@platforms//os:linux": ["-lm", "-lpthread", "-ldl"],
         "@platforms//os:macos": ["-Wl,-stack_size,0x1000000"],
         "//conditions:default": [],
-    }),
+    }) + OPT_STRIP_LINKOPTS,
     target_compatible_with = _NATIVE,
     visibility = ["//visibility:public"],
 )

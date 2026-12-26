@@ -1,12 +1,14 @@
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@crates//freehands_starlark:data.bzl", "aliases", "all_crate_deps")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("//code_modes:providers.bzl", "OPT_STRIP_RUSTC_FLAGS")
 
 rust_binary(
     name = "freehands_starlark",
     srcs = glob(["src/**/*.rs"]),
     compile_data = glob(["*.txt"]),
     aliases = aliases(),
+    rustc_flags = OPT_STRIP_RUSTC_FLAGS,
     deps = all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
