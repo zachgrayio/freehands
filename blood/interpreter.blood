@@ -89,7 +89,7 @@ priv fn stop_interpreter(move interpreter: Interpreter) needs { std.sys.Process 
     }
 }
 
-priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>) -> Interpreter needs {
+priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>, supervisor: str = "") -> Interpreter needs {
     std.sys.Process, std.os.Libc,
 } fails { WireError } {
     if std.os.target() is .Windows {
@@ -98,7 +98,7 @@ priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>
         return Interpreter { child: move child, leader, pinned: .None }
     }
     let wrapped = p.clone()
-    wrapped.command = std.os.self_path() ?? fail WireError.Invalid
+    wrapped.command = if supervisor.is_empty() { std.os.self_path() ?? fail WireError.Invalid } else { supervisor.clone() }
     wrapped.args = ["--internal-worker", p.command.clone()]
     for arg in p.args { wrapped.args.push(arg.clone()) }
     let child = launch_worker(wrapped, cwd, session, env, 0, true, std.os.target() is .MacOs)?

@@ -51,13 +51,16 @@ priv linear struct Sampler {
     priv changed: std.sync.Sink<()>
     priv last: u64
     priv baseline: Option<f64> = .Some(0.0)
+    priv checked: u64 = 0
     priv interval: u64
     priv previous: Map<u32, (u64, u64)> = Map.new()
     priv darwin_ticks: u64 = 0
+    priv display: bool = false
+    priv commands: Vec<SampleArgv> = []
 }
 
 priv fn sampler(start: u64, move history: std.sync.Shared<std.sync.Mutex<Samples>>, move changed: std.sync.Sink<()>) -> Sampler {
-    Sampler { history: move history, changed: move changed, last: start, interval: if std.os.target() is .Windows { 8_000_000 } else { 50_000_000 } }
+    Sampler { history: move history, changed: move changed, last: start, checked: start, interval: if std.os.target() is .Windows { 8_000_000 } else { 50_000_000 } }
 }
 
 priv fn close_meter(move s: Sampler) {
@@ -92,7 +95,7 @@ priv fn windows_reading(child: std.sys.IoChild) -> Option<Reading> needs { std.s
     .Some(move r)
 }
 
-priv fn Sampler.read(mut s: Sampler, child: std.sys.IoChild, leader: u32, now: u64) -> Option<Reading> needs {
+priv fn read_sample(mut s: Sampler, child: std.sys.IoChild, leader: u32, now: u64) -> Option<Reading> needs {
     CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock,
 } {
     if std.os.target() is .Windows { return windows_reading(child) }
@@ -103,15 +106,15 @@ priv fn Sampler.read(mut s: Sampler, child: std.sys.IoChild, leader: u32, now: u
 }
 
 priv fn apply_sample(mut s: Sampler, now: u64, move reading: Option<Reading>) {
+    s.checked = now
     s.interval = std.num.min(s.interval * 3, 400_000_000u64)
     let elapsed = now.saturating_sub(s.last).to_f64() / 1e9
-    s.last = now
     let present = reading is .Some(_)
     let r = move reading ?? Reading {}
     let cpu: Option<f64> = if present && s.baseline is .Some(last) && r.cpu >= last && elapsed > 0.0 {
         .Some(percent(r.cpu - last, elapsed))
     } else { .None }
-    if present { s.baseline = .Some(r.cpu) }
+    if present { s.last = now; s.baseline = .Some(r.cpu) }
     s.history.with_mutex(|mut h: Samples| { update_history(mut h, cpu, r.ram, move r.members) })
     // Readers consult the current snapshot, so one queued wake is enough.
     let _ = s.changed.try_send(())
@@ -119,7 +122,7 @@ priv fn apply_sample(mut s: Sampler, now: u64, move reading: Option<Reading>) {
 
 priv fn sample_due(mut s: Sampler, child: std.sys.IoChild, leader: u32) needs { CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    if now.saturating_sub(s.last) < s.interval { return }
-    let reading = s.read(child, leader, now)
+    if now.saturating_sub(s.checked) < s.interval { return }
+    let reading = read_sample(mut s, child, leader, now)
     apply_sample(mut s, std.sys.Clock.now(), move reading)
 }

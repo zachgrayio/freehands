@@ -1,0 +1,72 @@
+/// src/shell/monitor/report.rs
+namespace freehands
+
+test "hides sensitive commands" {
+    for cmd in [
+        "cli --password=pass",
+        "git fetch https://u:key@host",
+        "curl -H 'Authorization: foo'",
+        "helper --api-key hidden",
+        "curl -uuser:example",
+        "curl --user=test:example",
+        "mysql -pExample",
+        "mysql -p example",
+        "helper -P value",
+        "helper -u value",
+        "helper -p value",
+        "mkdir -p=example",
+        "python -u script.py -p example",
+        "sort -u file && curl -u example:value",
+        "curl -u example:value",
+        "curl --user example:value",
+        "curl -H value",
+        "sshpass -p=example",
+        "curl -HX-Auth:example",
+        "curl \"-HX-Auth: example\"",
+        "helper --private-key=example",
+        "helper Basic ZmFrZQ==",
+        "helper BEARER\tvalue",
+        "cli ghp_example",
+        "cli github_pat_example",
+        "cli sk-example",
+        "cli AKIAEXAMPLE",
+        "cli xoxb-example",
+        "cli eyJexample",
+    ] { assert display_command(cmd) == "[arguments hidden]" }
+}
+
+test "human readable flags are visible" {
+    for cmd in [
+        "mkdir -p output",
+        "cp -p input output",
+        "python -u script.py",
+        "sort -u names",
+        "/bin/mkdir -p dir",
+        "python.exe -u -V",
+        "df -h /",
+        "ls -h file",
+        "grep -h word file",
+        "cmd -h",
+        "echo task-list",
+    ] { assert display_command(cmd) == cmd }
+}
+
+test "ellipsis requires truncated characters" {
+    assert display_command("app a\u{85}b") == "app a b"
+    let full = "界".repeat(2048)
+    assert display_command(full) == full
+    assert display_command("${full}x") == "${full}…"
+}
+
+test "matches launches once and keeps reused PIDs distinct" {
+    let h = Samples { cpu: .Some(1.0), members: [observed(7, 1, 1), observed(7, 2, 1)] }
+    let commands: Vec<SampleArgv> = [SampleArgv { pid: 7, created: 2, line: .Some("second") }]
+    let launches: Vec<Launch> = [Launch { pid: 7, program: "a", command: "first" }, Launch { pid: 8, program: "b", command: "fast" }]
+    let rows = process_report(h, commands, 42, launches, true).members
+    assert rows.len() == 3
+    assert rows[0].pid == 7 && rows[0].command == .Some("first")
+    assert rows[1].pid == 7 && rows[1].command == .Some("second")
+    assert rows[2].pid == 8 && rows[2].command == .Some("fast")
+    assert rows[2].parent == .Some(42) && rows[2].created == std.u64.MAX
+    for row in rows { assert !row.running }
+}

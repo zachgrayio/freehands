@@ -274,7 +274,7 @@ priv fn start_job(id: u64, owner: str, session: str, move exe: str, move cmd: st
         status: move status, stop: move stop, supervisor: move supervisor })
 }
 
-priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64) -> str needs {
+priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64, step: || -> u64) -> str needs {
     CensusSys, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if jobs.watch is .None { return job_error("Jobs unavailable in direct notebooks") }
@@ -297,11 +297,12 @@ priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cel
             // Never detach ownership on an interrupted await. The cell's
             // failure path will cancel and join this provider's entire set.
             let code = loop {
-                if interrupted(jobs.watch) { fail WireError.Interrupted }
+                let slice = step()
+                if slice == 0 || stopping(jobs) { fail WireError.Interrupted }
                 let left = deadline.saturating_sub(std.sys.Clock.now())
-                match job.status.recv_timeout(std.num.min(left, INTERRUPT_SLICE)) {
+                match job.status.recv_timeout(std.num.min(left, slice)) {
                     .Ok(exit) => break exit
-                    .Err(.Timeout) if left > INTERRUPT_SLICE => continue
+                    .Err(.Timeout) if left > slice => continue
                     .Err(.Timeout) => fail WireError.Io { kind: .TimedOut }
                     .Err(.Closed) => fail WireError.Invalid
                 }

@@ -242,7 +242,10 @@ uses pinned Job Object members. Background job history includes sampled CPU,
 RAM and up to 128 members keyed by PID and creation time. The in-process
 reader watches the latest sample without blocking the supervisor. Measured
 job tests use the original process-tree fixture, including its Linux setsid
-case. Foreground inspector reports are still being ported.
+case. The subscribed foreground runner merges worker launch hints with OS
+samples for display only. Its held-job fixture runs the bundled V8 worker;
+the UI is not yet connected. Linux also samples bounded argv, but Windows
+uses worker hints only. Resource member rows never include argv.
 
 Independent `inspect` calls in `exec` run as bounded waves, with the same
 `--parallel-reads`, `FREEHANDS_PARALLEL_READS` and `parallel_reads` setting as

@@ -120,6 +120,10 @@ priv fn tool_title(text: str) -> str {
 }
 
 priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+    submit_with(mut jobs, mut worker, p, cwd, session, cell, output, deadline, { _ => INTERRUPT_SLICE })?
+}
+
+priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, step: |std.sys.IoChild| -> u64) -> CellResult needs { CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
     if cell.action == .Inspect {
         request.description = ""
@@ -132,11 +136,15 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
     defer close_bridge(move bridge)
     if bridge is .Some(active) { request.env.push(["FREEHANDS_ACP_BRIDGE", active.endpoint.clone()]) }
     let preview = Preview { next: std.sys.Clock.now().saturating_add(200_000_000) }
-    let reply = exchange(mut worker.child, std.json.encode(request), deadline, { => editor_progress(jobs, output, mut preview) })?
+    let reply = exchange_with(mut worker.child, std.json.encode(request), deadline, { child =>
+        if editor_progress(jobs, output, mut preview) { 0u64 } else { step(child) }
+    })?
     while field(reply, "type") == "job" && p.capabilities.managed_jobs {
         let payload = reply.get_view("request") ?? fail WireError.Invalid
-        let result = handle_job(mut jobs, p.name, cwd, session, cell, payload, deadline)?
-        reply = exchange(mut worker.child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { => editor_progress(jobs, output, mut preview) })?
+        let result = handle_job(mut jobs, p.name, cwd, session, cell, payload, deadline, { => step(worker.child) })?
+        reply = exchange_with(mut worker.child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { child =>
+            if editor_progress(jobs, output, mut preview) { 0u64 } else { step(child) }
+        })?
     }
     let done = completed(p.capabilities, reply)?
     if p.capabilities.persistent { drain_helpers(mut worker.child, worker.leader, worker.pinned)? }

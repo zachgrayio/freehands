@@ -41,6 +41,12 @@ priv fn take_frame(mut data: std.bytes.Bytes) -> Option<std.json.Value> fails { 
 }
 
 priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64, stop: || -> bool) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
+    exchange_with(mut child, request, deadline, { _ => if stop() { 0u64 } else { INTERRUPT_SLICE } })?
+}
+
+// Give a live observer the actual borrowed handle between reads. Return the
+// next sampling interval, or zero to cancel. Never detach a sampler thread.
+priv fn exchange_with(mut child: std.sys.IoChild, request: str, deadline: u64, step: |std.sys.IoChild| -> u64) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
     let data = frame(request)?
     let incoming = std.bytes.Bytes.new()
     try {
@@ -49,9 +55,10 @@ priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64, stop: 
             let n = if deadline == 0 { child.read_stdout_some(mut incoming)? } else {
                 let now = std.sys.Clock.now()
                 if now >= deadline { fail WireError.Io { kind: .TimedOut } }
-                if stop() { fail WireError.Interrupted }
+                let wait = step(child)
+                if wait == 0 { fail WireError.Interrupted }
                 let left = deadline - now
-                let slice = std.num.min(left, INTERRUPT_SLICE)
+                let slice = std.num.min(left, wait)
                 try { child.read_stdout_within(mut incoming, slice)? } catch {
                     std.sys.IoError { kind: .TimedOut, .. } if slice < left => continue
                     _ => ?

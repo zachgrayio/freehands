@@ -1,0 +1,105 @@
+/// src/shell/monitor/report.rs. Only ProcessMember can go to the resource
+/// log. Keep display arguments and unverified worker hints out of it.
+namespace freehands
+
+priv struct SampleArgv {
+    priv pid: u32
+    priv created: u64
+    priv line: Option<str>
+}
+
+priv struct ProcessInfo {
+    priv pid: u32
+    priv created: u64
+    priv parent: Option<u32>
+    priv image: str
+    priv cpu: Option<f64> = .None
+    priv bytes: Option<u64> = .None
+    priv duration_s: Option<f64> = .None
+    priv running: bool = false
+    priv command: Option<str> = .None
+}
+
+priv struct ProcessReport {
+    priv cpu: Option<f64>
+    priv ram: Option<f64>
+    priv members: Vec<ProcessInfo> = []
+}
+
+priv fn sensitive_arg(arg: str) -> bool {
+    for prefix in ["-H", "-u", "-p", "-U", "-P", "ghp_", "github_pat_", "sk-", "AKIA", "xoxb-", "eyJ"] {
+        if arg.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn display_command(raw: str) -> str {
+    let text = ""
+    let words = ""
+    let i = 0u64
+    let cut = 0u64
+    let count = 0u64
+    while i < raw.len() {
+        let c = raw.scalar_at(i)
+        let control = c < 32 || c >= 127 && c <= 159
+        let next = i + (std.bytes.utf8_step(raw, i) ?? 1)
+        text.push(if control { " " } else { raw[i..next] })
+        words.push(if std.text.is_whitespace(std.text.Char(c)) { " " } else if control { "|" } else { raw[i..next] })
+        count += 1
+        if count == 2048 { cut = text.len() }
+        i = next
+    }
+    let lower = std.text.ascii_lower_str(text).replace("'", " ").replace("\"", " ")
+    for key in ["token", "secret", "password", "passwd", "authorization", "bearer ", "basic ", "api-key", "api_key", "apikey",
+        "cookie", "private_key", "private-key", "credential", "--auth", "--user ", "--user=", "--header"] {
+        if lower.contains(key) { return "[arguments hidden]" }
+    }
+    if lower.contains("://") && (lower.contains("@") || lower.contains("?")) { return "[arguments hidden]" }
+    let args = words.split_whitespace()
+    if !args.is_empty() {
+        let parts = args[0].replace("\\", "/").split("/")
+        let name = parts[parts.len()-1]
+        let harmless = match name {
+            "mkdir" | "cp" | "mkdir.exe" | "cp.exe" => "-p"
+            "python" | "python3" | "sort" | "python.exe" | "python3.exe" | "sort.exe" => "-u"
+            _ => ""
+        }
+        for j in 0..args.len() {
+            if j == 1 && args[j] == harmless { continue }
+            let pieces = args[j].replace("'", "|").replace("\"", "|").replace("=", "|").replace(":", "|").replace(";", "|").replace("&", "|")
+            for part in pieces.split("|") { if sensitive_arg(part) { return "[arguments hidden]" } }
+        }
+    }
+    if count > 2048 { return "${text[0..cut]}…" }
+    text
+}
+
+priv fn process_report(s: Samples, commands: Vec<SampleArgv>, parent: u32, launches: Vec<Launch>, finished: bool) -> ProcessReport {
+    let report = ProcessReport { cpu: s.cpu, ram: s.ram }
+    for row in s.members {
+        if report.members.len() == MEMBER_LIMIT { break }
+        let p = ProcessInfo { pid: row.pid, parent: row.parent, image: row.image.clone() ?? "", created: row.created,
+            cpu: row.cpu, bytes: .Some(row.bytes), duration_s: row.duration_s, running: !finished && row.running }
+        for arg in commands {
+            if arg.pid == p.pid && arg.created == p.created { p.command = arg.line.clone(); break }
+        }
+        report.members.push(move p)
+    }
+    // Match each OS birth once, then append unseen launches in worker order.
+    let sampled = report.members.len()
+    let matched = Vec.filled<bool>(sampled, false)
+    for j in 0..std.num.min(launches.len(), 64u64) {
+        let hint = launches[j]
+        if hint.pid == 0 || hint.pid == parent || hint.command.len() > 2048 || hint.program.len() > 1024 { continue }
+        let command: Option<str> = if hint.command.is_empty() { .None } else { .Some(display_command(hint.command)) }
+        let k = 0u64
+        while k < sampled && (matched[k] || report.members[k].pid != hint.pid) { k += 1 }
+        if k < sampled {
+            matched[k] = true
+            if command is .Some(_) { report.members[k].command = move command }
+        } else if report.members.len() < MEMBER_LIMIT {
+            report.members.push(ProcessInfo { pid: hint.pid, parent: .Some(parent), created: std.u64.MAX, image: hint.program.clone(), command: move command })
+        }
+    }
+    report
+}

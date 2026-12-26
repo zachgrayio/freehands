@@ -144,7 +144,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
     deps = ["//src:core"] + all_crate_deps(normal = True, normal_dev = True),
 ) for suite, host, cases in _SUITES]
 
-# Only the ignored tree_fixture runs in this binary. Blood owns the job,
+# Only the ignored tree_fixture and held_job run here. Blood owns the job,
 # supervisor, live sample collection, cancellation, and history assertions.
 filegroup(
     name = "tree_fixture",
