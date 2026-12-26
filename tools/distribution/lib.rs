@@ -1,8 +1,4 @@
-//! Install or package the identical distribution staged by Bazel.
-mod archive;
-#[path = "../../bazel/runfiles.rs"]
-mod runfiles;
-
+//! Verify the native rules_pkg archive before publishing or installing it.
 pub use anyhow::Result;
 
 use anyhow::{Context, ensure};
@@ -31,60 +27,6 @@ enum Task {
     },
 }
 
-enum Runfiles {
-    Manifest(String),
-    Tree(PathBuf),
-}
-
-impl Runfiles {
-    fn open() -> Result<Self> {
-        if let Some(file) = env::var_os("RUNFILES_MANIFEST_FILE") {
-            return Ok(Self::Manifest(fs::read_to_string(file)?));
-        }
-        if let Some(root) = env::var_os("RUNFILES_DIR") {
-            return Ok(Self::Tree(PathBuf::from(root).join("_main")));
-        }
-        let exe = env::current_exe()?;
-        let mut manifest = exe.as_os_str().to_owned();
-        manifest.push(".runfiles_manifest");
-        if Path::new(&manifest).is_file() {
-            return Ok(Self::Manifest(fs::read_to_string(manifest)?));
-        }
-        let mut tree = exe.into_os_string();
-        tree.push(".runfiles");
-        Ok(Self::Tree(PathBuf::from(tree).join("_main")))
-    }
-
-    fn resolve(&self, path: &str) -> Result<PathBuf> {
-        let path = path.strip_prefix("./").unwrap_or(path);
-        match self {
-            Self::Manifest(text) => runfiles::lookup(text, path)
-                .map(PathBuf::from)
-                .with_context(|| format!("Missing runfile {path}")),
-            Self::Tree(root) => Ok(root.join(path)),
-        }
-    }
-}
-
-pub(crate) struct Distribution {
-    host: PathBuf,
-    clang_resources: PathBuf,
-    optional: PathBuf,
-    providers: Vec<Provider>,
-    notices: Vec<Notice>,
-}
-
-struct Provider {
-    id: String,
-    binary: PathBuf,
-    manifest: PathBuf,
-}
-
-struct Notice {
-    src: PathBuf,
-    dest: PathBuf,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 struct InstallPaths {
     bundle: PathBuf,
@@ -92,182 +34,107 @@ struct InstallPaths {
     path_dir: PathBuf,
 }
 
-fn parse_providers(spec: &str) -> Result<Vec<(&str, &str, &str)>> {
-    spec.split(',')
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let (id, paths) = entry
-                .split_once('=')
-                .with_context(|| format!("Invalid FH_PROVIDERS entry: {entry}"))?;
-            let (binary, manifest) = paths
-                .split_once('|')
-                .with_context(|| format!("Invalid FH_PROVIDERS paths for {id}: {paths}"))?;
-            Ok((id, binary, manifest))
-        })
-        .collect()
+fn verify(dir: &Path) -> Result<()> {
+    for notice in env!("FH_NOTICES").split(',') {
+        let path = dir.join("notices").join(notice);
+        ensure!(
+            path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0),
+            "Missing or empty notice: {notice}"
+        );
+    }
+    // Listing validates the manifests but does not touch the locked tools
+    // or launch the optional workers. Check their payloads offline too.
+    let optional = dir.join("optional_code_modes");
+    for file in [
+        "babashka/mise.lock",
+        "babashka/worker.clj",
+        #[cfg(windows)]
+        "babashka/bb-launcher.exe",
+        "nbb/mise.lock",
+        "nbb/worker.mjs",
+        "nbb/notebook.cljs",
+        "nbb/prompt.md",
+    ] {
+        ensure!(
+            optional.join(file).is_file(),
+            "Missing optional provider file: {file}"
+        );
+    }
+    ensure!(
+        optional.join("nbb/.mise/locks/npm-nbb").is_dir(),
+        "Missing nbb dependency lock"
+    );
+    verify_cpp_resources(dir)?;
+    let resources = dir.join("clang_resources");
+
+    let providers = env!("FH_PROVIDERS").split(',');
+    let exe = dir.join(host_name());
+    verify_list(&exe, dir)?;
+    for id in providers.clone() {
+        check_provider(id, &exe, dir)?;
+    }
+
+    // Verify Unix symlink resolution (e.g., ~/.local/bin/freehands -> ../lib/freehands/freehands).
+    #[cfg(unix)]
+    if let Some(first) = providers.clone().next() {
+        let link_root = tempfile::tempdir()?;
+        let link = link_root.path().join(host_name());
+        std::os::unix::fs::symlink(&exe, &link)?;
+        verify_list(&link, link_root.path())?;
+        check_provider(first, &link, link_root.path())?;
+    }
+
+    // A provider must also work without any sibling registrations or binaries.
+    let isolated = tempfile::tempdir()?;
+    for id in providers {
+        let single = tempfile::tempdir_in(isolated.path())?;
+        let binary = format!("freehands_{id}{}", env::consts::EXE_SUFFIX);
+        let manifest = Path::new("code_modes").join(format!("{id}.toml"));
+        for file in [PathBuf::from(host_name()), PathBuf::from(binary), manifest] {
+            copy(&dir.join(&file), &single.path().join(file))?;
+        }
+        if id == "cpp" {
+            copy_tree(&resources, &single.path().join("clang_resources"))?;
+        }
+        check_provider(id, &single.path().join(host_name()), single.path())?;
+    }
+    Ok(())
 }
 
-impl Distribution {
-    pub(crate) fn load(release: bool) -> Result<Self> {
-        ensure!(
-            !release || env!("FH_PROFILE") == "opt",
-            "Use bazel run -c opt for release packaging or installation"
-        );
-        let rf = Runfiles::open()?;
-        let host = rf.resolve(env!("FH_HOST"))?;
-        let mut providers = Vec::new();
-        for (id, binary_rel, manifest_rel) in parse_providers(env!("FH_PROVIDERS"))? {
-            providers.push(Provider {
-                id: id.to_owned(),
-                binary: rf.resolve(binary_rel)?,
-                manifest: rf.resolve(manifest_rel)?,
-            });
-        }
-        let clang_resources = rf.resolve(env!("FH_CLANG_HEADERS"))?;
-        let mut notices = vec![Notice {
-            src: rf.resolve(env!("FH_LLVM_LICENSE"))?,
-            dest: PathBuf::from("LLVM-LICENSE.txt"),
-        }];
-        for rel in env!("FH_NOTICES").split(',').filter(|s| !s.is_empty()) {
-            let rel = rel.strip_prefix("./").unwrap_or(rel);
-            notices.push(Notice {
-                src: rf.resolve(rel)?,
-                dest: PathBuf::from(rel),
-            });
-        }
-        Ok(Self {
-            host,
-            clang_resources,
-            optional: rf.resolve(env!("FH_OPTIONAL"))?,
-            providers,
-            notices,
-        })
+fn verify_list(exe: &Path, cwd: &Path) -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let output = Command::new(exe)
+        .current_dir(cwd)
+        .env("FREEHANDS_HOME", home.path())
+        .args(["code_mode", "list"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "code_mode list failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    ensure!(
+        output.stderr.is_empty(),
+        "Unexpected warnings from code_mode list: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut actual: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    actual.sort();
+    let mut expected: Vec<String> = env!("FH_PROVIDERS").split(',').map(str::to_owned).collect();
+    // Optional providers must be discoverable without installing mise or
+    // running any unapproved code when verifying an archive.
+    for id in ["babashka", "nbb"] {
+        expected.push(format!("{id} (pending: code_mode install {id})"));
     }
-
-    pub(crate) fn stage(&self, dir: &Path) -> Result<()> {
-        for p in &self.providers {
-            copy(
-                &p.binary,
-                &dir.join(p.binary.file_name().context("Missing worker name")?),
-            )?;
-            copy(
-                &p.manifest,
-                &dir.join("code_modes").join(format!("{}.toml", p.id)),
-            )?;
-        }
-        copy_tree(&self.optional, &dir.join("optional_code_modes"))?;
-        copy_tree(&self.clang_resources, &dir.join("clang_resources"))?;
-        let notices = dir.join("notices");
-        for notice in &self.notices {
-            copy(&notice.src, &notices.join(&notice.dest))?;
-        }
-        copy(&self.host, &dir.join(host_name()))
-    }
-
-    pub(crate) fn verify(&self, dir: &Path) -> Result<()> {
-        for notice in &self.notices {
-            let path = dir.join("notices").join(&notice.dest);
-            let meta = fs::metadata(&path)
-                .with_context(|| format!("Missing notice: {}", notice.dest.display()))?;
-            ensure!(
-                meta.is_file() && meta.len() > 0,
-                "Invalid notice file: {}",
-                notice.dest.display()
-            );
-        }
-        // Listing validates the manifests but does not touch the locked tools
-        // or launch the optional workers. Check their payloads offline too.
-        let optional = dir.join("optional_code_modes");
-        for file in [
-            "babashka/mise.lock",
-            "babashka/worker.clj",
-            #[cfg(windows)]
-            "babashka/bb-launcher.exe",
-            "nbb/mise.lock",
-            "nbb/worker.mjs",
-            "nbb/notebook.cljs",
-            "nbb/prompt.md",
-        ] {
-            ensure!(
-                optional.join(file).is_file(),
-                "Missing optional provider file: {file}"
-            );
-        }
-        ensure!(
-            optional.join("nbb/.mise/locks/npm-nbb").is_dir(),
-            "Missing nbb dependency lock"
-        );
-        verify_cpp_resources(dir)?;
-        let resources = dir.join("clang_resources");
-
-        let exe = dir.join(host_name());
-        self.verify_list(&exe, dir)?;
-        for p in &self.providers {
-            p.check(&exe, dir)?;
-        }
-
-        // Verify Unix symlink resolution (e.g., ~/.local/bin/freehands -> ../lib/freehands/freehands).
-        #[cfg(unix)]
-        if let Some(first) = self.providers.first() {
-            let link_root = tempfile::tempdir()?;
-            let link = link_root.path().join(host_name());
-            std::os::unix::fs::symlink(&exe, &link)?;
-            self.verify_list(&link, link_root.path())?;
-            first.check(&link, link_root.path())?;
-        }
-
-        // A provider must also work without any sibling registrations or binaries.
-        let isolated = tempfile::tempdir()?;
-        for p in &self.providers {
-            let single = tempfile::tempdir_in(isolated.path())?;
-            let binary = p.binary.file_name().context("Missing worker name")?;
-            let manifest = Path::new("code_modes").join(format!("{}.toml", p.id));
-            for file in [PathBuf::from(host_name()), PathBuf::from(binary), manifest] {
-                copy(&dir.join(&file), &single.path().join(file))?;
-            }
-            if p.id == "cpp" {
-                copy_tree(&resources, &single.path().join("clang_resources"))?;
-            }
-            p.check(&single.path().join(host_name()), single.path())?;
-        }
-        Ok(())
-    }
-
-    fn verify_list(&self, exe: &Path, cwd: &Path) -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let output = Command::new(exe)
-            .current_dir(cwd)
-            .env("FREEHANDS_HOME", home.path())
-            .args(["code_mode", "list"])
-            .output()?;
-        ensure!(
-            output.status.success(),
-            "code_mode list failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        ensure!(
-            output.stderr.is_empty(),
-            "Unexpected warnings from code_mode list: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut actual: Vec<String> = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        actual.sort();
-        let mut expected: Vec<String> = self.providers.iter().map(|p| p.id.clone()).collect();
-        // Optional providers must be discoverable without installing mise or
-        // running any unapproved code when verifying an archive.
-        for id in ["babashka", "nbb"] {
-            expected.push(format!("{id} (pending: code_mode install {id})"));
-        }
-        expected.sort();
-        ensure!(
-            actual == expected,
-            "code_mode list mismatch: got {actual:?}, expected {expected:?}"
-        );
-        Ok(())
-    }
+    expected.sort();
+    ensure!(
+        actual == expected,
+        "code_mode list mismatch: got {actual:?}, expected {expected:?}"
+    );
+    Ok(())
 }
 
 // Check the installed layout, not just the list of files Bazel intended to copy.
@@ -299,26 +166,20 @@ fn verify_cpp_resources(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-impl Provider {
-    fn check(&self, exe: &Path, cwd: &Path) -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let output = Command::new(exe)
-            .current_dir(cwd)
-            .env("FREEHANDS_HOME", home.path())
-            .args(["code_mode", "check", &self.id])
-            .stderr(std::process::Stdio::inherit())
-            .output()?;
-        ensure!(
-            output.status.success(),
-            "Provider {} failed verification",
-            self.id
-        );
-        eprint!("{}", String::from_utf8_lossy(&output.stdout));
-        Ok(())
-    }
+fn check_provider(id: &str, exe: &Path, cwd: &Path) -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let output = Command::new(exe)
+        .current_dir(cwd)
+        .env("FREEHANDS_HOME", home.path())
+        .args(["code_mode", "check", id])
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    ensure!(output.status.success(), "Provider {id} failed verification");
+    eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    Ok(())
 }
 
-pub(crate) fn host_name() -> String {
+fn host_name() -> String {
     format!("freehands{}", env::consts::EXE_SUFFIX)
 }
 
@@ -374,7 +235,7 @@ fn install_symlink(target: &Path, link: &Path) -> Result<()> {
 }
 
 // Publish complete files, never truncate a running executable in place.
-pub(crate) fn copy(src: &Path, dst: &Path) -> Result<()> {
+fn copy(src: &Path, dst: &Path) -> Result<()> {
     let parent = dst.parent().context("Missing destination directory")?;
     fs::create_dir_all(parent)?;
     let tmp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
@@ -411,31 +272,37 @@ fn make_writable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    if !src.is_dir() {
+        return copy(src, dst);
+    }
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        let to = dst.join(entry.file_name());
-        // Unix runfiles can symlink the entire Clang include directory.
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &to)?;
-        } else {
-            copy(&entry.path(), &to)?;
-        }
+        copy_tree(&entry.path(), &dst.join(entry.file_name()))?;
     }
     Ok(())
 }
 
-fn install(root: Option<PathBuf>) -> Result<()> {
+// Publish the host last: a failed worker or resource update must not switch
+// the entrypoint to a binary that depends on files we haven't installed.
+fn install_bundle(dir: &Path, bundle: &Path) -> Result<()> {
+    let host = dir.join(host_name());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.path() != host {
+            copy_tree(&entry.path(), &bundle.join(entry.file_name()))?;
+        }
+    }
+    copy(&host, &bundle.join(host_name()))
+}
+
+fn install(dir: &Path, root: Option<PathBuf>) -> Result<()> {
     let root = match root {
         Some(dir) => std::path::absolute(dir)?,
         None => default_root()?,
     };
     let paths = install_paths(&root, cfg!(windows));
-    let dist = Distribution::load(true)?;
-    let stage = tempfile::tempdir()?;
-    dist.stage(stage.path())?;
-    dist.verify(stage.path())?;
-    dist.stage(&paths.bundle)?;
+    install_bundle(dir, &paths.bundle)?;
     #[cfg(unix)]
     install_symlink(Path::new("../lib/freehands/freehands"), &paths.entrypoint)?;
     #[cfg(unix)]
@@ -455,42 +322,49 @@ fn install(root: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-pub fn run() -> Result<()> {
-    let workspace =
-        PathBuf::from(env::var_os("BUILD_WORKSPACE_DIRECTORY").context("Use bazel run")?);
-    match Task::parse() {
-        Task::Package { check } => archive::package(check, &workspace),
-        Task::Install { root } => install(root),
+pub fn run(archive: &str) -> Result<()> {
+    let task = Task::parse();
+    ensure!(
+        matches!(task, Task::Package { check: true }) || env!("FH_PROFILE") == "opt",
+        "Use bazel run -c opt for release packaging or installation"
+    );
+    let path = runfiles::rlocation!(runfiles::Runfiles::create()?, archive)
+        .with_context(|| format!("Missing archive: {archive}"))?;
+    let unpacked = tempfile::tempdir()?;
+    // Git Bash's tar is not the Windows bsdtar with ZIP support.
+    let tar = if cfg!(windows) {
+        PathBuf::from(env::var_os("SYSTEMROOT").context("Missing SYSTEMROOT")?)
+            .join("System32/tar.exe")
+    } else {
+        PathBuf::from("tar")
+    };
+    ensure!(
+        Command::new(tar)
+            .current_dir(unpacked.path())
+            .arg("-xf")
+            .arg(&path)
+            .status()?
+            .success(),
+        "Extracting {archive}"
+    );
+    verify(unpacked.path())?;
+    match task {
+        Task::Install { root } => install(unpacked.path(), root),
+        Task::Package { check: true } => Ok(()),
+        Task::Package { check: false } => {
+            let workspace =
+                PathBuf::from(env::var_os("BUILD_WORKSPACE_DIRECTORY").context("Use bazel run")?);
+            let name = path.file_name().context("Missing archive name")?;
+            copy(&path, &workspace.join(name))?;
+            println!("{}", name.display());
+            Ok(())
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_providers_extracts_id_binary_and_manifest() -> Result<()> {
-        let parsed = parse_providers(
-            "bash=code_modes/bash/freehands_bash.exe|code_modes/bash/plugin.toml,\
-             sql=code_modes/sql/freehands_sql.exe|code_modes/sql/plugin.toml",
-        )?;
-        assert_eq!(
-            parsed,
-            vec![
-                (
-                    "bash",
-                    "code_modes/bash/freehands_bash.exe",
-                    "code_modes/bash/plugin.toml",
-                ),
-                (
-                    "sql",
-                    "code_modes/sql/freehands_sql.exe",
-                    "code_modes/sql/plugin.toml",
-                ),
-            ]
-        );
-        Ok(())
-    }
 
     #[test]
     fn install_paths_match_platform_conventions() {
@@ -518,6 +392,28 @@ mod tests {
             win.path_dir,
             Path::new("C:/Users/user/AppData/Local/Programs/Freehands")
         );
+    }
+
+    #[test]
+    fn failed_bundle_update_keeps_previous_host() -> Result<()> {
+        let src = tempfile::tempdir()?;
+        let dst = tempfile::tempdir()?;
+        let host = dst.path().join(host_name());
+        fs::write(&host, b"old")?;
+        fs::write(src.path().join(host_name()), b"new")?;
+        fs::create_dir(src.path().join("code_modes"))?;
+        fs::write(src.path().join("code_modes/bash.toml"), b"manifest")?;
+        fs::write(dst.path().join("code_modes"), b"not a directory")?;
+        assert!(install_bundle(src.path(), dst.path()).is_err());
+        assert_eq!(fs::read(&host)?, b"old");
+        fs::remove_file(dst.path().join("code_modes"))?;
+        install_bundle(src.path(), dst.path())?;
+        assert_eq!(fs::read(host)?, b"new");
+        assert_eq!(
+            fs::read(dst.path().join("code_modes/bash.toml"))?,
+            b"manifest"
+        );
+        Ok(())
     }
 
     #[test]
