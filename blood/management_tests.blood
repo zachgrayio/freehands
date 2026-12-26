@@ -1,0 +1,83 @@
+namespace freehands
+
+test "rename and remove require explicit operands and flags don't leak into other commands" {
+    let cmd = parse(["sessions", "rename", "a000", "  new title  "])?
+    assert cmd.command == .Rename && cmd.label == "new title"
+    assert !parse(["sessions", "rm", FIRST])?.yes
+    assert parse(["sessions", "rm", FIRST, "-y"])?.yes
+    assert parse(["sessions", "export", FIRST, "-o", "f"])?.output == .Some("f")
+    assert (try parse(["sessions", "rm"])) is .Err
+    assert (try parse(["sessions", "rm", FIRST, SECOND])) is .Err
+    assert (try parse(["sessions", "rm", FIRST, "--output", "bad"])) is .Err
+    assert (try parse(["sessions", "rename", FIRST, "  "])) is .Err
+    assert (try parse(["sessions", "rename", FIRST, "--yes"])) is .Err
+    assert (try parse(["sessions", "export", FIRST, "--yes"])) is .Err
+}
+
+test "rename preserves original timestamp, private history, API anchors and unknown metadata" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 3)?
+        let dir = "/home/sessions/$FIRST"
+        let path = "$dir/session.json"
+        let before = std.sys.Fs.read_text(path)?
+        let extra = r#""clean":"resp42","extension":{"nested":[1,2.40,true]}"#
+        std.sys.write_text(path, before.replace("\"clean\":null", extra).replace("\"self\"", "\"api\""))?
+        std.sys.write_text("$dir/transcript.json", "keep")?
+        let selected = inventory("/home", .None)?[0].clone()
+        rename_session("/home", selected, "new title")?
+        let row = inventory("/home", .None)?[0].clone()
+        assert row.updated == 3 && row.title == "new title" && row.mode == .Api
+        assert std.sys.Fs.read_text(path)?.contains(extra)
+        assert std.sys.Fs.read_text("$dir/transcript.json")? == "keep"
+        assert (try rename_session("/home", selected, " ")) is .Err(_)
+    }
+}
+
+test "both management actions refuse active and stale sessions" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 3)?
+        let nonce = std.Uuid.parse(SECOND)?
+        let selected = inventory("/home", .None)?[0].clone()
+        let _ = {
+            let guard = claim("/home/sessions", selected)?
+            defer release(move guard)
+            assert (try rename_session("/home", selected, "new")) is .Err(_)
+            assert (try remove_session("/home", selected, nonce)) is .Err(_)
+        }
+        fixture(FIRST, "/elsewhere", 4)?
+        assert (try rename_session("/home", selected, "new")) is .Err(_)
+        assert (try remove_session("/home", selected, nonce)) is .Err(_)
+        assert inventory("/home", .None)?[0].cwd == "/elsewhere"
+    }
+}
+
+test "remove detaches one closed session without touching snapshot storage or another session" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 3)?
+        fixture(SECOND, "/repo", 2)?
+        std.sys.Fs.make_dir_all("/home/snapshots")?
+        std.sys.write_text("/home/snapshots/shared", "keep")?
+        let rows = inventory("/home", .None)?
+        assert (try resolve(rows, "a0")) is .Err(Lookup.Ambiguous)
+        remove_session("/home", rows[0], std.Uuid.parse(SECOND)?)?
+        assert !std.sys.Fs.exists("/home/sessions/$FIRST")?
+        assert inventory("/home", .None)?[0].id == SECOND
+        assert std.sys.Fs.read_text("/home/snapshots/shared")? == "keep"
+        assert std.sys.Fs.list("/home/trash")?.is_empty()
+    }
+}
+
+test "file export infers HTML from extension or flag, with Markdown as default" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 2)?
+        let selected = inventory("/home", .None)?[0].clone()
+        let expected = export_session("/home", selected, true)?
+        for name in ["page.HTM", "page.Html", "force"] {
+            let path = "/home/$name"
+            export_to("/home", selected, path, name == "force")?
+            assert std.sys.Fs.read_text(path)? == expected
+        }
+        export_to("/home", selected, "/home/out.md", false)?
+        assert std.sys.Fs.read_text("/home/out.md")? == export_session("/home", selected, false)?
+    }
+}

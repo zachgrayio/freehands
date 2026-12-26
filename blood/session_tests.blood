@@ -16,7 +16,7 @@ test "parse session commands without accepting unknown verbs as prompts" {
     let o = parse(["--home", "data", "sessions", "list", "--limit", "10", "--all"])?
     assert o.command == .List && o.limit == 10 && o.all && o.home == .Some("data")
     assert parse(["sessions", "export", "a000", "--html"])?.html
-    assert (try parse(["sessions", "rm", "id"])).ok() is .None
+    assert (try parse(["sessions", "unknown", "id"])).ok() is .None
     assert (try parse(["--home"])).ok() is .None
     assert (try parse(["--limit", "-1"])).ok() is .None
 }

@@ -1,6 +1,6 @@
 # Freehands in Blood — development preview
 
-The native host is **not** the release binary. It opens existing profiles read-only;
+The native host is **not** the release binary. It does not resume existing sessions;
 `//:freehands` and the distribution targets remain the reference implementation.
 Run these from the repository root:
 
@@ -21,6 +21,16 @@ Enter opens the selected journal at its newest entry. Use ↑/↓ or Home/End to
 change entries, Page Up/Down to read longer entries, Enter to reload, and Esc
 to return. Only the current section and a byte index of valid rows are kept;
 referenced patches are loaded on selection.
+
+### Manage closed sessions
+
+`sessions export ID -o FILE` writes Markdown, or HTML with `--html` or an
+`.htm`/`.html` extension. `sessions rename ID TITLE` updates only the title.
+`sessions rm ID` permanently deletes one session after a `y` confirmation;
+`--yes` skips the prompt. As in the reference CLI, unique prefixes resolve
+across all directories. Both mutations acquire `session.lock` and recheck the
+selected folder before writing. Removal detaches the directory under lock
+before deleting it; it leaves shared workspace snapshots alone.
 
 ## Build and architecture
 
@@ -154,7 +164,7 @@ The writer creates a private directory and owns `session.lock` until exit.
 transcript mirrors. Each batch of calls gets a `pending.json` anchored to the
 previous `last_good.json` before execution. Both paired checkpoints are
 published before clearing pending. A detected edit stops the turn rather than
-adopting a different history. The preview does not resume or mutate existing
-sessions, process live transcript edits, or estimate prices. `sessions check`
+adopting a different history. The preview does not resume existing sessions, merge live transcript edits,
+or estimate prices. `sessions check`
 can inspect a saved session without writing it. The archive test also reads,
 checks and exports the new session.

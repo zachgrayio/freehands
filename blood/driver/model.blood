@@ -83,8 +83,18 @@ priv fn model_smoke(mut cmd: std.sys.Command, dir: str) needs { std.sys.Process,
     cmd.args = ["--home", std.path.join(dir, "empty"), "sessions", "check", id.clone()]
     let checked = std.sys.Process.run(cmd) ?? fail invalid("check saved turn")
     if checked.stdout.trim() != "6 items, 0 repairs in memory, rollback: false" { fail invalid(checked.stdout) }
-    cmd.args = ["--home", std.path.join(dir, "empty"), "sessions", "export", id]
+    cmd.args = ["--home", std.path.join(dir, "empty"), "sessions", "export", id.clone()]
     let history = std.sys.Process.run(cmd) ?? fail invalid("export saved turn")
     if !history.stdout.contains("Compute the answer") || !history.stdout.contains("42") || !history.stdout.contains("done") ||
         history.stdout.contains("server-only-id") { fail invalid("journal replay") }
+    let profile = std.path.join(dir, "empty")
+    cmd.args = ["--home", profile.clone(), "sessions", "rename", id.clone(), "saved test"]
+    let _ = std.sys.Process.run(cmd) ?? fail invalid("rename closed turn")
+    cmd.args = ["--home", profile.clone(), "sessions", "export", id.clone(), "-o", "answer.html"]
+    let _ = std.sys.Process.run(cmd) ?? fail invalid("write HTML export")
+    cmd.args = ["--home", profile.clone(), "sessions", "rm", id, "--yes"]
+    let _ = std.sys.Process.run(cmd) ?? fail invalid("remove test turn")
+    cmd.args = ["--home", profile, "sessions", "list", "--all"]
+    let empty = std.sys.Process.run(cmd) ?? fail invalid("check removed turn")
+    if empty.stdout.trim() != "No sessions yet." { fail invalid("session left behind") }
 }
