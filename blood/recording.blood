@@ -74,7 +74,7 @@ priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Cloc
     let merged = std.json.object()
     if original is .Object { keys, values } {
         for i in 0..keys.len() {
-            if update.get_view(keys[i]) is .None { merged.push(keys[i], values[i]) }
+            if keys[i] != "compaction_usage" && update.get_view(keys[i]) is .None { merged.push(keys[i], values[i]) }
         }
     }
     if update is .Object { keys, values } {

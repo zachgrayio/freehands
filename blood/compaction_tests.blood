@@ -25,3 +25,28 @@ test "changed API tool refreshes environment and MCP guidance without resending 
     let changed = environment_update("<context>\n<environment>cwd: /repo\ntool: X</environment>\nsecret project text\n<mcp_servers>a</mcp_servers>\n</context>")
     assert changed == "[harness] The current environment and MCP instructions replace earlier ones.\n<environment>cwd: /repo\ntool: X</environment>\n<mcp_servers>a</mcp_servers>\n"
 }
+
+test "SELF estimates visible Unicode once and verifies the complete measured prefix" {
+    let hidden = "x".repeat(359376)
+    let items: Vec<std.json.Value> = [
+        std.json.Value.parse(r#"{"type":"reasoning","encrypted_content":"x","id":"private","summary":[{"text":"猫🐾","signature":"ignored"}]}"#.replace("\"x\"", std.json.encode(hidden)))?,
+        std.json.Value.parse(r#"{"thought_signature":"ignored","arbitrary_key":["ab",true,42,null]}"#)?,
+        .Str { value: "1" },
+    ]
+    assert estimated_tokens(items) == 4
+    for kind in ["image", "input_image", "image_url"] {
+        let image = std.json.Value.parse("{\"type\":\"$kind\",\"image_url\":\"x\"}")?
+        assert estimated_tokens([image]) == 1200
+    }
+    let context = local_context("model", "rules", "", [std.json.Value.parse(r#"{"name":"bash"}"#)?])
+    assert context_size(context, items, .None) == 7
+    let usage = measured_input(context, items, 200)
+    assert context_size(context, [items[0].clone()], usage) == 6
+    items[0] = std.json.Value.parse(r#"{"id":"private","type":"reasoning","summary":[{"signature":"ignored","text":"猫🐾"}],"encrypted_content":"x"}"#.replace("\"x\"", std.json.encode(hidden)))?
+    assert context_size(context, items, usage) == 200
+    items.push(.Str { value: "extra" })
+    assert context_size(context, items, usage) == 202
+    let _ = items.pop()?
+    items[0] = std.json.Value.parse(r#"{"id":"private","type":"reasoning","summary":[{"signature":"ignored","text":"猫🐾"}],"encrypted_content":"different"}"#)?
+    assert context_size(context, items, usage) == 7
+}

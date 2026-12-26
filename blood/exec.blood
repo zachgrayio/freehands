@@ -196,6 +196,9 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         tools.push(tool_schema(p, modes.auto, modes.interactive)?)
         slots.push_linear(.None)
     }
+    let base: Vec<std.json.Value> = []
+    if !stored { for p in modes.modes { base.push(tool_schema(p, modes.auto, modes.interactive, false)?) } }
+    let context = local_context(r.meta.model, prompt, instructions, base)
     let incremental = !stored && o.continuation
     let signature = request_signature(r.meta, prompt, instructions, tools)
     let chain = if stored { r.meta.clean.clone() ?? "" } else { "" }
@@ -243,6 +246,10 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
         }
         retries = RetryBudget {}
         let accepted = envelope(response, prefix.items, stored)?
+        if !stored && (budget.proactive || !budget.fallback) {
+            let tokens = if response.get_view("usage") is .Some(u) { count(u, "input_tokens") ?? 0u64 } else { 0u64 }
+            r.meta.compaction_usage = measured_input(context, prefix.items, tokens)
+        }
         account(mut usage, policy, response)
         log_response(r, response, accepted, usage, socket_state, body.len(), !stored && !previous.is_empty())?
         if jobs.editor is .Some(u) {

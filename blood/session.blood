@@ -29,6 +29,8 @@ priv struct Meta {
     @std.Json(omit_empty: true)
     priv clean_tool: Option<str> = .None
     priv compaction: Compaction = Compaction {}
+    @std.Json(omit_empty: true)
+    priv compaction_usage: Option<MeasuredInput> = .None
 }
 
 @derive(std.Json)

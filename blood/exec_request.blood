@@ -83,7 +83,7 @@ priv fn tool_description(p: Plugin, auto: bool) -> str {
     text
 }
 
-priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false) -> std.json.Value fails { ModelError } {
+priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: bool = true) -> std.json.Value fails { ModelError } {
     let desc = tool_description(p, auto)
     let params = if !interactive && !auto && p.command_description is .Some(text) {
         desc = text.clone()
@@ -99,8 +99,11 @@ priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false) -> std.jso
         code.push(".")
         if !p.terminator.is_empty() { code.push(" End with ${p.terminator}.") }
         if auto || caps.stack || caps.pop { code.push(" Use an empty string for other actions.") }
+        let edit = if editing { r#""editing":{"type":"array","items":{"type":"string"},"description":"Relative workspace paths deliberately edited by this cell. Omit for reads."},"# } else { "" }
         let hints = if !interactive { "" } else {
-            r#""description":{"type":"string","description":"Briefly describe the purpose of this cell in the user's language."},"editing":{"type":"array","items":{"type":"string"},"description":"Relative workspace paths deliberately edited by this cell. Omit for reads."},"#
+            let text = r#""description":{"type":"string","description":"Briefly describe the purpose of this cell in the user's language."},"#
+            text.push(edit)
+            text
         }
         let timeout = "Timeout in seconds. Default: 120."
         if caps.persistent {

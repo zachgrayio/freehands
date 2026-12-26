@@ -1,6 +1,7 @@
 //! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local tools.
 #[path = "../common/barrier.rs"]
 mod barrier;
+mod compaction;
 mod edits;
 #[path = "../common/host.rs"]
 mod host;

@@ -108,6 +108,7 @@ priv struct EditorBudget {
     priv working: bool
     priv fallback: bool
     priv compact_threshold: u64
+    priv proactive: bool = false
 }
 
 priv fn editor_budget(meta: Meta, window: Option<u64>, cfg: std.json.Value) -> EditorBudget {
@@ -126,7 +127,8 @@ priv fn editor_budget(meta: Meta, window: Option<u64>, cfg: std.json.Value) -> E
     let limit = std.num.min(compaction_limit(meta.compaction, model, size), count(spec, "max_input_tokens") ?? size)
     let compact_threshold = std.num.min(limit, count(local, "auto_compact_tokens") ?? limit)
     let show = meta.mode == .Local && working > 0 && working < compact_threshold
-    EditorBudget { size: if show { working } else { size }, working: show, fallback: meta.mode == .Local && known is .None, compact_threshold }
+    EditorBudget { size: if show { working } else { size }, working: show, fallback: meta.mode == .Local && known is .None, compact_threshold,
+        proactive: meta.compaction.enabled || count(local, "auto_compact_tokens") is .Some(_) }
 }
 
 priv fn editor_meter(u: UsageTotals, budget: EditorBudget, started: u64, chars: u64) -> str needs { std.sys.Clock } {
