@@ -98,6 +98,27 @@ priv struct Change {
     priv path: str
     priv status: str
     priv patch: str
+    priv declared: bool = false
+}
+
+/// Probe the directory we just created, without creating a second file or
+/// assuming a platform default (case sensitivity may be per volume).
+priv fn case_mode(dir: str, cwd: str) -> freehands.peer.Case needs { std.sys.Fs } fails { std.sys.IoError } {
+    let alt = std.path.join(dir, "WORK")
+    if !std.sys.Fs.exists(alt)? { return .Sensitive }
+    let work = std.sys.Fs.lstat(cwd)?
+    let other = std.sys.Fs.lstat(alt)?
+    if work.file_id() is .Some(id) && other.file_id() == .Some(id) { return .Fold }
+    .Sensitive
+}
+
+/// Reservations may widen, but the declaration never does. Keep unexpected
+/// writes in the report even if comparison fails (e.g. a newly created alias).
+priv fn mark_declared(mut files: Vec<Change>, cwd: str, mode: freehands.peer.Case, claims: freehands.peer.Paths) needs { std.sys.Fs } {
+    for i in 0..files.len() {
+        let actual = freehands.peer.paths(cwd, mode, [files[i].path.clone()], .Observation) ?? continue
+        files[i].declared = freehands.peer.overlaps(claims, actual)
+    }
 }
 
 priv fn contents(mut store: git.object.Store, oid: Option<git.Oid>) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {

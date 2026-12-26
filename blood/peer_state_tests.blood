@@ -1,0 +1,138 @@
+namespace freehands.peer
+
+priv fn id(n: u64) -> std.Uuid { std.Uuid { hi: 0, lo: n } }
+
+priv fn group(count: u64) -> Roster fails { Invalid } {
+    let r = Roster {}
+    for i in 0..count { register(mut r, id(100 + i), id(i))? }
+    settle(mut r)?
+    r
+}
+
+priv fn settle(mut r: Roster) fails { Invalid } {
+    let epoch = r.epoch
+    for i in 0..r.members.len() {
+        let owner = r.members[i].instance
+        if r.members[i].membership == .Joining { acknowledge(mut r, owner, epoch)? }
+    }
+}
+
+priv fn reserve(mut r: Roster, i: u64, paths: Paths) -> Decision fails { Invalid } {
+    let seen = observe(r, id(i), .Tool)?
+    admit(mut r, seen, id(i), 12, paths)?
+}
+
+test "a solo reservation survives join and acknowledgement before a disjoint admission" {
+    provide { std.sys.MemFs } {
+        let a = declared(["src/auth.rs"])?
+        let b = declared(["src/config.rs"])?
+        let r = group(1)?
+        let fixed = observe(r, id(0), .Fixed)?
+        assert admit(mut r, fixed, id(0), 1, a)? == .Clear
+        register(mut r, id(101), id(1))?
+        assert (try observe(r, id(1), .Tool)) is .Err(Invalid.Pending)
+        assert (try acknowledge(mut r, id(0), 1)) is .Err(Invalid.Membership)
+        settle(mut r)?
+        let seen = observe(r, id(1), .Tool)?
+        assert admit(mut r, seen, id(1), 12, a)? == .Wait
+        assert reserve(mut r, 1, b)? == .Clear
+        r.members[1] = complete(r.members[1], 12, .None)?
+        assert (try leave(mut r, id(0))) is .Err(Invalid.Busy)
+        assert (try complete(r.members[0], 2, .None)) is .Err(Invalid.Command)
+        r.members[0] = complete(r.members[0], 1, .Some(a.clone()))?
+        assert admit(mut r, seen, id(1), 12, a)? == .OverlappingChange
+        assert admit(mut r, fixed, id(0), 2, a)? == .MembershipChanged
+        assert admit(mut r, seen, id(1), 12, b)? == .Clear
+    }
+}
+
+test "tools tolerate idle membership churn but cannot lose a departed writer" {
+    provide { std.sys.MemFs } {
+        let r = group(1)?
+        let solo = observe(r, id(0), .Tool)?
+        register(mut r, id(101), id(1))?
+        let a = declared(["a"])?
+        let b = declared(["b"])?
+        assert admit(mut r, solo, id(0), 7, a)? == .Wait
+        settle(mut r)?
+        assert admit(mut r, solo, id(0), 7, a)? == .Revalidated
+        r.members[0] = complete(r.members[0], 7, .None)?
+        assert reserve(mut r, 1, a)? == .Clear
+        r.members[1] = complete(r.members[1], 12, .Some(a.clone()))?
+        assert admit(mut r, solo, id(0), 7, a)? == .OverlappingChange
+        assert admit(mut r, solo, id(0), 7, b)? == .Revalidated
+        r.members[0] = complete(r.members[0], 7, .None)?
+        let paired = observe(r, id(0), .Tool)?
+        leave(mut r, id(1))?
+        settle(mut r)?
+        assert admit(mut r, solo, id(0), 7, b)? == .DepartedWriter
+        assert admit(mut r, paired, id(0), 7, b)? == .Revalidated
+        r.members[0] = complete(r.members[0], 7, .None)?
+        register(mut r, id(101), id(2))?
+        settle(mut r)?
+        r.members[1] = complete(r.members[1], 0, .Some(a.clone()))?
+        assert admit(mut r, paired, id(0), 7, a)? == .OverlappingChange
+        assert admit(mut r, paired, id(2), 7, a)? == .OwnerChanged
+        r.recovered = r.epoch
+        assert admit(mut r, paired, id(0), 7, b)? == .Recovery
+    }
+}
+
+test "only whole generations survive eviction and a full active arena invalidates stale readers" {
+    provide { std.sys.MemFs } {
+        let a = declared(["a"])?
+        let b = declared(["b"])?
+        let s = State { instance: id(0), session: id(1) }
+        for i in 0..33 { s = complete(s, 0, .Some(a.clone()))? }
+        assert s.history.len() == 32
+        assert check(s, 0, b) == .HistoryExpired
+        assert check(s, 1, b) == .Clear
+        assert check(s, 34, b) == .HistoryExpired
+        let names: Vec<str> = []
+        for i in 0..128 { names.push("file-$i") }
+        let exact = declared(names)?
+        s = complete(s, 0, .Some(exact.clone()))?
+        assert s.history.len() == 1
+        s = transition(s, 2, b.clone(), .None)?
+        assert s.history.is_empty() && check(s, 33, b) == .HistoryExpired
+        names.push("extra")
+        let large = declared(names)?
+        s = complete(s, 2, .Some(large.clone()))?
+        assert check(s, 34, b) == .OverlappingChange
+        let r = group(2)?
+        assert reserve(mut r, 0, a)? == .Clear
+        assert reserve(mut r, 1, large)? == .Wait
+        assert reserve(mut r, 1, Paths { keys: ["x".repeat(4097)], bytes: 4097 })? == .Wait
+        assert r.members[1].command == 0
+    }
+}
+
+test "conflicts beat waits and the same watermark cannot be retried past a change" {
+    let r = group(3)?
+    let seen = observe(r, id(0), .Tool)?
+    assert reserve(mut r, 1, workspace())? == .Clear
+    let request = workspace()
+    assert admit(mut r, seen, id(0), 1, request)? == .Wait
+    r.members[2] = complete(r.members[2], 0, .Some(workspace()))?
+    assert admit(mut r, seen, id(0), 1, request)? == .OverlappingChange
+    assert r.members[0].revision == 1
+}
+
+test "fences and roster capacity reject joins without disturbing existing ownership" {
+    let r = group(16)?
+    assert (try register(mut r, id(200), id(20))) is .Err(Invalid.Membership)
+    leave(mut r, id(15))?
+    assert (try register(mut r, id(100), id(20))) is .Err(Invalid.Membership)
+    assert (try register(mut r, id(200), id(0))) is .Err(Invalid.Membership)
+    r.members[0].membership = .Fenced
+    leave(mut r, id(14))?
+    settle(mut r)?
+    assert r.members[0].membership == .Fenced
+    assert (try register(mut r, id(200), id(20))) is .Err(Invalid.Membership)
+    assert (try reserve(mut r, 1, Paths {})) is .Err(Invalid.Empty)
+    let e = r.epoch
+    r.members[2].generation = 1
+    r.retired = std.u64.MAX
+    assert (try leave(mut r, id(2))) is .Err(Invalid.Overflow)
+    assert r.epoch == e && r.members.len() == 14
+}

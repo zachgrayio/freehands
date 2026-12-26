@@ -1,0 +1,184 @@
+/// Protocol 2 policy, independent of the transport. A caller must serialize
+/// roster updates and publish each returned state as a single value.
+namespace freehands.peer
+
+priv const HISTORY: u64 = 32
+priv const PATHS: u64 = 128
+priv const BYTES: u64 = 4096
+
+@derive(Eq, Show, Copy)
+priv enum Invalid { Command, Empty, Overflow, Membership, Pending, Busy }
+
+@derive(Eq, Show, Copy)
+priv enum Decision { Clear, Revalidated, Wait, MembershipChanged, OwnerChanged, DepartedWriter, Recovery, HistoryExpired, OverlappingChange }
+
+@derive(Eq, Copy)
+priv enum Policy { Fixed, Tool }
+
+@derive(Eq, Copy)
+priv enum Membership { Joining, Active, Fenced }
+
+priv struct State {
+    priv session: std.Uuid
+    priv instance: std.Uuid
+    priv membership: Membership = .Joining
+    priv revision: u64 = 0
+    priv generation: u64 = 0
+    priv command: u64 = 0
+    priv active: Paths = Paths {}
+    // Newest first. Evicted-through is exactly generation - history.len().
+    priv history: Vec<Paths> = []
+}
+
+priv fn add(value: u64, delta: u64) -> u64 fails { Invalid } {
+    if value > std.u64.MAX - delta { fail Invalid.Overflow }
+    value + delta
+}
+
+/// Fit before testing for conflicts. Never use a widened claim as authorship.
+priv fn fit(request: Paths) -> Paths fails { Invalid } {
+    if request.keys.is_empty() { fail Invalid.Empty }
+    if request.keys.len() > PATHS || request.bytes > BYTES { return workspace() }
+    request.clone()
+}
+
+priv fn transition(s: State, command: u64, move active: Paths, changed: Option<Paths>) -> State fails { Invalid } {
+    let next = State { session: s.session, instance: s.instance, membership: s.membership,
+        revision: add(s.revision, 1)?, generation: s.generation, command, active }
+    let count = next.active.keys.len()
+    let bytes = next.active.bytes
+    if changed is .Some(paths) {
+        let actual = fit(paths)?
+        next.generation = add(s.generation, 1)?
+        count += actual.keys.len()
+        bytes += actual.bytes
+        next.history.push(actual)
+    }
+    for old in s.history {
+        if next.history.len() == HISTORY || old.keys.len() > PATHS - count || old.bytes > BYTES - bytes { break }
+        next.history.push(old.clone())
+        count += old.keys.len()
+        bytes += old.bytes
+    }
+    next
+}
+
+priv fn complete(s: State, command: u64, changed: Option<Paths>) -> State fails { Invalid } {
+    if command != s.command || command == 0 && changed is .None { fail Invalid.Command }
+    transition(s, 0, Paths {}, changed)?
+}
+
+priv fn check(s: State, generation: u64, request: Paths) -> Decision {
+    if generation > s.generation || s.generation - generation > s.history.len() { return .HistoryExpired }
+    for i in 0..s.generation - generation {
+        if overlaps(s.history[i], request) { return .OverlappingChange }
+    }
+    if overlaps(s.active, request) { .Wait } else { .Clear }
+}
+
+priv struct Roster {
+    priv epoch: u64 = 0
+    priv retired: u64 = 0
+    priv recovered: u64 = 0
+    priv members: Vec<State> = []
+}
+
+priv fn index(r: Roster, instance: std.Uuid) -> Option<u64> {
+    for i in 0..r.members.len() { if r.members[i].instance == instance { return .Some(i) } }
+    .None
+}
+
+priv fn ready(r: Roster) -> bool {
+    for m in r.members { if m.membership == .Joining { return false } }
+    true
+}
+
+priv fn advance(mut r: Roster) fails { Invalid } {
+    r.epoch = add(r.epoch, 1)?
+    for i in 0..r.members.len() {
+        if r.members[i].membership != .Fenced { r.members[i].membership = .Joining }
+    }
+}
+
+priv fn register(mut r: Roster, session: std.Uuid, instance: std.Uuid) fails { Invalid } {
+    if r.members.len() >= 16 { fail Invalid.Membership }
+    for member in r.members {
+        if member.instance == instance || member.session == session || member.membership == .Fenced { fail Invalid.Membership }
+    }
+    advance(mut r)?
+    r.members.push(State { session, instance })
+}
+
+priv fn acknowledge(mut r: Roster, instance: std.Uuid, epoch: u64) fails { Invalid } {
+    let i = index(r, instance) ?? fail Invalid.Membership
+    if epoch != r.epoch || r.members[i].membership != .Joining { fail Invalid.Membership }
+    r.members[i].revision = add(r.members[i].revision, 1)?
+    r.members[i].membership = .Active
+}
+
+priv fn leave(mut r: Roster, instance: std.Uuid) fails { Invalid } {
+    let i = index(r, instance) ?? fail Invalid.Membership
+    if r.members[i].command != 0 { fail Invalid.Busy }
+    let retired = add(r.retired, r.members[i].generation)?
+    advance(mut r)?
+    r.retired = retired
+    let _ = r.members.swap_remove(i) ?? fail Invalid.Membership
+}
+
+/// A request owns its initial observation until completion, including on wake.
+priv struct Observation {
+    priv owner: std.Uuid
+    priv epoch: u64
+    priv retired: u64
+    priv others: Map<std.Uuid, u64> = Map.new<std.Uuid, u64>()
+    priv policy: Policy
+}
+
+priv fn observe(r: Roster, owner: std.Uuid, policy: Policy) -> Observation fails { Invalid } {
+    if index(r, owner) is .None { fail Invalid.Membership }
+    if !ready(r) { fail Invalid.Pending }
+    let seen = Observation { owner, epoch: r.epoch, retired: r.retired, policy }
+    for m in r.members { if m.instance != owner { seen.others.put(m.instance, m.generation) } }
+    seen
+}
+
+priv fn validate(r: Roster, seen: Observation, owner: std.Uuid) -> Decision {
+    if owner != seen.owner { return .OwnerChanged }
+    if seen.epoch < r.recovered { return .Recovery }
+    if seen.epoch == r.epoch {
+        if seen.others.len() + 1 != r.members.len() { return .MembershipChanged }
+        return .Clear
+    }
+    if seen.policy == .Fixed || seen.epoch > r.epoch { return .MembershipChanged }
+    let expected = seen.retired
+    for (instance, generation) in seen.others.entries() {
+        if index(r, instance) is .None { expected = add(expected, generation) ?? return .DepartedWriter }
+    }
+    if expected != r.retired { return .DepartedWriter }
+    .Revalidated
+}
+
+/// Decide and install the local claim together. Conflict outranks waiting
+/// even if the busy peer precedes the invalidating writer in roster order.
+priv fn admit(mut r: Roster, seen: Observation, owner: std.Uuid, command: u64, paths: Paths) -> Decision fails { Invalid } {
+    let i = index(r, owner) ?? fail Invalid.Membership
+    let answer = validate(r, seen, owner)
+    if answer != .Clear && answer != .Revalidated { return answer }
+    if !ready(r) { return .Wait }
+    let request = fit(paths)?
+    let wait = false
+    for m in r.members {
+        if m.instance == owner { continue }
+        let old = seen.others.lookup(m.instance) ?? {
+            if seen.epoch == r.epoch { return .MembershipChanged }
+            0u64
+        }
+        let decision = check(m, old, request)
+        if decision == .Wait { wait = true }
+        else if decision != .Clear { return decision }
+    }
+    if wait { return .Wait }
+    if command == 0 || r.members[i].command != 0 { fail Invalid.Command }
+    r.members[i] = transition(r.members[i], command, move request, .None)?
+    answer
+}

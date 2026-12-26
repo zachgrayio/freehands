@@ -12,6 +12,7 @@ priv struct Cell {
     priv action: CellAction
     priv code: str = ""
     priv description: str = ""
+    priv editing: Vec<str> = []
 }
 
 priv fn batch(caps: Capabilities, input: [u8]) -> Vec<Cell> fails { WireError } {
@@ -151,6 +152,12 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
     let session = std.path.join(dir, "session")
     std.sys.Fs.make_dir_all(cwd)?
     std.sys.Fs.make_dir_all(session)?
+    let mode = case_mode(dir, cwd)?
+    // Reject bad declarations before the first side effect. Check again at
+    // dispatch because an earlier cell can install a symlink.
+    for cell in cells {
+        let _ = freehands.peer.paths(cwd, mode, cell.editing, .Declaration)?
+    }
     let capture: Option<Capture> = .None
     if report {
         let c = open_capture(dir, .Sha1)?
@@ -162,6 +169,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
     let status: u8 = 0
     for i in 0..cells.len() {
         let cell = cells[i]
+        let claims = freehands.peer.paths(cwd, mode, cell.editing, .Declaration)?
         let path = std.path.join(session, "output-$i.txt")
         let result = if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
             isolated(p, cwd, session, cell, path)?
@@ -175,6 +183,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
         if result.completed.status != 0 { status = 1 }
         let line = if capture.take() is .Some(c) {
             let changes = record_tree(mut c, "cell $i", std.sys.Clock.wall().ns / 1_000_000_000)?
+            mark_declared(mut changes, cwd, mode, claims)
             capture = .Some(c)
             std.json.encode(CellReport { completed: result.completed, output: result.output, changes })
         } else { std.json.encode(result) }

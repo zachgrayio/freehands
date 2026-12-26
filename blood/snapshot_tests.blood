@@ -84,3 +84,22 @@ test "failed capture never advances head and large changes retain path metadata"
         assert after.len() == 1 && after[0].path == "b"
     }
 }
+
+test "declarations are not widened by snapshot evidence or failures to resolve a path" {
+    provide { std.sys.MemFs } {
+        let c = fresh(.Sha1)?
+        let root = "/batch/work"
+        let names: Vec<str> = []
+        for i in 0..130 { names.push("claim-$i") }
+        let claims = freehands.peer.paths(root, .Sensitive, names, .Declaration)?
+        std.sys.Fs.make_dir_all("$root/claim-1")?
+        std.sys.write_text("$root/claim-1/new", "file")?
+        std.sys.Fs.symlink("missing", "$root/claim-2")?
+        std.sys.write_text("$root/other", "unclaimed")?
+        let files = record_tree(mut c, "cell", 1)?
+        mark_declared(mut files, root, .Sensitive, claims)
+        assert files.len() == 3
+        assert files[0].declared && files[1].declared && !files[2].declared
+        assert (try freehands.peer.paths(root, .Sensitive, names, .Declaration)) is .Err
+    }
+}

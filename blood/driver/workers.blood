@@ -4,7 +4,10 @@ namespace driver
 
 priv fn script(mode: str) -> str fails { std.sys.IoError } {
     let code = match mode {
-        "bash" => "echo 42; echo 42 > result.txt"
+        "bash" => return """
+            [{"action":"inspect","code":"echo 42; echo 42 > result.txt","editing":["result.txt"]},
+             {"action":"eval","code":"echo 42; echo 42 >> result.txt"}]
+            """
         "cpp" | "starlark" => "6 * 7"
         "ocaml" => "6 * 7;;"
         "sql" => "SELECT 42 AS answer, NULL AS missing;"
@@ -31,12 +34,13 @@ priv fn verify(mode: str, text: str) -> bool {
         let value = row.get_view("output") ?? return false
         let output = value.as_str() ?? return false
         let changes = row.get_view("changes") ?? return false
-        if mode == "bash" && i == 0 {
+        if mode == "bash" {
             let files = std.json.decode<Vec<std.json.Value>>(std.json.encode(changes)) ?? return false
             if files.len() != 1 { return false }
             if (files[0].get_view("path") ?? return false).as_str() != .Some("result.txt") { return false }
-            if (files[0].get_view("status") ?? return false).as_str() != .Some("A") { return false }
-        } else if mode == "bash" && std.json.encode(changes) != "[]" { return false }
+            if (files[0].get_view("status") ?? return false).as_str() != .Some(if i == 0 { "A" } else { "M" }) { return false }
+            if std.json.encode(files[0].get_view("declared") ?? return false) != (if i == 0 { "true" } else { "false" }) { return false }
+        }
         if mode == "javascript" {
             let depth = std.json.encode(done.get_view("depth") ?? return false)
             if depth != ["1", "0", "2", "2", "1"][i] { return false }

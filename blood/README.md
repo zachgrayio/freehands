@@ -86,7 +86,8 @@ successful build of this preview. Check behavioral compatibility in particular:
   rollback, clean API boundaries, compaction, usage and pricing.
 * Model streams, prompt assembly, cancellation, ACP and code-mode v1 workers;
   provider selection, explicit mise installation and supervised jobs.
-* Protocol 2 roster and reservation transitions, dead-owner recovery and writer
+* The protocol 2 admission policy and path comparison are tested in Blood.
+  Still needed: live roster and IPC integration, dead-owner recovery and writer
   fencing. Never allow uncoordinated preview writes to a shared workspace.
 * Per-worktree Git object stores, ignore semantics, peer evidence, guarded
   restore, finish/merge, and recovery. Display patches are **not** undo data.
@@ -96,7 +97,10 @@ successful build of this preview. Check behavioral compatibility in particular:
 ### Disposable notebook snapshots
 
 `notebook NAME --changes` adds a `changes` array to each completed cell, with
-`path`, Git-style `status`, and a display `patch`. This opt-in works inside the
+`path`, Git-style `status`, a display `patch` and a `declared` flag.
+Cells may include `"editing":["relative/path"]`. Declarations are checked
+before starting the batch and before each cell. They describe intended writes,
+not permissions: an undeclared change is still reported. This opt-in works inside the
 new temporary `work/` only. Worker state lives under `session/`, and Git objects
 in `objects/`. All three are removed on normal exit. The host creates a baseline
 and a commit after each cell, including unsuccessful cells; it does not retry a
