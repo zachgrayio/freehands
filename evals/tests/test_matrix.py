@@ -63,6 +63,32 @@ class MatrixTests(IsolatedAsyncioTestCase):
         self.assertIn('blood', matrix_modes(Path('cli')))
         self.assertIn('blood', providers('auto'))
 
+    async def test_python_provider_and_freehand_control_are_distinct(self):
+        args = SimpleNamespace(only=['v22'], fetch=False, python_only=False, include_python=True,
+                               override_cpus=4, binary=Path(sys.executable), tool=None, budget=1,
+                               chatgpt_helper=Path(sys.executable))
+        with patch.dict(sys.modules, {'evals.harbor.pinned_freehand': SimpleNamespace(VERSION='0.1.6')}), \
+                patch.object(matrix.runner, 'check_tasks'), patch.object(matrix, 'gateway'), \
+                patch.object(matrix.runner, 'preflight', return_value=({}, 'bridge')):
+            tasks, configs, bridge = matrix.plans(args)
+        self.assertCountEqual(configs, (*CODE_MODES, 'python', 'freehand', 'codex'))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(matrix, 'check_plan'), \
+                patch.object(matrix.runner, 'launch', side_effect=SystemExit('stop')) as start:
+            args.run = Path(tmp) / 'out'
+            with self.assertRaisesRegex(SystemExit, 'incomplete'):
+                await matrix.run(args, tasks, {m: configs[m] for m in ('python', 'freehand')}, bridge)
+            self.assertEqual({c.args[0].tool: c.args[-1] for c in start.await_args_list},
+                             {'python': 'self', 'freehand': 'python'})
+
+    def test_native_python_selection_needs_no_codex(self):
+        argv = ['matrix', '--tasks', 'tasks', '--tool', 'python', '--only', 'v22']
+        with patch.object(sys, 'argv', argv), patch('os.umask'), \
+                patch.object(matrix.runner, 'preflight', return_value=({}, 'bridge')) as preflight:
+            matrix.main()
+        args = preflight.call_args.args[0]
+        self.assertEqual(args.tool, 'python')
+        self.assertIsNone(args.codex)
+
     def test_single_tool_skips_other_modes_and_codex(self):
         args = SimpleNamespace(only=['v22'], fetch=False, python_only=False, include_python=False,
                                binary=Path('cli'), tool='cpp')
@@ -122,9 +148,9 @@ class MatrixTests(IsolatedAsyncioTestCase):
                 patch.object(matrix.runner, 'check_tasks'), patch.object(matrix, 'gateway'):
             tasks, configs, _ = matrix.plans(args)
         self.assertEqual([task['id'] for task in tasks], ['v22'])
-        self.assertEqual(list(configs), ['python'])
-        self.assertEqual(configs['python']['auth'], 'chatgpt')
-        self.assertEqual(configs['python']['helper_sha256'], matrix.runner.digest(args.chatgpt_helper))
+        self.assertEqual(list(configs), ['freehand'])
+        self.assertEqual(configs['freehand']['auth'], 'chatgpt')
+        self.assertEqual(configs['freehand']['helper_sha256'], matrix.runner.digest(args.chatgpt_helper))
 
     def test_rust_probe_is_offline_and_grade_uses_same_scenario(self):
         args = SimpleNamespace(preset='code-modes', binary='cli', codex='vendor', sources=Path('repos'),

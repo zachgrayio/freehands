@@ -7,7 +7,7 @@
 | Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [24 groups](results/peerbench-code-modes.csv) |
 | Peering on vs off | [CooperBench pairs](../docs/benchmarks.md#peering-on-vs-off) | [55 groups](results/peering.csv) |
 
-For SQL data analysis, use [DABstep](#dabstep-with-sql). For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
+For data analysis with SQL or Python, use [DABstep](#dabstep-with-sql). For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
 
 ## Setup
 
@@ -23,6 +23,12 @@ bazel build -c opt //evals
 ```
 
 Both suites default to the optimized Bazel bundle: headless host, bundled workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
+
+The Harbor Python arm also stages `bazel-bin/evals/python.tar.gz`. This benchmark-only archive contains the production worker, its native extension, CPython from the shipped mise lock and the locked NumPy and Polars wheels. Each task installs a private venv offline before timing starts. It does not use the task's Python or the host's site-packages. To build only what this arm needs:
+
+```bash
+bazel build -c opt //src/bin:terminal //evals:python_bundle //examples:pilot_plan
+```
 
 Use `--binary PATH` or `FREEHANDS_BINARY` to override the host (keep workers, manifests and `clang_resources` beside it). An explicit `--tool cpp` never falls back to another mode.
 
@@ -55,6 +61,12 @@ To preflight the [nine published questions](../docs/benchmarks.md#dabstep), inst
     --codex "$CODEX_VENDOR" --include-python --chatgpt-helper "$helper"
 ```
 
+For Freehands Python, use `--tool python`, **not** `--include-python`. For example, after fetching the tasks:
+
+```bash
+"${dab[@]}" --tool python --only 8 21 38 178 1472 1513 1702 1819 2528
+```
+
 `--only` takes original numeric task IDs; omit it for the full split. The [budget and resume rules](#live-trials-and-accounting) apply.
 
 ## Published Harbor matrix
@@ -73,11 +85,11 @@ For a **paid** run using [host login](#optional-host-chatgpt-login) (or export `
 "${matrix[@]}" --chatgpt-helper "$helper" --budget "${BUDGET:?}" --run "$RUNS/swe16-live"
 ```
 
-By default each task runs the five coding modes (Bash, Starlark, OCaml, JavaScript, C++) and Codex in parallel with four CPUs each. Run Auto in a separate directory with `--tool auto` (or `--tool auto --only v22` for Flask). Timeouts, refusals or audit errors are recorded as `incomplete` rather than grading failures; review logs and resume remaining IDs with `--only` in a new directory.
+By default each task runs the seven coding modes (Bash, Starlark, OCaml, JavaScript, C++, Blood, Python) and Codex in parallel with four CPUs each. Select a single provider without Codex using `python -m evals.harbor.matrix --tasks "$RUNS/swe16" --tool python` (add `--only v22` for Flask). Run Auto in a separate directory with `--tool auto` (or `--tool auto --only v22` for Flask). Timeouts, refusals or audit errors are recorded as `incomplete` rather than grading failures; review logs and resume remaining IDs with `--only` in a new directory.
 
 ### Python Freehand control
 
-Install `freehand-ai==0.1.6` in the Harbor environment. Add `--include-python` to run all seven arms, or `--python-only` to run just Python Freehand (needs neither Freehands nor Codex):
+Install `freehand-ai==0.1.6` in the Harbor environment. Add `--include-python` to also run the separate `freehand-ai` control (`freehand` in matrix CSVs, distinct from the native `python` arm), or `--python-only` to run just Python Freehand (needs neither Freehands nor Codex):
 
 ```bash
 python -m evals.harbor.matrix --tasks "$RUNS/swe16" --python-only --chatgpt-helper "$helper"

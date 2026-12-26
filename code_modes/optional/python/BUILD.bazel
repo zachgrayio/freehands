@@ -65,7 +65,7 @@ filegroup(
         "@platforms//os:windows": [":extension_pyd"],
         "//conditions:default": [":extension_so"],
     }),
-    visibility = ["//code_modes:__pkg__"],
+    visibility = ["//code_modes:__pkg__", "//evals:__pkg__"],
 )
 
 py_test(

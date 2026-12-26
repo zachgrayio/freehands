@@ -58,7 +58,7 @@ class PilotTests(IsolatedAsyncioTestCase):
 
     def test_auto_requires_exact_provider_set_and_records_only_routes(self):
         meter = Meter(self.root, 'v0-self', 'fake-key', 1, expected_tool='auto')
-        names = ['sql', 'javascript', 'bash', 'starlark', 'ocaml', 'cpp']
+        names = ['sql', 'javascript', 'bash', 'starlark', 'ocaml', 'cpp', 'blood']
         tools = [{'type': 'function', 'name': name} for name in names]
         for bad in ([], tools[:-1], tools + tools[:1], tools[:-1] + tools[:1],
                     [{'type': 'function', 'name': 'auto'}], tools + [{'type': 'local_shell'}]):
