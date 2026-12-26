@@ -47,7 +47,7 @@ priv struct Pairs {
     priv order: Vec<str> = []
 }
 
-priv fn Pairs.accept(mut p: Pairs, item: std.json.Value) -> bool {
+priv fn pair_item(mut p: Pairs, item: std.json.Value) -> bool {
     let kind = field(item, "type")
     if kind != "function_call" && kind != "function_call_output" { return true }
     let id = field(item, "call_id")
@@ -65,7 +65,7 @@ priv fn Pairs.accept(mut p: Pairs, item: std.json.Value) -> bool {
 
 priv fn paired(items: Vec<std.json.Value>) -> bool {
     let p = Pairs {}
-    for item in items { if !p.accept(item) { return false } }
+    for item in items { if !pair_item(mut p, item) { return false } }
     for id in p.order { if p.done.lookup_str(id) != .Some(true) { return false } }
     true
 }
@@ -73,7 +73,7 @@ priv fn paired(items: Vec<std.json.Value>) -> bool {
 priv fn repair(mut items: Vec<std.json.Value>) -> u64 {
     let p = Pairs {}
     let original = items.len()
-    items.retain(|item| p.accept(item))
+    items.retain(|item| pair_item(mut p, item))
     let changes = original - items.len()
     for id in p.order {
         if p.done.lookup_str(id) == .Some(false) {

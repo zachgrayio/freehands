@@ -114,3 +114,31 @@ entries or 64 MiB of regular file data per scan. Patches over the display budget
 are marked omitted; they are not restore inputs. Nested Git repositories are
 not represented as submodule commits. Shared-workspace capture, durable undo
 and restore still require peer ownership and recovery checks.
+
+### Local model turns
+
+`ask MODEL --port N` sends a UTF-8 prompt from stdin to a **trusted local**
+Responses server at `http://127.0.0.1:N/v1/responses`. It does not use the
+profile's sign-in, send an API key, follow redirects, or write session history.
+Remote HTTPS is not enabled: the pinned Blood TLS package is pre-alpha. This
+command is for the streaming Responses API, not Chat Completions.
+
+```sh
+printf '%s\n' 'Explain why leaves change color.' | \
+  bazel run //blood:freehands -- ask local-model --port 8080
+```
+
+The default has no tools. **`--allow-tool NAME` authorizes the server to run
+arbitrary code as you.** Only use it with a trusted provider and server. Use the
+extracted preview above for bundled code modes. Each turn uses a temporary
+working directory, not a sandbox. A persistent interpreter can span multiple
+model requests within that turn. No managed jobs or project access controls
+are provided. A completed call's output (up to 64 KiB) is returned to the model.
+
+The host sends `store:false` history, strips server-only IDs, preserves call IDs,
+and accepts calls only from a correlated `response.completed` event after
+validating the whole batch. It does not retry incomplete streams or calls.
+Responses are capped at 32 MiB (also subject to the HTTP package's SSE limits),
+with at most 32 requests and 128 calls per turn. `//blood:workers_test` runs a
+local fixture through the extracted executable and two real JavaScript cells,
+including response streaming, history replay and persistent bindings.

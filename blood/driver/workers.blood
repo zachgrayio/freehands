@@ -54,7 +54,7 @@ priv fn verify(mode: str, text: str) -> bool {
     true
 }
 
-priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
     let exe = std.path.join(dir, "freehands-blood.exe")
     let cmd = std.sys.command(exe)
     cmd.cwd = dir.clone()
@@ -95,4 +95,5 @@ priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio, 
             fail std.sys.IoError { kind: .Invalid, path: id.clone() }
         }
     }
+    model_smoke(mut cmd, dir)?
 }

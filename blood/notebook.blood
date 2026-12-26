@@ -18,16 +18,17 @@ priv struct Cell {
 priv fn batch(caps: Capabilities, input: [u8]) -> Vec<Cell> fails { WireError } {
     let cells = std.json.decode_bytes<Vec<Cell>>(input) ?? fail WireError.Invalid
     if cells.is_empty() || cells.len() > 512 { fail WireError.Size }
-    for c in cells {
-        let valid = match c.action {
-            .Eval => !c.code.is_empty()
-            .Inspect => caps.inspect && !c.code.is_empty()
-            .Stack => caps.stack && c.code.is_empty()
-            .Pop => caps.pop && c.code.is_empty()
-        }
-        if !valid { fail WireError.Invalid }
-    }
+    for c in cells { if !valid_cell(c, caps) { fail WireError.Invalid } }
     cells
+}
+
+priv fn valid_cell(c: Cell, caps: Capabilities) -> bool {
+    match c.action {
+        .Eval => !c.code.is_empty()
+        .Inspect => caps.inspect && !c.code.is_empty()
+        .Stack => caps.stack && c.code.is_empty()
+        .Pop => caps.pop && c.code.is_empty()
+    }
 }
 
 @derive(std.Json)
@@ -143,6 +144,19 @@ priv struct CellReport {
     priv changes: Vec<Change>
 }
 
+priv fn execute_cell(mut live: Option<std.sys.IoChild>, p: Plugin, cwd: str, session: str, cell: Cell, path: str) -> CellResult needs {
+    std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { WireError } {
+    if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
+        return isolated(p, cwd, session, cell, path)?
+    }
+    let ready = live is .Some(_)
+    let child = live.take() ?? worker(p, cwd, session, 120)?
+    defer discard_worker(std.mem.replace(mut live, .Some(move child)))
+    if !ready { initialize(p, mut child, false)? }
+    submit(mut child, p.capabilities, cell, path)?
+}
+
 /// Keep one live interpreter per batch. Inspection always gets its own process.
 /// A framing/transport failure unwinds both handles; a failed cell is never replayed.
 priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 needs {
@@ -171,15 +185,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
         let cell = cells[i]
         let claims = freehands.peer.paths(cwd, mode, cell.editing, .Declaration)?
         let path = std.path.join(session, "output-$i.txt")
-        let result = if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
-            isolated(p, cwd, session, cell, path)?
-        } else {
-            let ready = live is .Some(_)
-            let child = live.take() ?? worker(p, cwd, session, 120)?
-            defer discard_worker(std.mem.replace(mut live, .Some(move child)))
-            if !ready { initialize(p, mut child, false)? }
-            submit(mut child, p.capabilities, cell, path)?
-        }
+        let result = execute_cell(mut live, p, cwd, session, cell, path)?
         if result.completed.status != 0 { status = 1 }
         let line = if capture.take() is .Some(c) {
             let changes = record_tree(mut c, "cell $i", std.sys.Clock.wall().ns / 1_000_000_000)?

@@ -10,13 +10,15 @@ Freehands · Blood preview (read-only sessions)
   freehands code_mode list                  Read registrations without starting workers
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
+  freehands ask MODEL --port PORT          Send stdin to a loopback Responses server
+    --allow-tool NAME                      Allow unsandboxed model code in a temporary directory
   freehands notebook NAME [--changes]       Run a JSON cell array from stdin in a temporary directory
 
 Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Check, Providers, Notebook, Help }
+priv enum Command { Tui, Gui, List, Export, Check, Providers, Notebook, Ask, Help }
 
 priv struct Options {
     priv command: Command = .Tui
@@ -25,6 +27,8 @@ priv struct Options {
     priv all: bool = false
     priv limit: u64 = 30
     priv html: bool = false
+    priv port: u16 = 0
+    priv allow_tool: str = ""
     priv changes: bool = false
 }
 
@@ -45,6 +49,18 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
                 else { o.limit = std.num.parse_u64(args[i]) ?? fail Usage {} }
                 i += 1
             }
+            "--port" => {
+                if i >= args.len() || o.port != 0 { fail Usage {} }
+                let n = std.num.parse_u64(args[i]) ?? fail Usage {}
+                if n == 0 || n > 65535 { fail Usage {} }
+                o.port = n.to_u16()
+                i += 1
+            }
+            "--allow-tool" => {
+                if i >= args.len() || !o.allow_tool.is_empty() || !valid_id(args[i]) { fail Usage {} }
+                o.allow_tool = args[i].clone()
+                i += 1
+            }
             "--all" => o.all = true
             "--changes" => o.changes = true
             "--html" => o.html = true
@@ -54,6 +70,10 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     }
     if !words.is_empty() && words[0] == "code-mode" { words[0] = "code_mode" }
     if words.is_empty() || words == ["tui"] { o.command = .Tui }
+    else if words.len() == 2 && words[0] == "ask" && !words[1].starts_with("-") && !words[1].trim_view().is_empty() && o.port != 0 {
+        o.command = .Ask
+        o.prefix = words[1].clone()
+    }
     else if words == ["--gui"] { o.command = .Gui }
     else if words.len() == 2 && words[0] == "notebook" && valid_id(words[1]) {
         o.command = .Notebook
@@ -69,6 +89,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.command = if words[1] == "export" { .Export } else { .Check }
         o.prefix = words[2].clone()
     } else { fail Usage {} }
+    if o.command != .Ask && (o.port != 0 || !o.allow_tool.is_empty()) { fail Usage {} }
     if o.changes && o.command != .Notebook { fail Usage {} }
     if o.html && o.command != .Export { fail Usage {} }
     o
@@ -96,9 +117,10 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
 }
 
 priv fn run(o: Options, home: str) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
+    std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
+    if o.command == .Ask { return ask(o, home)? }
     if o.command == .Providers || o.command == .Notebook { return provider_cli(home, o.prefix, o.command == .Notebook, o.changes)? }
     if o.command == .Export || o.command == .Check {
         let rows = inventory(home, .None)?
@@ -136,7 +158,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
     } {
         let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }

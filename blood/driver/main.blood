@@ -17,7 +17,7 @@ priv fn execute(program: str, args: Vec<str>, cwd: str, env: Vec<str>) needs { s
     let _ = std.sys.Process.run(cmd)?
 }
 
-priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     let manifest = Map.new<str, str>()
     if std.sys.Env.var_non_empty("RUNFILES_MANIFEST_FILE") is .Some(path) {
         let contents = std.sys.Fs.read_text(path) ?? fail std.sys.IoError { kind: .Invalid, path }
@@ -97,7 +97,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
         let args = std.os.args()
         if args.len() < 5 { return 2 }
         let tmp = std.sys.Env.var_non_empty("TEST_TMPDIR") ?? std.sys.temp_dir()

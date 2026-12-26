@@ -1,0 +1,80 @@
+/// A three-response loopback server for the packaged host. Never contact an
+/// external model or use a user profile. Only the test supplies worker code.
+namespace driver
+
+priv fn invalid(reason: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: reason.clone() }
+}
+
+priv fn receive(fd: std.os.Fd) -> std.json.Value needs { std.sys.Net } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 65536 {
+        if std.sys.Net.recv(fd, mut bytes)? == 0 { break }
+        let text = bytes.clone().into_str() ?? continue
+        let end = text.find("\r\n\r\n") ?? continue
+        let head = text[0..end].lower()
+        if !head.starts_with("post /v1/responses http/1.1\r\n") || head.contains("authorization:") {
+            fail invalid("unexpected model request")
+        }
+        for line in head.split("\r\n") {
+            if !line.starts_with("content-length:") { continue }
+            let n = std.num.parse_u64(line[15..line.len()].trim()) ?? fail invalid("content length")
+            let body = text[end + 4..text.len()]
+            if body.len() == n { return std.json.decode<std.json.Value>(body) ?? fail invalid("model body") }
+        }
+    }
+    fail invalid("incomplete model request")
+}
+
+priv fn serve_round(listener: std.os.Fd, round: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(listener)?
+    defer { let _ = (try std.sys.Net.close(move fd)).ok() }
+    let request = receive(fd)?
+    let input = request.get_view("input") ?? fail invalid("missing history")
+    if std.json.encode(request.get_view("store") ?? fail invalid("missing store")) != "false" ||
+        std.json.encode(request.get_view("stream") ?? fail invalid("missing stream")) != "true" ||
+        input.len() != 2 + 2 * round || std.json.encode(input).contains("server-only-id") {
+        fail invalid("bad SELF history")
+    }
+    if round > 0 {
+        let items = std.json.decode<Vec<std.json.Value>>(std.json.encode(input)) ?? fail invalid("history")
+        let last = items[items.len() - 1]
+        let result = (last.get_view("output") ?? fail invalid("result")).as_str() ?? fail invalid("text")
+        let id = (last.get_view("call_id") ?? fail invalid("call id")).as_str() ?? fail invalid("call id")
+        if id != "call-${round - 1}" || !result.starts_with("[exit 0]") || round == 2 && !result.contains("42") {
+            fail invalid("unexpected tool result: $result")
+        }
+    }
+    let content = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r$round\"}}\r\n\r\n"
+    let output = if round == 2 {
+        content.push("data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\n")
+        r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}"#
+    } else {
+        let code = if round == 0 { "const answer = 21" } else { "answer * 2" }
+        let args = std.json.encode("{\"action\":\"eval\",\"code\":\"$code\"}")
+        """
+        {"type":"function_call","name":"javascript","id":"server-only-id","call_id":"call-$round","arguments":$args}
+        """
+    }
+    content.push("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r$round\",\"output\":[$output]}}\n\n")
+    std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${content.len()}\r\nConnection: close\r\n\r\n$content")?
+}
+
+priv fn model_smoke(mut cmd: std.sys.Command, dir: str) needs { std.sys.Process, std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer { let _ = (try std.sys.Net.close(move listener)).ok() }
+    let port = std.sys.Net.local_port(listener)?
+    cmd.args = ["--home", std.path.join(dir, "empty"), "ask", "fixture", "--port", "$port", "--allow-tool", "javascript"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    try {
+        child.write_all("Compute the answer")?
+        child.close_stdin()
+        for round in 0..3 { serve_round(listener, round)? }
+    } catch {
+        err => { std.sys.IoChild.abort(move child); fail err }
+    }
+    let result = std.sys.IoChild.close(move child)?
+    if result.status != (.Code { code: 0 }) || result.stdout.trim() != "done" || !result.stderr.contains("3 calls") {
+        fail invalid("model smoke: ${result.stderr}")
+    }
+}

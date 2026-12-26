@@ -1,0 +1,235 @@
+/// One in-memory SELF turn. Keep wire history separate from display text.
+/// A local endpoint can return arbitrary data, not worker permissions.
+namespace freehands
+
+@derive(std.Json)
+priv struct Request {
+    priv model: str
+    priv store: bool = false
+    priv stream: bool = true
+    priv include: Vec<str> = ["reasoning.encrypted_content"]
+    priv input: Vec<std.json.Value>
+    priv tools: Vec<std.json.Value> = []
+    priv parallel_tool_calls: bool = false
+}
+
+priv fn message(role: str, text: str) -> std.json.Value {
+    let part = std.json.object()
+    part.push("type", .Str { value: "input_text" })
+    part.push("text", .Str { value: text.clone() })
+    let item = std.json.object()
+    item.push("type", .Str { value: "message" })
+    item.push("role", .Str { value: role.clone() })
+    let parts = std.buf.new<std.json.Value>()
+    parts.push(part.finish())
+    item.push("content", .List { items: move parts })
+    item.finish()
+}
+
+priv fn schema(p: Plugin) -> std.json.Value fails { ModelError } {
+    let actions: Vec<CellAction> = [CellAction.Eval]
+    if p.capabilities.inspect { actions.push(.Inspect) }
+    if p.capabilities.stack { actions.push(.Stack) }
+    if p.capabilities.pop { actions.push(.Pop) }
+    let parameters = """
+        {"type":"object","additionalProperties":false,"required":["action","code"],
+         "properties":{"action":{"type":"string","enum":${std.json.encode(actions)}},
+            "code":{"type":"string","description":"Source for eval or inspect, empty for other actions."}}}
+        """
+    let tool = std.json.object()
+    tool.push("type", .Str { value: "function" })
+    tool.push("name", .Str { value: p.name.clone() })
+    tool.push("description", .Str { value: p.description.clone() })
+    tool.push("parameters", std.json.Value.parse(parameters) ?? fail ModelError.Malformed)
+    tool.finish()
+}
+
+/// The original transcript may contain server IDs. Never send these as
+/// references in store:false input; preserve call_id for exactly one result.
+priv fn replay_item(item: std.json.Value) -> Option<std.json.Value> {
+    let kind = field(item, "type")
+    if kind == "reasoning" && field(item, "encrypted_content").is_empty() { return .None }
+    if kind == "message" || kind == "reasoning" || kind == "function_call" {
+        if item is .Object { keys, values } {
+            let copy = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] != "id" { copy.push(keys[i].clone(), values[i].clone()) }
+            }
+            return .Some(copy.finish())
+        }
+    }
+    .Some(item.clone())
+}
+
+@derive(Copy)
+priv struct UsageTotals {
+    priv calls: u64 = 0
+    priv input: u64 = 0
+    priv cached: u64 = 0
+    priv output: u64 = 0
+    priv context: u64 = 0
+}
+
+priv fn count(item: std.json.Value, key: str) -> Option<u64> {
+    let n = item.get_view(key) ?? return .None
+    n.as_u64()
+}
+
+priv fn record_usage(mut u: UsageTotals, response: std.json.Value) {
+    u.calls = u.calls.saturating_add(1)
+    let usage = response.get_view("usage") ?? return
+    if count(usage, "input_tokens") is .Some(tokens) {
+        u.context = tokens
+        u.input = u.input.saturating_add(tokens)
+        if usage.get_view("input_tokens_details") is .Some(detail) {
+            u.cached = u.cached.saturating_add(std.num.min(tokens, count(detail, "cached_tokens") ?? 0))
+        }
+    }
+    u.output = u.output.saturating_add(count(usage, "output_tokens") ?? 0)
+}
+
+priv struct Invocation { priv id: str, priv cell: Cell }
+priv struct Reply {
+    priv items: Vec<std.json.Value> = []
+    priv calls: Vec<Invocation> = []
+    priv text: str = ""
+    priv refused: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Arguments { priv action: CellAction, priv code: str }
+
+/// Preflight the entire response, including the last call, before the first
+/// side effect. Reject worker-supplied results and IDs reused on earlier rounds.
+priv fn reply(response: std.json.Value, history: Vec<std.json.Value>, allowed: Option<Plugin>) -> Reply fails { ModelError } {
+    let output = response.get_view("output") ?? fail ModelError.Malformed
+    if !output.is_array() { fail ModelError.Malformed }
+    let tracker = Pairs {}
+    for item in history { if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall } }
+    let result = Reply {}
+    for i in 0..output.len() {
+        let item = output.at_view(i) ?? fail ModelError.Malformed
+        if !item.is_object() { fail ModelError.Malformed }
+        match field(item, "type") {
+            "function_call" => {
+                let p = allowed ?? fail ModelError.ToolUnavailable
+                if field(item, "name") != p.name { fail ModelError.ToolUnavailable }
+                if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall }
+                let args = std.json.decode<Arguments>(field(item, "arguments")) ?? fail ModelError.InvalidCall
+                let cell = Cell { action: args.action, code: args.code }
+                if !valid_cell(cell, p.capabilities) { fail ModelError.InvalidCall }
+                result.calls.push(Invocation { id: field(item, "call_id"), cell })
+            }
+            "message" => {
+                if field(item, "role") != "assistant" { fail ModelError.Malformed }
+                let parts = item.get_view("content") ?? fail ModelError.Malformed
+                if !parts.is_array() { fail ModelError.Malformed }
+                for j in 0..parts.len() {
+                    let part = parts.at_view(j) ?? fail ModelError.Malformed
+                    let refusal = field(part, "refusal")
+                    if !refusal.trim_view().is_empty() { result.refused = true; result.text.push(refusal) }
+                    else { result.text.push(field(part, "text")) }
+                }
+            }
+            "reasoning" => ()
+            _ => fail ModelError.Malformed
+        }
+        if replay_item(item) is .Some(wire) { result.items.push(wire) }
+    }
+    if result.calls.is_empty() && result.text.trim_view().is_empty() { fail ModelError.Empty }
+    if result.refused && !result.calls.is_empty() { fail ModelError.InvalidCall }
+    result
+}
+
+/// Keep worker output bounded without slicing a UTF-8 character. Never use a
+/// model-supplied ID as a file name or command argument.
+priv fn result_item(id: str, result: CellResult) -> std.json.Value {
+    let end = std.num.min(65536u64, result.output.len())
+    while !boundary(result.output, end) { end -= 1 }
+    let text = "[exit ${result.completed.status}]\n${result.output[0..end]}"
+    if end < result.output.len() { text.push("\n[truncated]") }
+    let item = std.json.object()
+    item.push("type", .Str { value: "function_call_output" })
+    item.push("call_id", .Str { value: id.clone() })
+    item.push("output", .Str { value: text })
+    item.finish()
+}
+
+priv fn start_turn(model: str, question: str, mode: Option<Plugin>, dir: str) -> Request needs {
+    std.sys.Process, std.sys.Env, std.os.Libc,
+} fails { ModelError } {
+    let request = Request { model: model.clone(), input: [] }
+    if mode is .Some(p) {
+        let child = worker(p, dir, dir, 10) ?? fail ModelError.Worker
+        defer std.sys.IoChild.abort(move child)
+        let instructions = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}") ?? fail ModelError.Worker
+        let prompt = prompt_response(p, instructions) ?? fail ModelError.Worker
+        let intro = "You are a coding agent. Use ${p.name} in a new temporary directory for this turn only. No project or managed jobs are available. Reply without tool calls to finish."
+        request.input.push(message("developer", "$intro\n${prompt.instructions}"))
+        request.tools.push(schema(p)?)
+    }
+    request.input.push(message("user", question))
+    request
+}
+
+priv const ROUND_LIMIT: u64 = 32
+priv const CALL_LIMIT: u64 = 128
+
+priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str) -> u8 needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let request = start_turn(o.prefix, question, mode, dir)?
+    let cwd = std.path.join(dir, "work")
+    let session = std.path.join(dir, "session")
+    if mode is .Some(_) {
+        std.sys.Fs.make_dir_all(cwd)?
+        std.sys.Fs.make_dir_all(session)?
+    }
+    let live: Option<std.sys.IoChild> = .None
+    defer discard_worker(move live)
+    let usage = UsageTotals {}
+    let serial: u64 = 0
+    for round in 0..ROUND_LIMIT {
+        let (response, streamed) = local_response(o.port, std.json.encode(request))?
+        let accepted = reply(response, request.input, mode)?
+        record_usage(mut usage, response)
+        if !streamed && !accepted.text.is_empty() { std.sys.Stdio.write_out(terminal.sanitize(accepted.text))? }
+        if streamed || !accepted.text.is_empty() { std.sys.Stdio.write_out("\n")? }
+        if accepted.calls.is_empty() {
+            std.sys.Stdio.eprintln("${usage.calls} calls | context ${usage.context} | in ${usage.input} (cached ${usage.cached}) out ${usage.output}")
+            return if accepted.refused { 1 } else { 0 }
+        }
+        if round + 1 == ROUND_LIMIT || serial + accepted.calls.len() > CALL_LIMIT { fail ModelError.Limit }
+        let p = mode ?? fail ModelError.ToolUnavailable
+        append_from(mut request.input, accepted.items, 0)
+        for call in accepted.calls {
+            let path = std.path.join(session, "output-$serial.txt")
+            serial += 1
+            let result = execute_cell(mut live, p, cwd, session, call.cell, path) ?? fail ModelError.Worker
+            request.input.push(result_item(call.id, result))
+        }
+    }
+    fail ModelError.Limit
+}
+
+priv fn ask(o: Options, home: str) -> u8 needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(1 << 20)?
+    let question = raw.into_str() ?? return 2
+    if question.trim_view().is_empty() { std.sys.Stdio.eprintln("Expected a prompt on stdin"); return 2 }
+    let mode: Option<Plugin> = .None
+    if !o.allow_tool.is_empty() {
+        for entry in registry(home)? {
+            if entry.mode.name == o.allow_tool && !entry.pending { mode = .Some(entry.mode.clone()); break }
+        }
+        if mode is .None { std.sys.Stdio.eprintln("Code mode not installed: ${o.allow_tool}"); return 1 }
+    }
+    let dir = std.os.temp_dir(std.sys.temp_dir(), "turn") ?? return 1
+    defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    try { run_turn(o, question, mode, std.sys.Fs.resolve(dir)?)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        reason => { std.sys.Stdio.eprintln("Local turn failed: $reason"); 1 }
+    }
+}

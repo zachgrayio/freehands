@@ -1,1 +1,1 @@
-Package { name: "driver", entry: "driver.main", caps: [.Process, .Fs, .Env, .Stdio], ffi: Ffi {} }
+Package { name: "driver", entry: "driver.main", caps: [.Process, .Fs, .Env, .Stdio, .Net], ffi: Ffi {} }

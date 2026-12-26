@@ -1,1 +1,1 @@
-Package { name: "host", entry: "freehands.main", caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock], test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock] }
+Package { name: "host", entry: "freehands.main", caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random], test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random] }

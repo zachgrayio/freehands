@@ -1,0 +1,100 @@
+/// Responses SSE. Only a correlated terminal event commits output. Delta and
+/// output_item events are never a source of calls, even if they contain valid JSON.
+namespace freehands
+
+@derive(Show, Eq, Copy)
+priv enum ModelError {
+    Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
+    Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
+}
+
+priv struct StreamState {
+    priv active: str = ""
+    priv created: bool = false
+    priv streamed: bool = false
+    priv finished: bool = false
+}
+
+priv enum Update {
+    Ignore,
+    Text { delta: str },
+    Complete { response: std.json.Value },
+}
+
+priv fn StreamState.bind(mut s: StreamState, item: std.json.Value, key: str) fails { ModelError } {
+    let value = item.get_view(key) ?? return
+    let id = value.as_str_view() ?? fail ModelError.Correlation
+    if id.is_empty() || id.len() > 1024 || s.active != "" && s.active != id { fail ModelError.Correlation }
+    if s.active == "" { s.active = id.to_owned() }
+}
+
+priv fn model_event(mut s: StreamState, data: str) -> Update fails { ModelError } {
+    if s.finished { fail ModelError.Correlation }
+    if data == "[DONE]" { fail ModelError.Truncated }
+    let event = std.json.Value.parse(data) ?? fail ModelError.Malformed
+    let kind = field(event, "type")
+    if kind.is_empty() { fail ModelError.Malformed }
+    if kind == "response.created" {
+        if s.created || s.active != "" { fail ModelError.Correlation }
+        s.created = true
+    }
+    s.bind(event, "response_id")?
+    if event.get_view("response") is .Some(r) { s.bind(r, "id")? }
+    match kind {
+        "error" | "response.failed" => fail ModelError.Failed
+        "response.incomplete" => {
+            if event.get_view("response") is .Some(r) && r.get_view("incomplete_details") is .Some(details) {
+                match field(details, "reason") {
+                    "content_filter" => fail ModelError.Filtered
+                    "max_output_tokens" => fail ModelError.Limit
+                    _ => ()
+                }
+            }
+            fail ModelError.Incomplete
+        }
+        "response.output_text.delta" | "response.refusal.delta" => {
+            let text = field(event, "delta")
+            if text.is_empty() { return .Ignore }
+            s.streamed = true
+            .Text { delta: text }
+        }
+        "response.completed" => {
+            let r = event.get_view("response") ?? fail ModelError.Malformed
+            if field(r, "id") == "" { fail ModelError.Malformed }
+            if r.get_view("status") is .Some(status) && status.as_str() != .Some("completed") { fail ModelError.Malformed }
+            if r.get_view("error") is .Some(err) && !err.is_null() { fail ModelError.Malformed }
+            s.finished = true
+            .Complete { response: r.to_owned() }
+        }
+        _ => .Ignore
+    }
+}
+
+/// The only address admitted by this preview is the caller-selected local
+/// model. No DNS, redirects, inherited API key, account file or remote TLS.
+priv fn local_response(port: u16, body: str) -> (std.json.Value, bool) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio,
+} fails { ModelError, std.sys.IoError } {
+    if body.len() > 32 << 20 { fail ModelError.Limit }
+    provide { http.TlsNone } {
+        let req = http.ClientRequest.post("http://127.0.0.1:$port/v1/responses")
+            .with_json_body(body)
+            .with_timeout(http.ClientTimeout { headers_ms: 90_000, idle_ms: 90_000, total_ms: 600_000 })
+        let config = http.StreamConfig { max_body_bytes: .Some(32 << 20) }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 15, nsec: 0 })) ?? fail ModelError.Connect
+        let stream = http.HttpStream.open_fd(move fd, req, config) ?? fail ModelError.Transport
+        defer http.HttpStream.close(move stream)
+        if !stream.is_ok() { fail ModelError.Http { status: stream.status() } }
+        let sse = http.SseParser.new()
+        let state = StreamState {}
+        loop {
+            let event = stream.next_sse(mut sse) ?? fail ModelError.Transport
+            let frame = event ?? fail ModelError.Truncated
+            match model_event(mut state, frame.data)? {
+                .Ignore => ()
+                .Text { delta } => std.sys.Stdio.write_out(terminal.sanitize(delta))?
+                .Complete { response } => return (response, state.streamed)
+            }
+        }
+    }
+}
