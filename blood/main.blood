@@ -1,7 +1,7 @@
 namespace freehands
 
 priv const HELP: str = """
-Freehands · Blood preview (read-only)
+Freehands · Blood preview (read-only sessions)
 
   freehands [--gui]                         Browse local sessions
   freehands sessions [list] [--all] [--limit N]
@@ -10,11 +10,13 @@ Freehands · Blood preview (read-only)
   freehands code_mode list                  Read registrations without starting workers
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
+  freehands notebook NAME                   Run a JSON cell array from stdin in a temporary directory
+
 Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Check, Providers, Help }
+priv enum Command { Tui, Gui, List, Export, Check, Providers, Notebook, Help }
 
 priv struct Options {
     priv command: Command = .Tui
@@ -48,8 +50,13 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
             _ => words.push(arg.clone())
         }
     }
+    if !words.is_empty() && words[0] == "code-mode" { words[0] = "code_mode" }
     if words.is_empty() || words == ["tui"] { o.command = .Tui }
     else if words == ["--gui"] { o.command = .Gui }
+    else if words.len() == 2 && words[0] == "notebook" && valid_id(words[1]) {
+        o.command = .Notebook
+        o.prefix = words[1].clone()
+    }
     else if words == ["code_mode", "list"] { o.command = .Providers }
     else if words.len() == 3 && words[0] == "code_mode" && words[1] == "check" && valid_id(words[2]) {
         o.command = .Providers
@@ -89,7 +96,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
-    if o.command == .Providers { return provider_cli(home, o.prefix)? }
+    if o.command == .Providers || o.command == .Notebook { return provider_cli(home, o.prefix, o.command == .Notebook)? }
     if o.command == .Export || o.command == .Check {
         let rows = inventory(home, .None)?
         let index = try { resolve(rows, o.prefix)? } catch {

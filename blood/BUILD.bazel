@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("//code_modes:providers.bzl", "MODES")
 load(":build.bzl", "blood_build")
 
 alias(
@@ -91,6 +92,7 @@ blood_build(
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     srcs = SOURCES,
+    visibility = ["//tools/distribution:__pkg__"],
 )
 
 native_binary(
@@ -107,5 +109,13 @@ native_test(
         "//conditions:default": [],
     }) + ["$(rlocationpath %s)" % f for f in SOURCES],
     data = ["@blood_source//file", ":compiler", ":host"] + TOOLS + WINDOWS_CRT + SOURCES,
+    src = ":driver",
+)
+
+native_test(
+    name = "workers_test",
+    size = "medium",
+    args = ["workers", "$(rlocationpath //tools/distribution:blood_preview)"] + MODES,
+    data = ["//tools/distribution:blood_preview"],
     src = ":driver",
 )

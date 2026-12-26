@@ -5,7 +5,7 @@ The native host is **not** the release binary. It opens existing profiles read-o
 Run these from the repository root:
 
 ```sh
-bazel test //blood:test
+bazel test //blood:test //blood:workers_test
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
 bazel run //blood:freehands -- sessions check ID   # inspect SELF recovery, no writes
@@ -15,8 +15,7 @@ bazel run //blood:freehands -- --all        # terminal browser
 bazel run //blood:freehands -- --gui --all  # desktop browser
 ```
 
-Use
-`--home DIR` for a separate profile. The desktop preview requires native graphical
+Use `--home DIR` for a separate profile. The desktop preview requires native graphical
 support; the automated rendering tests encode a headless scene, not a live window.
 
 ## Build and architecture
@@ -42,7 +41,35 @@ both edited and rollback prefixes. Repairs are in memory only. `provider.blood`
 loads registrations beside the executable or under the profile. `wire.blood`
 checks prompt, initialization and draft diagnostics using separate short-lived
 workers. `code_mode check` executes installed programs as the current user;
-only check trusted providers. No mise installs or cell execution yet.
+only check trusted providers. Pending mise registrations are listed, never
+installed or executed by discovery.
+
+### Run a direct notebook
+
+`//blood:freehands` alone has no bundled workers. To try the same payload used
+by `//blood:workers_test` on a Unix host:
+
+```sh
+bazel build //tools/distribution:blood_preview
+preview=$(mktemp -d)
+tar -xf bazel-bin/tools/distribution/blood_preview.tar -C "$preview"
+printf '%s\n' '[{"action":"eval","code":"const x = 21"},{"action":"eval","code":"x * 2"}]' |
+  "$preview/freehands-blood.exe" --home "$preview/profile" notebook javascript
+```
+
+`notebook NAME` reads a JSON array of up to 512 cells (8 MiB) before running any.
+It emits one JSON line with `completed` metadata and `output` per finished cell.
+`eval` shares a live interpreter when supported, `inspect` uses a fresh process,
+and `stack` and `pop` require the corresponding capabilities. One batch owns a
+new temporary working directory and session. **This is not a sandbox**: only
+run trusted code and workers. Files outside the directory can be modified. The
+preview does not admit managed jobs, enforce editing declarations, or save
+notebook state. It aborts the worker group on exit or protocol failure rather
+than retrying a possibly side-effecting cell.
+
+The native archive smoke test checks the pending catalog and probes each bundled
+worker before actually evaluating cells. It checks JavaScript stack depth,
+inspection isolation, and DuckDB null cells, not just exit codes.
 
 ## Migration gates
 

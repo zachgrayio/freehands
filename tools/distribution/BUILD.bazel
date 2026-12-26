@@ -31,7 +31,13 @@ _NOTICES = [
 # rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
 pkg_files(
     name = "executables",
-    srcs = ["//src/bin:freehands"] + _WORKERS,
+    srcs = ["//src/bin:freehands"],
+    attributes = pkg_attributes(mode = "0755"),
+)
+
+pkg_files(
+    name = "workers",
+    srcs = _WORKERS,
     attributes = pkg_attributes(mode = "0755"),
 )
 
@@ -55,7 +61,23 @@ pkg_files(
     strip_prefix = strip_prefix.from_root(),
 )
 
-_CONTENTS = [":executables", ":manifests", ":resources", ":notices"]
+_SHARED = [":workers", ":manifests", ":resources", ":notices"]
+_CONTENTS = [":executables"] + _SHARED
+
+# Non-release test fixture, with exactly the same workers and resources but
+# no dependency on the Rust host. Keep this outside the release name patterns.
+pkg_files(
+    name = "preview_host",
+    srcs = ["//blood:host"],
+    attributes = pkg_attributes(mode = "0755"),
+)
+
+pkg_tar(
+    name = "blood_preview",
+    srcs = [":preview_host"] + _SHARED,
+    tags = ["manual"],
+    visibility = ["//blood:__pkg__"],
+)
 
 pkg_zip(
     name = "freehands-windows-x64",

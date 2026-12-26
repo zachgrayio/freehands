@@ -1,0 +1,79 @@
+/// Native smoke test of the extracted preview. Nothing is looked up in an
+/// installed Freehands profile, and no optional provider is downloaded.
+namespace driver
+
+priv fn script(mode: str) -> str fails { std.sys.IoError } {
+    let code = match mode {
+        "bash" => "echo 42"
+        "cpp" | "starlark" => "6 * 7"
+        "ocaml" => "6 * 7;;"
+        "sql" => "SELECT 42 AS answer, NULL AS missing;"
+        "javascript" => return """
+            [{"action":"eval","code":"const answer = 42"},
+             {"action":"inspect","code":"typeof answer"},
+             {"action":"eval","code":"answer"},
+             {"action":"stack"},{"action":"pop"}]
+            """
+        _ => fail std.sys.IoError { kind: .Invalid, path: mode.clone() }
+    }
+    """
+        [{"action":"inspect","code":"$code"},{"action":"eval","code":"$code"}]
+        """
+}
+
+priv fn verify(mode: str, text: str) -> bool {
+    let lines = text.trim().split("\n")
+    if lines.len() != (if mode == "javascript" { 5u64 } else { 2u64 }) { return false }
+    for i in 0..lines.len() {
+        let row = std.json.decode<std.json.Value>(lines[i]) ?? return false
+        let done = row.get_view("completed") ?? return false
+        if std.json.encode(done.get_view("status") ?? return false) != "0" { return false }
+        let value = row.get_view("output") ?? return false
+        let output = value.as_str() ?? return false
+        if mode == "javascript" {
+            let depth = std.json.encode(done.get_view("depth") ?? return false)
+            if depth != ["1", "0", "2", "2", "1"][i] { return false }
+            if i == 1 && !output.contains("undefined") || i == 2 && !output.contains("42") { return false }
+        } else if !output.contains("42") { return false }
+        if mode == "sql" && i == 1 {
+            let table = done.get_view("table") ?? return false
+            if std.json.encode(table.get_view("rows") ?? return false) != "[[\"42\",null]]" { return false }
+        }
+    }
+    true
+}
+
+priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let exe = std.path.join(dir, "freehands-blood.exe")
+    let cmd = std.sys.command(exe)
+    cmd.cwd = dir.clone()
+    cmd.args = ["--home", std.path.join(dir, "empty"), "code_mode", "list"]
+    let expected = ""
+    for i in 2..args.len() { expected.push("${args[i]}\n") }
+    for id in ["babashka", "nbb"] { expected.push("$id (pending: code_mode install $id)\n") }
+    let listing = std.sys.Process.run(cmd)?
+    if listing.stdout.replace("\r\n", "\n") != expected {
+        std.sys.Stdio.eprintln("Unexpected catalog: ${listing.stdout}")
+        fail std.sys.IoError { kind: .Invalid, path: exe }
+    }
+    for i in 2..args.len() {
+        let id = args[i]
+        std.sys.Stdio.eprintln("Checking $id")
+        cmd.args = ["--home", std.path.join(dir, "empty"), "code_mode", "check", id.clone()]
+        let _ = std.sys.Process.run(cmd)?
+        let request = script(id)?
+        cmd.args = ["--home", std.path.join(dir, "empty"), "notebook", id.clone()]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        try { child.write_all(request)? } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.IoChild.abort(move child)
+                fail std.sys.IoError { kind, path }
+            }
+        }
+        let result = std.sys.IoChild.close(move child)?
+        if result.status != (.Code { code: 0 }) || !verify(id, result.stdout) {
+            std.sys.Stdio.eprintln("${result.stdout} ${result.stderr}")
+            fail std.sys.IoError { kind: .Invalid, path: id.clone() }
+        }
+    }
+}

@@ -112,7 +112,10 @@ priv fn registration(path: str, id: str, manual: bool, bundled: bool) -> Registr
 }
 
 priv fn scan(root: str, bundled: bool, mut entries: Vec<Registration>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let modes = std.path.join(root, "code_modes")
+    scan_modes(std.path.join(root, "code_modes"), bundled, mut entries)?
+}
+
+priv fn scan_modes(modes: str, bundled: bool, mut entries: Vec<Registration>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(modes)? { return }
     let files = std.sys.Fs.list(modes)?
     files.sort_by(|a, b| std.Ord.cmp(a.name, b.name))
@@ -132,16 +135,43 @@ priv fn scan(root: str, bundled: bool, mut entries: Vec<Registration>) needs { s
     }
 }
 
-priv fn registry(home: str) -> Vec<Registration> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+/// Manual definitions in the user's profile shadow the optional catalog even
+/// if broken. An optional definition never grants execution or joins Auto.
+priv fn discover(home: str, bin: Option<str>) -> Vec<Registration> needs { std.sys.Fs } fails { std.sys.IoError } {
     let all: Vec<Registration> = []
-    if (try std.os.self_path()).ok() is .Some(exe) {
-        if (try std.path.parent(exe)).ok() is .Some(path) { scan(path, true, mut all)? }
-    }
+    if bin is .Some(path) { scan(path, true, mut all)? }
     if std.sys.Fs.exists(home)? { scan(std.sys.Fs.resolve(home)?, false, mut all)? }
-    all.sort_by(|a, b| {
-        if a.bundled != b.bundled { return std.Ord.cmp(b.bundled, a.bundled) }
-        if a.bundled && a.mode.priority != b.mode.priority { return std.Ord.cmp(b.mode.priority, a.mode.priority) }
-        std.Ord.cmp(a.mode.name, b.mode.name)
-    })
+    let installed = Map.new<str, bool>()
+    for entry in all { if !entry.pending { installed.put(entry.mode.name.clone(), true) } }
+    all.retain(|entry| !entry.pending || !entry.bundled && !installed.contains_str(entry.mode.name))
+    if bin is .Some(path) {
+        let optional: Vec<Registration> = []
+        scan_modes(std.path.join(path, "optional_code_modes"), false, mut optional)?
+        let user = std.path.join(home, "code_modes")
+        for entry in move optional {
+            if !entry.pending || installed.contains_str(entry.mode.name) { continue }
+            if !std.sys.Fs.exists(std.path.join(user, entry.mode.name))? { all.push(entry) }
+        }
+    }
     all
+}
+
+priv fn catalog(entries: Vec<Registration>) -> str {
+    let installed: Vec<str> = []
+    let pending = ""
+    for entry in entries {
+        let name = entry.mode.name
+        if entry.pending { pending.push("$name (pending: code_mode install $name)\n") }
+        else { installed.push(name.clone()) }
+    }
+    installed.sort_by(|a, b| std.Ord.cmp(a, b))
+    let out = ""
+    for name in installed { out.push("$name\n") }
+    out.push(pending)
+    out
+}
+
+priv fn registry(home: str) -> Vec<Registration> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let exe = std.os.self_path() ?? return discover(home, .None)?
+    discover(home, (try std.path.parent(exe)).ok())?
 }

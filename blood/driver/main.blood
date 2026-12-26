@@ -17,7 +17,7 @@ priv fn execute(program: str, args: Vec<str>, cwd: str, env: Vec<str>) needs { s
     let _ = std.sys.Process.run(cmd)?
 }
 
-priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     let manifest = Map.new<str, str>()
     if std.sys.Env.var_non_empty("RUNFILES_MANIFEST_FILE") is .Some(path) {
         let contents = std.sys.Fs.read_text(path) ?? fail std.sys.IoError { kind: .Invalid, path }
@@ -29,6 +29,18 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     }
     let operation = args[0].clone()
     let archive = input(args[1], manifest)?
+    // Git Bash tar treats C: and D: as remote hosts. Use Windows bsdtar for ZIP too.
+    let tar = if std.os.target() is .Windows {
+        std.path.join(std.sys.Env.var_non_empty("SYSTEMROOT") ?? "C:\\Windows", "System32/tar.exe")
+    } else { "tar" }
+    if operation == "workers" {
+        let unpack = std.sys.command(tar)
+        unpack.args = ["-xf", archive]
+        unpack.cwd = dir.clone()
+        let _ = std.sys.Process.run(unpack)?
+        smoke(dir, args)?
+        return
+    }
     let compiler = input(args[2], manifest)?
     // Apple's driver locates libclang_rt.osx.a for @available checks in the Metal host.
     let clang = if std.os.target() is .MacOs { "/usr/bin/clang" } else { input(args[3], manifest)? }
@@ -54,10 +66,6 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     }
     let cwd = std.path.join(dir, "src")
     std.sys.Fs.make_dir_all(cwd)?
-    // Git Bash tar treats C: and D: as remote hosts. Use Windows bsdtar for ZIP too.
-    let tar = if std.os.target() is .Windows {
-        std.path.join(std.sys.Env.var_non_empty("SYSTEMROOT") ?? "C:\\Windows", "System32/tar.exe")
-    } else { "tar" }
     execute(tar, ["-xf", archive, "--strip-components=1"], cwd, env)?
     if operation == "compiler" {
         execute(tar, ["-xf", compiler], dir, env)?

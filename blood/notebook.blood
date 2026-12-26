@@ -1,0 +1,172 @@
+/// Direct notebook batches are deliberately separate from session ownership.
+/// All paths and per-call environment entries come from the host, never stdin.
+namespace freehands
+
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "lowercase")
+priv enum CellAction { Eval, Inspect, Stack, Pop }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Cell {
+    priv action: CellAction
+    priv code: str = ""
+    priv description: str = ""
+}
+
+priv fn batch(caps: Capabilities, input: [u8]) -> Vec<Cell> fails { WireError } {
+    let cells = std.json.decode_bytes<Vec<Cell>>(input) ?? fail WireError.Invalid
+    if cells.is_empty() || cells.len() > 512 { fail WireError.Size }
+    for c in cells {
+        let valid = match c.action {
+            .Eval => !c.code.is_empty()
+            .Inspect => caps.inspect && !c.code.is_empty()
+            .Stack => caps.stack && c.code.is_empty()
+            .Pop => caps.pop && c.code.is_empty()
+        }
+        if !valid { fail WireError.Invalid }
+    }
+    cells
+}
+
+@derive(std.Json)
+priv struct Execute {
+    @std.Json(rename: "type")
+    priv kind: str = "execute"
+    priv action: CellAction
+    priv code: str
+    priv description: str
+    priv output: str
+    priv env: Vec<Vec<str>> = []
+}
+
+@derive(std.Json)
+priv struct Table {
+    priv columns: Vec<str>
+    priv numeric: Vec<bool> = []
+    priv widths: Vec<u64> = []
+    priv rows: Vec<Vec<Option<str>>>
+    priv cached_rows: u64 = 0
+    priv total_rows: u64
+    priv total_columns: u64
+}
+
+priv fn Table.valid(t: Table) -> bool {
+    let width = t.columns.len()
+    if width == 0 || width > 64 || width > t.total_columns || t.rows.len() > 50 || t.rows.len() > t.total_rows ||
+        t.cached_rows > t.total_rows || t.cached_rows > 500_000 / width ||
+        (!t.numeric.is_empty() && t.numeric.len() != width) || (!t.widths.is_empty() && t.widths.len() != width) { return false }
+    let size: u64 = 0
+    for name in t.columns { size += name.len() }
+    for row in t.rows {
+        if row.len() != width { return false }
+        for cell in row { if cell is .Some(value) { size += value.len() } }
+    }
+    size <= 65_536
+}
+
+/// Display only. In particular, a reported PID must never be used for cleanup.
+@derive(std.Json)
+priv struct Launch {
+    priv pid: u32
+    priv program: str
+    priv command: str
+}
+
+@derive(std.Json)
+priv struct Completed {
+    priv status: i32
+    priv depth: Option<u64> = .None
+    priv bindings: Vec<Vec<str>> = []
+    priv launches: Vec<Launch> = []
+    priv table: Option<Table> = .None
+}
+
+priv fn completed(caps: Capabilities, reply: std.json.Value) -> Completed fails { WireError } {
+    if field(reply, "type") != "completed" { fail WireError.Mismatch }
+    let done = std.json.decode<Completed>(std.json.encode(reply)) ?? fail WireError.Invalid
+    if done.bindings.len() > 512 || !caps.bindings && !done.bindings.is_empty() ||
+        (caps.stack || caps.pop) && done.depth is .None || done.launches.len() > 64 { fail WireError.Invalid }
+    for binding in done.bindings {
+        if binding.len() != 3 || binding[1].len() > 1024 || binding[2].len() > 4096 { fail WireError.Invalid }
+        match binding[0] {
+            "Values" | "Functions" | "Types" | "Modules" => ()
+            _ => fail WireError.Invalid
+        }
+    }
+    for hint in done.launches {
+        if hint.program.len() > 1024 || hint.command.len() > 2048 { fail WireError.Invalid }
+    }
+    if done.table is .Some(t) && (!t.valid() || t.cached_rows != 0) { fail WireError.Invalid }
+    done
+}
+
+@derive(std.Json)
+priv struct CellResult {
+    priv completed: Completed
+    priv output: str
+}
+
+priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, output: str) -> CellResult needs { std.sys.Fs } fails { WireError } {
+    let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
+    let reply = exchange(mut child, std.json.encode(request))?
+    // Never leave a worker waiting for a job grant. This preview owns no job pool.
+    while field(reply, "type") == "job" && caps.managed_jobs {
+        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":{\"error\":\"Jobs unavailable in direct notebooks\"}}")?
+    }
+    let done = completed(caps, reply)?
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(output, 16 << 20)? } catch {
+        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
+    }
+    CellResult { completed: done, output: bytes.into_str_lossy() }
+}
+
+priv fn isolated(p: Plugin, cwd: str, cell: Cell, output: str) -> CellResult needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    let child = worker(p, cwd, 120)?
+    defer std.sys.IoChild.abort(move child)
+    initialize(p, mut child, false)?
+    submit(mut child, p.capabilities, cell, output)?
+}
+
+priv fn discard_worker(move slot: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move slot {
+        .Some(child) => std.sys.IoChild.abort(move child)
+        .None => ()
+    }
+}
+
+/// Keep one live interpreter per batch. Inspection always gets its own process.
+/// A framing/transport failure unwinds both handles; a failed cell is never replayed.
+priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { WireError, std.sys.IoError } {
+    let live: Option<std.sys.IoChild> = .None
+    defer discard_worker(move live)
+    let status: u8 = 0
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        let path = std.path.join(dir, "output-$i.txt")
+        let result = if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
+            isolated(p, dir, cell, path)?
+        } else {
+            let ready = live is .Some(_)
+            let child = live.take() ?? worker(p, dir, 120)?
+            defer discard_worker(std.mem.replace(mut live, .Some(move child)))
+            if !ready { initialize(p, mut child, false)? }
+            submit(mut child, p.capabilities, cell, path)?
+        }
+        if result.completed.status != 0 { status = 1 }
+        if !std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(result)}\n")? { break }
+    }
+    status
+}
+
+priv fn notebook_cli(p: Plugin, cwd: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(8 << 20)?
+    let cells = batch(p.capabilities, raw.view_of()) ?? {
+        std.sys.Stdio.eprintln("${p.name}: invalid notebook batch")
+        return 2
+    }
+    try { evaluate(p, cwd, cells)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        _ => { std.sys.Stdio.eprintln("${p.name}: notebook protocol failure"); 1 }
+    }
+}

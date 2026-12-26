@@ -101,57 +101,92 @@ priv fn diagnostics(code: str, reply: std.json.Value) -> Vec<Diagnostic> fails {
     result
 }
 
-priv fn probe(p: Plugin, purpose: Probe) needs { std.sys.Process } fails { WireError } {
+/// A worker must not adopt an enclosing Freehands session, including when a
+/// notebook is launched from another notebook or an ACP client.
+priv fn worker_environment(vars: Vec<(str, str)>, dir: str, exe: str) -> Vec<str> {
+    let env: Vec<str> = []
+    for (key, value) in vars {
+        if key.is_empty() || key.contains("=") { continue }
+        match std.text.ascii_upper_str(key) {
+            "FREEHANDS_EXE" | "FREEHANDS_SESSION" | "FREEHAND_SESSION" | "ASSISTANT_SESSION" | "FREEHANDS_ACP_BRIDGE" => continue
+            _ => env.push("$key=$value")
+        }
+    }
+    env.push("FREEHANDS_EXE=$exe")
+    for key in ["FREEHANDS_SESSION", "FREEHAND_SESSION", "ASSISTANT_SESSION"] { env.push("$key=$dir") }
+    env
+}
+
+priv fn worker(p: Plugin, dir: str, seconds: u64) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let cmd = std.sys.command(p.command)
     cmd.args = p.args.clone()
+    cmd.cwd = dir.clone()
+    let exe = std.os.self_path() ?? fail WireError.Invalid
+    cmd.env = .Some(worker_environment(std.sys.Env.vars(), dir, exe))
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
+    }
+}
+
+priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool) fails { WireError } {
+    let init = if draft {
+        "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
+    } else { "{\"type\":\"initialize\",\"protocol\":1}" }
+    let response = exchange(mut child, init)?
+    let _ = ready_response(p, response)?
+}
+
+priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let seconds = match purpose {
         .Instructions => 10u64
         .Handshake => std.num.clamp(p.startup_timeout_s, 1, 60)
         .Draft => 10u64
     }
-    cmd.timeout_ns = seconds * 1_000_000_000
-    let options = std.sys.SpawnOptions.piped()
-    options.stderr = .Null
-    let child = try { std.sys.spawn_io(cmd, options)? } catch {
-        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
-    }
+    let child = worker(p, dir, seconds)?
     defer std.sys.IoChild.abort(move child)
     if purpose == .Instructions {
         let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?
         let _ = prompt_response(p, response)?
         return
     }
-    let init = if purpose == .Draft {
-        "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
-    } else { "{\"type\":\"initialize\",\"protocol\":1}" }
-    let response = exchange(mut child, init)?
-    let _ = ready_response(p, response)?
+    initialize(p, mut child, purpose == .Draft)?
     if purpose == .Draft {
         let report = exchange(mut child, "{\"type\":\"check\",\"code\":\"\"}")?
         let _ = diagnostics("", report)?
     }
 }
 
-priv fn provider_cli(home: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+priv fn provider_cli(home: str, name: str, run_cells: bool) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
     let entries = registry(home)?
+    if name == "" {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(catalog(entries))?
+        return 0
+    }
     for entry in entries {
         let mode = entry.mode
-        if name == "" {
-            let source = if entry.bundled { "bundled" } else { "user" }
-            let state = if entry.pending { "pending mise installation" } else { source }
-            let _ = std.sys.Stdio.write_out_or_broken_pipe("${mode.name}\t${mode.label}\t$state\n")?
-        } else if mode.name == name && !entry.pending {
-            for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
-                if kind == .Draft && !mode.capabilities.diagnostics { continue }
-                if (try probe(mode, kind)) is .Err(error) {
-                    std.sys.Stdio.eprintln("$name: $error")
-                    return 1
-                }
-            }
-            let _ = std.sys.Stdio.write_out_or_broken_pipe("$name: protocol 1 OK\n")?
-            return 0
+        if mode.name != name || entry.pending { continue }
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "notebook") ?? {
+            std.sys.Stdio.eprintln("Cannot create worker directory")
+            return 1
         }
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        let cwd = std.sys.Fs.resolve(dir)?
+        if run_cells { return notebook_cli(mode, cwd)? }
+        for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
+            if kind == .Draft && !mode.capabilities.diagnostics { continue }
+            if (try probe(mode, kind, cwd)) is .Err(error) {
+                std.sys.Stdio.eprintln("$name: $error")
+                return 1
+            }
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$name: protocol 1 OK\n")?
+        return 0
     }
-    if name != "" { std.sys.Stdio.eprintln("Code mode not installed: $name"); return 1 }
-    0
+    std.sys.Stdio.eprintln("Code mode not installed: $name")
+    1
 }

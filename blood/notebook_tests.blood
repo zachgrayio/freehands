@@ -1,0 +1,77 @@
+namespace freehands
+
+test "catalog sorts installed modes and never selects optional or shadowed mise definitions" {
+    provide { std.sys.MemFs } {
+        let pending = MANIFEST.replace("./worker", "{tool:runtime}")
+        for id in ["demo", "pending", "shadowed"] {
+            let dir = "/dist/optional_code_modes/$id"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/plugin.toml", pending.replace("demo", id))?
+            std.sys.write_text("$dir/mise.toml", "[tools]")?
+        }
+        std.sys.Fs.make_dir_all("/user/code_modes/shadowed")?
+        std.sys.Fs.make_dir_all("/dist/code_modes")?
+        for root in ["/dist", "/user"] {
+            std.sys.write_text("$root/code_modes/worker.exe", "")?
+            std.sys.write_text("$root/code_modes/demo.toml", MANIFEST.replace("./worker", "worker.exe"))?
+        }
+        std.sys.write_text("/user/code_modes/aaa.toml", MANIFEST.replace("demo", "aaa").replace("./worker", "worker.exe"))?
+        let entries = discover("/user", .Some("/dist"))?
+        assert entries.len() == 3 && entries[0].bundled && entries[0].mode.name == "demo"
+        assert catalog(entries) == "aaa\ndemo\npending (pending: code_mode install pending)\n"
+        assert catalog(discover("/user", .None)?) == "aaa\ndemo\n"
+    }
+}
+
+test "notebook requests are explicit and never accept host paths, env or unsupported operations" {
+    assert parse(["notebook", "sql"])?.command == .Notebook
+    assert parse(["code-mode", "list"])?.command == .Providers
+    assert (try parse(["notebook", "auto"])).ok() is .None
+    let caps = Capabilities { persistent: true, inspect: true, stack: true, pop: true }
+    let input = """
+        [{"action":"eval","code":"a = 1"},{"action":"inspect","code":"a"},{"action":"stack"},{"action":"pop"}]
+        """
+    assert batch(caps, input)?.len() == 4
+    assert (try batch(Capabilities {}, input)) is .Err(WireError.Invalid)
+    for bad in ["[]", "[{}]", "[{\"action\":\"eval\"}]", input.replace("stack", "check"),
+        input.replace("a = 1", "x\",\"env\":[],\"output\":\"dir"), input.replace("pop\"", "pop\",\"code\":\"x\"")] {
+        assert (try batch(caps, bad)).ok() is .None
+    }
+}
+
+test "completed replies enforce binding, launch and depth contracts" {
+    let caps = Capabilities { persistent: true, bindings: true, pop: true }
+    let msg = """
+        {"type":"completed","status":1,"depth":2,"bindings":[["Values","x","int"]],
+         "launches":[{"pid":10,"program":"test","command":"echo"}]}
+        """
+    assert completed(caps, parse_reply(msg)?)?.status == 1
+    assert (try completed(Capabilities {}, parse_reply(msg)?)) is .Err(WireError.Invalid)
+    for bad in [msg.replace("completed", "ready"), msg.replace("Values", "Other"), msg.replace("depth", "count"),
+        msg.replace("\"x\"", "\"${"界".repeat(342)}\""), msg.replace("int", "v".repeat(4097)),
+        msg.replace(",\"int\"", ""), msg.replace("echo", "e".repeat(2049)), msg.replace("pid\":10", "pid\":-1")] {
+        assert (try completed(caps, parse_reply(bad)?)).ok() is .None
+    }
+}
+
+test "table preview rejects inconsistent widths, truncation, unrequested cache and oversized UTF-8" {
+    let msg = """
+        {"type":"completed","status":0,"table":{"columns":["a","b"],"rows":[["42",null]],
+        "numeric":[true,false],"widths":[2,4],"total_rows":1,"total_columns":2,"cached_rows":0}}
+        """
+    let caps = Capabilities { persistent: true }
+    let t = completed(caps, parse_reply(msg)?)?.table ?? fail WireError.Invalid
+    assert t.rows[0][1] is .None && t.total_columns == 2
+    for bad in [msg.replace(",null", ""), msg.replace("42", "界".repeat(21845)), msg.replace(",false", ""),
+        msg.replace(",4", ""), msg.replace("total_rows\":1", "total_rows\":0"), msg.replace("columns\":2", "columns\":1"),
+        msg.replace("cached_rows\":0", "cached_rows\":1")] {
+        assert (try completed(caps, parse_reply(bad)?)) is .Err(WireError.Invalid)
+    }
+}
+
+test "nested notebook environments replace every session path without inheriting an ACP bridge" {
+    let inherited: Vec<(str, str)> = [("FREEHANDS_SESSION", "outer"), ("freehand_SESSION", "other"), ("ASSISTANT_SESSION", "parent"),
+                     ("Freehands_exe", "host"), ("FREEHANDS_ACP_BRIDGE", "socket"), ("PATH", "bin"), ("=D:", "old")]
+    let env = worker_environment(inherited, "temp", "preview")
+    assert env == ["PATH=bin", "FREEHANDS_EXE=preview", "FREEHANDS_SESSION=temp", "FREEHAND_SESSION=temp", "ASSISTANT_SESSION=temp"]
+}
