@@ -105,7 +105,16 @@ class Worker(unittest.TestCase):
     def test_prompt(self):
         prompt = self.request("prompt", protocol=1)
         self.assertEqual(prompt["name"], "python")
-        self.assertIn("parallel_capture", prompt["instructions"])
+        for term in (
+            "parallel_capture",
+            "NumPy",
+            "Polars",
+            "pl.scan_parquet",
+            "write_csv",
+        ):
+            self.assertIn(term, prompt["instructions"])
+        for term in ("NumPy", "Polars"):
+            self.assertIn(term, self.manifest["auto_description"])
         self.assertIn("spawn", prompt["jobs"])
 
     def test_draft(self):

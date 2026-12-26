@@ -6,7 +6,7 @@ args = ["-I", "-B", "-u", "-X", "utf8", "{plugin}/worker.py"]
 python_requirements = true
 table_cache = true
 description = "Evaluate Python in a persistent notebook with NumPy, Polars and native Freehands helpers."
-auto_description = "Persistent CPython for dataframes, numerical work, scripting and file edits. NumPy (np), Polars (pl), Path, json, re and native helpers are ready. Example: df = pl.read_parquet('data.parquet')\ndf.group_by('kind').len()"
+auto_description = "Persistent Python for iterative dataframe analysis, numerical work, scripting and edits. Polars (pl), NumPy (np), Path, json, re and native helpers are ready without imports. Keep data across evals. Return a DataFrame or 2-D array for a table. Example: events = pl.scan_parquet('data.parquet')\nevents.group_by('kind').len().collect()"
 
 [editor]
 extension = "py"
