@@ -10,7 +10,7 @@ set "BLOOD_OFFLINE=1"
 set "BLOOD_DAEMON=0"
 set "BLOOD_CACHE_DIR=%work%\cache"
 mkdir "%work%\src" || exit /b 1
-tar -xf "%~f1" -C "%work%" || goto fail
+"%SystemRoot%\System32\tar.exe" -xf "%~f1" -C "%work%" || goto fail
 copy /Y blood\driver\*.blood "%work%\src\" || goto fail
 pushd "%work%\src" || goto fail
 "%work%\bin\blood.exe" build --dev driver.main -o "%out%"

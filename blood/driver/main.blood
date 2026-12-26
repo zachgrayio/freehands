@@ -42,9 +42,13 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     }
     let cwd = std.path.join(dir, "src")
     std.sys.Fs.make_dir_all(cwd)?
-    execute("tar", ["-xf", archive, "--strip-components=1"], cwd, env)?
+    // Git Bash tar treats C: and D: as remote hosts. Use Windows bsdtar for ZIP too.
+    let tar = if std.os.target() is .Windows {
+        std.path.join(std.sys.Env.var_non_empty("SYSTEMROOT") ?? "C:\\Windows", "System32/tar.exe")
+    } else { "tar" }
+    execute(tar, ["-xf", archive, "--strip-components=1"], cwd, env)?
     if operation == "compiler" {
-        execute("tar", ["-xf", compiler], dir, env)?
+        execute(tar, ["-xf", compiler], dir, env)?
         let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
         execute(seed, ["load", "--stage-only", "."], cwd, env)?
         execute(seed, ["build", "--dev", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
