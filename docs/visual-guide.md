@@ -130,9 +130,9 @@ The three operating systems require three very different containment designs:
 
 ## Part 5: Inside the Six Code Mode Backends & Prelude Calls
 
-Every Freehands release bundles all six workers alongside `freehands` (packaged by [`tools/distribution/BUILD.bazel`](../tools/distribution/BUILD.bazel) and discovered via `current_exe()` in [`src/shell/plugin.rs`](../src/shell/plugin.rs)). None of them require installing OCaml, Node.js, DuckDB, or a C++ compiler.
+Every Freehands release bundles the six default workers and opt-in [Blood](../code_modes/blood/README.md) alongside `freehands` (packaged by [`tools/distribution/BUILD.bazel`](../tools/distribution/BUILD.bazel) and discovered via `current_exe()` in [`src/shell/plugin.rs`](../src/shell/plugin.rs)). None of them require installing OCaml, Node.js, DuckDB, or a C++ compiler.
 
-![Side-by-side matrix of the six bundled Freehands code mode workers: embedded runtimes, prelude execution mechanisms, checkpoint models, capabilities, and measured -c opt warm latencies](images/visual-guide/10-six-backends-matrix.png)
+![Side-by-side matrix of the six default Freehands code mode workers: embedded runtimes, prelude execution mechanisms, checkpoint models, capabilities, and measured -c opt warm latencies](images/visual-guide/10-six-backends-matrix.png)
 
 A key architectural pattern across the modes is **how prelude helpers execute**:
 - **Starlark, JavaScript, and C++** share one Rust library (`freehands_code_mode::worker` in [`code_modes/protocol/src/worker.rs`](../code_modes/protocol/src/worker.rs) and [`batch.rs`](../code_modes/protocol/src/worker/batch.rs)) implementing UTF-8 file I/O (16 MiB text limit), exact single-match replacement, 4 MiB pipe capture, `freehands rg` fallback resolution, `parallel`/`parallel_capture` (waves of 8), and the `JobClient` RPC driver—all running **in-process in native Rust**.

@@ -3,15 +3,15 @@ load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("//bazel:host_test.bzl", "host_test")
-load("//code_modes:providers.bzl", "MODES", "providers")
+load("//code_modes:providers.bzl", "MANIFESTS", "WORKERS", "providers")
 
 _SOURCES = glob(["freehands/**/*.rs"])
 _INCLUDES = ["//icons:mark.rs", "//gui:src/model.rs"]
 
 providers(
     name = "providers",
-    workers = ["//code_modes/%s:freehands_%s" % (m, m) for m in MODES],
-    manifests = ["//code_modes/%s:plugin.toml" % m for m in MODES],
+    workers = WORKERS,
+    manifests = MANIFESTS,
     visibility = ["//evals:__pkg__", "//code_modes/cpp:__pkg__"],
 )
 

@@ -82,6 +82,8 @@ struct Plugin {
     #[serde(default)]
     priority: u8,
     #[serde(default)]
+    explicit_only: bool,
+    #[serde(default)]
     terminator: String,
     #[serde(skip)]
     prompt: tokio::sync::OnceCell<Prompt>,
@@ -386,10 +388,18 @@ impl ToolMode {
         Self(ArrayString::from("auto").expect("auto must fit in a tool ID"))
     }
 
-    /// Providers shipped beside this executable, in default auto tab order.
+    /// Providers shipped beside this executable, including opt-in providers.
     /// User-installed workers must be explicitly selected, never inferred.
     pub fn bundled() -> impl Iterator<Item = Self> {
         BUNDLED.iter().map(|(mode, _)| *mode)
+    }
+
+    /// The implicit Auto list. Explicit lists can also include opt-in and user modes.
+    pub fn auto_defaults() -> impl Iterator<Item = Self> {
+        BUNDLED
+            .iter()
+            .filter(|(_, p)| !p.explicit_only)
+            .map(|(mode, _)| *mode)
     }
 
     fn is_bundled_cpp(self) -> bool {
@@ -446,7 +456,7 @@ impl ToolMode {
         let mut candidates = match requested {
             Some(ids) => ids,
             None => {
-                let bundled = Self::bundled().collect::<Vec<_>>();
+                let bundled = Self::auto_defaults().collect::<Vec<_>>();
                 if let Some(expected) = option_env!("FREEHANDS_BUNDLED_MODES") {
                     warnings = Self::missing_bundled(&binary_dir()?, expected, &bundled);
                 }
@@ -547,15 +557,15 @@ impl ToolMode {
         let id = plugin.name.parse().map_err(anyhow::Error::msg)?;
         Ok((id, plugin.needs_mise(dir)?))
     }
-    /// Highest-priority bundled provider. Never auto-select a user installation.
+    /// Highest-priority default provider. Never auto-select a user installation.
     pub fn preferred() -> Result<Self> {
-        BUNDLED.first().map(|(id,_)|*id).context("No bundled code modes. Install a provider and select it with --tool, or build with bazel build -c opt //:freehands.")
+        Self::auto_defaults().next().context("No default code modes. Install a provider and select it with --tool, or build with bazel build -c opt //:freehands.")
     }
     /// Default command provider for stateless library clients.
     pub(crate) fn command_mode() -> Self {
         BUNDLED
             .iter()
-            .find(|(_, p)| !p.capabilities.persistent)
+            .find(|(_, p)| !p.explicit_only && !p.capabilities.persistent)
             .map(|(id, _)| *id)
             .or_else(|| Self::preferred().ok())
             .unwrap_or_default()

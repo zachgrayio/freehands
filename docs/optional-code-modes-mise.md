@@ -1,6 +1,6 @@
 # Optional code modes, provider registry & mise
 
-**The six bundled modes need no mise or extra setup.** Freehands also ships two optional modes—[Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript)—and lets you register your own third-party workers without rebuilding Freehands.
+**Bundled modes need no mise or extra setup.** This includes [Blood](../code_modes/blood/README.md), which is ready to use but not selected by default. Freehands also ships two optional modes—[Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript)—and lets you register your own third-party workers without rebuilding Freehands.
 
 > **Trust boundary:** Workers run as your user without a sandbox, and approving a mise install downloads locked tools and runs the worker handshake as your user. Review any third-party worker, launcher, and `mise.toml`/`mise.lock` first, and keep providers outside workspaces the agent edits.
 
@@ -107,7 +107,7 @@ freehands --tool babashka                # Single-mode session
 freehands --auto-providers bash,babashka # Override Auto providers for one session
 ```
 
-[Auto](code-modes.md#auto-mode) uses only the six bundled modes by default. To persist custom or optional providers in Auto, select them under `auto_providers` in `/settings` and click **Apply**, or merge into `$FREEHANDS_HOME/config.json`:
+[Auto](code-modes.md#auto-mode) uses six providers by default. To include Blood, custom or optional providers in Auto, select them under `auto_providers` in `/settings` and click **Apply**, or merge into `$FREEHANDS_HOME/config.json`:
 
 ```json
 {"tool": "auto", "auto_providers": ["bash", "babashka"]}

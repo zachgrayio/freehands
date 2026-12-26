@@ -176,7 +176,7 @@ impl Menu {
                 let hint = if page.scope == super::Scope::Live {
                     "Enable only trusted workers. Disabled notebooks lose bindings and drafts."
                 } else {
-                    "Only enable workers you trust. Delete restores the bundled providers."
+                    "Only enable workers you trust. Delete restores the default providers."
                 };
                 Line::raw(hint).fg(p.muted).render(desc, buf);
                 let [apply, cancel, count] = Layout::horizontal([

@@ -48,7 +48,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, `optional_code_modes/`, and `clang_resources/`.
 
-Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
+Every release bundles the terminal, desktop GUI and six default code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md)), plus opt-in [Blood](code_modes/blood/README.md). None require an external language runtime or compiler.
 
 #### Windows support
 

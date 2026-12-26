@@ -22,9 +22,11 @@ mkdir -p "$RUNS"
 bazel build -c opt //evals
 ```
 
-Both suites default to the optimized Bazel bundle: headless host, all six workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
+Both suites default to the optimized Bazel bundle: headless host, bundled workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
 
 Use `--binary PATH` or `FREEHANDS_BINARY` to override the host (keep workers, manifests and `clang_resources` beside it). An explicit `--tool cpp` never falls back to another mode.
+
+For [Blood](../code_modes/blood/README.md), pass `--tool blood` to either matrix or the DABstep runner. Blood is opt-in: it is not part of the default matrix or Auto provider set.
 
 For [auto mode](../docs/code-modes.md#auto-mode), add `--tool auto` to any matrix or runner below. This runs one Freehands arm with all six providers (verified at startup). `usage.jsonl` logs ordered `routes` per response (provider and action), while Harbor's `events.jsonl` records completed cells with exit code and duration.
 

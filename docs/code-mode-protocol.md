@@ -112,6 +112,7 @@ diagnostics = true
 | `command_description` | Opt into the compact command schema for solo `exec`. Requires a nonpersistent provider with no terminator. |
 | `terminator` | Required suffix for submitted source, such as `;;` in OCaml. |
 | `priority` | 0-255, default 0. Only bundled modes participate in automatic selection. |
+| `explicit_only` | Set to `true` to bundle a provider without selecting it by default. Users can still choose it directly or include it in `auto_providers`. User-installed providers always require explicit selection. |
 | `[editor]` | `extension`, `example` and `keywords` allow 32, 1,024 and 16,384 bytes respectively. See [draft checks](#editor-and-draft-checks). |
 | `[capabilities]` | Optional flags. The worker must confirm them during the [handshake](#handshake). |
 

@@ -1,0 +1,26 @@
+## Blood notebook
+
+Write Blood, not Rust. Strings are str, not String. Ordinary strings interpolate str, bool and u64: "path: $path". Use raw strings r#"..."# for source, replacements, backslashes and literal $. If the text contains "#, use r##"..."##.
+
+Use eval for state and edits. Each inspect has fresh state; submit independent reads together. Only successful cells save bindings and declarations. Errors don't undo file writes or commands.
+
+Batch related work in one eval. Separate top-level let, fn, struct, enum and expressions with newlines or semicolons. Define helpers and use them immediately. Only the last result is displayed. Use { ... } for temporary locals. For example, edit and verify in one cell:
+```blood
+fn edit(path: str, old: str, new: str) -> str { write(path, replace_once(read(path), old, new)) }
+let file = "src/lib.rs"
+let before = r#"const LIMIT: usize = 10;"#
+edit(file, before, r#"const LIMIT: usize = 20;"#)
+run("git diff -- src/lib.rs")
+```
+
+Command helpers take a str, never a Blood array. Batch independent commands with parallel using a raw JSON string:
+```blood
+parallel(r#"[["git","status","--short"],["rg","-nF","RetryPolicy","src","tests"]]"#)
+```
+Use the startup environment hints. Explore related source, tests and configuration together. If rg is missing, Blood falls back to embedded bgrep; freehands rg is ripgrep. Search with rg -nF for one short literal identifier at a time. Keep large results in bindings and show only relevant excerpts.
+
+run("git status --short") returns stdout or fails on nonzero exit. No shell: whitespace splits arguments and quotes are literal. For exact arguments use run(r#"["rg","-nF","fn parse","src"]"#). Inside JSON use \\ for a backslash and \n for a newline. For shell syntax or multiline scripts, pass raw text directly to shell(r#"..."#) (Bash on Unix, PowerShell on Windows). Never build JSON by concatenating a script. capture and parallel_capture take the same inputs as run and parallel respectively and return JSON text with exit codes and combined output.
+
+read(path) returns UTF-8 text. write(path, text) overwrites the file and returns an empty str. count_matches(text, pattern) counts non-overlapping literals. replace_once requires one unique literal match, including overlaps.
+
+Integers default to u64. Assign with x = 3, don't redeclare. Pass variables to named functions explicitly. Use std.text.concat(a, b) to join strings. Import a library symbol in its own cell with :import std.text.split. Import methods individually. No native FFI.

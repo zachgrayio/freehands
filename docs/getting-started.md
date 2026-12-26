@@ -123,7 +123,7 @@ Use `/settings` or merge fields into `$FREEHANDS_HOME/config.json` (normally `~/
 }
 ```
 
-New sessions default to `auto`. `tool` selects one mode. `auto_providers` is an ordered list of provider IDs, not a single choice. Omit it to use all available bundled providers. Custom providers are opt-in.
+New sessions default to `auto`. `tool` selects one mode. `auto_providers` is an ordered list of provider IDs, not a single choice. Omit it to use the default bundled providers. Blood and custom providers are opt-in.
 
 In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Space. **Done** (Enter) keeps the field edit in your draft. **Back** (Esc) cancels that edit. **Delete** restores the bundled default.
 

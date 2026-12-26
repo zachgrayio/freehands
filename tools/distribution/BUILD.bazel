@@ -6,11 +6,7 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
-load("//code_modes:providers.bzl", "MODES")
-
-_WORKERS = ["//code_modes/%s:freehands_%s" % (m, m) for m in MODES]
-
-_MANIFESTS = ["//code_modes/%s:plugin.toml" % m for m in MODES]
+load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "WORKERS", "distribution_env", "with_blood")
 
 _NOTICES = [
     "//:LICENSE",
@@ -27,19 +23,21 @@ _NOTICES = [
     "//gui:assets/OFL-geist.txt",
 ]
 
+_BLOOD_NOTICES = ["//code_modes/blood:NOTICES.md"]
+
 # Map files directly, never a staging directory named ".": Windows Explorer
 # rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
 pkg_files(
     name = "executables",
-    srcs = ["//src/bin:freehands"] + _WORKERS,
+    srcs = ["//src/bin:freehands"] + WORKERS,
     attributes = pkg_attributes(mode = "0755"),
 )
 
 pkg_files(
     name = "manifests",
-    srcs = _MANIFESTS,
+    srcs = MANIFESTS,
     prefix = "code_modes",
-    renames = {"//code_modes/%s:plugin.toml" % m: m + ".toml" for m in MODES},
+    renames = MANIFEST_RENAMES,
 )
 
 pkg_files(
@@ -49,7 +47,7 @@ pkg_files(
 
 pkg_files(
     name = "notices",
-    srcs = _NOTICES + ["//src/bin:llvm_license"],
+    srcs = _NOTICES + with_blood(_BLOOD_NOTICES, []) + ["//src/bin:llvm_license"],
     prefix = "notices",
     renames = {"//src/bin:llvm_license": "LLVM-LICENSE.txt"},
     strip_prefix = strip_prefix.from_root(),
@@ -90,14 +88,9 @@ rust_library(
     srcs = ["lib.rs"],
     crate_root = "lib.rs",
     compile_data = ["//code_modes/cpp:licenses.json"],
-    rustc_env = {
+    rustc_env = distribution_env({
         "FH_PROFILE": "$(COMPILATION_MODE)",
-        "FH_PROVIDERS": ",".join(MODES),
-        "FH_NOTICES": ",".join(["LLVM-LICENSE.txt"] + [
-            notice.removeprefix("//").replace(":", "/").lstrip("/")
-            for notice in _NOTICES
-        ]),
-    },
+    }, _NOTICES, _BLOOD_NOTICES),
     tags = ["manual"],
     deps = ["@rules_rust//rust/runfiles"] + all_crate_deps(normal = True, cargo_only = True),
 )

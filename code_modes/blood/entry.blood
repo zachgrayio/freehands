@@ -1,0 +1,5 @@
+namespace blood.repl
+
+/// Unix static libraries export a C entry rather than providing process main.
+@export("fh_blood_main")
+pub fn fh_blood_main() -> u8 { worker_main() }
