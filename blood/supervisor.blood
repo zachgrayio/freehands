@@ -92,7 +92,7 @@ priv fn publish_pid(fd: i32, pid: i32, seconds: u64) -> bool needs { std.sys.Clo
     true
 }
 
-priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { DarwinProcesses,
+priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { CensusSys,
     JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.os.Errno, std.sys.IoError } {
     if args.len() < 3 { fail std.os.Errno { code: std.os.EINVAL } }
@@ -125,7 +125,7 @@ priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { DarwinPro
     control_write(fd, frame)?
 }
 
-priv fn internal_job(args: Vec<str>) -> u8 needs { DarwinProcesses, JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+priv fn internal_job(args: Vec<str>) -> u8 needs { CensusSys, JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
     // F_DUPFD_CLOEXEC. Owned until this single-purpose process exits.
     let fd = std.os.Libc.fcntl(1, if std.os.linux() { 1030 } else { 67 }, 3) ?? return 1
     let started = false
@@ -151,7 +151,7 @@ priv fn startup_error(fd: i32, code: i32) needs { std.os.Libc } {
 }
 
 /// Always consume the handle, even if sending a signal or the census failed.
-priv fn drain_group(move child: std.sys.IoChild, pid: i32) -> std.sys.Exit needs { DarwinProcesses,
+priv fn drain_group(move child: std.sys.IoChild, pid: i32) -> std.sys.Exit needs { CensusSys,
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process,
 } fails { std.sys.IoError, std.os.Errno } {
     let sent = try {

@@ -21,7 +21,7 @@ priv fn replace_interpreter(args: Vec<str>) -> u8 needs { JobSys, std.sys.ProcSy
     1
 }
 
-priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs { DarwinProcesses,
+priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs { CensusSys,
     JobSys, std.sys.ProcSys, std.os.KqueueSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
 } fails { std.sys.IoError, std.os.Errno } {
     if args.len() < 2 { fail std.os.Errno { code: std.os.EINVAL } }
@@ -65,7 +65,7 @@ priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs 
     if !outcome { fail std.os.Errno { code: std.os.EIO } }
 }
 
-priv fn internal_worker(args: Vec<str>, probe: bool) -> u8 needs { DarwinProcesses,
+priv fn internal_worker(args: Vec<str>, probe: bool) -> u8 needs { CensusSys,
     JobSys, std.sys.ProcSys, std.os.KqueueSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
 } {
     let started = false
@@ -117,7 +117,7 @@ priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>
 
 /// The Linux worker is a subreaper. Check all its threads, not just the
 /// leader: a helper may have left the session, or belong to a worker thread.
-priv fn has_helpers(pid: u32) -> bool needs { DarwinProcesses, std.sys.Fs } fails { WireError } {
+priv fn has_helpers(pid: u32) -> bool needs { CensusSys, std.sys.Fs } fails { WireError } {
     if std.os.target() is .MacOs {
         return darwin_busy(pid.to_i32()) ?? fail WireError.Invalid
     }
@@ -150,7 +150,7 @@ priv fn start_interpreter(p: Plugin, mut worker: Interpreter, end: u64, stop: ||
 /// shell/notebook.rs::alone. Only the interpreter job is inspected. The
 /// managed build jobs have their own lifetimes and are not members here.
 priv fn drain_helpers(mut child: std.sys.IoChild, leader: u32, pinned: Option<std.sys.JobMember>) needs {
-    DarwinProcesses, std.sys.Process, std.sys.Clock, std.sys.Fs,
+    CensusSys, std.sys.Process, std.sys.Clock, std.sys.Fs,
 } fails { WireError } {
     if std.os.target() is .Windows {
         for (ms, terminate) in [(0i64, false), (10, false), (30, false), (60, true), (10, true), (40, true), (100, true), (200, false)] {

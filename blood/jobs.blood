@@ -4,6 +4,8 @@
 namespace freehands
 
 priv linear struct LaunchJob {
+    priv history: std.sync.Shared<std.sync.Mutex<Samples>>
+    priv changed: std.sync.Sink<()>
     priv id: u64
     priv session: str
     priv exe: str
@@ -14,6 +16,8 @@ priv linear struct LaunchJob {
 }
 
 priv linear struct Job {
+    priv history: std.sync.Shared<std.sync.Mutex<Samples>>
+    priv changed: std.sync.Channel<()>
     priv id: u64
     priv owner: str
     priv path: str
@@ -63,7 +67,7 @@ priv struct JobResult {
 /// session/store.rs::EventLog.background and shell/monitor/history.rs.
 /// Never include argv: arguments may contain credentials. Lock around the
 /// entire append so simultaneous exits cannot splice two JSON records.
-priv fn record_job(session: str, id: u64, program: str, path: str, start: u64, result: JobResult) needs {
+priv fn record_job(session: str, id: u64, program: str, path: str, start: u64, result: JobResult, history: Samples) needs {
     std.sys.Fs, std.sys.Clock,
 } fails { std.sys.IoError } {
     let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
@@ -72,7 +76,7 @@ priv fn record_job(session: str, id: u64, program: str, path: str, start: u64, r
     let totals = if result.cpu is .Some(cpu) && result.peak is .Some(peak) {
         ",\"cpu_seconds\":${std.json.encode(cpu)},\"$key\":$peak"
     } else { "" }
-    let data = "{\"output_file\":${std.json.encode(path)},\"command\":${std.json.encode(label)},\"duration_s\":${std.json.encode(elapsed)},\"cpu\":null,\"ram\":null,\"members\":[],\"job_id\":$id,\"exit_code\":${result.code},\"reason\":${std.json.encode(result.reason)}$totals}"
+    let data = "{\"output_file\":${std.json.encode(path)},\"command\":${std.json.encode(label)},\"duration_s\":${std.json.encode(elapsed)},\"cpu\":${std.json.encode(history.cpu)},\"ram\":${std.json.encode(history.ram)},\"members\":${std.json.encode(history.members)},\"job_id\":$id,\"exit_code\":${result.code},\"reason\":${std.json.encode(result.reason)}$totals}"
     event_row(session, "notebook_job", data)?
 }
 
@@ -88,9 +92,11 @@ priv fn finish_job(data: [u8], cancelled: bool) -> JobResult {
     }
 }
 
-priv fn wait_job(mut child: std.sys.IoChild, mut data: std.bytes.Bytes, stop: std.sync.Channel<()>) -> JobResult needs { std.sys.Process } {
+priv fn wait_job(mut child: std.sys.IoChild, mut data: std.bytes.Bytes, stop: std.sync.Channel<()>, mut meter: Sampler) -> JobResult needs { CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let cancelled = false
+    let leader = std.bytes.load_u32_be(data.view_of(), 0)
     while data.len() < 25 {
+        if !cancelled { sample_due(mut meter, child, leader) }
         if !cancelled && stop.is_closed() {
             cancelled = true
             child.close_stdin()
@@ -104,7 +110,7 @@ priv fn wait_job(mut child: std.sys.IoChild, mut data: std.bytes.Bytes, stop: st
     finish_job(data.view_of(), cancelled)
 }
 
-priv fn unix_job(cmd: std.sys.Command, exe: str, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>) -> Option<JobResult> needs { std.sys.Process } {
+priv fn unix_job(cmd: std.sys.Command, exe: str, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>, mut meter: Sampler) -> Option<JobResult> needs { CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let launch = std.sys.command(exe)
     launch.cwd = cmd.cwd.clone()
     launch.env = cmd.env.clone()
@@ -121,17 +127,17 @@ priv fn unix_job(cmd: std.sys.Command, exe: str, path: str, status: std.sync.Sin
         return .None
     }
     let _ = status.send(0)
-    let result = wait_job(mut child, mut data, stop)
+    let result = wait_job(mut child, mut data, stop, mut meter)
     let exit = std.sys.IoChild.close_exit(move child) ?? return .Some(JobResult {})
     if !(exit is .Code { code: 0 }) { return .Some(JobResult {}) }
     .Some(result)
 }
 
-priv fn windows_job(cmd: std.sys.Command, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>) -> Option<JobResult> needs { std.sys.Process } {
+priv fn windows_job(cmd: std.sys.Command, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>, mut meter: Sampler) -> Option<JobResult> needs { CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let io = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: path.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, io) ?? return .None
     let _ = status.send(0)
-    let done = wait_windows_job(mut child, stop)
+    let done = wait_windows_job(mut child, stop, mut meter)
     if std.sys.IoChild.abort_with_usage(move child) is .Some(usage) {
         done.cpu = .Some(usage.cpu_seconds)
         done.peak = .Some(usage.peak_commit_bytes)
@@ -139,9 +145,10 @@ priv fn windows_job(cmd: std.sys.Command, path: str, status: std.sync.Sink<i32>,
     .Some(done)
 }
 
-priv fn wait_windows_job(mut child: std.sys.IoChild, stop: std.sync.Channel<()>) -> JobResult {
+priv fn wait_windows_job(mut child: std.sys.IoChild, stop: std.sync.Channel<()>, mut meter: Sampler) -> JobResult needs { CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     while !stop.is_closed() {
-        let exit = try { child.wait_within(25_000_000)? } catch {
+        sample_due(mut meter, child, child.pid())
+        let exit = try { child.wait_within(std.num.min(meter.interval, 25_000_000u64))? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => return JobResult { code: 124, reason: "timeout" }
             std.sys.IoError { .. } => return JobResult {}
         }
@@ -153,24 +160,28 @@ priv fn wait_windows_job(mut child: std.sys.IoChild, stop: std.sync.Channel<()>)
     JobResult { code: 124, reason: "cancelled" }
 }
 
-priv fn run_job(move launch: LaunchJob) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let LaunchJob { id, session, exe, command, path, status, stop } = move launch
+priv fn run_job(move launch: LaunchJob) needs { CensusSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let LaunchJob { id, session, exe, command, path, status, stop, history, changed } = move launch
     defer std.sync.Sink.release(move status)
     defer std.sync.Channel.release(move stop)
     let start = std.sys.Clock.now()
-    let result = if std.os.target() is .Windows { windows_job(command, path, status, stop) }
-        else { unix_job(command, exe, path, status, stop) }
+    let meter = sampler(start, move history, move changed)
+    defer close_meter(move meter)
+    let result = if std.os.target() is .Windows { windows_job(command, path, status, stop, mut meter) }
+        else { unix_job(command, exe, path, status, stop, mut meter) }
     if result is .Some(done) {
-        record_job(session, id, command.program, path, start, done) ?? ()
+        record_job(session, id, command.program, path, start, done, latest(meter.history)) ?? ()
         let _ = status.send(done.code)
     } else { let _ = status.send(-1) }
 }
 
 priv fn end_job(move job: Job) {
-    let Job { status, stop, supervisor, .. } = move job
+    let Job { status, stop, supervisor, history, changed, .. } = move job
     stop.close()
     std.sync.Sink.release(move stop)
     std.sys.Thread.join(move supervisor)
+    std.sync.Channel.release(move changed)
+    std.sync.Shared.release_mutex(move history)
     std.sync.Channel.release(move status)
 }
 
@@ -204,7 +215,7 @@ priv fn reset_jobs(mut jobs: Jobs, owner: str) {
 priv fn job_error(message: str) -> str { "{\"error\":${std.json.encode(message)}}" }
 
 priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: std.json.Value, deadline: u64) -> str needs {
-    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
+    CensusSys, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     let seconds = count(request, "timeout_s") ?? 0
     if seconds == 0 || seconds > 86400 { return job_error("Invalid job timeout") }
@@ -221,25 +232,9 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
     cmd.timeout_ns = seconds * 1_000_000_000
     let uuid = std.Uuid.v4() ?? fail WireError.Invalid
     let path = std.path.join(session, "outputs/job-${uuid.text()}.txt")
-    let status = std.sync.Channel.new<i32>(2)
-    let cancel = std.sync.Channel.new<()>(1)
-    let stop = cancel.sink()
     let id = jobs.next
     jobs.next += 1
-    let launch = LaunchJob { id, session: session.clone(), exe, command: cmd, path: path.clone(), status: status.sink(), stop: move cancel }
-    let supervisor = match std.sys.Thread.spawn(move launch, std.sys.Thread.Options {}, run_job) {
-        .Ok(thread) => thread
-        .Err(err) => {
-            let std.sys.Thread.SpawnError { arg, .. } = move err
-            let LaunchJob { status: sender, stop: receiver, .. } = move arg
-            std.sync.Sink.release(move sender)
-            std.sync.Channel.release(move receiver)
-            std.sync.Sink.release(move stop)
-            std.sync.Channel.release(move status)
-            return job_error("Cannot launch job supervisor")
-        }
-    }
-    let job = Job { id, owner: owner.clone(), path, status: move status, stop: move stop, supervisor: move supervisor }
+    let job = start_job(id, owner, session, move exe, move cmd, move path) ?? return job_error("Cannot launch job supervisor")
     let ready = job.status.recv_timeout(deadline.saturating_sub(std.sys.Clock.now()))
     if !(ready is .Ok(0)) {
         end_job(move job)
@@ -250,8 +245,37 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
     "$id"
 }
 
+priv fn start_job(id: u64, owner: str, session: str, move exe: str, move cmd: std.sys.Command, move path: str) -> Option<Job> needs {
+    CensusSys, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs,
+} {
+    let history = std.sync.Shared.new_mutex<Samples>(Samples {})
+    let changed = std.sync.Channel.new<()>(1)
+    let status = std.sync.Channel.new<i32>(2)
+    let cancel = std.sync.Channel.new<()>(1)
+    let stop = cancel.sink()
+    let launch = LaunchJob { history: history.share(), changed: changed.sink(), id, session: session.clone(), exe, command: cmd, path: path.clone(), status: status.sink(), stop: move cancel }
+    let supervisor = match std.sys.Thread.spawn(move launch, std.sys.Thread.Options {}, run_job) {
+        .Ok(thread) => thread
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move err
+            let LaunchJob { status: sender, stop: receiver, history: held, changed: notify, .. } = move arg
+            std.sync.Sink.release(move notify)
+            std.sync.Channel.release(move changed)
+            std.sync.Shared.release_mutex(move held)
+            std.sync.Shared.release_mutex(move history)
+            std.sync.Sink.release(move sender)
+            std.sync.Channel.release(move receiver)
+            std.sync.Sink.release(move stop)
+            std.sync.Channel.release(move status)
+            return .None
+        }
+    }
+    .Some(Job { history: move history, changed: move changed, id, owner: owner.clone(), path,
+        status: move status, stop: move stop, supervisor: move supervisor })
+}
+
 priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64) -> str needs {
-    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
+    CensusSys, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if jobs.watch is .None { return job_error("Jobs unavailable in direct notebooks") }
     let op = field(request, "op")

@@ -238,7 +238,11 @@ reference. Linux also adopts detached descendants. Windows uses the runtime's
 Job Object. Completed jobs append `notebook_job` events to `events.jsonl`.
 Foreground workers use separate leases and helper checks. Linux uses a
 subreaper, Darwin uses the supervisor control socket and kqueue, and Windows
-uses pinned Job Object members. Live resource sampling is not yet ported.
+uses pinned Job Object members. Background job history includes sampled CPU,
+RAM and up to 128 members keyed by PID and creation time. The in-process
+reader watches the latest sample without blocking the supervisor. Measured
+job tests use the original process-tree fixture, including its Linux setsid
+case. Foreground inspector reports are still being ported.
 
 Independent `inspect` calls in `exec` run as bounded waves, with the same
 `--parallel-reads`, `FREEHANDS_PARALLEL_READS` and `parallel_reads` setting as

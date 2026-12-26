@@ -1,0 +1,163 @@
+/// src/shell/monitor/unix.rs. Sample only a dedicated supervisor's children
+/// (Linux) or the verified group and its live descendants (Darwin).
+namespace freehands
+
+priv shareable extern service CensusSys {
+    @target(os: "macos")
+    fn records(mut mib: Selectors, count: u32, mut out: ProcessRecords, mut length: u64, none: u64, zero: u64) -> i32 fails { std.os.Errno } = "sysctl"
+    @target(os: "macos")
+    fn group(pid: i32, mut out: Pids, bytes: i32) -> i32 fails { std.os.Errno } = "proc_listpgrppids"
+    @target(os: "macos")
+    fn children(pid: i32, mut out: [u8]) -> i32 fails { std.os.Errno } = "proc_listchildpids"
+    @target(os: "macos")
+    fn info(pid: i32, flavor: i32, arg: u64, mut out: BsdInfo, bytes: i32) -> i32 = "proc_pidinfo"
+    @target(os: "linux", os: "macos")
+    fn config(key: i32) -> i64 = "sysconf"
+    @target(os: "macos")
+    fn timebase(mut out: Timebase) -> i32 = "mach_timebase_info"
+    @target(os: "macos")
+    fn list_group(id: i32, mut out: [u8]) -> i32 = "proc_listpgrppids"
+    @target(os: "macos")
+    fn task(pid: i32, flavor: i32, arg: u64, mut out: [u8]) -> i32 = "proc_pidinfo"
+}
+
+@repr(C)
+priv struct Timebase { priv numer: u32 = 0, priv denom: u32 = 0 }
+
+@derive(Copy, Eq, Show)
+priv struct ChildStat {
+    priv total_ticks: u64
+    priv own_ticks: u64
+    priv rss: u64
+    priv created: u64
+}
+
+priv fn child_stat(stat: [u8], parent: u32) -> Option<ChildStat> {
+    // comm can contain ')' and arbitrary non-UTF-8 bytes. Field 3 starts
+    // after the final closing parenthesis, not the first one.
+    let end = stat.len()
+    while end > 0 && stat[end-1] != ')' { end -= 1 }
+    if end == 0 { return .None }
+    let fields = std.text.from_utf8_lossy(stat[end..]).split_whitespace()
+    if fields.len() < 22 || fields[0] == "Z" || fields[0] == "X" || (std.num.parse_u64(fields[1]) ?? return .None) != parent.to_u64() { return .None }
+    let own = (std.num.parse_u64(fields[11]) ?? return .None).saturating_add(std.num.parse_u64(fields[12]) ?? return .None)
+    let total = own.saturating_add(std.num.parse_u64(fields[13]) ?? return .None).saturating_add(std.num.parse_u64(fields[14]) ?? return .None)
+    .Some(ChildStat { total_ticks: total, own_ticks: own, rss: std.num.parse_u64(fields[21]) ?? return .None,
+        created: std.num.parse_u64(fields[19]) ?? return .None })
+}
+
+priv fn linux_children(parent: u32, mut pending: Vec<(u32, u32)>) needs { std.sys.Fs } {
+    let dir = "/proc/$parent/task"
+    let tasks = std.sys.Fs.list(dir) ?? return
+    for thread in tasks {
+        let ids = std.sys.Fs.read_text("$dir/${thread.name}/children") ?? continue
+        for id in ids.split_whitespace() {
+            let pid = std.num.parse_u64(id) ?? continue
+            if pid > 0 && pid <= 2147483647 { pending.push((pid.to_u32(), parent)) }
+        }
+    }
+}
+
+priv fn linux_member(pid: u32, parent: u32, page: u64, uptime: Option<f64>, ticks: f64) -> Option<(ProcessMember, ChildStat)> needs { std.sys.Fs } {
+    let path = "/proc/$pid"
+    let raw = std.sys.Fs.read("$path/stat") ?? return .None
+    let st = child_stat(raw.view_of(), parent) ?? return .None
+    let image = (try std.sys.Fs.read_link("$path/exe")).ok()
+    let current = std.sys.Fs.read("$path/stat") ?? return .None
+    let check = child_stat(current.view_of(), parent) ?? return .None
+    if st.created != check.created { return .None }
+    let row = ProcessMember { pid, parent: .Some(parent), created: st.created, image, bytes: st.rss.saturating_mul(page) }
+    if uptime is .Some(now) {
+        let seconds = now - st.created.to_f64() / ticks
+        row.duration_s = .Some(if seconds > 0.0 { seconds } else { 0.0 })
+    }
+    .Some((move row, st))
+}
+
+priv fn darwin_children(id: u32, group: bool, mut pending: Vec<(u32, u32)>) needs { CensusSys } {
+    let size = 64u64
+    while size <= 65536 {
+        let buf = Vec.filled<u8>(size * 4, 0)
+        let view = buf.view_of_mut()
+        let count = if group { CensusSys.list_group(id.to_i32(), mut view) } else { CensusSys.children(id.to_i32(), mut view) ?? return }
+        if count <= 0 { return }
+        if count.to_u64() >= size { size *= 2; continue }
+        for i in 0..count.to_u64() {
+            let pid = std.bytes.load_i32_le(buf.view_of(), i * 4)
+            if pid > 0 { pending.push((pid.to_u32(), if group { 0u32 } else { id })) }
+        }
+        return
+    }
+}
+
+priv fn darwin_member(pid: u32, parent: u32, group: u32, now_us: u64) -> Option<(ProcessMember, ChildStat)> needs { CensusSys } {
+    // LP64 PROC_PIDTASKALLINFO: proc_bsdinfo (136 bytes) then proc_taskinfo (96).
+    // Parent/group, start time and counters must all be from this one record.
+    let buf = [0u8; 232]
+    if CensusSys.task(pid.to_i32(), 2, 0, mut buf) != 232 { return .None }
+    let ppid = std.bytes.load_u32_le(buf, 16)
+    if std.bytes.load_u32_le(buf, 12) != pid || std.bytes.load_u32_le(buf, 4) == 5 { return .None }
+    if parent != 0 && ppid != parent || parent == 0 && std.bytes.load_u32_le(buf, 100) != group { return .None }
+    let created = std.bytes.load_u64_le(buf, 120) * 1_000_000 + std.bytes.load_u64_le(buf, 128)
+    let begin = if buf[64] != 0 { 64u64 } else { 48u64 }
+    let end = begin
+    while end < (if begin == 64 { 96u64 } else { 64u64 }) && buf[end] != 0 { end += 1 }
+    let row = ProcessMember { pid, parent: .Some(ppid), created, image: .Some(std.text.from_utf8_lossy(buf[begin..end])),
+        bytes: std.bytes.load_u64_le(buf, 144), duration_s: .Some(now_us.saturating_sub(created).to_f64() / 1e6) }
+    let own = std.bytes.load_u64_le(buf, 152) + std.bytes.load_u64_le(buf, 160)
+    let rss = row.bytes
+    .Some((move row, ChildStat { created, rss, own_ticks: own, total_ticks: own }))
+}
+
+priv fn unix_reading(mut s: Sampler, root: u32, elapsed: f64) -> Option<Reading> needs { CensusSys, std.sys.Fs, std.sys.Clock } {
+    if root == 0 { return .None }
+    let linux = std.os.linux()
+    let cpus = CensusSys.config(if linux { 84 } else { 58 })
+    let page = CensusSys.config(if linux { 30 } else { 29 })
+    let pages = CensusSys.config(if linux { 85 } else { 200 })
+    if cpus <= 0 || page <= 0 { return .None }
+    let pending: Vec<(u32, u32)> = []
+    let uptime: Option<f64> = .None
+    let rate = if linux {
+        linux_children(root, mut pending)
+        let data = std.sys.Fs.read_text("/proc/uptime") ?? ""
+        let fields = data.split_whitespace()
+        if !fields.is_empty() { uptime = (try std.num.parse_f64(fields[0])).ok() }
+        CensusSys.config(2).to_f64()
+    } else {
+        darwin_children(root, true, mut pending)
+        let scale = Timebase {}
+        if CensusSys.timebase(mut scale) != 0 || scale.numer == 0 { return .None }
+        1e9 * scale.denom.to_f64() / scale.numer.to_f64()
+    }
+    if rate <= 0.0 { return .None }
+    let now_us = std.num.max(0i64, std.sys.Clock.wall().ns / 1000).to_u64()
+    let next = Map.new<u32, (u64, u64)>()
+    let ticks = if linux { 0u64 } else { s.darwin_ticks }
+    let rss = 0u64
+    let r = Reading {}
+    while !pending.is_empty() {
+        let (pid, parent) = pending.pop() ?? break
+        if next.contains(pid) { continue }
+        let (row, st) = if linux { linux_member(pid, parent, page.to_u64(), uptime, rate) ?? continue }
+            else { darwin_member(pid, parent, root, now_us) ?? continue }
+        let delta = st.own_ticks
+        if s.previous.get_cloned(pid) is .Some(old) && old.0 == st.created && elapsed > 0.0 {
+            delta = delta.saturating_sub(old.1)
+            row.cpu = .Some(percent(delta.to_f64() / rate / cpus.to_f64(), elapsed))
+        } else if row.duration_s is .Some(d) && d > 0.01 {
+            row.cpu = .Some(percent(st.own_ticks.to_f64() / rate / cpus.to_f64(), d))
+        }
+        next.put(pid, (st.created, st.own_ticks))
+        ticks = ticks.saturating_add(if linux { st.total_ticks } else { delta })
+        rss = rss.saturating_add(row.bytes)
+        r.members.push(move row)
+        if linux { linux_children(pid, mut pending) } else { darwin_children(pid, false, mut pending) }
+    }
+    if r.members.is_empty() { return .None }
+    if !linux { s.darwin_ticks = ticks }
+    s.previous = move next
+    r.cpu = ticks.to_f64() / rate / cpus.to_f64()
+    if pages > 0 { r.ram = .Some(100.0 * rss.to_f64() / pages.to_f64() / page.to_f64()) }
+    .Some(move r)
+}

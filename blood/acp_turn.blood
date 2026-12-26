@@ -30,7 +30,7 @@ priv fn join_turn(move run: ActiveTurn) -> Lane {
 }
 
 priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs {
-    DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     if stopping(jobs) { fail ModelError.Interrupted }
     let policy = model_policy(lane.record.meta.model, d.cfg)?
@@ -60,7 +60,7 @@ priv fn stop_reason(reason: str) -> Result<str, RpcError> {
 }
 
 priv fn run_editor_task(move task: TurnTask) -> Lane needs {
-    DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
     let TurnTask { lane, jobs, id, output, done, defaults, prompt } = move task
     defer std.sync.Sink.release(move done)
@@ -105,7 +105,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
 }
 
 priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt) needs {
-    DarwinProcesses, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { RpcError } {
     let lane = e.ready.swap_remove(index) ?? fail RpcError {}
     let sid = lane.record.meta.id.clone()

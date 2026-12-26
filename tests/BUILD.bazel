@@ -143,3 +143,12 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
     crate_features = crate_data()["crate_features"],
     deps = ["//src:core"] + all_crate_deps(normal = True, normal_dev = True),
 ) for suite, host, cases in _SUITES]
+
+# Only the ignored tree_fixture runs in this binary. Blood owns the job,
+# supervisor, live sample collection, cancellation, and history assertions.
+filegroup(
+    name = "tree_fixture",
+    testonly = True,
+    srcs = [":protocol"],
+    visibility = ["//blood:__pkg__"],
+)

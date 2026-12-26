@@ -30,7 +30,7 @@ priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Process, std.sys.Fs,
 }
 
 priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs {
-    DarwinProcesses, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+    CensusSys, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
 } fails { RpcError } {
     if method == "initialize" {
         let version = count(args, "protocolVersion") ?? fail bad_params()
@@ -156,7 +156,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
 }
 
 priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs {
-    DarwinProcesses, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+    CensusSys, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
 } {
     let msg = match move frame {
         .Ok(value) => value
@@ -181,7 +181,7 @@ priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, Rpc
 }
 
 priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs {
-    DarwinProcesses, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
+    CensusSys, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
 } fails { std.sys.IoError } {
     let lines = std.sync.Channel.new<str>(4)
     let output = lines.sink()

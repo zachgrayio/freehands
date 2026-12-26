@@ -93,7 +93,7 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     std.path.join(dir, "outputs/t${number}${turn}_c$i.txt")
 }
 
-priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses, std.sys.Net, std.sys.Poll,
+priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let path = output_path(r.dir, turn, i)
@@ -176,7 +176,7 @@ priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTot
     "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":$edits,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
 }
 
-priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, endpoint: ApiEndpoint, modes: Route, mut r: Recording, context: str) -> u8 needs { DarwinProcesses,
+priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, endpoint: ApiEndpoint, modes: Route, mut r: Recording, context: str) -> u8 needs { CensusSys,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
@@ -201,7 +201,7 @@ priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
 priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
     mut books: Notebooks, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
-    DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let stored = r.meta.mode == .Api
     let prompt = solo_prompt(modes, r.dir, jobs.env, r.meta.mode) ?? fail ModelError.Worker
@@ -350,7 +350,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
     fail ModelError.Steps
 }
 
-priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
+priv fn exec_cli(options: Options, home: str) -> u8 needs { CensusSys,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
