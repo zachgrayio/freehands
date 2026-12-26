@@ -59,8 +59,8 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
     """
 }
 
-priv fn dispatch(mut slots: Vec<Option<std.sys.IoChild>>, r: Recording, modes: Route, call: Invocation, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs {
-    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<std.sys.IoChild>>, r: Recording, modes: Route, call: Invocation, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs {
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let number = "0".repeat(3u64.saturating_sub("$turn".len()))
     let path = std.path.join(r.dir, "outputs/t${number}${turn}_c$i.txt")
@@ -78,7 +78,7 @@ priv fn dispatch(mut slots: Vec<Option<std.sys.IoChild>>, r: Recording, modes: R
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
             let start = std.sys.Clock.now()
-            let outcome = invoke_cell(mut slots, index, p, cell, seconds, r, path)?
+            let outcome = invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)?
             let elapsed = std.text.fmt_f64_fixed_ties_even(std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9, 1)
             if outcome.reset {
                 notes.push("[harness] The ${provider_label(p)} notebook was reset. Previous bindings are gone. File and process effects are unchanged.")
@@ -104,10 +104,12 @@ priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTot
 }
 
 priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, r: Recording, context: str) -> u8 needs {
-    std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
+    std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let prompt = solo_prompt(modes, r.dir) ?? fail ModelError.Worker
     let tools: Vec<std.json.Value> = []
+    let jobs = job_pool(true)
+    defer close_jobs(move jobs)
     let slots = Vec.new_linear<Option<std.sys.IoChild>>()
     defer close_slots(move slots)
     for p in modes.modes {
@@ -134,7 +136,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
         let notes: Vec<str> = []
         for i in 0..accepted.calls.len() {
             let call = accepted.calls[i]
-            let output = dispatch(mut slots, r, modes, call, usage.calls, i, mut notes, mut calls)?
+            let output = dispatch(mut jobs, mut slots, r, modes, call, usage.calls, i, mut notes, mut calls)?
             prefix.items.push(tool_output(call.id, output))
         }
         for note in notes { prefix.items.push(message("developer", note)) }
@@ -152,7 +154,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
 }
 
 priv fn exec_cli(options: Options, home: str) -> u8 needs {
-    std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
+    std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
     let cfg = config(home)?

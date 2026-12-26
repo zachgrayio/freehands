@@ -191,7 +191,7 @@ priv const ROUND_LIMIT: u64 = 32
 priv const CALL_LIMIT: u64 = 128
 
 priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, recording: Option<Recording>) -> u8 needs {
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
+    std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let prefix = if recording is .Some(r) {
         let saved = begin_save(r, question)?
@@ -205,6 +205,8 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
         std.sys.Fs.make_dir_all(cwd)?
         std.sys.Fs.make_dir_all(session)?
     }
+    let jobs = job_pool(false)
+    defer close_jobs(move jobs)
     let live: Option<std.sys.IoChild> = .None
     defer discard_worker(move live)
     let usage = UsageTotals {}
@@ -230,7 +232,7 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
         for call in accepted.calls {
             let path = std.path.join(session, "output-$serial.txt")
             serial += 1
-            let result = execute_cell(mut live, p, cwd, session, call.cell, path) ?? fail ModelError.Worker
+            let result = execute_cell(mut jobs, mut live, p, cwd, session, call.cell, path) ?? fail ModelError.Worker
             let item = result_item(call.id, result)
             if recording is .Some(r) {
                 prefix.items.push(item.clone())
@@ -245,8 +247,7 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
 }
 
 priv fn ask(o: Options, home: str) -> u8 needs {
-    std.sys.Random,
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
+    std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let raw = std.sys.Stdio.read_all_bytes(1 << 20)?
     let question = raw.into_str() ?? return 2

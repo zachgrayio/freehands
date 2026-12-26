@@ -119,7 +119,7 @@ priv fn tool_title(text: str) -> str {
     title[0..end].clone()
 }
 
-priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit(mut jobs: Jobs, mut child: std.sys.IoChild, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Random, std.sys.Threads, std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
     if cell.action == .Inspect {
         request.description = ""
@@ -128,22 +128,23 @@ priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, outpu
         request.description = tool_title(cell.code)
     }
     let reply = exchange(mut child, std.json.encode(request), deadline)?
-    // Never leave a worker waiting for a job grant. This preview owns no job pool.
-    while field(reply, "type") == "job" && caps.managed_jobs {
-        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":{\"error\":\"Jobs unavailable in direct notebooks\"}}", deadline)?
+    while field(reply, "type") == "job" && p.capabilities.managed_jobs {
+        let payload = reply.get_view("request") ?? fail WireError.Invalid
+        let result = handle_job(mut jobs, p.name, cwd, session, cell, payload, deadline)?
+        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":$result}", deadline)?
     }
-    let done = completed(caps, reply)?
+    let done = completed(p.capabilities, reply)?
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(output, 16 << 20)? } catch {
         std.sys.IoError { kind, .. } => fail WireError.Io { kind }
     }
     CellResult { completed: done, output: bytes.into_str_lossy() }
 }
 
-priv fn isolated(p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let child = worker(p, cwd, session, if deadline == 0 { 120 } else { 0 })?
     defer std.sys.IoChild.abort(move child)
     initialize(p, mut child, false, deadline)?
-    submit(mut child, p.capabilities, cell, output, deadline)?
+    submit(mut jobs, mut child, p, cwd, session, cell, output, deadline)?
 }
 
 priv fn discard_worker(move slot: Option<std.sys.IoChild>) needs { std.sys.Process } {
@@ -160,23 +161,23 @@ priv struct CellReport {
     priv changes: Vec<Change>
 }
 
-priv fn execute_cell(mut live: Option<std.sys.IoChild>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs {
-    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+priv fn execute_cell(mut jobs: Jobs, mut live: Option<std.sys.IoChild>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs {
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { WireError } {
     if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
-        return isolated(p, cwd, session, cell, path, deadline)?
+        return isolated(mut jobs, p, cwd, session, cell, path, deadline)?
     }
     let ready = live is .Some(_)
     let child = live.take() ?? worker(p, cwd, session, if deadline == 0 { 120 } else { 0 })?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
     if !ready { initialize(p, mut child, false, deadline)? }
-    submit(mut child, p.capabilities, cell, path, deadline)?
+    submit(mut jobs, mut child, p, cwd, session, cell, path, deadline)?
 }
 
 /// Keep one live interpreter per batch. Inspection always gets its own process.
 /// A framing/transport failure unwinds both handles; a failed cell is never replayed.
 priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 needs {
-    std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, std.sys.Clock,
+    std.sys.Threads, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, std.sys.Clock,
 } fails { WireError, std.sys.IoError, git.Error } {
     let cwd = std.path.join(dir, "work")
     let session = std.path.join(dir, "session")
@@ -194,6 +195,8 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
         let _ = record_tree(mut c, "before", std.sys.Clock.wall().ns / 1_000_000_000)?
         capture = .Some(c)
     }
+    let jobs = job_pool(false)
+    defer close_jobs(move jobs)
     let live: Option<std.sys.IoChild> = .None
     defer discard_worker(move live)
     let status: u8 = 0
@@ -201,7 +204,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
         let cell = cells[i]
         let claims = freehands.peer.paths(cwd, mode, cell.editing, .Declaration)?
         let path = std.path.join(session, "output-$i.txt")
-        let result = execute_cell(mut live, p, cwd, session, cell, path)?
+        let result = execute_cell(mut jobs, mut live, p, cwd, session, cell, path)?
         if result.completed.status != 0 { status = 1 }
         let line = if capture.take() is .Some(c) {
             let changes = record_tree(mut c, "cell $i", std.sys.Clock.wall().ns / 1_000_000_000)?
@@ -214,7 +217,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
     status
 }
 
-priv fn notebook_cli(p: Plugin, cwd: str, report: bool) -> u8 needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn notebook_cli(p: Plugin, cwd: str, report: bool) -> u8 needs { std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let raw = std.sys.Stdio.read_all_bytes(8 << 20)?
     let cells = batch(p.capabilities, raw.view_of()) ?? {
         std.sys.Stdio.eprintln("${p.name}: invalid notebook batch")

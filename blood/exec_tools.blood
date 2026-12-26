@@ -91,15 +91,15 @@ priv struct Outcome {
 
 /// Inspect never borrows the live child. Discard an unresponsive live
 /// interpreter before accepting another cell, not the other providers.
-priv fn invoke_cell(mut slots: Vec<Option<std.sys.IoChild>>, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str) -> Outcome needs {
-    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+priv fn invoke_cell(mut jobs: Jobs, mut slots: Vec<Option<std.sys.IoChild>>, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str) -> Outcome needs {
+    std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError } {
     let slot = slots.swap_remove(index) ?? fail ModelError.Worker
     let fresh = slot is .None
     let inspect = cell.action == .Inspect
     let deadline = std.sys.Clock.now().saturating_add(seconds * 1_000_000_000)
-    let result = try execute_cell(mut slot, p, r.meta.cwd, r.dir, cell, path, deadline)
-    if result is .Err(_) && !inspect { discard_worker(slot.take()) }
+    let result = try execute_cell(mut jobs, mut slot, p, r.meta.cwd, r.dir, cell, path, deadline)
+    if result is .Err(_) && !inspect { discard_worker(slot.take()); reset_jobs(mut jobs, p.name) }
     slots.push_linear(move slot)
     slots.swap(index, slots.len_linear() - 1)
     match move result {

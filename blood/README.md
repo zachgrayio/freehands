@@ -206,3 +206,13 @@ Unsupported `--peer` is rejected, never silently treated as solo. The host
 uses the original prompt templates and model catalog compiled into the binary.
 The original Auto routing and external Python worker fixtures exercise the
 CLI, WebSocket requests, continuation, provider-specific state and reset.
+
+`freehands rg` dispatches to the pinned Blood `bgrep` before profile or agent
+startup. As with the reference host, `--no-require-git` precedes user flags.
+This is a different engine; the version banner identifies it and the ripgrep
+CLI compatibility target separately. The original tests cover configuration,
+exported trees and empty-PATH worker calls, including a PCRE pipeline.
+
+`exec` handles worker-protocol spawn, poll, await and cancel, with an eight-job
+limit per live provider. Disposable `ask` and `notebook` still disallow jobs.
+Do not rely on parent-death or detached descendant cleanup in this preview.

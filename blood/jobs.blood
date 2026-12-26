@@ -1,0 +1,173 @@
+/// src/shell/notebook/jobs.rs. A job belongs to exactly one interpreter.
+/// Its supervisor owns the OS handle, not a PID supplied by the worker. The
+/// host owns the supervisor through launch, collection, reset or cancellation.
+namespace freehands
+
+priv linear struct LaunchJob {
+    priv command: std.sys.Command
+    priv path: str
+    priv status: std.sync.Sink<i32>
+    priv stop: std.sync.Channel<()>
+}
+
+priv linear struct Job {
+    priv id: u64
+    priv owner: str
+    priv path: str
+    priv status: std.sync.Channel<i32>
+    priv stop: std.sync.Sink<()>
+    priv supervisor: std.sys.Thread<()>
+}
+
+priv linear struct Jobs {
+    priv enabled: bool
+    priv next: u64 = 1
+    priv pending: Vec<Job>
+}
+
+priv fn job_pool(enabled: bool) -> Jobs {
+    Jobs { enabled, pending: Vec.new_linear<Job>() }
+}
+
+priv fn supervise(command: std.sys.Command, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>) -> i32 needs { std.sys.Process } {
+    let io = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: path.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, io) ?? return -1
+    // Even on normal leader exit, terminate descendants before publishing
+    // completion. On Windows this also closes the kill-on-close Job Object.
+    defer std.sys.IoChild.abort(move child)
+    if status.send(0) is .Err(_) { return -1 }
+    // The command's own timeout_ns runs independently of cell and model
+    // progress. wait_within also gives cancellation a bounded wake latency.
+    while !stop.is_closed() {
+        let exit = try { child.wait_within(25_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return 124
+            _ => return -1
+        }
+        if exit is .Some(result) {
+            return match result {
+                .Code { code } => code.to_i32()
+                .Signal { number } => 128 + number.to_i32()
+                .Unknown => -1
+            }
+        }
+    }
+    130
+}
+
+priv fn run_job(move launch: LaunchJob) needs { std.sys.Process } {
+    let LaunchJob { command, path, status, stop } = move launch
+    defer std.sync.Sink.release(move status)
+    defer std.sync.Channel.release(move stop)
+    let code = supervise(command, path, status, stop)
+    let _ = status.send(code)
+}
+
+priv fn end_job(move job: Job) {
+    let Job { status, stop, supervisor, .. } = move job
+    stop.close()
+    std.sync.Sink.release(move stop)
+    std.sys.Thread.join(move supervisor)
+    std.sync.Channel.release(move status)
+}
+
+priv fn close_jobs(move jobs: Jobs) {
+    let Jobs { pending, .. } = move jobs
+    for item in pending.view_linear() { item.stop.close() }
+    for item in move pending { end_job(move item) }
+}
+
+priv fn reset_jobs(mut jobs: Jobs, owner: str) {
+    let i = jobs.pending.len_linear()
+    while i > 0 {
+        i -= 1
+        if jobs.pending.view_linear()[i].owner == owner {
+            let job = jobs.pending.swap_remove(i) ?? continue
+            end_job(move job)
+        }
+    }
+}
+
+priv fn job_error(message: str) -> str { "{\"error\":${std.json.encode(message)}}" }
+
+priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: std.json.Value, deadline: u64) -> str needs {
+    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Env, std.os.Libc,
+} fails { WireError } {
+    let seconds = count(request, "timeout_s") ?? 0
+    if seconds == 0 || seconds > 86400 { return job_error("Invalid job timeout") }
+    let n: u64 = 0
+    for job in jobs.pending.view_linear() { if job.owner == owner { n += 1 } }
+    if n >= 8 { return job_error("Eight outstanding jobs; await or cancel one first") }
+    let program = field(request, "program")
+    let args = request.get_view("args") ?? fail WireError.Invalid
+    let cmd = std.sys.command(program)
+    cmd.args = std.json.decode<Vec<str>>(std.json.encode(args)) ?? fail WireError.Invalid
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, std.os.self_path() ?? fail WireError.Invalid))
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let uuid = std.Uuid.v4() ?? fail WireError.Invalid
+    let path = std.path.join(session, "outputs/job-${uuid.text()}.txt")
+    let status = std.sync.Channel.new<i32>(2)
+    let cancel = std.sync.Channel.new<()>(1)
+    let stop = cancel.sink()
+    let launch = LaunchJob { command: cmd, path: path.clone(), status: status.sink(), stop: move cancel }
+    let supervisor = match std.sys.Thread.spawn(move launch, std.sys.Thread.Options {}, run_job) {
+        .Ok(thread) => thread
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move err
+            let LaunchJob { status: sender, stop: receiver, .. } = move arg
+            std.sync.Sink.release(move sender)
+            std.sync.Channel.release(move receiver)
+            std.sync.Sink.release(move stop)
+            std.sync.Channel.release(move status)
+            return job_error("Cannot launch job supervisor")
+        }
+    }
+    let id = jobs.next
+    jobs.next += 1
+    let job = Job { id, owner: owner.clone(), path, status: move status, stop: move stop, supervisor: move supervisor }
+    let ready = job.status.recv_timeout(deadline.saturating_sub(std.sys.Clock.now()))
+    if !(ready is .Ok(0)) {
+        end_job(move job)
+        if ready is .Err(.Timeout) { fail WireError.Io { kind: .TimedOut } }
+        return job_error("Job exited before startup")
+    }
+    jobs.pending.push_linear(move job)
+    "$id"
+}
+
+priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64) -> str needs {
+    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { WireError } {
+    if !jobs.enabled { return job_error("Jobs unavailable in direct notebooks") }
+    let op = field(request, "op")
+    if op == "spawn" {
+        if cell.action != .Eval || !cell.editing.is_empty() { return job_error("spawn needs an unpeered eval without edits; use run instead") }
+        return spawn_job(mut jobs, owner, cwd, session, request, deadline)?
+    }
+    if op != "poll" && op != "await" && op != "cancel" { fail WireError.Invalid }
+    let id = count(request, "id") ?? fail WireError.Invalid
+    if cell.action != .Inspect {
+        for i in 0..jobs.pending.len_linear() {
+            let job = jobs.pending.view_linear()[i]
+            if job.owner != owner || job.id != id { continue }
+            if op == "poll" { return std.json.encode(job.status.len() != 0) }
+            if op == "cancel" {
+                end_job(jobs.pending.swap_remove(i) ?? fail WireError.Invalid)
+                return "null"
+            }
+            // Never detach ownership on an interrupted await. The cell's
+            // failure path will cancel and join this provider's entire set.
+            let code = match job.status.recv_timeout(deadline.saturating_sub(std.sys.Clock.now())) {
+                .Ok(exit) => exit
+                .Err(.Timeout) => fail WireError.Io { kind: .TimedOut }
+                .Err(.Closed) => fail WireError.Invalid
+            }
+            let path = job.path.clone()
+            end_job(jobs.pending.swap_remove(i) ?? fail WireError.Invalid)
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20) ?? return job_error("Cannot read job output")
+            let output = preview_output(bytes.into_str_lossy(), path)
+            return "{\"code\":$code,\"output\":${std.json.encode(output)}}"
+        }
+    }
+    job_error("Unknown or collected job")
+}
