@@ -24,6 +24,8 @@ Freehands · Blood preview
 
   freehands --auth api --tool NAME acp         Serve editor requests on stdio (loopback only)
   freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback only)
+    --json [--sync]                           JSON result; sync reads one ticket and holds until EOF
+    --compaction-threshold N                 Enable SELF compaction at N tokens
     --memory self|api                        Editable local history (default) or server history
   freehands ask MODEL --port PORT          Send stdin to a loopback Responses server
     --save                                 Record a new SELF session
@@ -65,7 +67,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
     if first < args.len() {
         match args[first] {
-            "exec" | "acp" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "exec" | "acp" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
             "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()

@@ -1,29 +1,47 @@
-/// Responses WebSocket route. Bind the HTTP upgrade to the literal loopback
-/// address; no ambient API key, redirect, name resolution or TLS downgrade.
+/// src/agent/transport/websocket.rs. Only the validated loopback API-key
+/// route is wired so far. Never downgrade an HTTPS URL to plaintext.
 namespace freehands
 
-priv fn loopback_port(base: str) -> u16 fails { std.sys.IoError } {
-    let prefix = "http://127.0.0.1:"
-    let url = base.trim_end()
-    if !url.starts_with(prefix) { fail provider_error("Blood exec currently requires OPENAI_BASE_URL=http://127.0.0.1:PORT/v1") }
-    let parts = url[prefix.len()..url.len()].clone().split("/")
-    if (parts.len() != 2 && !(parts.len() == 3 && parts[2].is_empty())) || parts[1] != "v1" { fail provider_error("Expected /v1 endpoint") }
-    let port = std.num.parse_u64(parts[0]) ?? fail provider_error("Invalid port")
-    if port == 0 || port > 65535 { fail provider_error("Invalid port") }
-    port.to_u16()
+priv struct ApiEndpoint {
+    priv base: str
+    priv port: u16
+    priv token: str
 }
 
-priv fn connect_responses(port: u16) -> http.WsConn needs {
+priv fn api_endpoint(base: str, token: str) -> ApiEndpoint fails { std.sys.IoError } {
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let root = base[0..end].clone()
+    let url = http.parse_url(root) ?? fail provider_error("Invalid API endpoint")
+    if url.scheme != .Http || url.host != "127.0.0.1" && url.host != "localhost" || root.contains("?") || root.contains("#") {
+        fail provider_error("Blood currently requires a loopback HTTP API endpoint")
+    }
+    for i in 0..token.len() {
+        if token.byte(i) < 32 || token.byte(i) == 127 { fail provider_error("Invalid API key") }
+    }
+    ApiEndpoint { base: root, port: url.port, token: token.clone() }
+}
+
+priv fn api_key(endpoint: ApiEndpoint) -> str fails { std.sys.IoError } {
+    if endpoint.token.is_empty() { fail provider_error("Set OPENAI_API_KEY (required for memory=api) or run freehands login for memory=self") }
+    endpoint.token.clone()
+}
+
+priv fn connect_responses(endpoint: ApiEndpoint, session: str) -> http.WsConn needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
+    let key = api_key(endpoint) ?? fail ModelError.Connect
+    let url = http.parse_url("${endpoint.base}/responses") ?? fail ModelError.Connect
+    let host = if url.port == 80 { url.host.clone() } else { "${url.host}:${url.port}" }
+    let headers: Vec<(str, str)> = [("authorization", "Bearer $key"), ("session_id", session.clone())]
     let bytes = std.sys.Random.bytes(16) ?? fail ModelError.Connect
     let nonce: [u8; 16] = [0u8; 16]
     for i in 0..16 { nonce[i] = bytes[i] }
-    let limits = http.WsClientConfig { max_frame_bytes: 32 << 20, max_message_bytes: 32 << 20 }
-    let client = http.WsClient.connect("127.0.0.1:$port", "/v1/responses", nonce, [], .None, limits) ?? fail ModelError.Connect
-    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 15, nsec: 0 })) ?? fail ModelError.Connect
+    let limits = http.WsClientConfig { max_frame_bytes: 16 << 20, max_message_bytes: 16 << 20 }
+    let client = http.WsClient.connect(host, url.target, nonce, headers, .None, limits) ?? fail ModelError.Connect
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(endpoint.port), .Some(std.os.Timespec { sec: 20, nsec: 0 })) ?? fail ModelError.Connect
     let socket = http.Socket.from_fd(move fd) ?? fail ModelError.Connect
-    http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 15_000)) ?? fail ModelError.Connect
+    http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 20_000)) ?? fail ModelError.Connect
 }
 
 priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> (std.json.Value, str) needs {
@@ -90,10 +108,10 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
     }
 }
 
-priv fn reconnect(mut conn: http.WsConn, mut state: SocketState, port: u16) needs {
+priv fn reconnect(mut conn: http.WsConn, mut state: SocketState, endpoint: ApiEndpoint, session: str) needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
-    let fresh = connect_responses(port)?
+    let fresh = connect_responses(endpoint, session)?
     http.WsConn.abort(std.mem.replace(mut conn, move fresh))
     state = SocketState {}
 }

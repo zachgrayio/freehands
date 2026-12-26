@@ -205,14 +205,20 @@ expands `${NAME}` at connection time. Binary results go to session outputs
 Use the extracted host with a **trusted** local Responses WebSocket server:
 
 ```sh
-OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$preview/freehands-blood.exe" \
+OPENAI_API_KEY=local-test-only OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$preview/freehands-blood.exe" \
   --auth api --memory self --tool javascript --self-continuation=true exec 'Task'
 ```
 
 Unlike the disposable `ask` fixture, `exec` permits **unsandboxed execution in
 the current directory** and writes a new locked session. Use a disposable
-checkout and separate `FREEHANDS_HOME`. No remote TLS or credentials, peer
-coordination, snapshots or CLI resume are supported here.
+checkout and separate `FREEHANDS_HOME`. As in Rust, `exec` and `acp` send
+`OPENAI_API_KEY` as a bearer token and `session_id` during each WebSocket
+upgrade. **Set a dedicated local test key; never use a real key with a mock.**
+`--base-url` overrides `OPENAI_BASE_URL`. Remote TLS, plan login, peer
+coordination, snapshots for solo exec and CLI resume are not supported here.
+`exec --json --sync` prints a ready record, reads one JSON string line and
+holds the session lock until stdin closes, even on a failed turn. Use
+`--compaction-threshold N` to enable SELF compaction for that session.
 Unsupported `--peer` is rejected, never silently treated as solo. The host
 uses the original prompt templates and model catalog compiled into the binary.
 The original Auto routing and external Python worker fixtures exercise the

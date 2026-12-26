@@ -1945,3 +1945,130 @@ async fn notebook_foreground_tree_retains_child_arguments_after_exit() -> Result
     );
     Ok(())
 }
+
+/// Solo exec uses the same one-ticket protocol as peer stress, but does not
+/// create a roster. Verify the session.lock directly, including failed turns.
+#[tokio::test]
+async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failure() -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    for case in ["answer", "refusal", "limit", "extra"] {
+        let dir = tempfile::tempdir()?;
+        let home = tempfile::tempdir()?;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let mut child = tokio::process::Command::new(crate::host::executable())
+            .args([
+                "--base-url",
+                &format!("http://{}/custom/v1///", server.local_addr()?),
+                "--auth",
+                "auto",
+                "--tool",
+                "bash",
+                "exec",
+                "--sync",
+                "--json",
+                "--max-turns",
+                "1",
+                "--compaction-threshold",
+                "90000",
+            ])
+            .env("FREEHANDS_HOME", home.path())
+            .env("OPENAI_BASE_URL", "http://127.0.0.1:1/unused")
+            .env("OPENAI_API_KEY", "only-the-local-fixture")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        // Child::wait closes attached stdin, even in select. Keep the ticket pipe independent.
+        let mut stdin = child.stdin.take().context("stdin")?;
+        let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
+        let ready = lines.next_line().await?.context("ready")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&ready)?,
+            json!({"ready":true})
+        );
+        let input = if case == "extra" {
+            "\"task\"\n\"unexpected\"\n"
+        } else {
+            "\"task\"\n"
+        };
+        stdin.write_all(input.as_bytes()).await?;
+        let (stream, _) = tokio::select! {
+            res = server.accept() => res?,
+            status = child.wait() => anyhow::bail!("exit before upgrade: {:?}", status?),
+        };
+        let mut session = String::new();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, res: Response| {
+            assert_eq!(req.uri().path(), "/custom/v1/responses");
+            assert_eq!(
+                req.headers()["authorization"],
+                "Bearer only-the-local-fixture"
+            );
+            session = req.headers()["session_id"].to_str().unwrap().to_owned();
+            Ok(res)
+        })
+        .await?;
+        let first = recv(&mut ws).await;
+        assert_eq!(first["prompt_cache_key"], session);
+        assert!(!first.to_string().contains("only-the-local-fixture"));
+        let reply = match case {
+            "limit" => {
+                json!([{"type":"function_call","name":"bash","call_id":"call","arguments":r#"{"command":"echo ok"}"#}])
+            }
+            "refusal" => {
+                json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"declined"}]}])
+            }
+            _ => say("finished"),
+        };
+        send(&mut ws, done("reply", reply)).await;
+        let result: Value = serde_json::from_str(&lines.next_line().await?.context("result")?)?;
+        if case == "limit" {
+            assert_eq!(result, json!({"failed":true}));
+        } else {
+            assert_eq!(result["session_id"], session);
+            assert_eq!(
+                result["answer"],
+                if case == "refusal" {
+                    "declined"
+                } else {
+                    "finished"
+                }
+            );
+        }
+        let meta = freehands::session::resolve(home.path(), &session)?;
+        assert!(meta.compaction.enabled);
+        assert_eq!(
+            meta.compaction.threshold_tokens.map(|v| v.get()),
+            Some(90000)
+        );
+        let lock = std::fs::File::options().read(true).write(true).open(
+            home.path()
+                .join("sessions")
+                .join(&session)
+                .join("session.lock"),
+        )?;
+        if case != "extra" {
+            assert!(matches!(
+                lock.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }
+        drop(stdin);
+        let out = child.wait_with_output().await?;
+        assert_eq!(
+            out.status.success(),
+            matches!(case, "answer" | "refusal"),
+            "{case}: {out:?}"
+        );
+        if case == "extra" {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Expected EOF"));
+        }
+        assert!(lines.next_line().await?.is_none());
+        lock.try_lock()?;
+    }
+    Ok(())
+}

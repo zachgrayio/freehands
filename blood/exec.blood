@@ -23,12 +23,21 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             "--self-continuation" | "--self-continuation=true" => e.continuation = true
             "--self-continuation=false" => e.continuation = false
             "--json" => e.json = true
-            "--auth" | "--memory" | "--tool" | "--auto-providers" | "--home" | "--model" | "--effort" | "--context-window" | "--max-turns" => {
+            "--sync" => e.sync = true
+            "--compaction-threshold" if e.threshold is .None => {
+                if i == args.len() { fail Usage {} }
+                let n = std.num.parse_u64(args[i]) ?? fail Usage {}
+                if n == 0 { fail Usage {} }
+                e.threshold = .Some(n)
+                i += 1
+            }
+            "--base-url" | "--auth" | "--memory" | "--tool" | "--auto-providers" | "--home" | "--model" | "--effort" | "--context-window" | "--max-turns" => {
                 if i >= args.len() || args[i].is_empty() { fail Usage {} }
                 let value = args[i].clone()
                 i += 1
                 match flag {
                     "--home" => o.home = .Some(value)
+                    "--base-url" => e.base_url = value
                     "--auth" => e.auth = value
                     "--memory" => e.memory = value
                     "--model" => e.model = value
@@ -47,7 +56,8 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             }
         }
     }
-    if action.is_empty() { fail Usage {} }
+    if action.is_empty() || action != "exec" && (e.sync || e.json || e.threshold is .Some(_)) { fail Usage {} }
+    if e.sync && (!e.json || !e.prompt.is_empty()) { fail Usage {} }
     if action == "acp" { o.command = .Acp }
     if e.prompt.is_empty() { e.prompt = "-" }
     o.exec = e
@@ -164,26 +174,28 @@ priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTot
     "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":$edits,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
 }
 
-priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, port: u16, modes: Route, mut r: Recording, context: str) -> u8 needs { DarwinProcesses,
+priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, endpoint: ApiEndpoint, modes: Route, mut r: Recording, context: str) -> u8 needs { DarwinProcesses,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
     let jobs = job_pool(.Some(move watch), std.sys.Env.vars())
     defer close_jobs(move jobs)
     let prefix = begin_save(r, o.prompt, context)?
-    let conn = connect_responses(port)?
+    let conn = connect_responses(endpoint, r.meta.id)?
     defer http.WsConn.abort(move conn)
     let usage = UsageTotals {}
     let socket_state = SocketState {}
-    let result = run_model(o, port, policy, modes, mut r, mut jobs, mut prefix, mut usage, mut conn, mut socket_state, budget)?
+    let result = run_model(o, endpoint, policy, modes, mut r, mut jobs, mut prefix, mut usage, mut conn, mut socket_state, budget)?
     let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
     std.sys.Stdio.write_out("$line\n")?
-    if result.refused { 1 } else { 0 }
+    // Agent::turn discards Outcome. A completed refusal is an answer, not
+    // a failed request (ACP reports the stop reason separately).
+    0
 }
 
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
-priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
+priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
     mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
     DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
@@ -210,12 +222,12 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
     let calls: u64 = 0
     while steps < o.max_turns {
         if socket_state.completed.len() >= 1024 {
-            reconnect(mut conn, mut socket_state, port)?
+            reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
         }
         if prepare {
             prepare = false
             recovered = false
-            let _ = compact_local(port, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
+            let _ = compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
         }
         let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental)
         let previous = if stored { chain.clone() } else { parent.clone() }
@@ -224,18 +236,18 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
             ModelError.Rejected { status, after } => {
                 event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
                 if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
-                reconnect(mut conn, mut socket_state, port)?
+                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
                 continue
             }
             ModelError.Closed { code } => {
                 if stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
                     fail ModelError.Closed { code }
                 }
-                reconnect(mut conn, mut socket_state, port)?
+                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
                 continue
             }
             ModelError.Overflow => {
-                if recovered || !compact_local(port, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
+                if recovered || !compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
                     fail ModelError.Overflow
                 }
                 recovered = true
@@ -244,7 +256,7 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
             ModelError.ParentMiss => {
                 event_row(r.dir, "api_error", r#"{"status":400,"error":"WebSocket previous_response_not_found"}"#)?
                 // A fresh socket has no parent, so the same miss can't loop.
-                reconnect(mut conn, mut socket_state, port)?
+                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
                 continue
             }
             ModelError.Http { status } => {
@@ -253,7 +265,7 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
                 finish_response(r, mut prefix, usage)?
-                reconnect(mut conn, mut socket_state, port)?
+                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
                 continue
             }
             _ => ?
@@ -341,8 +353,11 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     let o = options.exec.clone()
     let cfg = config(home)?
     let modes = route(o, cfg, registry(home)?)?
-    if o.auth != "api" || o.memory != "self" && o.memory != "api" { fail provider_error("Expected --auth api and --memory self or api") }
-    let port = loopback_port(std.sys.Env.var("OPENAI_BASE_URL") ?? "")?
+    if o.auth.is_empty() { o.auth = std.sys.Env.var_non_empty("OPENAI_AUTH_MODE") ?? "auto" }
+    if o.auth == "chatgpt" { fail provider_error("ChatGPT requires memory=self and the default OpenAI endpoint") }
+    if o.auth != "api" && o.auth != "auto" || o.memory != "self" && o.memory != "api" { fail provider_error("Invalid auth or memory mode") }
+    if o.base_url.is_empty() { o.base_url = std.sys.Env.var_non_empty("OPENAI_BASE_URL") ?? "https://api.openai.com/v1" }
+    let endpoint = api_endpoint(o.base_url, std.sys.Env.var("OPENAI_API_KEY") ?? "")?
     if o.parallel_reads is .None {
         if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {
             o.parallel_reads = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid parallel reads"))
@@ -355,8 +370,9 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     if o.effort.is_empty() { o.effort = "medium" }
     if o.model.is_empty() { o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? field(cfg, "openai_model") }
     if o.model.is_empty() { o.model = "gpt-6.3-astra" }
-    if options.command == .Acp { return serve_editor(home, o, port, cfg, modes)? }
-    if o.prompt == "-" {
+    if options.command == .Acp { return serve_editor(home, o, endpoint, cfg, modes)? }
+    let _ = api_key(endpoint)?
+    if !o.sync && o.prompt == "-" {
         let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
         o.prompt = raw.into_str() ?? fail provider_error("Expected UTF-8")
     }
@@ -371,9 +387,35 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     r.meta.effort = o.effort.clone()
     if o.memory == "api" { r.meta.mode = .Api }
     r.meta.compaction = compaction_policy(cfg)?
+    if o.threshold is .Some(n) {
+        if r.meta.mode != .Local { fail provider_error("--compaction-threshold requires --memory self") }
+        r.meta.compaction.enabled = true
+        r.meta.compaction.threshold_tokens = .Some(n)
+    }
     let budget = editor_budget(r.meta, o.window, cfg)
-    try { exec_turn(o, policy, budget, port, modes, mut r, context)? } catch {
-        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
-        reason => { std.sys.Stdio.eprintln("exec failed: $reason"); 1 }
+    // Use the same buffered reader after the result: a second line can be
+    // in the read-ahead buffer even if the sender has already closed stdin.
+    let input = std.io.StdinLineReader.new(std.io.Options.bounded(32 << 20))
+    if o.sync {
+        std.sys.Stdio.write_out("{\"ready\":true}\n")?
+        let ticket = input.next_line() ?? fail provider_error("Invalid sync ticket")
+        o.prompt = std.json.decode<str>(ticket ?? "") ?? fail provider_error("Expected a JSON string")
+        if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
+    }
+    let outcome: Result<u8, std.sys.IoError> = try {
+        .Ok(exec_turn(o, policy, budget, endpoint, modes, mut r, context)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path })
+        reason => .Err(provider_error("exec failed: $reason"))
+    }
+    if o.sync {
+        if outcome is .Err(_) { std.sys.Stdio.write_out("{\"failed\":true}\n")? }
+        if (input.next_line() ?? fail provider_error("Expected EOF after one task")) is .Some(_) {
+            fail provider_error("Expected EOF after one task")
+        }
+    }
+    match outcome {
+        .Ok(code) => code
+        .Err(error) => fail error
     }
 }

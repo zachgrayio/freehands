@@ -47,10 +47,10 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     if !stored { publish_history(lane.record.dir, mut lane.prefix)? }
     append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
     save_meta(lane.record, lane.usage)?
-    let conn = lane.socket.take() ?? connect_responses(d.port)?
+    let conn = lane.socket.take() ?? connect_responses(d.endpoint, lane.record.meta.id)?
     errdefer http.WsConn.abort(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
-    let result = run_model(d.options, d.port, policy, d.modes, mut lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
+    let result = run_model(d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
     let previous = std.mem.replace(mut lane.socket, .Some(move conn))
     if move previous is .Some(old) { http.WsConn.abort(move old) }
     result

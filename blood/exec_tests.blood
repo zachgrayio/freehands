@@ -7,9 +7,15 @@ test "exec selects the headless route without interpreting other subcommand argu
     assert parse(["sessions", "rename", "123", "exec"])?.label == "exec"
     assert (try parse(["exec", "--peer", "task"])) is .Err
     assert (try parse(["exec", "--max-turns", "0"])) is .Err
-    assert loopback_port("http://127.0.0.1:4567/v1/")? == 4567
-    for bad in ["http://127.0.0.1:0/v1", "http://127.0.0.1:80@other/v1", "http://localhost:80/v1", "https://127.0.0.1:1/v1", "http://127.0.0.1:1/v1/extra"] {
-        assert (try loopback_port(bad)) is .Err
+    assert parse(["exec", "--sync", "--json"])?.exec.sync
+    assert (try parse(["exec", "--sync"])) is .Err
+    assert (try parse(["exec", "--sync", "--json", "prompt"])) is .Err
+    assert (try parse(["exec", "--compaction-threshold", "0"])) is .Err
+    assert api_endpoint("http://127.0.0.1:4567/v1/", "")?.port == 4567
+    assert api_endpoint("http://localhost:4567/proxy/v1///", "")?.base == "http://localhost:4567/proxy/v1"
+    assert (try api_endpoint("http://localhost:80", "a\r\nb")) is .Err
+    for bad in ["http://127.0.0.1:0/v1", "http://127.0.0.1:80@other/v1", "http://example.org:80/v1", "https://127.0.0.1:1/v1", "http://127.0.0.1:1/v1?x"] {
+        assert (try api_endpoint(bad, "")) is .Err
     }
 }
 
