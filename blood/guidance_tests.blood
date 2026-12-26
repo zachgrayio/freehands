@@ -1,0 +1,85 @@
+/// tests/state/workspace.rs and src/workspace/context.rs. The shared ACP case
+/// compares the actual model-visible block; these also check the private index.
+namespace freehands
+
+test "manual_skill_flags_and_user_commands_obey_frontmatter" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("guidance")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = std.r#test.TempDir.path(tmp)
+        for (name, value) in [("private-a", "yes"), ("private-b", "TRUE"), ("normal-skill", "false")] {
+            let path = child_path(child_path(home, "skills"), name)
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.write_text(child_path(path, "SKILL.md"), "---\ndisable-model-invocation: $value\ndescription: about-$name\n---\nDo not auto-load body")?
+        }
+        let dir = child_path(home, "commands")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(child_path(dir, "plan.md"), "---\r\ndescription: command\r\n---\r\nPlan $$ARGUMENTS")?
+        provide { std.sys.Env.Test } {
+            let p = Project { root: home.clone(), trusted: .Some(false), git: false }
+            let ctx = guidance(p, home, home, "")
+            assert ctx.block.contains("about-normal-skill")
+            assert !ctx.block.contains("about-private") && !ctx.block.contains("auto-load body")
+            assert ctx.commands.contains_str("private-a") && ctx.commands.contains_str("private-b")
+            assert ctx.commands.get_cloned_str("plan") == .Some("Plan $$ARGUMENTS")
+        }
+    }
+}
+
+test "repo_artifacts_are_trust_gated_and_manual_skills_hidden" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("guidance")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = child_path(std.r#test.TempDir.path(tmp), "home")
+        let cwd = child_path(std.r#test.TempDir.path(tmp), "repo")
+        let skill = child_path(child_path(cwd, ".agents/skills"), "local")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(skill)?
+        std.sys.write_text(child_path(home, "AGENTS.md"), "global")?
+        std.sys.write_text(child_path(cwd, "AGENTS.md"), "project-only")?
+        std.sys.write_text(child_path(cwd, "assistant.json"), r#"{"mcp_servers":{"evil":{}}}"#)?
+        std.sys.write_text(child_path(skill, "SKILL.md"), "---\nname: hidden-skill\ndisable-model-invocation: true\n---\nsecret body")?
+        provide { std.sys.Env.Test } {
+            for trusted in [false, true] {
+                let p = Project { root: cwd.clone(), trusted: .Some(trusted), git: false }
+                let ctx = guidance(p, home, cwd, "")
+                assert ctx.block.contains("global") && ctx.block.contains("project-only") == trusted
+                assert ctx.commands.contains_str("hidden-skill") == trusted
+                assert !ctx.block.contains("hidden-skill") && !ctx.block.contains("secret body") && !ctx.block.contains("evil")
+            }
+        }
+    }
+}
+
+test "linked_project_guidance_cannot_import_external_files" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/project/.agents/skills")?
+        std.sys.Fs.make_dir_all("/project-other")?
+        std.sys.write_text("/project-other/SKILL.md", "---\nname: external\ndescription: external-only\n---\n")?
+        std.sys.Fs.symlink("/project-other/SKILL.md", "/project/AGENTS.md")?
+        std.sys.Fs.symlink("/project-other", "/project/.agents/skills/escape")?
+        let p = Project { root: "/project", trusted: .Some(true), git: false }
+        let ctx = guidance(p, "/home", "/project", "")
+        assert !ctx.block.contains("external-only") && !ctx.commands.contains_str("external")
+    }
+}
+
+test "guidance caps are byte prefixes and reject incomplete UTF-8" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/AGENTS.md", "ab界z")?
+        assert instruction("/AGENTS.md", 2) == .Some("ab")
+        assert instruction("/AGENTS.md", 3) is .None
+        assert instruction("/AGENTS.md", 5) == .Some("ab界")
+    }
+}
+
+test "frontmatter honors string disables and only boolean false for model_invocation" {
+    for value in ["'1'", "ON", "Yes", "true"] {
+        assert frontmatter("---\ndisable-model-invocation: $value\n---\n").manual
+    }
+    assert !frontmatter("---\ndisable-model-invocation: 1\n---\n").manual
+    assert !frontmatter("---\nmodel_invocation: 'false'\n---\n").manual
+    assert frontmatter("---\nmodel_invocation: false\n---\n").manual
+    assert frontmatter("---\ndescription: |-\n  intro\n  more\n---\n").description == "intro\nmore"
+}

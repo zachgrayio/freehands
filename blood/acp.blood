@@ -127,7 +127,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             let settings = config(d.home) ?? fail RpcError {}
             let globals = global_servers(settings)
             for server in servers { if globals.contains(server.name) { fail bad_params() } }
-            let context = solo_context(d.modes, d.home, cwd, globals)
+            let context = solo_context(d.modes, d.home, cwd, settings) ?? fail RpcError {}
             let lane = if fresh { fresh_lane(d.home, cwd, d.options, context)? } else { reopen(d.home, sid, cwd, context)? }
             errdefer release_lane(move lane)
             lane.instructions = reserve_servers(lane.record.dir, servers, d.modes)?

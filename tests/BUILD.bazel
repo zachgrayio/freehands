@@ -14,6 +14,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "usage_reports_self_working_budget_instead_of_full_window",
         "editor_session_management_roundtrip",
         "tools_content_and_history_roundtrip_without_reexecution",
+        "guidance_matches_workspace_context_for_each_new_session",
         "concurrent_sessions_reject_overlap_and_cancel_independently",
         "model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command",
     ]] + ["reconnect::" + case for case in [

@@ -150,7 +150,9 @@ priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>) -> str needs { std
     start
 }
 
-priv fn solo_context(r: Route, home: str, cwd: str, servers: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+priv fn solo_context(r: Route, home: str, dir: str, cfg: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let cwd = std.os.physical_path(dir) ?? fail provider_error("Workspace root changed")
+    let p = project(cwd, cfg)
     let text = "<context>\n<environment>cwd: $cwd"
     if !command_only(r) {
         let os = if std.os.target() is .Windows { "windows" } else if std.os.target() is .MacOs { "macos" } else { "linux" }
@@ -158,7 +160,7 @@ priv fn solo_context(r: Route, home: str, cwd: str, servers: Vec<str>) -> str ne
             let p = r.modes[0]
             if p.capabilities.persistent { "${provider_label(p)} notebook" } else { "${provider_label(p)} (stateless)" }
         }
-        let present = if (try git.discover(cwd)).ok() is .Some(_) { "present" } else { "absent" }
+        let present = if p.git { "present" } else { "absent" }
         let found: Vec<str> = []
         let missing: Vec<str> = []
         for command in ["git", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm", "go"] {
@@ -167,16 +169,13 @@ priv fn solo_context(r: Route, home: str, cwd: str, servers: Vec<str>) -> str ne
         text.push("\nos: $os\ntool: $name\nAvailable via freehands: rg\n.git in cwd or ancestors: $present\nOn PATH: ${std.text.join(found, ", ")}\nNot on PATH: ${std.text.join(missing, ", ")}")
     }
     text.push("</environment>\n")
-    let path = std.path.join(home, "AGENTS.md")
-    if (try std.sys.Fs.read_regular_bounded_nofollow(path, 32000)).ok() is .Some(raw) {
-        if (try raw.into_str()).ok() is .Some(user) { text.push("<user_instructions>$user</user_instructions>\n") }
-    }
-    text.push("<skills>\n</skills>\n")
+    let ctx = guidance(p, home, cwd, move text)
+    let servers = global_servers(cfg)
     if !servers.is_empty() {
-        text.push("<mcp_servers>${std.text.join(servers, ", ")}. ${mcp_usage(r)}</mcp_servers>\n")
+        ctx.block.push("<mcp_servers>${std.text.join(servers, ", ")}. ${mcp_usage(r)}</mcp_servers>\n")
     }
-    text.push("</context>")
-    text
+    ctx.block.push("</context>")
+    ctx.block
 }
 
 priv fn compact_meter(u: UsageTotals, started: u64) -> str needs { std.sys.Clock } {

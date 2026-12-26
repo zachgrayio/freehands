@@ -699,3 +699,61 @@ async fn usage_reports_self_working_budget_instead_of_full_window() -> anyhow::R
     peer.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn guidance_matches_workspace_context_for_each_new_session() -> anyhow::Result<()> {
+    use freehands::workspace::{Context, set_trust};
+    use std::fs;
+    let (root, server, mut peer) = setup().await;
+    let home = root.path().join("home");
+    let repo = root.path().join("project");
+    let cwd = repo.join("sub");
+    fs::create_dir_all(repo.join(".git"))?;
+    fs::create_dir_all(&cwd)?;
+    fs::create_dir_all(&home)?;
+    fs::write(home.join("AGENTS.md"), "personal")?;
+    fs::write(repo.join("AGENTS.md"), "repo-policy")?;
+    fs::write(cwd.join("CLAUDE.md"), "sub-policy")?;
+    for (dir, description) in [
+        (home.join("skills/one"), "user-skill"),
+        (repo.join(".agents/skills/one"), "shadowed"),
+        (cwd.join(".freehands/skills/two"), "a & <b>"),
+        (
+            repo.join(".freehand/skills/private"),
+            "manual\ndisable-model-invocation: yes",
+        ),
+    ] {
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\ndescription: {description}\n---\nsecret-skill-body"),
+        )?;
+    }
+    peer.init().await;
+    for trusted in [false, true, false] {
+        set_trust(&home, &repo, trusted)?;
+        let expected = Context::discover(&home, &cwd, trusted)?.block;
+        let id = peer.new_session(&cwd, json!([])).await;
+        peer.ask(3, &id).await;
+        let mut ws = accept(&server).await;
+        let req = request(&mut ws).await;
+        let text = req["input"][1]["content"][0]["text"]
+            .as_str()
+            .expect("developer context");
+        assert!(text.contains(".git in cwd or ancestors: present"));
+        assert_eq!(
+            text.split_once("</environment>").expect("environment").1,
+            expected
+                .split_once("</environment>")
+                .expect("environment")
+                .1
+        );
+        assert_eq!(text.contains("repo-policy"), trusted);
+        assert_eq!(text.contains("a &amp; &lt;b&gt;"), trusted);
+        assert!(!text.contains("secret-skill-body"));
+        finish(&mut ws, "ok").await;
+        assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    }
+    peer.close().await;
+    Ok(())
+}

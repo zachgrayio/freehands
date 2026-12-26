@@ -271,7 +271,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     }
     if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
     let cwd = std.sys.Fs.resolve(".")?
-    let context = solo_context(modes, home, cwd, global_servers(cfg))
+    let context = solo_context(modes, home, cwd, cfg)?
     let id = std.Uuid.v4() ?? fail provider_error("session UUID")
     let policy = model_policy(o.model, cfg)?
     let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?

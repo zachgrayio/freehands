@@ -86,6 +86,13 @@ The native archive smoke test checks the pending catalog and probes each bundled
 worker before actually evaluating cells. It checks JavaScript stack depth,
 inspection isolation, and DuckDB null cells, not just exit codes.
 
+`guidance.blood` builds the exec and ACP workspace context from the saved
+trust decision for the physical project root. Personal guidance is always
+considered. Only trusted projects contribute nested AGENTS.md and CLAUDE.md
+files and local skills or commands. Manual skills remain in the command
+index without advertising their bodies. The preview does not yet offer the
+interactive trust prompt or command picker.
+
 ## Migration gates
 
 The Rust suites remain enabled. The starting tree at `ed6413c` contains 771
