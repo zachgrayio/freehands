@@ -26,12 +26,13 @@ priv linear struct Jobs {
     priv env: Vec<(str, str)>
     priv watch: Option<std.sys.SignalWatcher>
     priv stop: Option<std.sync.Channel<()>>
+    priv editor: Option<Updates> = .None
     priv next: u64 = 1
     priv pending: Vec<Job>
 }
 
-priv fn job_pool(move watch: Option<std.sys.SignalWatcher>, move env: Vec<(str, str)>, move stop: Option<std.sync.Channel<()>> = .None) -> Jobs {
-    Jobs { env: move env, watch: move watch, stop: move stop, pending: Vec.new_linear<Job>() }
+priv fn job_pool(move watch: Option<std.sys.SignalWatcher>, move env: Vec<(str, str)>, move stop: Option<std.sync.Channel<()>> = .None, move editor: Option<Updates> = .None) -> Jobs {
+    Jobs { env: move env, watch: move watch, stop: move stop, editor: move editor, pending: Vec.new_linear<Job>() }
 }
 
 // One turn owns one signal watcher. Observe it on the host thread, never in
@@ -69,11 +70,7 @@ priv fn record_job(session: str, id: u64, program: str, path: str, start: u64, r
         ",\"cpu_seconds\":${std.json.encode(cpu)},\"$key\":$peak"
     } else { "" }
     let data = "{\"output_file\":${std.json.encode(path)},\"command\":${std.json.encode(label)},\"duration_s\":${std.json.encode(elapsed)},\"cpu\":null,\"ram\":null,\"members\":[],\"job_id\":$id,\"exit_code\":${result.code},\"reason\":${std.json.encode(result.reason)}$totals}"
-    let row = "{\"ts\":${now_ms() / 1000},\"kind\":\"notebook_job\",\"data\":$data}\n"
-    let file = std.sys.Fs.open(std.path.join(session, "events.jsonl"), .Append)?
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.lock(file, .Exclusive)?
-    std.sys.Fs.write_all(file, row)?
+    event_row(session, "notebook_job", data)?
 }
 
 priv fn finish_job(data: [u8], cancelled: bool) -> JobResult {
@@ -175,7 +172,11 @@ priv fn end_job(move job: Job) {
 }
 
 priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
-    let Jobs { pending, watch, stop, .. } = move jobs
+    let Jobs { pending, watch, stop, editor, .. } = move jobs
+    if move editor is .Some(u) {
+        let Updates { out, .. } = move u
+        std.sync.Sink.release(move out)
+    }
     if move stop is .Some(channel) { std.sync.Channel.release(move channel) }
     for item in pending.view_linear() { item.stop.close() }
     for item in move pending { end_job(move item) }

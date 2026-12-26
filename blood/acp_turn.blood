@@ -1,0 +1,115 @@
+/// As in src/acp/mod.rs, move a whole lane into a turn. The worker marks
+/// completion before enqueuing the reply, so the next request cannot race
+/// the handoff. Only a matching session/cancel closes the interrupt channel.
+namespace freehands
+
+priv linear struct ActiveTurn {
+    priv sid: str
+    priv cancel: std.sync.Sink<()>
+    priv done: std.sync.Channel<()>
+    priv thread: std.sys.Thread<Lane>
+}
+
+priv linear struct TurnTask {
+    priv lane: Lane
+    priv id: str
+    priv done: std.sync.Sink<()>
+    priv output: std.sync.Sink<str>
+    priv jobs: Jobs
+    priv defaults: EditorDefaults
+    priv prompt: EditorPrompt
+}
+
+priv fn join_turn(move run: ActiveTurn) -> Lane {
+    let ActiveTurn { cancel, done, thread, .. } = move run
+    cancel.close()
+    std.sync.Sink.release(move cancel)
+    let lane = std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move done)
+    lane
+}
+
+priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs {
+    DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    if stopping(jobs) { fail ModelError.Interrupted }
+    let policy = model_policy(lane.record.meta.model, d.cfg)?
+    if lane.prefix.items.is_empty() { lane.prefix.items.push(message("developer", lane.context)) }
+    lane.prefix.items.push(message("user", prompt.text, prompt.images))
+    lane.prefix.hash = .Some(mirror(lane.record.dir, lane.prefix.items, lane.prefix.hash)?)
+    append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
+    save_meta(lane.record, lane.usage)?
+    let conn = lane.socket.take() ?? connect_responses(d.port)?
+    errdefer http.WsConn.abort(move conn)
+    let result = run_model(d.options, policy, d.modes, lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.times)?
+    let previous = std.mem.replace(mut lane.socket, .Some(move conn))
+    if move previous is .Some(old) { http.WsConn.abort(move old) }
+    result
+}
+
+priv fn stop_reason(reason: str) -> Result<str, RpcError> {
+    .Ok("{\"stopReason\":\"$reason\"}")
+}
+
+priv fn run_editor_task(move task: TurnTask) -> Lane needs {
+    DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} {
+    let TurnTask { lane, jobs, id, output, done, defaults, prompt } = move task
+    defer std.sync.Sink.release(move done)
+    defer std.sync.Sink.release(move output)
+    let reply = try {
+        let answer = editor_turn(mut lane, mut jobs, defaults, prompt)?
+        stop_reason(if answer.refused { "refusal" } else { "end_turn" })
+    } catch {
+        ModelError.Interrupted => stop_reason("cancelled")
+        ModelError.Filtered => stop_reason("refusal")
+        ModelError.Limit => stop_reason("max_tokens")
+        ModelError.Steps => stop_reason("max_turn_requests")
+        ModelError.Closed { .. } => .Err(RpcError { reason: "Model connection interrupted. Check completed work before resuming." })
+        _ => .Err(RpcError { reason: "Turn failed. Check Freehands credentials, model and session logs." })
+    }
+    let stopped = stopping(jobs)
+    close_jobs(move jobs)
+    if lane.socket is .None { lane.times = SocketTimes {} }
+    if stopped || reply is .Err(_) {
+        let pending = !paired(lane.prefix.items)
+        if pending { let _ = repair(mut lane.prefix.items) }
+        lane.prefix.items.push(message("developer", "[harness] Previous turn interrupted."))
+        let _ = (try event_row(lane.record.dir, "turn_interrupted", "{}")).ok()
+        if stopped { reply = stop_reason("cancelled") }
+        if (try finish_response(lane.record, mut lane.prefix, lane.usage, pending)) is .Err(_) { reply = .Err(RpcError {}) }
+    }
+    let _ = done.send(())
+    let _ = output.send(rpc_reply(id, reply))
+    lane
+}
+
+priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt) needs {
+    DarwinProcesses, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { RpcError } {
+    let lane = e.ready.swap_remove(index) ?? fail RpcError {}
+    let sid = lane.record.meta.id.clone()
+    let budget = editor_budget(lane.record.meta.model, e.defaults.options.window, e.defaults.cfg)
+    let done = std.sync.Channel.new<()>(1)
+    let stop = std.sync.Channel.new<()>(1)
+    let cancel = stop.sink()
+    let updates = Updates { out: e.output.share(), sid: sid.clone(), budget }
+    let jobs = job_pool(.None, std.sys.Env.vars(), .Some(move stop), .Some(move updates))
+    let task = TurnTask { lane: move lane, id: id.clone(), jobs: move jobs, defaults: e.defaults.clone(),
+        prompt: prompt.clone(), output: e.output.share(), done: done.sink() }
+    let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_editor_task) {
+        .Ok(handle) => handle
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let TurnTask { lane: old, done: notify, output, jobs: unused, .. } = move arg
+            e.ready.push_linear(move old)
+            close_jobs(move unused)
+            std.sync.Sink.release(move output)
+            std.sync.Sink.release(move notify)
+            std.sync.Sink.release(move cancel)
+            std.sync.Channel.release(move done)
+            fail RpcError {}
+        }
+    }
+    e.busy.push_linear(ActiveTurn { sid, thread: move thread, done: move done, cancel: move cancel })
+}

@@ -23,7 +23,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             "--self-continuation" | "--self-continuation=true" => e.continuation = true
             "--self-continuation=false" => e.continuation = false
             "--json" => e.json = true
-            "--auth" | "--memory" | "--tool" | "--auto-providers" | "--home" | "--model" | "--effort" | "--max-turns" => {
+            "--auth" | "--memory" | "--tool" | "--auto-providers" | "--home" | "--model" | "--effort" | "--context-window" | "--max-turns" => {
                 if i >= args.len() || args[i].is_empty() { fail Usage {} }
                 let value = args[i].clone()
                 i += 1
@@ -32,6 +32,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                     "--auth" => e.auth = value
                     "--memory" => e.memory = value
                     "--model" => e.model = value
+                    "--context-window" => { e.window = .Some(std.num.parse_u64(value) ?? fail Usage {}); if e.window == .Some(0) { fail Usage {} } }
                     "--effort" => e.effort = value
                     "--tool" if e.tool.is_empty() => e.tool = value
                     "--auto-providers" if e.providers is .None => e.providers = .Some(value)
@@ -74,15 +75,16 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
 }
 
 priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses,
-    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let path = output_path(r.dir, turn, i)
+    let tool_id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
     let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
     match planned {
         .Invalid { text } => return text.clone()
         .Help { index } => {
             let p = modes.modes[index]
-            let instructions = provider_instructions(p, r.dir) ?? fail ModelError.Worker
+            let instructions = provider_instructions(p, r.dir, jobs.env) ?? fail ModelError.Worker
             row.output = instructions.replace("Your only tool is", "This provider is")
             row.text = "${provider_label(p)} provider help"
             row.command = "help ${p.name}"
@@ -90,9 +92,19 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
         }
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
+            if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell)? }
             let timed = read ?? {
                 let start = std.sys.Clock.now()
-                let outcome = invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)?
+                let outcome = try { invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)? } catch {
+                    ModelError.Interrupted => {
+                        let data = """
+                        {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(cell.code)},"exit_code":124,"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(std.sys.Clock.now().saturating_sub(start).to_f64()/1e9)}}
+                        """
+                        let _ = (try event_row(r.dir, "tool_call", data.trim())).ok()
+                        fail ModelError.Interrupted
+                    }
+                    _ => ?
+                }
                 TimedOutcome { result: outcome, elapsed: std.sys.Clock.now().saturating_sub(start) }
             }
             let outcome = timed.result
@@ -105,6 +117,12 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
             row.text = "$title · exit ${outcome.status} · ${elapsed}s"
             row.exit = outcome.status
             row.output = outcome.output
+            let seconds = timed.elapsed.to_f64() / 1e9
+            let data = """
+            {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(row.command)},"exit_code":${row.exit},"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(seconds)}}
+            """
+            event_row(r.dir, "tool_call", data.trim())?
+            if jobs.editor is .Some(u) { editor_emit(u, completed_call(tool_id, row.output, row.exit))? }
         }
     }
     row.ts = now_ms() / 1000
@@ -123,29 +141,47 @@ priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTot
 priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, r: Recording, context: str) -> u8 needs { DarwinProcesses,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    let prompt = solo_prompt(modes, r.dir) ?? fail ModelError.Worker
-    let tools: Vec<std.json.Value> = []
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
     let jobs = job_pool(.Some(move watch), std.sys.Env.vars())
     defer close_jobs(move jobs)
-    let slots = Vec.new_linear<Option<Interpreter>>()
-    defer close_slots(move slots)
-    for p in modes.modes {
-        tools.push(headless_schema(p, modes.auto)?)
-        slots.push_linear(.None)
-    }
     let prefix = begin_save(r, o.prompt, context)?
     let conn = connect_responses(port)?
     defer http.WsConn.abort(move conn)
+    let usage = UsageTotals {}
+    let times = SocketTimes {}
+    let result = run_model(o, policy, modes, r, mut jobs, mut prefix, mut usage, mut conn, mut times)?
+    let line = final_answer(o, r, modes, usage, result.calls, result.answer)
+    std.sys.Stdio.write_out("$line\n")?
+    if result.refused { 1 } else { 0 }
+}
+
+priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
+
+priv fn run_model(o: ExecOptions, policy: ModelPolicy, modes: Route, r: Recording, mut jobs: Jobs,
+    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes) -> TurnResult needs {
+    DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let prompt = solo_prompt(modes, r.dir, jobs.env) ?? fail ModelError.Worker
+    let tools: Vec<std.json.Value> = []
+    let slots = Vec.new_linear<Option<Interpreter>>()
+    defer close_slots(move slots)
+    for p in modes.modes {
+        tools.push(tool_schema(p, modes.auto, modes.interactive)?)
+        slots.push_linear(.None)
+    }
     let previous = ""
     let start: u64 = 0
-    let usage = UsageTotals {}
+    let initial = usage.calls
     let calls: u64 = 0
-    while usage.calls < o.max_turns {
+    while usage.calls - initial < o.max_turns {
         let body = request_body(r, policy, tools, prompt, prefix.items, start, previous)
-        let (response, deltas) = socket_response(mut conn, body, jobs.watch)?
+        let (response, deltas) = api_call(mut conn, mut times, jobs, r, body)?
         let accepted = envelope(response, prefix.items)?
         account(mut usage, policy, response)
+        if jobs.editor is .Some(u) {
+            if deltas.is_empty() && !accepted.text.is_empty() { editor_emit(u, text_chunk("agent_message_chunk", accepted.text))? }
+            editor_usage(u, usage)?
+        }
         begin_response(r, mut prefix, response, accepted)?
         if o.continuation {
             previous = field(response, "id")
@@ -156,9 +192,10 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
         let results: Vec<Option<TimedOutcome>> = []
         for call in accepted.calls { pending_calls.push(arguments(modes, call)); results.push(.None) }
         let limit = o.parallel_reads ?? 4
+        let chars = 0u64
         let first = 0u64
         while first < pending_calls.len() {
-            if interrupted(jobs.watch) { fail ModelError.Interrupted }
+            if stopping(jobs) { fail ModelError.Interrupted }
             let end = if limit > 1 { wave_end(pending_calls, first) } else { first }
             if end > first + 1 {
                 inspect_wave(pending_calls, first, end, limit, modes, r, usage.calls, jobs, mut results)?
@@ -166,22 +203,25 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
             for i in first..std.num.max(first + 1, end) {
                 let call = accepted.calls[i]
                 let output = dispatch(mut jobs, mut slots, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
+                if modes.interactive {
+                    for j in 0..output.len() { if boundary(output, j) { chars += 1 } }
+                }
                 prefix.items.push(tool_output(call.id, output))
             }
             first = std.num.max(first + 1, end)
         }
         for note in notes { prefix.items.push(message("developer", note)) }
-        prefix.items.push(message("developer", compact_meter(usage, r.meta.started)))
+        let meter = if jobs.editor is .Some(u) { editor_meter(usage, u.budget, r.meta.started, chars) }
+            else { compact_meter(usage, r.meta.started) }
+        prefix.items.push(message("developer", meter))
         let pending = !accepted.calls.is_empty()
         finish_response(r, mut prefix, usage, pending)?
         if !pending {
             let answer = if deltas.is_empty() { accepted.text } else { deltas }
-            let line = final_answer(o, r, modes, usage, calls, answer)
-            std.sys.Stdio.write_out("$line\n")?
-            return if accepted.refused { 1 } else { 0 }
+            return TurnResult { refused: accepted.refused, calls, answer }
         }
     }
-    fail ModelError.Limit
+    fail ModelError.Steps
 }
 
 priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
@@ -190,17 +230,8 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     let o = options.exec.clone()
     let cfg = config(home)?
     let modes = route(o, cfg, registry(home)?)?
-    if options.command == .Acp { fail provider_error("ACP transport not yet available") }
     if o.auth != "api" || o.memory != "self" { fail provider_error("Blood exec currently requires --auth api and --memory self") }
     let port = loopback_port(std.sys.Env.var("OPENAI_BASE_URL") ?? "")?
-    if o.prompt == "-" {
-        let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
-        o.prompt = raw.into_str() ?? fail provider_error("Expected UTF-8")
-    }
-    if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
-    let cwd = std.sys.Fs.resolve(".")?
-    let context = solo_context(modes, home, cwd)
-    let id = std.Uuid.v4() ?? fail provider_error("session UUID")
     if o.parallel_reads is .None {
         if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {
             o.parallel_reads = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid parallel reads"))
@@ -213,6 +244,15 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     if o.effort.is_empty() { o.effort = "medium" }
     if o.model.is_empty() { o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? field(cfg, "openai_model") }
     if o.model.is_empty() { o.model = "gpt-6.3-astra" }
+    if options.command == .Acp { return serve_editor(home, o, port, cfg, modes)? }
+    if o.prompt == "-" {
+        let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
+        o.prompt = raw.into_str() ?? fail provider_error("Expected UTF-8")
+    }
+    if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
+    let cwd = std.sys.Fs.resolve(".")?
+    let context = solo_context(modes, home, cwd)
+    let id = std.Uuid.v4() ?? fail provider_error("session UUID")
     let policy = model_policy(o.model, cfg)?
     let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?
     defer close_recording(move r)

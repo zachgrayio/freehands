@@ -26,10 +26,10 @@ priv fn connect_responses(port: u16) -> http.WsConn needs {
     http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 15_000)) ?? fail ModelError.Connect
 }
 
-priv fn socket_response(mut conn: http.WsConn, body: str, watch: Option<std.sys.SignalWatcher>) -> (std.json.Value, str) needs {
+priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs) -> (std.json.Value, str) needs {
     std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
-    if interrupted(watch) { fail ModelError.Interrupted }
+    if stopping(jobs) { fail ModelError.Interrupted }
     if body.len() > 32 << 20 { fail ModelError.Limit }
     conn.send_text(body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
     let state = StreamState {}
@@ -37,7 +37,7 @@ priv fn socket_response(mut conn: http.WsConn, body: str, watch: Option<std.sys.
     let budget: u64 = 32 << 20
     let deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
     loop {
-        if interrupted(watch) { fail ModelError.Interrupted }
+        if stopping(jobs) { fail ModelError.Interrupted }
         let slice = std.num.min(deadline, std.sys.Clock.now().saturating_add(INTERRUPT_SLICE))
         let event = try { conn.next_event(slice)? } catch {
             http.WsConnError.Transport(.Timeout) => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
@@ -47,11 +47,24 @@ priv fn socket_response(mut conn: http.WsConn, body: str, watch: Option<std.sys.
         let data = match move event {
             .Some(.Message(.Text(text))) => text
             .Some(.Ping(_)) | .Some(.Pong(_)) => continue
+            .Some(.Closed(.Clean(.Status { code, .. }))) => fail ModelError.Closed { code }
+            .Some(.Closed(.Clean(.NoStatus))) => fail ModelError.Closed { code: 1005 }
+            .Some(.Closed(.Abnormal)) => fail ModelError.Closed { code: 1006 }
             _ => fail ModelError.Truncated
         }
         if data.len() > budget { fail ModelError.Limit }
         budget -= data.len()
-        match model_event(mut state, data)? {
+        let update = model_event(mut state, data)?
+        if jobs.editor is .Some(editor) {
+            if update is .Text { delta } { editor_emit(editor, text_chunk("agent_message_chunk", delta))? }
+            else if update is .Ignore && data.contains("reasoning_summary_text.delta") {
+                let event = std.json.Value.parse(data) ?? fail ModelError.Malformed
+                if field(event, "type") == "response.reasoning_summary_text.delta" {
+                    editor_emit(editor, text_chunk("agent_thought_chunk", field(event, "delta")))?
+                }
+            }
+        }
+        match move update {
             .Text { delta } => answer.push(delta)
             .Complete { response } => return (response, answer)
             .Ignore => ()

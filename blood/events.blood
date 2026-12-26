@@ -1,0 +1,46 @@
+/// Session event log. Keep model socket diagnostics numeric: server-supplied
+/// close reasons must not be persisted or returned to an editor.
+namespace freehands
+
+priv fn event_row(dir: str, kind: str, data: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let row = "{\"ts\":${now_ms() / 1000},\"kind\":${std.json.encode(kind)},\"data\":$data}\n"
+    let file = std.sys.Fs.open(std.path.join(dir, "events.jsonl"), .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, .Exclusive)?
+    append_locked(file, row)?
+}
+
+priv fn append_locked(fd: std.os.Fd, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if stat.kind != .File { fail std.sys.io(.Invalid, "Expected regular log file") }
+    let done = 0u64
+    while done < data.len() {
+        let n = std.sys.Fs.write_at(fd, stat.len + done, data[done..data.len()])?
+        if n == 0 { fail std.sys.io(.Invalid, "short journal write") }
+        done += n
+    }
+}
+
+priv struct SocketTimes {
+    priv opened: u64 = 0
+    priv last: u64 = 0
+}
+
+priv fn api_call(mut conn: http.WsConn, mut times: SocketTimes, jobs: Jobs, r: Recording, body: str) -> (std.json.Value, str) needs {
+    std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Process,
+} fails { ModelError } {
+    let now = std.sys.Clock.now()
+    let reused = times.last != 0
+    let idle = if reused { now.saturating_sub(times.last) / 1_000_000 } else { 0u64 }
+    if !reused { times.opened = now }
+    defer { times.last = std.sys.Clock.now() }
+    try { socket_response(mut conn, body, jobs)? } catch {
+        ModelError.Closed { code } => {
+            let age = std.sys.Clock.now().saturating_sub(times.opened) / 1_000_000
+            let error = "WebSocket closed (code $code); phase=waiting request_bytes=${body.len()} reused=$reused idle_ms=$idle socket_age_ms=$age"
+            let _ = (try event_row(r.dir, "api_error", "{\"error\":${std.json.encode(error)}}")).ok()
+            fail ModelError.Closed { code }
+        }
+        _ => ?
+    }
+}

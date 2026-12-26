@@ -127,11 +127,12 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
     } else if request.description.trim_view().is_empty() {
         request.description = tool_title(cell.code)
     }
-    let reply = exchange(mut worker.child, std.json.encode(request), deadline, { => stopping(jobs) })?
+    let preview = Preview { next: std.sys.Clock.now().saturating_add(200_000_000) }
+    let reply = exchange(mut worker.child, std.json.encode(request), deadline, { => editor_progress(jobs, output, mut preview) })?
     while field(reply, "type") == "job" && p.capabilities.managed_jobs {
         let payload = reply.get_view("request") ?? fail WireError.Invalid
         let result = handle_job(mut jobs, p.name, cwd, session, cell, payload, deadline)?
-        reply = exchange(mut worker.child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { => stopping(jobs) })?
+        reply = exchange(mut worker.child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { => editor_progress(jobs, output, mut preview) })?
     }
     let done = completed(p.capabilities, reply)?
     if p.capabilities.persistent { drain_helpers(mut worker.child, worker.leader, worker.pinned)? }

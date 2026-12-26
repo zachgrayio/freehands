@@ -1,0 +1,103 @@
+/// src/acp/updates.rs. Send only public content and basename-derived tool
+/// IDs. Historical calls are reports, never instructions to execute again.
+namespace freehands
+
+priv linear struct Updates {
+    priv sid: str
+    priv out: std.sync.Sink<str>
+    priv budget: EditorBudget
+}
+
+priv fn notification(sid: str, update: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${std.json.encode(sid)},\"update\":$update}}\n"
+}
+
+priv fn editor_emit(u: Updates, update: str) fails { ModelError } {
+    if update.len() > 60 << 20 || u.out.send(notification(u.sid, update)) is .Err(_) { fail ModelError.Interrupted }
+}
+
+priv fn text_chunk(kind: str, text: str) -> str {
+    "{\"sessionUpdate\":\"$kind\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}"
+}
+
+priv fn tool_content(text: str) -> str {
+    if text.is_empty() { return "[]" }
+    "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}]"
+}
+
+priv fn completed_call(id: str, text: str, exit: i32, history: Option<str> = .None) -> str {
+    let kind = if history is .Some(title) { "\"tool_call\",\"title\":${std.json.encode(title)}" } else { "\"tool_call_update\"" }
+    let status = if exit == 0 { "completed" } else { "failed" }
+    """
+    {"sessionUpdate":$kind,"toolCallId":${std.json.encode(id)},"kind":"execute","status":"$status","content":${tool_content(text)},"locations":[],"rawOutput":{"exitCode":$exit}}
+    """
+}
+
+priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell) fails { ModelError } {
+    let title = if cell.description.trim_view().is_empty() { provider_label(p) } else { cell.description.clone() }
+    let code = if cell.action == .Eval || cell.action == .Inspect { ",\"code\":${std.json.encode(cell.code)}" } else { "" }
+    editor_emit(u, """
+    {"sessionUpdate":"tool_call","toolCallId":${std.json.encode(id)},"title":${std.json.encode(title)},"kind":"execute","status":"in_progress","rawInput":{"action":${std.json.encode(cell.action)}$code}}
+    """)?
+}
+
+priv fn editor_usage(u: Updates, totals: UsageTotals) fails { ModelError } {
+    let cost = if totals.priced != totals.calls { "" } else { ",\"cost\":{\"amount\":${std.json.encode(totals.cost)},\"currency\":\"USD\"}" }
+    editor_emit(u, "{\"sessionUpdate\":\"usage_update\",\"used\":${totals.context},\"size\":${u.budget.size}$cost}")?
+}
+
+priv fn replay_editor(record: Recording, out: std.sync.Sink<str>) needs { std.sys.Fs, std.sys.Random } fails { RpcError } {
+    let failed = false
+    let sid = record.meta.id
+    replay(record.dir, |row, _| {
+        let update = match row.role {
+            "user" => {
+                for url in row.images {
+                    if !url.starts_with("data:") { continue }
+                    let end = url.find(";base64,") ?? continue
+                    if end < 5 { continue }
+                    let mime = std.json.encode(url[5..end].clone())
+                    let data = std.json.encode(url[end+8..url.len()].clone())
+                    let image = "{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"image\",\"mimeType\":$mime,\"data\":$data}}"
+                    if out.send(notification(sid, image)) is .Err(_) { failed = true; return false }
+                }
+                if row.text.is_empty() { return true }
+                text_chunk("user_message_chunk", row.text)
+            }
+            "assistant" => text_chunk("agent_message_chunk", row.text)
+            "tool" => {
+                let id = std.Uuid.v4() ?? { failed = true; return false }
+                completed_call(id.text(), row.output, row.exit, .Some(row.text.clone()))
+            }
+            _ => return true
+        }
+        if out.send(notification(sid, update)) is .Err(_) { failed = true; return false }
+        true
+    }) ?? fail RpcError {}
+    if failed { fail RpcError {} }
+}
+
+/// As in the reference Editor, progress replaces the previous preview. It
+/// must never hold up the worker or compete with a final update for space.
+priv struct Preview { priv next: u64, priv sent: u64 = 0 }
+
+priv fn editor_progress(jobs: Jobs, path: str, mut preview: Preview) -> bool needs {
+    std.sys.Clock, std.sys.Fs, std.sys.Process,
+} {
+    if stopping(jobs) { return true }
+    if jobs.editor is .Some(u) && preview.sent < 40000 && std.sys.Clock.now() >= preview.next {
+        preview.next = std.sys.Clock.now().saturating_add(200_000_000)
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+        defer std.sys.Fs.close_quiet(move fd)
+        if (std.sys.Fs.stat_fd(fd) ?? return false).kind != .File { return false }
+        let bytes = std.bytes.Bytes.new()
+        let size = std.sys.Fs.read_at(fd, 0, 40000, mut bytes) ?? return false
+        if size <= preview.sent { return false }
+        let file = std.path.file_name_in(std.path.host_flavor(), path) ?? return false
+        let id = "${u.sid}:$file"
+        let content = tool_content(bytes.into_str_lossy())
+        let update = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":${std.json.encode(id)},\"content\":$content}"
+        if u.out.try_send(notification(u.sid, update)) is .Ok(_) { preview.sent = size }
+    }
+    false
+}

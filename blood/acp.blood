@@ -1,0 +1,193 @@
+/// ACP v1 dispatcher. An idle session owns a Lane; while busy the turn
+/// thread owns it, with only a cancellation handle left in the dispatcher.
+namespace freehands
+
+priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.1.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":false,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
+
+priv struct EditorDefaults {
+    priv home: str
+    priv options: ExecOptions
+    priv modes: Route
+    priv cfg: std.json.Value
+    priv port: u16
+    priv auth: bool
+}
+
+priv linear struct Dispatcher {
+    priv defaults: EditorDefaults
+    priv initialized: bool = false
+    priv busy: Vec<ActiveTurn>
+    priv ready: Vec<Lane>
+    priv output: std.sync.Sink<str>
+}
+
+priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let Dispatcher { ready, busy, output, .. } = move e
+    for task in busy.view_linear() { task.cancel.close() }
+    for task in move busy { release_lane(join_turn(move task)) }
+    for lane in move ready { release_lane(move lane) }
+    output.close()
+    std.sync.Sink.release(move output)
+}
+
+priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs {
+    DarwinProcesses, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} fails { RpcError } {
+    if method == "initialize" {
+        let version = count(args, "protocolVersion") ?? fail bad_params()
+        if version > 65535 { fail bad_params() }
+        if e.initialized || version == 0 { fail bad_request() }
+        e.initialized = true
+        return .Some(ACP_INIT)
+    }
+    if !e.initialized { fail bad_request() }
+    let methods: Vec<str> = ["auth/status", "session/new", "session/delete", "session/resume", "session/load", "session/list", "session/close", "session/prompt", "session/set_title", "session/set_config_option"]
+    if !methods.contains(method) {
+        fail RpcError { code: -32601, reason: "Method not found" }
+    }
+    if !args.is_object() { fail bad_params() }
+    if method == "auth/status" {
+        let state = if e.defaults.auth { "authenticated" } else { "unauthenticated" }
+        return .Some("{\"state\":\"$state\"}")
+    }
+    if method == "session/list" { return .Some(list_page(e.defaults.home, args)?) }
+    let fresh = method == "session/new"
+    let sid = if fresh { "" } else { required_text(args, "sessionId")? }
+    let j = e.busy.len_linear()
+    while j > 0 {
+        j -= 1
+        let selected = e.busy.view_linear()[j].sid == sid
+        if e.busy.view_linear()[j].done.len() > 0 || selected && method == "session/close" {
+            let active = e.busy.swap_remove(j) ?? fail RpcError {}
+            e.ready.push_linear(join_turn(move active))
+        } else if selected { fail busy(sid) }
+    }
+    let d = e.defaults
+    let index = 0u64
+    while index < e.ready.len_linear() && e.ready.view_linear()[index].record.meta.id != sid { index += 1 }
+    let open = index < e.ready.len_linear()
+    let root = std.path.join(d.home, "sessions")
+    match method {
+        "session/close" => {
+            if open { release_lane(e.ready.swap_remove(index) ?? fail RpcError {}) }
+            .Some("{}")
+        }
+        "session/delete" => {
+            let uuid = full_id(sid)?
+            if open { fail busy(sid) }
+            if metadata(root, sid) is .Some(selected) {
+                try { remove_session(d.home, selected, uuid, false)? } catch {
+                    std.sys.IoError { kind, path } => fail storage_error(sid, std.sys.IoError { kind, path })
+                }
+            }
+            .Some("{}")
+        }
+        "session/set_title" => {
+            let _ = full_id(sid)?
+            let title = field(args, "title").trim()
+            if title.is_empty() || picker_title(title) != title || single(title) != title { fail bad_params() }
+            let result = try {
+                if open { update_property(std.path.join(root, sid), "title", title)? }
+                else {
+                    let row = metadata(root, sid) ?? fail std.sys.io(.NotFound, sid)
+                    rename_session(d.home, row, title)?
+                }
+            }
+            if result is .Err(error) { fail storage_error(sid, error) }
+            if open {
+                let lane = e.ready.swap_remove(index) ?? fail RpcError {}
+                lane.record.meta.title = title.clone()
+                e.ready.push_linear(move lane)
+            }
+            .Some("{\"title\":${std.json.encode(title)}}")
+        }
+        "session/set_config_option" => {
+            let lane = e.ready.swap_remove(index) ?? fail missing(sid)
+            defer e.ready.push_linear(move lane)
+            .Some(configure(mut lane.record, d.cfg, args)?)
+        }
+        "session/new" | "session/load" | "session/resume" => {
+            if !fresh { let _ = full_id(sid)? }
+            for key in ["systemPrompt", "additionalDirectories", "configOptions", "mcpServers"] {
+                if args.get_view(key) is .Some(v) && !v.is_null() && (key == "systemPrompt" || !v.is_array() || v.len() != 0) { fail bad_params() }
+            }
+            let cwd = required_text(args, "cwd")?
+            if !absolute_dir(cwd) || (std.sys.Fs.stat(cwd) ?? fail bad_params()).kind != .Dir { fail bad_params() }
+            if open {
+                let record = e.ready.view_linear()[index].record
+                if record.meta.cwd != cwd { fail wrong_folder() }
+                if method == "session/load" { replay_editor(record, e.output)? }
+                return .Some(acp_config(record.meta, d.cfg))
+            }
+            if e.ready.len_linear() + e.busy.len_linear() >= 64 { fail RpcError { code: 1002, reason: "Too many open sessions or pending requests" } }
+            let context = solo_context(d.modes, d.home, cwd)
+            let lane = if fresh { fresh_lane(d.home, cwd, d.options, context)? } else { reopen(d.home, sid, cwd, context)? }
+            errdefer release_lane(move lane)
+            if method == "session/load" { replay_editor(lane.record, e.output)? }
+            let config = acp_config(lane.record.meta, d.cfg, fresh)
+            e.ready.push_linear(move lane)
+            .Some(config)
+        }
+        "session/prompt" => {
+            if !open { fail missing(sid) }
+            let prompt = editor_prompt(args)?
+            launch_turn(mut e, index, id, prompt)?
+            .None
+        }
+        _ => fail RpcError { code: -32601, reason: "Method not found" }
+    }
+}
+
+priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs {
+    DarwinProcesses, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} {
+    let msg = match move frame {
+        .Ok(value) => value
+        .Err(error) => return .Some(rpc_reply("null", .Err(error)))
+    }
+    let method = required_text(msg, "method") ?? return .Some(rpc_reply("null", .Err(bad_request())))
+    if field(msg, "jsonrpc") != "2.0" { return .Some(rpc_reply("null", .Err(bad_request()))) }
+    let args = msg.get("params") ?? std.json.object().finish()
+    let key = msg.get_view("id") ?? {
+        if method == "session/cancel" {
+            for active in e.busy.view_linear() { if active.sid == field(args, "sessionId") { active.cancel.close() } }
+        }
+        return .None
+    }
+    if !key.is_null() && !key.is_str() && key.as_i64() is .None { return .Some(rpc_reply("null", .Err(bad_request()))) }
+    let id = std.json.encode(key)
+    match try editor_request(mut e, id, method, args) {
+        .Ok(.None) => .None
+        .Ok(.Some(value)) => .Some(rpc_reply(id, .Ok(value)))
+        .Err(error) => .Some(rpc_reply(id, .Err(error)))
+    }
+}
+
+priv fn serve_editor(home: str, options: ExecOptions, port: u16, cfg: std.json.Value, modes: Route) -> u8 needs {
+    DarwinProcesses, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
+} fails { std.sys.IoError } {
+    let lines = std.sync.Channel.new<str>(4)
+    let output = lines.sink()
+    let writer = match std.sys.Thread.spawn(move lines, std.sys.Thread.Options {}, write_editor) {
+        .Ok(handle) => handle
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            std.sync.Channel.release(move arg)
+            std.sync.Sink.release(move output)
+            fail provider_error("ACP output thread")
+        }
+    }
+    defer std.sys.Thread.join(move writer)
+    let auth = std.sys.Env.var_non_empty("OPENAI_API_KEY") is .Some(_)
+    let defaults = EditorDefaults { home: home.clone(), options: options.clone(), modes: modes.clone(), cfg: cfg.clone(), port, auth }
+    defaults.modes.interactive = true
+    let e = Dispatcher { defaults, output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
+    defer shutdown_editor(move e)
+    let bytes = std.bytes.Bytes.new()
+    let eof = false
+    loop {
+        let frame = acp_line(mut bytes, mut eof) ?? break
+        if receive_editor(mut e, move frame) is .Some(reply) && e.output.send(reply) is .Err(_) { break }
+    }
+    0
+}

@@ -1,0 +1,62 @@
+/// src/acp/prompt.rs. Resource links are labels, never paths to open.
+namespace freehands
+
+priv struct EditorPrompt { priv text: str, priv images: Vec<str> }
+
+priv fn required_text(item: std.json.Value, key: str) -> str fails { RpcError } {
+    let value = item.get_view(key) ?? fail bad_params()
+    value.as_str() ?? fail bad_params()
+}
+
+priv fn image_data(mime: str, data: str, mut images: Vec<str>) fails { RpcError } {
+    if images.len() >= 8 { fail bad_params() }
+    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? fail bad_params()
+    let valid = match mime {
+        "image/png" => bytes.len() >= 8 && std.bytes.eq(bytes[0..8], b"\x89PNG\r\n\x1a\n")
+        "image/jpeg" => bytes.len() >= 3 && std.bytes.eq(bytes[0..3], b"\xff\xd8\xff")
+        "image/gif" => bytes.len() >= 6 && (std.bytes.eq(bytes[0..6], b"GIF87a") || std.bytes.eq(bytes[0..6], b"GIF89a"))
+        "image/webp" => bytes.len() >= 12 && std.bytes.eq(bytes[0..4], b"RIFF") && std.bytes.eq(bytes[8..12], b"WEBP")
+        _ => false
+    }
+    if !valid { fail bad_params() }
+    images.push("data:$mime;base64,$data")
+}
+
+priv fn editor_prompt(args: std.json.Value) -> EditorPrompt fails { RpcError } {
+    let blocks = args.get_view("prompt") ?? fail bad_params()
+    if !blocks.is_array() { fail bad_params() }
+    let lines: Vec<str> = []
+    let images: Vec<str> = []
+    for i in 0..blocks.len() {
+        let block = blocks.at(i) ?? fail bad_params()
+        match field(block, "type") {
+            "text" => lines.push(required_text(block, "text")?)
+            "resource_link" => {
+                let uri = required_text(block, "uri")?
+                let name = required_text(block, "name")?
+                lines.push("$name ($uri)")
+            }
+            "image" => image_data(field(block, "mimeType"), field(block, "data"), mut images)?
+            "resource" => {
+                let item = block.get_view("resource") ?? fail bad_params()
+                let uri = required_text(item, "uri")?
+                if item.get_view("text") is .Some(_) {
+                    let text = required_text(item, "text")?
+                    lines.push("$uri:\n$text")
+                } else {
+                    let mime = field(item, "mimeType")
+                    let data = required_text(item, "blob")?
+                    if mime.starts_with("image/") { image_data(mime, data, mut images)?; continue }
+                    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? fail bad_params()
+                    let text = std.text.from_utf8_slice(bytes[0..bytes.len()]) ?? fail bad_params()
+                    if text.contains("\0") { fail bad_params() }
+                    lines.push("$uri:\n$text")
+                }
+            }
+            _ => fail bad_params()
+        }
+    }
+    let text = std.text.join(lines, "\n")
+    if text.trim_view().is_empty() && images.is_empty() { fail bad_params() }
+    EditorPrompt { text, images }
+}

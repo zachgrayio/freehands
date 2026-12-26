@@ -1,0 +1,123 @@
+/// src/acp/{errors,management}.rs. Inventory never opens a notebook, reads
+/// the private transcript, or sends a request to the model service.
+namespace freehands
+
+priv struct RpcError {
+    priv code: i32 = -32603
+    priv reason: str = "Internal error"
+    priv session: Option<str> = .None
+}
+
+priv fn bad_params() -> RpcError { RpcError { code: -32602, reason: "Invalid params" } }
+priv fn bad_request() -> RpcError { RpcError { code: -32600, reason: "Invalid request" } }
+priv fn missing(sid: str) -> RpcError {
+    RpcError { code: -32002, reason: "Resource not found", session: .Some(sid.clone()) }
+}
+priv fn busy(sid: str) -> RpcError {
+    RpcError { code: 1001, reason: "Session is busy; wait for the current operation to finish", session: .Some(sid.clone()) }
+}
+priv fn storage_error(sid: str, error: std.sys.IoError) -> RpcError {
+    match error.kind {
+        .WouldBlock => RpcError { code: 1003, reason: "Session open in another process; close it and retry", session: .Some(sid.clone()) }
+        .NotFound => missing(sid)
+        _ => RpcError {}
+    }
+}
+
+priv fn full_id(sid: str) -> std.Uuid fails { RpcError } {
+    if (try std.Uuid.parse(sid)).ok() is .Some(id) && id.text() == sid { return id }
+    fail RpcError { code: -32602, reason: "Expected a full session UUID" }
+}
+
+priv fn absolute_dir(cwd: str) -> bool {
+    if std.os.target() is .Windows { std.path.is_fully_qualified_win(cwd) } else { std.path.is_abs(cwd) }
+}
+
+priv fn picker_title(text: str) -> str {
+    let at = 0u64
+    for _ in 0..256 {
+        if at == text.len() { break }
+        at += std.bytes.utf8_step(text, at) ?? 1
+    }
+    text[0..at].clone()
+}
+
+priv fn list_page(home: str, args: std.json.Value) -> str needs { std.sys.Fs } fails { RpcError } {
+    let cwd: Option<str> = .None
+    if args.get_view("cwd") is .Some(v) && !v.is_null() {
+        let path = v.as_str() ?? fail bad_params()
+        if !absolute_dir(path) { fail bad_params() }
+        cwd = .Some(path)
+    }
+    let cursor: Option<str> = .None
+    if args.get_view("cursor") is .Some(v) && !v.is_null() { cursor = .Some(v.as_str() ?? fail bad_params()) }
+    let rows = inventory(home, cwd) ?? fail RpcError {}
+    let page: Vec<str> = []
+    let last = ""
+    for m in rows {
+        if !absolute_dir(m.cwd) { continue }
+        if cursor is .Some(key) {
+            if key == m.id { cursor = .None }
+            continue
+        }
+        if page.len() == 50 { return "{\"sessions\":[${std.text.join(page, ",")}],\"nextCursor\":${std.json.encode(last)}}" }
+        last = m.id.clone()
+        let entry = "{\"sessionId\":${std.json.encode(last)},\"cwd\":${std.json.encode(m.cwd)}"
+        if !m.title.is_empty() { entry.push(",\"title\":${std.json.encode(picker_title(m.title))}") }
+        if m.updated <= 9223372036854 {
+            let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: m.updated.to_i64() * 1_000_000 }).replace("Z", "+00:00")
+            entry.push(",\"updatedAt\":\"$stamp\"")
+        }
+        entry.push("}")
+        page.push(entry)
+    }
+    if cursor is .Some(_) { fail bad_params() }
+    "{\"sessions\":[${std.text.join(page, ",")}] }"
+}
+
+priv fn model_choices(cfg: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    let catalog = std.json.Value.parse(models_template) ?? return names
+    for map in [catalog, cfg.get("model_overrides") ?? std.json.object().finish()] {
+        if map is .Object { keys, .. } {
+            for i in 0..keys.len() { if !names.contains(keys[i]) { names.push(keys[i].clone()) } }
+        }
+    }
+    names.sort_by(|a,b| std.Ord.cmp(a,b))
+    names
+}
+
+priv fn efforts() -> Vec<str> { ["low", "medium", "high", "xhigh"] }
+
+priv fn selector(id: str, name: str, category: str, current: str, move values: Vec<str>) -> str {
+    if !values.contains(current) { values.push(current.clone()) }
+    let options: Vec<str> = []
+    for value in values {
+        let quoted = std.json.encode(value)
+        options.push("{\"value\":$quoted,\"name\":$quoted}")
+    }
+    """
+    {"id":"$id","name":"$name","category":"$category","type":"select","currentValue":${std.json.encode(current)},"options":[${std.text.join(options, ",")}]}
+    """
+}
+
+priv fn acp_config(m: Meta, cfg: std.json.Value, fresh: bool = false) -> str {
+    let model = selector("model", "Model", "model", m.model, model_choices(cfg))
+    let effort = selector("effort", "Reasoning effort", "thought_level", m.effort, efforts())
+    let id = if fresh { ",\"sessionId\":${std.json.encode(m.id)}" } else { "" }
+    "{\"configOptions\":[$model,$effort]$id}"
+}
+
+priv fn configure(mut r: Recording, cfg: std.json.Value, args: std.json.Value) -> str needs { std.sys.Fs } fails { RpcError } {
+    let key = field(args, "configId")
+    let value = field(args, "value")
+    let next = r.meta.clone()
+    match key {
+        "model" if value == next.model || model_choices(cfg).contains(value) => next.model = value.clone()
+        "effort" if value == next.effort || efforts().contains(value) => next.effort = value.clone()
+        _ => fail bad_params()
+    }
+    update_property(r.dir, key, value) ?? fail RpcError {}
+    r.meta = next
+    acp_config(r.meta, cfg)
+}

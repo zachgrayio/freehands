@@ -7,6 +7,20 @@ _RUST = "//src/bin:freehands"
 _BLOOD = "//src/bin:blood_test_host"
 
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
+    ("acp", _BLOOD, ["--exact"] + ["sessions::" + case for case in [
+        "invalid_frames_sessions_and_content_do_not_poison_stdio",
+        "session_picker_paginates_equal_timestamps_and_filters_before_paging",
+        "usage_reports_latest_context_and_cumulative_cost_when_known",
+        "usage_reports_self_working_budget_instead_of_full_window",
+        "editor_session_management_roundtrip",
+        "tools_content_and_history_roundtrip_without_reexecution",
+        "concurrent_sessions_reject_overlap_and_cancel_independently",
+        "model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command",
+    ]] + ["reconnect::" + case for case in [
+        "replacing_editor_respects_locks_and_reopens_after_exit",
+        "inactive_ids_and_idempotent_cleanup",
+        "socket_close_after_tool_reports_interruption_without_replay",
+    ]]),
     ("state", _BLOOD, ["management::"]),
     ("mcp", _BLOOD, []),
     ("protocol", _BLOOD, ["--exact"] + ["notebook::plugins::" + case for case in [
@@ -21,6 +35,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "babashka_example_worker",
         "nbb_example_worker",
     ]] + ["notebook::jobs::" + case for case in [
+        "solo_bash_background_work_spans_fresh_shells_and_stops_at_turn_end",
         "launch_failures_release_slots_and_simultaneous_exits_preserve_history",
         "supervisor_unblocks_signals_and_allows_graceful_timeout",
         "cancel_stops_job_tree",
@@ -77,13 +92,13 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
-    data = (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD else []) + [
+    data = (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD and suite in ["acp", "protocol"] else []) + ([
         "//code_modes:bb-launcher",
         "@optional_bb//:bb",
         "@optional_nbb//:node",
         "@optional_nbb//:nbb_bin",
         "@optional_nbb//:nbb_modules",
-    ] if suite == "protocol" else [],
+    ] if suite == "protocol" else []),
     rustc_env = {
         "CARGO_BIN_EXE_freehands": "$(rootpath %s)" % host,
     } | ({

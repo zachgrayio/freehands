@@ -16,7 +16,7 @@ test "exec selects the headless route without interpreting other subcommand argu
 test "headless tools omit editing and description, validate calls independently and do not require stack source" {
     let p = plugin("$MANIFEST\n[capabilities]\npersistent = true\ninspect = true\nstack = true", "demo")?
     let modes = Route { modes: [p.clone()], auto: true }
-    let tool = headless_schema(p, true)?
+    let tool = tool_schema(p, true)?
     let params = tool.get_view("parameters") ?? fail Usage {}
     let props = params.get_view("properties") ?? fail Usage {}
     assert props.get_view("description") is .None && props.get_view("editing") is .None && tool.get_view("strict") is .None

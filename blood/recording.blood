@@ -1,5 +1,4 @@
-/// Fresh SELF sessions only. Never serialize a projection read from another
-/// session. The writer owns the same session.lock as the reference host, and
+/// SELF sessions. Preserve extension fields when updating existing metadata. The writer owns the same session.lock as the reference host, and
 /// the display journal is append-only and independent of model history.
 namespace freehands
 
@@ -8,6 +7,7 @@ priv linear struct Recording {
     priv journal: std.os.Fd
     priv dir: str
     priv meta: Meta
+    priv resumed: bool = false
 }
 
 priv fn close_recording(move r: Recording) needs { std.sys.Fs } {
@@ -39,15 +39,18 @@ priv struct DisplayRow {
     priv tool: str = ""
 }
 
-priv fn append_row(r: Recording, row: DisplayRow) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn append_row(r: Recording, row: DisplayRow, images: Vec<str> = []) needs { std.sys.Fs } fails { std.sys.IoError } {
     let data = if row.role == "user" {
-        "{\"ts\":${row.ts},\"role\":\"user\",\"text\":${std.json.encode(row.text)},\"images\":[]}"
+        "{\"ts\":${row.ts},\"role\":\"user\",\"text\":${std.json.encode(row.text)},\"images\":${std.json.encode(images)}}"
     } else if row.role == "assistant" {
         "{\"ts\":${row.ts},\"role\":\"assistant\",\"text\":${std.json.encode(row.text)}}"
     } else { std.json.encode(row) }
     if data.len() >= 32 << 20 { fail std.sys.io(.Invalid, "journal row exceeds 32 MiB") }
     data.push("\n")
-    std.sys.Fs.write_all(r.journal, data)?
+    if !r.resumed { std.sys.Fs.write_all(r.journal, data)?; return }
+    // The resumed journal is opened NOFOLLOW; append on the verified
+    // descriptor, not by reopening the name with a different set of flags.
+    append_locked(r.journal, data)?
 }
 
 priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -60,7 +63,24 @@ priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Cloc
     meta.cost = u.cost
     meta.cost_unknown = u.calls != u.priced
     meta.updated = now_ms()
-    std.sys.Fs.write_atomic(std.path.join(r.dir, "session.json"), std.json.encode(meta))?
+    let path = std.path.join(r.dir, "session.json")
+    if !r.resumed { std.sys.Fs.write_atomic(path, std.json.encode(meta))?; return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20)?
+    let original = std.json.Value.parse_bytes(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+    if field(original, "id") != meta.id || field(original, "cwd") != meta.cwd { fail std.sys.io(.Invalid, path) }
+    let update = std.json.Value.parse(std.json.encode(meta)) ?? fail std.sys.io(.Invalid, path)
+    let merged = std.json.object()
+    if original is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if update.get_view(keys[i]) is .None { merged.push(keys[i], values[i]) }
+        }
+    }
+    if update is .Object { keys, values } {
+        for i in 0..keys.len() { merged.push(keys[i], values[i]) }
+    }
+    let data = std.json.encode(merged.finish())
+    if data.len() > 1 << 20 { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.write_atomic(path, data)?
 }
 
 priv struct NewSession {

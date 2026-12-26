@@ -4,8 +4,8 @@ namespace freehands
 
 @derive(Show, Eq, Copy)
 priv enum ModelError {
-    Interrupted, Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
-    Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
+    Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
+    Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
 }
 
 priv struct StreamState {

@@ -102,3 +102,37 @@ priv fn account(mut total: UsageTotals, policy: ModelPolicy, response: std.json.
         }
     }
 }
+
+priv struct EditorBudget {
+    priv size: u64
+    priv working: bool
+    priv fallback: bool
+}
+
+priv fn editor_budget(model: str, window: Option<u64>, cfg: std.json.Value) -> EditorBudget {
+    let empty = std.json.object().finish()
+    let catalog = std.json.Value.parse(models_template) ?? empty.clone()
+    let spec = catalog.get(model) ?? empty.clone()
+    let overrides = cfg.get("model_overrides") ?? empty.clone()
+    let local = overrides.get(model) ?? empty.clone()
+    let known = window
+    if known is .None { known = count(local, "context_window") }
+    if known is .None { known = count(cfg, "context_window") }
+    if known is .None { known = count(spec, "context_window") }
+    let size = known ?? 272_000u64
+    let working = count(local, "working_context_window") ?? count(spec, "working_context_window") ?? 0u64
+    let limit = std.num.min(size.saturating_sub(16_384), count(spec, "max_input_tokens") ?? size)
+    let show = working > 0 && working < std.num.min(limit, count(local, "auto_compact_tokens") ?? limit)
+    EditorBudget { size: if show { working } else { size }, working: show, fallback: known is .None }
+}
+
+priv fn editor_meter(u: UsageTotals, budget: EditorBudget, started: u64, chars: u64) -> str needs { std.sys.Clock } {
+    let unit = if budget.working { "working tokens" } else { "tokens" }
+    let cost = if u.priced == u.calls { "est. $$${std.text.fmt_f64_fixed_ties_even(u.cost, 4)}" } else { "cost unknown" }
+    let minutes = (now_ms() / 1000).saturating_sub(started).to_f64() / 60.0
+    let elapsed = std.text.fmt_f64_fixed_ties_even(minutes, 1)
+    let line = "[harness] turn ${u.calls} | context ${u.context} / ${budget.size} $unit | total in ${u.input} (cached ${u.cached}) out ${u.output} | $cost | $elapsed min elapsed"
+    if budget.fallback { line.push(" | fallback window") }
+    if chars > 0 { line.push(" | new tool output ~${(chars+3)/4} tokens") }
+    line
+}

@@ -172,7 +172,7 @@ checks and exports the new session.
 
 ### Compatibility tests and registry commands
 
-`//tests:blood_state`, `//tests:blood_mcp` and `//tests:blood_protocol` compile the
+`//tests:blood_acp`, `//tests:blood_state`, `//tests:blood_mcp` and `//tests:blood_protocol` compile the
 **original Rust tests** with the Blood executable as the host. Their case lists
 in `tests/BUILD.bazel` describe exactly which CLI contracts are covered; the
 original reference suites still run in full. Windows uses the same `_windows`
@@ -187,7 +187,7 @@ source and its tools untouched. See [optional providers](../docs/optional-code-m
 
 `mcp list`, `mcp add NAME --url URL`, `mcp add NAME -- COMMAND [ARGS]...` and
 `mcp remove NAME` share the reference `config.json` and `config.lock`. Registry
-edits do not start servers. MCP calls and the ACP host are not yet ported.
+edits do not start servers. MCP calls are not yet ported.
 
 ### Noninteractive SELF compatibility
 
@@ -228,3 +228,21 @@ Independent `inspect` calls in `exec` run as bounded waves, with the same
 the Rust host. Each inspection owns a fresh interpreter. A live cell or an
 invalid invocation ends the wave; completion order never changes the journal
 or model output order. Both hosts run the same OCaml barrier fixture.
+
+### Editor compatibility
+
+`--auth api --memory self --tool bash acp` serves ACP v1 over stdio with
+`OPENAI_BASE_URL=http://127.0.0.1:PORT/v1`. As in `exec`, only use a trusted
+server and disposable workspaces: **model tools run unsandboxed**. This is
+not yet a replacement for the production host. The preview does not support
+MCP bindings, peering, verified edits, or editor notices. It rejects setup
+with nonempty `mcpServers` rather than silently ignoring them.
+
+The shared `tests/acp` harness covers parallel sessions and cancellation,
+content blocks, tool progress, model budgets and costs, connection loss,
+lock handoff and session management. `session/load` replays public history;
+`session/resume` does not. Both require the full session UUID and original
+working directory. The writer only reopens clean SELF transcript mirrors;
+manual edits, interrupted checkpoints and API-mode history are not adopted.
+Use a separate `FREEHANDS_HOME` for testing. In contrast to `sessions rm`,
+ACP deletion moves the closed session to `trash/` without purging it.

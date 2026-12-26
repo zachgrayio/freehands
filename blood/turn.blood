@@ -13,7 +13,7 @@ priv struct Request {
     priv parallel_tool_calls: bool = false
 }
 
-priv fn message(role: str, text: str) -> std.json.Value {
+priv fn message(role: str, text: str, images: Vec<str> = []) -> std.json.Value {
     let part = std.json.object()
     part.push("type", .Str { value: "input_text" })
     part.push("text", .Str { value: text.clone() })
@@ -21,7 +21,13 @@ priv fn message(role: str, text: str) -> std.json.Value {
     item.push("type", .Str { value: "message" })
     item.push("role", .Str { value: role.clone() })
     let parts = std.buf.new<std.json.Value>()
-    parts.push(part.finish())
+    if !text.is_empty() || images.is_empty() { parts.push(part.finish()) }
+    for image in images {
+        let data = std.json.object()
+        data.push("type", .Str { value: "input_image" })
+        data.push("image_url", .Str { value: image.clone() })
+        parts.push(data.finish())
+    }
     item.push("content", .List { items: move parts })
     item.finish()
 }

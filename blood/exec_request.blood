@@ -11,6 +11,7 @@ priv struct ExecOptions {
     priv parallel_reads: Option<u64> = .None
     priv model: str = ""
     priv prompt: str = ""
+    priv window: Option<u64> = .None
     priv max_turns: u64 = 1000
     priv json: bool = false
     priv effort: str = ""
@@ -18,11 +19,12 @@ priv struct ExecOptions {
 
 priv struct Route {
     priv modes: Vec<Plugin> = []
+    priv interactive: bool = false
     priv auto: bool
 }
 
 priv fn command_only(r: Route) -> bool {
-    !r.auto && r.modes[0].command_description is .Some(_)
+    !r.interactive && !r.auto && r.modes[0].command_description is .Some(_)
 }
 
 priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>) -> Route needs { std.sys.Env } fails { std.sys.IoError } {
@@ -79,9 +81,9 @@ priv fn tool_description(p: Plugin, auto: bool) -> str {
     text
 }
 
-priv fn headless_schema(p: Plugin, auto: bool) -> std.json.Value fails { ModelError } {
+priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false) -> std.json.Value fails { ModelError } {
     let desc = tool_description(p, auto)
-    let params = if !auto && p.command_description is .Some(text) {
+    let params = if !interactive && !auto && p.command_description is .Some(text) {
         desc = text.clone()
         r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","description":"seconds before the command is killed"}},"required":["command"],"additionalProperties":false}"#
     } else {
@@ -95,6 +97,9 @@ priv fn headless_schema(p: Plugin, auto: bool) -> std.json.Value fails { ModelEr
         code.push(".")
         if !p.terminator.is_empty() { code.push(" End with ${p.terminator}.") }
         if auto || caps.stack || caps.pop { code.push(" Use an empty string for other actions.") }
+        let hints = if !interactive { "" } else {
+            r#""description":{"type":"string","description":"Briefly describe the purpose of this cell in the user's language."},"editing":{"type":"array","items":{"type":"string"},"description":"Relative workspace paths deliberately edited by this cell. Omit for reads."},"#
+        }
         let timeout = "Timeout in seconds. Default: 120."
         if caps.persistent {
             timeout.push(if caps.inspect { " An inspect timeout discards only that worker. Other timeouts reset the notebook." } else { " A timeout resets the notebook." })
@@ -104,7 +109,7 @@ priv fn headless_schema(p: Plugin, auto: bool) -> std.json.Value fails { ModelEr
          "additionalProperties":false,"required":["action"],"properties":{
          "action":{"type":"string","enum":${std.json.encode(actions)}},
          "code":{"type":"string","description":${std.json.encode(code)}},
-         "timeout_s":{"type":"integer","format":"uint64","minimum":1,"maximum":86400,"description":${std.json.encode(timeout)}}}}
+         ${hints}"timeout_s":{"type":"integer","format":"uint64","minimum":1,"maximum":86400,"description":${std.json.encode(timeout)}}}}
         """
     }
     let tool = std.json.object()
@@ -115,15 +120,15 @@ priv fn headless_schema(p: Plugin, auto: bool) -> std.json.Value fails { ModelEr
     tool.finish()
 }
 
-priv fn provider_instructions(p: Plugin, dir: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
-    let child = worker(p, dir, dir, 10)?
+priv fn provider_instructions(p: Plugin, dir: str, env: Vec<(str, str)>) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
+    let child = launch_worker(p, dir, dir, env, 10, false, false)?
     defer std.sys.IoChild.abort(move child)
     let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", 0, { => false })?)?
     if !reply.jobs.is_empty() { reply.instructions.push("\n${reply.jobs}") }
     reply.instructions
 }
 
-priv fn solo_prompt(r: Route, dir: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
     let tool = if r.auto {
         let text = auto_template.trim_end()
         let jobs: Vec<str> = []
@@ -133,11 +138,13 @@ priv fn solo_prompt(r: Route, dir: str) -> str needs { std.sys.Clock, std.sys.Pr
         }
         text
     } else if command_only(r) { "Tool: ${r.modes[0].name}." }
-    else { provider_instructions(r.modes[0], dir)? }
+    else { provider_instructions(r.modes[0], dir, env)? }
     // Expand only template slots, never braces in a path or provider text.
     let parts = prompt_template.split("{tool}")
-    let tail = parts[1].replace("{edit_hint}", "").replace("{image_instruction}", "add it as an input_image part")
-    let start = parts[0].replace("{guidance}", "")
+    let edit = if r.interactive { " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning." } else { "" }
+    let image = if r.interactive { "append a new user-role message containing an input_image part and an image label (not instructions)" } else { "add it as an input_image part" }
+    let tail = parts[1].replace("{edit_hint}", edit).replace("{image_instruction}", image)
+    let start = parts[0].replace("{guidance}", if r.interactive { guidance_template } else { "" })
     start.push(tool)
     start.push(tail.replace("{transcript_path}", std.path.join(dir, "transcript.json")))
     start
