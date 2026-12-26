@@ -1,0 +1,52 @@
+# Freehands in Blood — development preview
+
+The native host is **not** the release binary. It opens existing profiles read-only;
+`//:freehands` and the distribution targets remain the reference implementation.
+Run these from the repository root:
+
+```sh
+bazel test //blood:test
+bazel run //blood:freehands -- sessions list --all
+bazel run //blood:freehands -- sessions export ID --html
+bazel run //blood:freehands -- --all        # terminal browser
+bazel run //blood:freehands -- --gui --all  # desktop browser
+```
+
+For current-directory filtering use the built binary from that directory. Use
+`--home DIR` for a separate profile. The desktop preview requires native graphical
+support; the automated rendering tests encode a headless scene, not a live window.
+
+## Build and architecture
+
+`MODULE.bazel` pins a release seed and a source archive of the fork. The seed
+builds `driver/` and the fork compiler. The latter builds Freehands from a
+private, staged copy of the Blood packages and the sources here. `host.blood`
+is the root package, `workspace.blood` chooses members, and `package.blood` is
+the application. No sibling checkout or installed Blood is used. `//blood:test`
+participates in `bazel test //...` and runs the Blood tests, the fork's GPU
+bridge tests, and the built executable with a disposable home.
+
+`browser.blood` uses one `tui.View` for the console and desktop. The latter
+encodes the cell grid through `tui.gpu` rather than spawning a terminal.
+`session.blood` projects `session.json` without persisting that partial model.
+`export.blood` renders `journal.jsonl` plus referenced diffs, never model-private
+transcript items. Directory names and IDs must match. Missing or malformed
+entries cannot supply a path outside the sessions directory.
+
+## Migration gates
+
+The Rust suites remain enabled. The starting tree at `ed6413c` contains 771
+Rust `#[test]` / `#[tokio::test]` declarations (not a coverage percentage).
+Do not switch the release binary or discard the reference tests based on a
+successful build of this preview. Check behavioral compatibility in particular:
+
+* Session locks, staged live/last-good documents and pending suffixes, SELF edit
+  rollback, clean API boundaries, compaction, usage and pricing.
+* Model streams, prompt assembly, cancellation, ACP and code-mode v1 workers;
+  provider selection, explicit mise installation and supervised jobs.
+* Protocol 2 roster and reservation transitions, dead-owner recovery and writer
+  fencing. Never allow uncoordinated preview writes to a shared workspace.
+* Per-worktree Git object stores, ignore semantics, peer evidence, guarded
+  restore, finish/merge, and recovery. Display patches are **not** undo data.
+* Interactive editing, streaming timeline, rendering and OS integrations on
+  Linux, macOS and Windows; actual packages, install and provider checks.

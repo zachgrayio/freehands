@@ -1,0 +1,128 @@
+namespace freehands
+
+priv const FIRST: str = "a0000000-0000-4000-a000-000000000001"
+priv const SECOND: str = "a0000000-0000-4000-a000-000000000002"
+
+priv fn fixture(id: str, cwd: str, updated: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "/home/sessions/$id"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/session.json", """
+        {"id":"$id","cwd":"$cwd","model":"model","effort":"high","mode":"self","calls":2,
+         "input":34,"output":1,"context":500,"cached":0,"cost":0.01,"updated":$updated,"clean":null}
+        """)?
+}
+
+test "parse session commands without accepting unknown verbs as prompts" {
+    let o = parse(["--home", "data", "sessions", "list", "--limit", "10", "--all"])?
+    assert o.command == .List && o.limit == 10 && o.all && o.home == .Some("data")
+    assert parse(["sessions", "export", "a000", "--html"])?.html
+    assert (try parse(["sessions", "rm", "id"])).ok() is .None
+    assert (try parse(["--home"])).ok() is .None
+    assert (try parse(["--limit", "-1"])).ok() is .None
+}
+
+test "discovery is folder scoped and global prefix matching rejects ambiguity" {
+    provide { std.sys.MemFs } {
+        assert inventory("/home", .None)?.is_empty()
+        fixture(FIRST, "/repo", 3)?
+        fixture(SECOND, "/other", 5)?
+        let rows = inventory("/home", .None)?
+        assert rows.len() == 2 && rows[0].id == SECOND
+        assert resolve(rows, FIRST)? == 1
+        assert (try resolve(rows, "a000")) is .Err(Lookup.Ambiguous)
+        assert (try resolve(rows, "../")) is .Err(Lookup.Missing)
+        assert (try resolve(rows, "")) is .Err(Lookup.Empty)
+        let local = inventory("/home", .Some("/repo"))?
+        assert local.len() == 1 && resolve(local, "a000")? == 0
+        fixture(FIRST, "/repo", 5)?
+        assert inventory("/home", .None)?[0].id == FIRST
+    }
+}
+
+test "mismatched, malformed and noncanonical metadata cannot supply a path" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        fixture(SECOND, "/repo", 2)?
+        fixture("bogus", "/repo", 3)?
+        fixture("A0000000-0000-4000-a000-000000000001", "/repo", 4)?
+        let file = std.sys.Fs.read_text("/home/sessions/$FIRST/session.json")?
+        std.sys.write_text("/home/sessions/$SECOND/session.json", file)?
+        std.sys.write_text("/home/sessions/$FIRST/session.json", "{")?
+        assert inventory("/home", .None)?.is_empty()
+    }
+}
+
+test "title fallback stops at first user and clips Unicode by scalar" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 3)?
+        let long = "界".repeat(82)
+        std.sys.write_text("/home/sessions/$FIRST/journal.jsonl", """
+            not JSON
+            {"role":"tool","output":"ignored"}
+            {"role":"user","text":"  $long\\nnot the title"}
+            {"role":"user","text":"wrong title"}
+            """)?
+        let rows = browse("/home", .None)?
+        assert rows[0].title == "${"界".repeat(79)}…"
+    }
+}
+
+test "journal export handles split rows, console fences, controls and HTML" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 3)?
+        let dir = "/home/sessions/$FIRST"
+        let long = "a".repeat(160_000)
+        std.sys.write_text("$dir/transcript.json", "do not export this")?
+        std.sys.write_text("$dir/journal.jsonl", """
+            {"role":"user","text":"<hello>&"}
+            {"role":"assistant","text":"$long"}
+            {"role":"tool","text":"shell","command":"echo hi","output":"  ```\\n\\u001b[31mred"}
+            {"role":"rejected"}
+            {"role":"diff","text":"../bad"}
+            {"role":"assistant","text":"done"}
+            """)?
+        let rows = browse("/home", .None)?
+        let md = export_session("/home", rows[0], false)?
+        assert md.starts_with("# <hello>&\n\nFreehands session $FIRST")
+        assert md.contains(long) && md.contains("````console\n$$ echo hi\n  ```\nred\n````")
+        assert md.contains("File changes rejected") && md.contains("Saved diff unavailable")
+        assert !md.contains("\x1b") && !md.contains("do not export this")
+        assert md.ends_with("## Model\n\ndone\n\n")
+        let html = export_session("/home", rows[0], true)?
+        assert html.contains("<title>&lt;hello&gt;&amp;</title>") && !html.contains("<hello>")
+        assert html.contains("<details><summary>shell</summary>")
+    }
+}
+
+test "journal patch references resolve by UUID, not by arbitrary path" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 3)?
+        let dir = "/home/sessions/$FIRST"
+        std.sys.Fs.make_dir_all("$dir/outputs")?
+        std.sys.write_text("$dir/outputs/diff-$SECOND.patch", "[\"one file\",null]\n+hello")?
+        std.sys.write_text("$dir/journal.jsonl", "{\"role\":\"diff\",\"text\":\"$SECOND\"}")?
+        let md = export_session("/home", inventory("/home", .None)?[0], false)?
+        assert md.contains("## one file\n\n```diff\n+hello")
+        assert patch(dir, "../../other") is .None
+    }
+}
+
+test "TUI and desktop share selection and a sanitized cell grid" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 2)?
+        fixture(SECOND, "/other", 1)?
+        let b = Browser { rows: inventory("/home", .None)? }
+        b.rows[0].title = "\x1b[31msession"
+        let app = tui.TestApp.new<Action>(60, 12)
+        let _ = app.draw { mut v => draw(b, mut v) }
+        assert app.contains("session") && app.contains("/repo") && !app.contains("[31m")
+        assert handle(mut b, .Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }) == .Redraw
+        assert handle(mut b, .Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }) == .None
+        let _ = app.draw { mut v => draw(b, mut v) }
+        assert app.contains("/other")
+        let d = Desktop { browser: b, runtime: move app.rt }
+        let view = ui.View.new<Action>(32, 480.0, 216.0)
+        desktop_draw(d, mut view)
+        assert view.decl.paint_texts.len() > 0
+    }
+}

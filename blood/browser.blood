@@ -1,0 +1,106 @@
+namespace freehands
+
+@derive(Copy, Eq)
+priv enum Action { Up, Down, First, Last, Quit }
+
+priv struct Browser {
+    priv rows: Vec<Meta>
+    priv selected: u64 = 0
+}
+
+priv fn Browser.update(mut b: Browser, action: Action) -> tui.Action {
+    if action == .Quit { return .Quit }
+    if b.rows.is_empty() { return .None }
+    let old = b.selected
+    match action {
+        .First => b.selected = 0
+        .Last => b.selected = b.rows.len() - 1
+        .Up => b.selected = b.selected.saturating_sub(1)
+        .Down => b.selected = std.num.min(b.rows.len() - 1, b.selected + 1)
+        .Quit => return .Quit
+    }
+    if b.selected == old { .None } else { .Redraw }
+}
+
+priv fn draw(b: Browser, mut v: tui.View<Action>) {
+    let height = v.height().to_u64()
+    let page = std.num.max(height.saturating_sub(6), 1u64)
+    let top = b.selected / page * page
+    let end = std.num.min(top + page, b.rows.len())
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        v.text("Freehands   /   Sessions", bold: true)
+        if b.rows.is_empty() { v.text("No sessions yet.", dim: true) } else {
+            for i in top..end {
+                let prefix = if i == b.selected { "› " } else { "  " }
+                v.text_untrusted("$prefix${title(b.rows[i])}", width: .Fill, reverse: i == b.selected)
+            }
+            if height >= 7 {
+                let m = b.rows[b.selected]
+                v.text_untrusted(m.cwd, dim: true)
+                v.text_untrusted("${m.model}   ${m.calls} calls   ${m.input} in   ${m.output} out")
+                v.text_untrusted(m.id, dim: true)
+            }
+        }
+        if height >= 3 { v.text("↑/↓ select   Home/End   Esc quit", dim: true) }
+    }
+}
+
+priv fn handle(mut b: Browser, ev: terminal.Event) -> tui.Action {
+    if ev is .Key { code, kind, mods } && kind != terminal.KEY_RELEASE && mods == 0 {
+        if code == terminal.KEY_UP || code == 107 { return b.update(.Up) }
+        if code == terminal.KEY_DOWN || code == 106 { return b.update(.Down) }
+        if code == terminal.KEY_HOME { return b.update(.First) }
+        if code == terminal.KEY_END { return b.update(.Last) }
+        if code == terminal.KEY_ESCAPE || code == 113 { return b.update(.Quit) }
+    }
+    .None
+}
+
+priv fn console(move b: Browser) -> u8 needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let config = tui.RunConfig { title: "Freehands" }
+    let rt = tui.Runtime.new<Action>(80, 24, .Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Action>(16)
+    defer std.sync.Channel.release(inbox)
+    let status = tui.run(mut rt, mut b, config, wake, inbox,
+        { mut state, mut v => draw(state, mut v) },
+        { mut state, move action => state.update(action) },
+        { mut state, ev, _ => handle(mut state, ev) })
+    if status == 0 { 0 } else { 1 }
+}
+
+priv struct Desktop {
+    priv browser: Browser
+    priv runtime: tui.Runtime<Action>
+}
+
+priv fn Desktop.refresh(mut d: Desktop) {
+    let _ = d.runtime.render(0, |mut v| { draw(d.browser, mut v) })
+}
+
+priv fn desktop_draw(d: Desktop, mut v: ui.View<Action>) {
+    v.stack("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Up, ui.Mods {}, .Up)
+        v.key(.Down, ui.Mods {}, .Down)
+        v.key(.Home, ui.Mods {}, .First)
+        v.key(.End, ui.Mods {}, .Last)
+        v.key(.Escape, ui.Mods {}, .Quit)
+        tui.gpu.draw(mut v, "sessions", d.runtime.grid, tui.gpu.Options {})
+    }
+}
+
+priv fn desktop_event(mut d: Desktop, move action: Action, mut commands: ui.Cmds<Action>) {
+    match d.browser.update(action) {
+        .Quit => commands.quit()
+        .Redraw => d.refresh()
+        .None => ()
+    }
+}
+
+priv fn desktop(move b: Browser) -> u8 needs { ui.WindowHost } {
+    let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
+    let d = Desktop { browser: move b, runtime: tui.Runtime.new<Action>(100, 32, .Dark, caps, tui.RunConfig {}) }
+    d.refresh()
+    ui.app.run("Freehands", 800.0, 576.0, move d, desktop_draw, desktop_event)
+}

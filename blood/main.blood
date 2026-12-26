@@ -1,0 +1,116 @@
+namespace freehands
+
+priv const HELP: str = """
+Freehands · Blood preview (read-only)
+
+  freehands [--gui]                         Browse local sessions
+  freehands sessions [list] [--all] [--limit N]
+  freehands sessions export ID [--html]    Write the journal to stdout
+
+Use --home DIR or FREEHANDS_HOME to select the profile.
+"""
+
+@derive(Copy, Eq)
+priv enum Command { Tui, Gui, List, Export, Help }
+
+priv struct Options {
+    priv command: Command = .Tui
+    priv home: Option<str> = .None
+    priv prefix: str = ""
+    priv all: bool = false
+    priv limit: u64 = 30
+    priv html: bool = false
+}
+
+priv struct Usage {}
+
+priv fn parse(args: Vec<str>) -> Options fails { Usage } {
+    let o = Options {}
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--home" | "--limit" => {
+                if i >= args.len() || args[i] == "" { fail Usage {} }
+                if arg == "--home" { o.home = .Some(args[i].clone()) }
+                else { o.limit = std.num.parse_u64(args[i]) ?? fail Usage {} }
+                i += 1
+            }
+            "--all" => o.all = true
+            "--html" => o.html = true
+            "--help" | "-h" => return Options { command: .Help }
+            _ => words.push(arg.clone())
+        }
+    }
+    if words.is_empty() || words == ["tui"] { o.command = .Tui }
+    else if words == ["--gui"] { o.command = .Gui }
+    else if words == ["sessions"] || words == ["sessions", "list"] { o.command = .List }
+    else if words.len() == 3 && words[0] == "sessions" && words[1] == "export" && !words[2].starts_with("-") {
+        o.command = .Export
+        o.prefix = words[2].clone()
+    } else { fail Usage {} }
+    if o.html && o.command != .Export { fail Usage {} }
+    o
+}
+
+priv fn home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("FREEHANDS_HOME") is .Some(home) { return .Some(home) }
+    let env = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    let dir = std.sys.Env.var_non_empty(env) ?? return .None
+    .Some(std.path.join(dir, ".freehands"))
+}
+
+priv fn list(rows: Vec<Meta>, o: Options) -> str {
+    if rows.is_empty() { return if o.all { "No sessions yet.\n" } else { "No sessions here yet.\n" } }
+    let out = ""
+    for i in 0..std.num.min(rows.len(), o.limit) {
+        let m = rows[i]
+        out.push("${m.id}  ${m.updated}  ${m.calls} calls  ${m.input} in  ${title(m)}")
+        if o.all { out.push("  ${single(m.cwd)}") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn run(o: Options, home: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
+    terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
+} fails { std.sys.IoError } {
+    if o.command == .Export {
+        let rows = inventory(home, .None)?
+        let index = try { resolve(rows, o.prefix)? } catch {
+            Lookup.Empty => { std.sys.Stdio.eprintln("Expected a session ID"); return 1 }
+            Lookup.Missing => { std.sys.Stdio.eprintln("No matching session"); return 1 }
+            Lookup.Ambiguous => { std.sys.Stdio.eprintln("Ambiguous session prefix"); return 1 }
+        }
+        fill_title(mut rows[index], std.path.join(home, "sessions"))
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(export_session(home, rows[index], o.html)?)?
+        return 0
+    }
+    let cwd: Option<str> = if o.all { .None } else { .Some(std.sys.Fs.resolve(".")?) }
+    let rows = browse(home, cwd)?
+    if o.command == .List {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(list(rows, o))?
+        return 0
+    }
+    let browser = Browser { rows }
+    if o.command == .Gui { return desktop(move browser) }
+    if !std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Expected a terminal; try sessions list"); return 2 }
+    console(move browser)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.os.Libc, std.os.ExitCleanup,
+        terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
+    } {
+        let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }
+        if options.command == .Help { let _ = std.sys.Stdio.write_out_or_broken_pipe(HELP) ?? return 1; return 0 }
+        let home = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
+        try { run(options, home)? } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
+        }
+    }
+}

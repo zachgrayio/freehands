@@ -1,0 +1,100 @@
+namespace freehands
+
+priv fn single(text: str) -> str {
+    terminal.sanitize(text.replace("\n", " ").replace("\t", " "))
+}
+
+priv fn title(m: Meta) -> str {
+    let name = single(m.title)
+    if name.trim_view().is_empty() { "(untitled)" } else { name }
+}
+
+priv fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+priv fn fence(lines: Vec<str>) -> str {
+    let width: u64 = 3
+    for line in lines {
+        let text = line.trim_start_view()
+        let n: u64 = 0
+        while n < text.len() && text.byte(n) == 96 { n += 1 }
+        if n >= width { width = n + 1 }
+    }
+    "`".repeat(width)
+}
+
+priv struct Export {
+    priv out: str
+    priv html: bool
+}
+
+priv fn Export.section(mut e: Export, title: str, body: str, language: str = "") {
+    let label = single(title)
+    let lines = body.split("\n")
+    for i in 0..lines.len() { lines[i] = terminal.sanitize(lines[i].replace("\t", "    ")) }
+    let text = std.text.join(lines, "\n")
+    if e.html {
+        if language == "" {
+            e.out.push("<h2>${escape(label)}</h2><article>${escape(text)}</article>\n")
+        } else {
+            e.out.push("<details><summary>${escape(label)}</summary><pre>${escape(text)}</pre></details>\n")
+        }
+    } else {
+        e.out.push("## $label\n\n")
+        if language == "" { e.out.push("$text\n\n") } else {
+            let ticks = fence(lines)
+            e.out.push("${ticks}${language}\n$text\n$ticks\n\n")
+        }
+    }
+}
+
+priv fn patch(dir: str, id: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let uuid = std.Uuid.parse(id) ?? return .None
+    let file = std.path.join(dir, "outputs/diff-$uuid.patch")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 128 << 20) ?? return .None
+    let data = bytes.into_str() ?? return .None
+    let split = data.find("\n") ?? return .None
+    if split + 1 == data.len() { return .None }
+    let header = data[0..split]
+    let label = if header.starts_with("[") {
+        let parts = std.json.Value.parse(header) ?? return .None
+        if !parts.is_array() || parts.len() != 2 { return .None }
+        let first = parts.at(0) ?? return .None
+        first.as_str() ?? return .None
+    } else { header.clone() }
+    .Some((label, data[split + 1..data.len()].clone()))
+}
+
+priv fn export_session(home: str, m: Meta, html: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(std.path.join(home, "sessions"), m.id)
+    let name = title(m)
+    let info = "Freehands session ${m.id} · ${single(m.cwd)} · ${single(m.model)} · ${m.calls} calls"
+    let out = if html {
+        let heading = escape(name)
+        """
+        <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>$heading</title><style>body{font:16px/1.55 system-ui;max-width:60rem;margin:auto;padding:2rem;color:#e2e8f0;background:#14161a;overflow-wrap:anywhere}h2,summary{color:#7dd3fc}article,pre{white-space:pre-wrap}pre{background:#1f2430;padding:1em}details{margin:1em 0}summary{cursor:pointer}</style>
+        <h1>$heading</h1><p>${escape(info)}</p>
+        """
+    } else { "# $name\n\n$info\n\n" }
+    let e = Export { html, out }
+    replay(dir, |entry| {
+        match entry.role {
+            "user" => e.section("You", entry.text)
+            "assistant" => e.section("Model", entry.text)
+            "tool" => e.section(entry.text, "$$ ${entry.command}\n${entry.output}", "console")
+            "diff" | "inline_diff" | "peer_diff" | "revised_diff" => {
+                if patch(dir, entry.text) is .Some((summary, diff)) {
+                    let label = if entry.role == "revised_diff" { "Changes after undo" } else { summary }
+                    e.section(label, diff, "diff")
+                } else { e.section("Changes", "Saved diff unavailable") }
+            }
+            "rejected" => e.section("Undo", "File changes rejected")
+            _ => e.section(entry.role, entry.text)
+        }
+        true
+    })?
+    if html { e.out.push("</html>\n") }
+    move e.out
+}

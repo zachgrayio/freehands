@@ -1,0 +1,85 @@
+/// Build-only Bazel adapter. Each invocation uses a private, offline Blood workspace.
+namespace driver
+
+priv fn input(name: str, manifest: Map<str, str>) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if manifest.get_cloned_str(name) is .Some(path) { return path }
+    let root = std.sys.Env.var_non_empty("TEST_SRCDIR") ?? std.sys.Fs.resolve(".")?
+    std.path.join(root, name)
+}
+
+priv fn execute(program: str, args: Vec<str>, cwd: str, env: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd.env = .Some(env.clone())
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let manifest = Map.new<str, str>()
+    if std.sys.Env.var_non_empty("RUNFILES_MANIFEST_FILE") is .Some(path) {
+        let contents = std.sys.Fs.read_text(path) ?? fail std.sys.IoError { kind: .Invalid, path }
+        for line in contents.split("\n") {
+            if (try line.find(" ")).ok() is .Some(i) {
+                manifest.put(line[0..i].clone(), line[i+1..line.len()].trim_end())
+            }
+        }
+    }
+    let operation = args[0].clone()
+    let archive = input(args[1], manifest)?
+    let compiler = input(args[2], manifest)?
+    let clang = input(args[3], manifest)?
+    let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_JOBS=4", "BLOOD_DAEMON=0", "BLOOD_STD_STORE=0",
+        "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1",
+        "BLOOD_WIN_DIRECT_LLD=off", "BLOOD_CACHE_DIR=$dir/cache"]
+    for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }
+    for key in ["PATH", "SYSTEMROOT", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    let cwd = std.path.join(dir, "src")
+    std.sys.Fs.make_dir_all(cwd)?
+    execute("tar", ["-xf", archive, "--strip-components=1"], cwd, env)?
+    if operation == "compiler" {
+        execute("tar", ["-xf", compiler], dir, env)?
+        let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
+        execute(seed, ["load", "--stage-only", "."], cwd, env)?
+        execute(seed, ["build", "--dev", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
+        return
+    }
+    let root = std.path.join(cwd, "freehands")
+    std.sys.Fs.make_dir_all(root)?
+    for i in 5..args.len() {
+        let src = input(args[i], manifest)?
+        let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+        let dest = match name {
+            "host.blood" => std.path.join(cwd, "package.blood")
+            "workspace.blood" => std.path.join(cwd, name)
+            _ => std.path.join(root, name)
+        }
+        if std.sys.Fs.exists(dest)? { std.sys.Fs.remove(dest)? }
+        let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, dest)?
+    }
+    execute(compiler, ["load", "--stage-only", "."], cwd, env)?
+    if operation == "test" {
+        execute(compiler, ["test", "freehands/", "pkg/tui/gpu/"], cwd, env)?
+        execute(input(args[4], manifest)?, ["--home", dir.clone(), "sessions", "list", "--all"], cwd, env)?
+    } else {
+        execute(compiler, ["build", operation.clone(), "freehands.main", "-o", input(args[4], manifest)?], cwd, env)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 5 { return 2 }
+        let tmp = std.sys.Env.var_non_empty("TEST_TMPDIR") ?? std.sys.temp_dir()
+        let dir = std.os.temp_dir(tmp, "blood") ?? { std.sys.Stdio.eprintln("cannot create workspace under $tmp"); return 1 }
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        try { invoke(dir, args)?; 0u8 } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$kind: $path"); 1 }
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("${args[0]} failed: ${output.status}"); 1 }
+        }
+    }
+}
