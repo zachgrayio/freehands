@@ -10,6 +10,13 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+const VENV_PYTHON: &str = if cfg!(windows) {
+    "Scripts/python.exe"
+} else {
+    "bin/python"
+};
+const VENV_OWNER: &str = ".freehands-venv";
+
 // Never let installer output corrupt the TUI. Surface stderr only on failure.
 async fn run(mut cmd: process_wrap::tokio::CommandWrap, label: &str) -> Result<Vec<u8>> {
     cmd.command_mut().stderr(Stdio::piped());
@@ -71,7 +78,7 @@ impl Plugin {
         let root = std::path::absolute(home.join("runtimes"))?;
         std::fs::create_dir_all(&root)?;
         let env = tempfile::Builder::new()
-            .prefix("python-")
+            .prefix(&format!("{}-", self.name))
             .tempdir_in(root)?;
         let mut create = command(&self.command);
         create
@@ -79,11 +86,7 @@ impl Plugin {
             .args(["-I", "-m", "venv", "--without-pip"])
             .arg(env.path());
         run(create, "Creating Python environment").await?;
-        let python = env.path().join(if cfg!(windows) {
-            "Scripts/python.exe"
-        } else {
-            "bin/python"
-        });
+        let python = env.path().join(VENV_PYTHON);
         // Use the locked interpreter's pip to install only hash-pinned wheels.
         let mut install = command(&self.command);
         install
@@ -108,8 +111,28 @@ impl Plugin {
                 "requirements.txt",
             ]);
         run(install, "Installing Python runtime wheels").await?;
+        std::fs::write(env.path().join(VENV_OWNER), &self.name)?;
         self.command = python;
         Ok(env)
+    }
+
+    // An executable in a registration can point anywhere. Only reclaim our
+    // marked, direct child of this home's runtimes, never a user-supplied venv.
+    fn managed_env(&self, home: &Path) -> Option<&Path> {
+        let root = std::path::absolute(home.join("runtimes")).ok()?;
+        let env = self.command.parent()?.parent()?;
+        if env.parent()? != root
+            || !env
+                .file_name()?
+                .to_str()?
+                .starts_with(&format!("{}-", self.name))
+            || self.command != env.join(VENV_PYTHON)
+            || !env.symlink_metadata().ok()?.is_dir()
+            || std::fs::read_to_string(env.join(VENV_OWNER)).ok()? != self.name
+        {
+            return None;
+        }
+        Some(env)
     }
 
     async fn provision(&mut self, dir: &Path, stage: &Path) -> Result<()> {
@@ -211,7 +234,7 @@ impl VerifiedInstall {
 impl PendingProvider {
     /// Provision and check this provider after the user approves its source.
     pub async fn verify(self, home: &Path) -> Result<VerifiedInstall> {
-        self.mode.verify_mise(home, &self.directory).await
+        self.mode.verify_mise(home, &self.directory, |_| {}).await
     }
 }
 
@@ -219,11 +242,36 @@ impl ToolMode {
     /// Install tools from a trusted provider's mise.lock and verify the worker
     /// before publishing its registration. Never called for implicit discovery.
     pub async fn install_with_mise(self, home: &Path, directory: &Path) -> Result<()> {
-        self.verify_mise(home, directory).await?.publish()?;
+        self.verify_mise(home, directory, |_| {}).await?.publish()?;
         Ok(())
     }
 
-    async fn verify_mise(self, home: &Path, directory: &Path) -> Result<VerifiedInstall> {
+    /// Remove the registration and its private environment, never the source
+    /// directory, shared mise installation or a user-provided interpreter.
+    pub fn uninstall(self, home: &Path) -> Result<()> {
+        let file = self.registration(home)?;
+        // Broken registrations must still be removable.
+        let plugin = Plugin::parse(&file, self.name()).ok();
+        std::fs::remove_file(file).context("No managed registration to remove")?;
+        if let Some(env) = plugin.as_ref().and_then(|p| p.managed_env(home)) {
+            std::fs::remove_dir_all(env).with_context(|| {
+                format!(
+                    "Registration removed. Close running sessions and delete {}",
+                    env.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Provision and check an approved provider, reporting installer stages.
+    /// The caller must publish the result to commit the installation.
+    pub async fn verify_mise(
+        self,
+        home: &Path,
+        directory: &Path,
+        progress: impl Fn(&'static str),
+    ) -> Result<VerifiedInstall> {
         let target = self.install_target(home, Some(directory))?;
         // Use the physical parent for mise's config ceiling even for a
         // symlinked directory or a relative path containing `..`.
@@ -233,8 +281,10 @@ impl ToolMode {
         let dir = std::path::absolute(directory)?;
         let mut plugin = Plugin::parse(&dir.join("plugin.toml"), self.name())?;
         let stage = tempfile::tempdir()?;
+        progress("Installing locked tools with mise…");
         plugin.provision(&dir, stage.path()).await?;
         let environment = if plugin.python_requirements {
+            progress("Creating a private environment and downloading locked Python wheels…");
             Some(plugin.python_env(home, &dir).await?)
         } else {
             None
@@ -245,6 +295,7 @@ impl ToolMode {
         // same resolved manifest a fresh session would see, without exposing
         // an unverified registration to other sessions in the real home.
         plugin.persist(&self.registration(stage.path())?)?;
+        progress("Checking worker…");
         let mut check = command(host_executable()?);
         check
             .command_mut()

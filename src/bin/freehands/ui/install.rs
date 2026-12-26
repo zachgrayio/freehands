@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use unicode_width::UnicodeWidthStr;
 
@@ -28,7 +29,11 @@ pub(super) struct Dialog {
 
 enum State {
     Confirm(bool),
-    Running(Instant, AbortOnDropHandle<Result<VerifiedInstall>>),
+    Running(
+        Instant,
+        watch::Receiver<&'static str>,
+        AbortOnDropHandle<Result<VerifiedInstall>>,
+    ),
     Failed(String),
 }
 
@@ -53,7 +58,7 @@ impl Dialog {
     }
 
     pub async fn changed(&mut self) -> Option<ToolMode> {
-        let State::Running(_, job) = &mut self.state else {
+        let State::Running(_, _, job) = &mut self.state else {
             return std::future::pending().await;
         };
         let result = tokio::select! {
@@ -129,8 +134,16 @@ impl Dialog {
         let home = self.home.clone();
         let provider = self.provider.clone();
         self.hits.clear();
-        let job = tokio::spawn(async move { provider.verify(&home).await });
-        self.state = State::Running(Instant::now(), AbortOnDropHandle::new(job));
+        let (tx, stage) = watch::channel("");
+        let job = tokio::spawn(async move {
+            provider
+                .mode
+                .verify_mise(&home, &provider.directory, |message| {
+                    tx.send_replace(message);
+                })
+                .await
+        });
+        self.state = State::Running(Instant::now(), stage, AbortOnDropHandle::new(job));
     }
 
     pub fn draw(&mut self, buf: &mut Buffer, p: Palette) {
@@ -150,12 +163,12 @@ impl Dialog {
                 ),
                 p.warn,
             ),
-            State::Running(start, _) => (
+            State::Running(start, stage, _) => (
                 format!(
                     "{} Installing {name}…",
                     crate::ui::chat::spinner(start.elapsed())
                 ),
-                String::new(),
+                stage.borrow().to_string(),
                 p.accent,
             ),
             State::Failed(message) => (

@@ -1050,9 +1050,18 @@ fn install_shipped(home: &Path, id: &str, runtime: &Path, nbb: Option<&Path>) ->
     if let Some(nbb) = nbb {
         install.env("TEST_NBB", std::path::absolute(nbb)?);
     }
+    // Keep normal platform utilities available to venv and pip. The actual
+    // session below still has an empty PATH and no mise on it.
+    let path = if id == "python" {
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))?
+    } else {
+        bin.clone().into_os_string()
+    };
     let output = install
         .env("FREEHANDS_HOME", home)
-        .env("PATH", &bin)
+        .env("PATH", path)
         .env("TEST_TOOL", std::path::absolute(runtime)?)
         .env("TEST_CALLS", home.join("calls"))
         .args(["code_mode", "install", id, "--yes"])
@@ -1062,6 +1071,13 @@ fn install_shipped(home: &Path, id: &str, runtime: &Path, nbb: Option<&Path>) ->
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    if id == "python" {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        ensure!(
+            stderr.contains("locked Python wheels") && stderr.contains("Checking worker"),
+            "{stderr}"
+        );
+    }
     fs::remove_dir_all(bin)?;
     cli(home, &["check", id])?;
     Ok(())
@@ -1246,7 +1262,13 @@ async fn python_notebook() -> Result<()> {
     fs::write(lock, format!("--no-index\n--find-links .\n{requirements}"))?;
     let python = locked_runtime(env!("FREEHANDS_TEST_PYTHON"))?;
     install_shipped(home.path(), "python", &python, None)?;
-    let (_dir, _home, mut child, mut ws) = start_exec("python", home, true, &[]).await?;
+    let runtimes = home.path().join("runtimes");
+    let managed = fs::read_dir(&runtimes)?
+        .next()
+        .context("missing venv")??
+        .path();
+    ensure!(managed.join("pyvenv.cfg").is_file());
+    let (_dir, home, mut child, mut ws) = start_exec("python", home, true, &[]).await?;
     for (i, (action, code, expected)) in [
         (
             "eval",
@@ -1276,6 +1298,10 @@ async fn python_notebook() -> Result<()> {
     }
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(child.wait().await?.success());
+    let unrelated = runtimes.join("python-manual");
+    fs::create_dir(&unrelated)?;
+    cli(home.path(), &["remove", "python"])?;
+    ensure!(!managed.exists() && unrelated.exists() && dir.join("worker.py").exists());
     Ok(())
 }
 

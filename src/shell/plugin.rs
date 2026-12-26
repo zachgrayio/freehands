@@ -627,10 +627,6 @@ impl ToolMode {
         let dir = std::path::absolute(dir)?;
         Plugin::read(&dir.join("plugin.toml"), self.name())?.persist(&file)
     }
-    /// Remove only the managed manifest, never user programs or directories.
-    pub fn uninstall(self, home: &Path) -> Result<()> {
-        std::fs::remove_file(self.registration(home)?).context("No managed registration to remove")
-    }
     /// Negotiate a prompt once per provider, even when multiple sessions open together.
     pub async fn register(self, home: &Path) -> Result<()> {
         ensure!(
