@@ -51,6 +51,9 @@ def preview(value: Any, path: str | None) -> str | None:
                     break
                 cache.write(line)
                 cached += 1
+    # A nonempty table with no displayable row is unusable in the worksheet.
+    if height and not shown:
+        return None
     return json.dumps(
         {
             "columns": columns,

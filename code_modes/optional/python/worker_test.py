@@ -47,11 +47,16 @@ class Worker(unittest.TestCase):
             f"import runpy,sys; sys.path.extend({roots!r}); runpy.run_path(sys.argv[1],run_name='__main__')",
             args[-1],
         ]
+        self.errors = self.root / "stderr"
+        self.expected_exit = 0
+        errors = self.errors.open("wb")
+        self.addCleanup(errors.close)
         self.child = subprocess.Popen(
             [sys.executable, *args],
             cwd=self.root,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=errors,
         )
         assert self.child.stdin and self.child.stdout
         self.sink = self.child.stdin
@@ -61,7 +66,9 @@ class Worker(unittest.TestCase):
     def close(self):
         self.sink.close()
         self.source.close()
-        self.assertEqual(self.child.wait(), 0)
+        self.assertEqual(
+            self.child.wait(), self.expected_exit, self.errors.read_bytes()
+        )
 
     def request(self, kind, **fields):
         body = json.dumps({"type": kind, **fields}).encode()
@@ -110,6 +117,13 @@ class Worker(unittest.TestCase):
         (error,) = self.request("check", code=code)["errors"]
         self.assertEqual(code.encode()[error["start"] : error["end"]], b")")
 
+        code = "π = 1\nreturn (\nπ + 4\n)"
+        (error,) = self.request("check", code=code)["errors"]
+        self.assertEqual(
+            code.encode()[error["start"] : error["end"]],
+            code.split("\n", 1)[1].encode(),
+        )
+
     def test_history(self):
         self.initialize()
         self.cell(action="pop", status=1)
@@ -136,6 +150,97 @@ class Worker(unittest.TestCase):
             "class NoRepr:\n def __repr__(self): raise AssertionError()\nhidden = NoRepr()"
         )
 
+    def test_output_cleanup(self):
+        self.initialize()
+        self.cell(
+            "sys.stdout.close(); sys.stderr.close(); os.chdir('..'); raise ValueError('oops')",
+            status=1,
+            env=[["FH_TEST", "value"]],
+        )
+        self.assertIn("oops", self.text)
+        self.cell("assert 'FH_TEST' not in os.environ; print(Path.cwd())")
+        self.assertEqual(Path(self.text.strip()).resolve(), self.root.resolve())
+        self.cell(
+            "import io; wrapped = sys.stdout = io.TextIOWrapper(sys.stdout.buffer); print('buffered', end='')"
+        )
+        self.assertEqual(self.text, "buffered")
+        self.cell(
+            "print('stdout'); print('stderr', file=sys.stderr); os.write(1,b'raw\\n'); None"
+        )
+        self.assertEqual(self.output.read_bytes(), b"stdout\nstderr\nraw\n")
+
+    def test_fatal_stderr_after_cell(self):
+        self.initialize()
+        self.cell("pass")
+        self.expected_exit = 1
+        self.sink.write(struct.pack(">I", 1) + b"!")  # invalid JSON
+        self.sink.close()
+        self.assertEqual(self.child.wait(), self.expected_exit)
+        self.assertIn(b"Traceback", self.errors.read_bytes())
+
+    def test_environment_delta(self):
+        self.initialize()
+        self.cell("""changes = []
+def record(event, args):
+ if event in ('os.putenv', 'os.unsetenv'): changes.append(event)
+sys.addaudithook(record)""")
+        self.cell("baseline = os.environ.copy()")
+        self.cell("assert changes == [], changes")
+        self.cell(
+            "assert os.getenv('FH_TEST') == 'ok'; os.environ['FH_TEST'] = 'new'; del os.environ[next(iter(os.environ))]",
+            env=[["FH_TEST", "ok"]],
+        )
+        self.cell("assert os.environ.copy() == baseline")
+
+    def test_async_cleanup(self):
+        self.initialize()
+        code = """import asyncio
+async def pending():
+ try:
+  started.set()
+  await asyncio.Event().wait()
+ finally:
+  Path('finalized').touch()
+async def start():
+ global started
+ started = asyncio.Event()
+ task = asyncio.create_task(pending())
+ await started.wait()
+ return task
+task = await start()"""
+        self.cell(code, "inspect")
+        marker = self.root / "finalized"
+        self.assertTrue(marker.is_file())
+        marker.unlink()
+        self.cell(code)
+        self.assertFalse(marker.exists())
+        self.sink.close()
+        self.assertEqual(self.child.wait(), 0)
+        self.assertTrue(marker.is_file())
+
+    def test_display_failure_keeps_bindings(self):
+        self.initialize()
+        reply = self.cell(
+            "class Bad:\n def __repr__(self): raise ValueError('bad display')\nx = Bad()\nx"
+        )
+        self.assertEqual(reply["depth"], 1)
+        self.assertIn("bad display", self.text)
+        self.cell("assert isinstance(x, Bad); arr = np.array([[x]], dtype=object); arr")
+        self.cell("assert arr[0, 0] is x")
+        self.cell(
+            "class BadStr:\n def __str__(self): raise ValueError('bad table')\ny = np.array([[BadStr()]], dtype=object)\ny"
+        )
+        self.assertIn("bad table", self.text)
+        self.cell("assert y.shape == (1,1)")
+        self.cell("wide = pl.DataFrame({'s':['π'*40000]}); wide")
+        self.assertIsNone(self.cell("wide", table_path=str(self.cache)).get("table"))
+
+    def test_lazy_modules(self):
+        self.initialize()
+        reply = self.cell("alias = np; assert 'numpy' not in sys.modules")
+        self.assertIn(["Modules", "alias", "module"], reply["bindings"])
+        self.cell("assert 'arange' in dir(np) and 'DataFrame' in dir(pl)")
+
     def test_native_prelude(self):
         self.initialize()
         result = self.cell(
@@ -146,8 +251,9 @@ assert count_matches('aaaa','aa') == 2
 read_many([p])
 write(p, replace_once(read(p), '1', '2'))
 assert fh.read(p) == 'α\\n2\\n'
-cmd = [sys.executable, '-I', '-c', 'import os;print(os.environ["FH_TEST"])']
-result = run(cmd[0], cmd[1:])
+os.environ["FH_TEST"] = "changed"
+cmd = [Path(sys.executable), '-I', '-c', 'import os;print(os.environ["FH_TEST"])']
+result = run(cmd[0], [*cmd[1:], p])
 assert result.code == 0 and result.stdout.strip() == 'ok'
 assert parallel_capture([cmd, cmd])[1].output.strip() == 'ok'
 parallel([cmd])
@@ -168,7 +274,7 @@ os.chdir('..')""",
     def test_jobs(self):
         self.initialize()
         frame = self.execute(
-            "j=spawn('build', ['a']); assert poll(j); print(wait(j).output); cancel(spawn('other',[]))"
+            "j=spawn(Path('build'), [Path('a')]); assert poll(j); print(wait(j).output); cancel(spawn('other'))"
         )
         for op, result in [
             ("spawn", 7),

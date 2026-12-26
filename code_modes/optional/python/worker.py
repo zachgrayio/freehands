@@ -1,9 +1,11 @@
 """One CPython interpreter per notebook. Only the native channel owns host pipes."""
 
 import ast
+import io
 import os
 import sys
 import traceback
+from contextlib import closing, nullcontext, suppress
 from types import BuiltinFunctionType, FunctionType, ModuleType
 
 # -I excludes the workspace, the user site and even this trusted plugin directory.
@@ -22,11 +24,18 @@ def check(code: str) -> tuple[int, int, str] | None:
     except SyntaxError as error:
         # CPython reports 1-based character offsets; v1 uses UTF-8 byte offsets.
         lines = code.split("\n")
-        row = min(max(0, (error.lineno or 1) - 1), len(lines) - 1)
-        col = max(0, (error.offset or 1) - 1)
-        start = sum(len(line.encode()) + 1 for line in lines[:row])
-        start += len(lines[row][:col].encode())
-        return start, start + len(lines[row][col : col + 1].encode()), error.msg[:1024]
+
+        def position(line: int, offset: int) -> int:
+            row = min(max(0, line - 1), len(lines) - 1)
+            start = sum(len(text.encode()) + 1 for text in lines[:row])
+            return start + len(lines[row][: max(0, offset - 1)].encode())
+
+        line, col = error.lineno or 1, max(1, error.offset or 1)
+        start = position(line, col)
+        end = position(error.end_lineno or line, error.end_offset or col)
+        if end <= start:
+            end = position(line, col + 1)
+        return start, end, error.msg[:1024]
     except (OverflowError, ValueError, RecursionError) as error:
         return 0, 0, str(error)[:1024]
     return None
@@ -34,12 +43,17 @@ def check(code: str) -> tuple[int, int, str] | None:
 
 class Notebook:
     def __init__(self, channel: _freehands.Channel):
-        self.initial = prelude.namespace(channel)
+        self.env: _freehands.Env = []
+        self.initial = prelude.namespace(channel, self.env)
         self.module = ModuleType("__main__")
         self.scope = vars(self.module)
         self.scope.update(self.initial)
         self.history: list[tuple[str, dict]] = []
         self.runner = None
+
+    def close(self) -> None:
+        if self.runner is not None:
+            self.runner.close()
 
     def bindings(self) -> list[tuple[str, str, str]]:
         result = []
@@ -50,7 +64,7 @@ class Notebook:
                 or self.initial.get(name, MISSING) is obj
             ):
                 continue
-            kind = type(obj)
+            kind = ModuleType if type(obj) is prelude.LazyModule else type(obj)
             group = "Values"
             if kind is ModuleType:
                 group = "Modules"
@@ -90,11 +104,6 @@ class Notebook:
                     self.runner = asyncio.Runner()
                 self.runner.run(coroutine)
             value = self.scope.pop("$result", None)
-            table = None
-            if value is not None:
-                print(repr(value))
-                if live:
-                    table = tables.preview(value, table_path)
             # Save only changed references. In-place restore keeps __globals__
             # pointing to the right dictionary even for older functions.
             undo = {
@@ -103,11 +112,24 @@ class Notebook:
                 if before.get(k, MISSING) is not self.scope.get(k, MISSING)
             }
             self.history.append(((title or code.split("\n", 1)[0])[:256], undo))
-            return table
         except BaseException:
             self.scope.clear()
             self.scope.update(before)
             raise
+
+        # Rendering is best effort, not part of the binding transaction. In
+        # particular a user's __repr__ or __str__ can raise arbitrary errors.
+        if value is not None:
+            try:
+                print(repr(value))
+            except BaseException:  # noqa: BLE001 - display must not fail a cell
+                traceback.print_exc(file=sys.__stderr__)
+            if live:
+                try:
+                    return tables.preview(value, table_path)
+                except BaseException:  # noqa: BLE001 - preview is optional
+                    traceback.print_exc(file=sys.__stderr__)
+        return None
 
     def pop(self) -> None:
         if not self.history:
@@ -121,11 +143,28 @@ class Notebook:
         print(f"Popped: {title}. Mutations and external effects are unchanged.")
 
 
+def set_changed(values: dict[str, str]) -> None:
+    # Native libraries can have long-lived threads reading the process
+    # environment. Never clear/repopulate it between cells.
+    for key, value in values.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+
+
+def stream(fd: int) -> io.TextIOWrapper:
+    # Closing a cell's stream must not close the worker's descriptor. Keep
+    # Python writes unbuffered and use the same LF convention as Rust.
+    return io.TextIOWrapper(
+        io.FileIO(fd, "w", closefd=False),
+        encoding="utf-8",
+        errors="backslashreplace",
+        newline="\n",
+        write_through=True,
+    )
+
+
 def main() -> None:
     channel = _freehands.Channel()
-    null = os.open(os.devnull, os.O_RDWR)
-    os.dup2(null, 0)
-    os.dup2(null, 1)
     live = Notebook(channel)
 
     def execute(
@@ -146,18 +185,23 @@ def main() -> None:
         with open(output, "wb") as out:
             os.dup2(out.fileno(), 1)
             os.dup2(out.fileno(), 2)
+        # Retain both wrappers if the cell rewraps their underlying buffers.
+        cell_streams = stream(1), stream(2)
+        sys.stdout, sys.stderr = cell_streams
         table = None
         status = 0
         try:
-            os.environ.update(env)
-            if action == "stack":
-                for i, (label, _) in enumerate(book.history, 1):
-                    print(f"#{i} {label}")
-                print(f"{len(book.history)} cells")
-            elif action == "pop":
-                book.pop()
-            else:
-                table = book.evaluate(code, title, table_path, action == "eval")
+            book.env[:] = env
+            set_changed(dict(env))
+            with closing(book) if action == "inspect" else nullcontext():
+                if action == "stack":
+                    for i, (label, _) in enumerate(book.history, 1):
+                        print(f"#{i} {label}")
+                    print(f"{len(book.history)} cells")
+                elif action == "pop":
+                    book.pop()
+                else:
+                    table = book.evaluate(code, title, table_path, action == "eval")
         except BaseException:  # noqa: BLE001 - SystemExit is a cell failure too.
             status = 1
             traceback.print_exc(file=stderr)
@@ -167,15 +211,19 @@ def main() -> None:
                     file=stderr,
                 )
         finally:
-            sys.modules["__main__"] = previous
+            for current in (sys.stdout, sys.stderr, *cell_streams):
+                # Cells may have closed, replaced, or wrapped these streams.
+                with suppress(BaseException):
+                    current.flush()
             sys.stdout, sys.stderr = stdout, stderr
-            stdout.flush()
-            stderr.flush()
-            os.dup2(null, 1)
-            os.dup2(null, 2)
+            os.dup2(null.fileno(), 1)
+            os.dup2(original_stderr.fileno(), 2)
+            sys.modules["__main__"] = previous
+            book.env.clear()
             os.chdir(cwd)
-            os.environ.clear()
-            os.environ.update(baseline)
+            for key in os.environ.keys() - baseline.keys():
+                del os.environ[key]
+            set_changed(baseline)
         return (
             status,
             len(book.history),
@@ -183,7 +231,14 @@ def main() -> None:
             table,
         )
 
-    channel.serve(check, execute)
+    with (
+        open(os.devnull, "r+b") as null,
+        os.fdopen(os.dup(2), "wb") as original_stderr,
+        closing(live),
+    ):
+        os.dup2(null.fileno(), 0)
+        os.dup2(null.fileno(), 1)
+        channel.serve(check, execute)
 
 
 if __name__ == "__main__":

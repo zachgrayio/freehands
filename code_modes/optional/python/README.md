@@ -41,7 +41,7 @@ See [prompt.txt](prompt.txt) for `read`, `read_lines`, `write`, `replace_once`, 
 
 Bazel ships [worker.py](worker.py), its Python support files, the platform-specific PyO3 extension and install definitions. [native.rs](native.rs) duplicates the protocol pipes before cell I/O is redirected, handles [v1](../../../docs/code-mode-protocol.md) frames and calls the [shared Rust helpers](../../protocol/src/worker.rs). Python owns parsing, evaluation, binding history and [table conversion](tables.py).
 
-On approval mise installs locked CPython 3.13. Its pip installs only hash-locked binary wheels from [requirements.txt](requirements.txt) in a fresh private venv. Normal runs use that interpreter directly in isolated mode (`-I`); they don't search the workspace for imports or run installers. No Rust toolchain, uv, Ruff or ty is needed by users. `code_mode remove python` deletes just the registration. To reclaim disk space, note the venv under `$FREEHANDS_HOME/runtimes/python-*` referenced by `code_modes/python.toml` **before** removing it, then delete that specific venv after closing sessions.
+On approval mise installs locked CPython 3.13. Its pip installs only hash-locked binary wheels from [requirements.txt](requirements.txt) in a fresh private venv. Normal runs use that interpreter directly in isolated mode (`-I`); they don't search the workspace for imports or run installers. No Rust toolchain, uv, Ruff or ty is needed by users. Close sessions using Python before running `code_mode remove python`. This removes the registration and its managed venv under `$FREEHANDS_HOME/runtimes/`, not the shared mise interpreter or worker source.
 
 From the repository root:
 
@@ -51,7 +51,7 @@ bazel test //tests:protocol --test_arg=python_notebook
 bazel build //src/bin:optional_code_modes
 ```
 
-Bazel tests exercise the stable ABI on Python 3.11. For developer checks and a second run with Python 3.13, from this directory:
+Bazel tests use Python 3.13 wheels. The offline integration test uses the exact CPython build from `mise.lock`. For developer checks and a second run, from this directory:
 
 ```sh
 uv sync --locked --python 3.13

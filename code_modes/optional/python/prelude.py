@@ -1,5 +1,7 @@
 """Lightweight notebook globals. Never import scientific packages during startup."""
 
+from __future__ import annotations
+
 import collections
 import csv
 import importlib
@@ -10,8 +12,10 @@ import os
 import re
 import statistics
 import sys
+from collections.abc import Sequence
+from functools import cached_property
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import NamedTuple
 
 import _freehands as native
@@ -32,10 +36,19 @@ class LazyModule:
     def __init__(self, name: str):
         self.name = name
 
+    @cached_property
+    def _module(self) -> ModuleType:
+        return importlib.import_module(self.name)
+
     def __getattr__(self, attr: str):
-        return getattr(importlib.import_module(self.name), attr)
+        return getattr(self._module, attr)
+
+    def __dir__(self) -> list[str]:
+        return dir(self._module)
 
     def __repr__(self) -> str:
+        if "_module" in vars(self):
+            return repr(self._module)
         return f"<lazy module {self.name}>"
 
 
@@ -55,15 +68,29 @@ def read_many(paths: list[str | Path]) -> None:
     native.read_many([os.fspath(p) for p in paths])
 
 
-def run(program: str, args: list[str]) -> Command:
-    return Command(*native.run(program, args))
+Args = Sequence[str | Path]
 
 
-def parallel_capture(commands: list[list[str]]) -> list[Captured]:
-    return [Captured(*item) for item in native.parallel_capture(commands)]
+def argv(args: Args) -> list[str]:
+    if isinstance(args, str):
+        raise TypeError("Pass arguments as a sequence, not a string")
+    return [os.fspath(arg) for arg in args]
 
 
-def namespace(channel: native.Channel) -> dict:
+def namespace(channel: native.Channel, env: native.Env) -> dict:
+    def run(program: str | Path, args: Args = ()) -> Command:
+        return Command(*native.run(os.fspath(program), argv(args), env))
+
+    def parallel(commands: Sequence[Args]) -> None:
+        native.parallel([argv(cmd) for cmd in commands], env)
+
+    def parallel_capture(commands: Sequence[Args]) -> list[Captured]:
+        results = native.parallel_capture([argv(cmd) for cmd in commands], env)
+        return [Captured(*item) for item in results]
+
+    def spawn(program: str | Path, args: Args = (), timeout_s: int = 120) -> int:
+        return channel.spawn(os.fspath(program), argv(args), timeout_s)
+
     def wait(id: int) -> Captured:
         return Captured(*channel.wait(id))
 
@@ -75,9 +102,9 @@ def namespace(channel: native.Channel) -> dict:
         count_matches=native.count_matches,
         replace_once=native.replace_once,
         run=run,
-        parallel=native.parallel,
+        parallel=parallel,
         parallel_capture=parallel_capture,
-        spawn=channel.spawn,
+        spawn=spawn,
         poll=channel.poll,
         wait=wait,
         cancel=channel.cancel,

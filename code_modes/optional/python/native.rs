@@ -198,15 +198,28 @@ mod _freehands {
         worker::replace_once(text, pattern, replacement)
     }
     #[pyfunction]
-    fn run(py: Python<'_>, program: &str, args: Vec<String>) -> Result<(i32, String, String)> {
-        py.detach(|| worker::run(program, args, &[]))
+    fn run(
+        py: Python<'_>,
+        program: &str,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Result<(i32, String, String)> {
+        py.detach(|| worker::run(program, args, &env))
     }
     #[pyfunction]
-    fn parallel(py: Python<'_>, commands: Vec<Vec<String>>) -> Result<()> {
-        py.detach(|| worker::parallel(commands, &[], io::stdout().lock()))
+    fn parallel(
+        py: Python<'_>,
+        commands: Vec<Vec<String>>,
+        env: Vec<(String, String)>,
+    ) -> Result<()> {
+        py.detach(|| worker::parallel(commands, &env, io::stdout().lock()))
     }
     #[pyfunction]
-    fn parallel_capture(py: Python<'_>, commands: Vec<Vec<String>>) -> Result<Vec<(i32, String)>> {
-        py.detach(|| worker::parallel_capture(commands, &[]))
+    fn parallel_capture(
+        py: Python<'_>,
+        commands: Vec<Vec<String>>,
+        env: Vec<(String, String)>,
+    ) -> Result<Vec<(i32, String)>> {
+        py.detach(|| worker::parallel_capture(commands, &env))
     }
 }
