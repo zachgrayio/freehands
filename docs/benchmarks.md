@@ -10,7 +10,7 @@ All runs used GPT-6.3-Astra at high reasoning effort with one trial per configur
 
 ## Single-agent tasks
 
-[128 trials](../evals/results/harbor-code-modes.csv) run with [Harbor](../evals/README.md) 0.28 across eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks (4 CPUs per container, SELF mode without peering). Blood, Bash and Codex ran at commit `29ffa7c`; C++ and Auto (prior 6-provider set) ran on an earlier build, and Starlark, OCaml and JavaScript ran on the initial build.
+[144 trials](../evals/results/harbor-code-modes.csv) run with [Harbor](../evals/README.md) 0.28 across eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks (4 CPUs per container, SELF mode without peering). Python used the worker at `10da908` with the [offline Harbor bundle](../evals/README.md#setup). The Flask and two DABstep smoke trials count once; the remaining tasks ran in parallel batches with the same worker and model settings. Blood, Bash and Codex ran at commit `29ffa7c`; C++ and Auto (prior 6-provider set) ran on an earlier build, and Starlark, OCaml and JavaScript ran on the initial build.
 
 ### Shared completions (14 tasks)
 
@@ -20,11 +20,12 @@ Covers the 14 tasks completed by every configuration, excluding Tauri #13661 (60
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Bash | 10/14 (71.4%) | 2514.9 s | 249 | 6,659,277 | 85,381 | 32,479 | $9.70 |
 | Starlark | 10/14 (71.4%) | 2321.9 s | 286 | 7,935,570 | 76,834 | 21,751 | $9.67 |
-| OCaml | **11/14 (78.6%)** | **2138.6 s** | **211** | 6,138,903 | **71,773** | **19,342** | $8.93 |
+| OCaml | **11/14 (78.6%)** | **2138.6 s** | **211** | 6,138,903 | 71,773 | **19,342** | $8.93 |
 | JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7,291,698 | 76,842 | 25,054 | $9.72 |
 | C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6,528,627 | 77,012 | 23,109 | $8.78 |
 | Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6,592,072 | 76,717 | 23,976 | $8.81 |
-| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6,106,964** | 75,828 | 26,017 | **$8.66** |
+| Python | 10/14 (71.4%) | 2228.8 s | 250 | **6,090,949** | **71,368** | 24,002 | **$8.17** |
+| Auto | 10/14 (71.4%) | 2259.7 s | 226 | 6,106,964 | 75,828 | 26,017 | $8.66 |
 | Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15,338,945 | 91,129 | 23,499 | $14.33 |
 
 <details>
@@ -40,6 +41,7 @@ Timeouts (Tauri #13661) and provider refusals (Tree-sitter #5276) count against 
 | JavaScript | 10/16 (62.50%) | 4 | 1 | 1 |
 | C++ | 10/16 (62.50%) | 4 | 1 | 1 |
 | Blood | 10/16 (62.50%) | 4 | 1 | 1 |
+| Python | 11/16 (68.75%) | 4 | 1 | 0 |
 | Auto | 11/16 (68.75%) | 4 | 1 | 0 |
 | Codex | 12/16 (75.00%) | 4 | 0 | 0 |
 
@@ -50,24 +52,24 @@ Timeouts (Tauri #13661) and provider refusals (Tree-sitter #5276) count against 
 
 Times are in seconds; `F` marks a grading failure.
 
-| Suite | Task | Bash | Starlark | OCaml | JavaScript | C++ | Blood | Auto | Codex |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| SWE-bench Verified | Flask #5014 | 40.3 | 33.5 | 40.3 | 36.4 | **30.6** | 34.1 | 34.6 | 47.3 |
-| SWE-bench Verified | Sphinx #9281 | 70.1 | 82.2 | 79.8 | 50.9 | 56.5 | **38.7** | 45.0 | 69.4 |
-| SWE-bench Verified | scikit-learn #14629 | 78.3 | **65.2** | 66.9 | 88.1 | 70.7 | 81.6 | 85.8 | 73.4 |
-| SWE-bench Verified | Astropy #14096 | 73.7 | 73.3 | **44.0** | 52.2 | 49.8 | 45.8 | 46.5 | 89.5 |
-| SWE-bench Verified | Matplotlib #22871 | 54.2 | 43.1 | **37.4** | 39.1 | 39.3 | 48.5 | 46.8 | 47.1 |
-| SWE-bench Verified | Requests #6028 | 59.6 F | 99.9 F | **55.6** | 52.2 F | 64.1 F | 62.2 F | 58.2 F | 159.8 F |
-| SWE-bench Verified | SymPy #14248 | 240.5 F | 323.2 F | 277.2 F | 313.9 F | 347.3 F | 278.0 F | 306.4 F | 349.1 F |
-| SWE-bench Verified | Pylint #4551 | 388.8 F | 317.1 F | 227.2 F | 370.3 F | 323.6 F | 303.6 F | 310.5 F | 315.5 F |
-| SWE-Gen Rust | nom #747 | 57.8 | 41.0 | 45.5 | 38.4 | 36.5 | **33.7** | 34.9 | 48.5 |
-| SWE-Gen Rust | Rayon #304 | 272.1 | **241.4** | 243.4 | 247.9 | 264.2 | 284.7 | 248.5 | 272.3 |
-| SWE-Gen Rust | thiserror #399 | 300.8 | 182.8 | 152.8 | **151.2** | 185.1 | 225.6 | 184.7 | 153.8 |
-| SWE-Gen Rust | rustls #2274 | 302.3 F | 264.7 F | 210.1 F | 223.0 F | 251.4 F | 236.3 F | 272.5 F | 519.9 F |
-| SWE-Gen Rust | mdBook #2553 | 180.9 | **177.8** | 231.7 | 213.0 | 250.7 | 234.8 | 253.2 | 208.5 |
-| SWE-Gen Rust | Cargo #16585 | 395.4 | 377.0 | 426.4 | 398.9 | 416.2 | 448.2 | **332.2** | 362.0 |
-| SWE-Gen Rust | Tauri #13661 | Timeout | Timeout | **538.0** | Timeout | Timeout | Timeout | Timeout | 585.2 |
-| SWE-Gen Rust | Tree-sitter #5276 | 353.6 | 286.9 | 329.2 | Refusal | Refusal | Refusal | **213.5** | 399.3 |
+| Suite | Task | Bash | Starlark | OCaml | JavaScript | C++ | Blood | Python | Auto | Codex |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SWE-bench Verified | Flask #5014 | 40.3 | 33.5 | 40.3 | 36.4 | **30.6** | 34.1 | 37.6 | 34.6 | 47.3 |
+| SWE-bench Verified | Sphinx #9281 | 70.1 | 82.2 | 79.8 | 50.9 | 56.5 | **38.7** | 49.8 | 45.0 | 69.4 |
+| SWE-bench Verified | scikit-learn #14629 | 78.3 | **65.2** | 66.9 | 88.1 | 70.7 | 81.6 | 95.8 | 85.8 | 73.4 |
+| SWE-bench Verified | Astropy #14096 | 73.7 | 73.3 | **44.0** | 52.2 | 49.8 | 45.8 | 52.6 | 46.5 | 89.5 |
+| SWE-bench Verified | Matplotlib #22871 | 54.2 | 43.1 | 37.4 | 39.1 | 39.3 | 48.5 | **35.3** | 46.8 | 47.1 |
+| SWE-bench Verified | Requests #6028 | 59.6 F | 99.9 F | **55.6** | 52.2 F | 64.1 F | 62.2 F | 64.5 F | 58.2 F | 159.8 F |
+| SWE-bench Verified | SymPy #14248 | 240.5 F | 323.2 F | 277.2 F | 313.9 F | 347.3 F | 278.0 F | 334.1 F | 306.4 F | 349.1 F |
+| SWE-bench Verified | Pylint #4551 | 388.8 F | 317.1 F | 227.2 F | 370.3 F | 323.6 F | 303.6 F | 283.0 F | 310.5 F | 315.5 F |
+| SWE-Gen Rust | nom #747 | 57.8 | 41.0 | 45.5 | 38.4 | 36.5 | 33.7 | **33.4** | 34.9 | 48.5 |
+| SWE-Gen Rust | Rayon #304 | 272.1 | 241.4 | 243.4 | 247.9 | 264.2 | 284.7 | **217.4** | 248.5 | 272.3 |
+| SWE-Gen Rust | thiserror #399 | 300.8 | 182.8 | 152.8 | **151.2** | 185.1 | 225.6 | 194.3 | 184.7 | 153.8 |
+| SWE-Gen Rust | rustls #2274 | 302.3 F | 264.7 F | 210.1 F | 223.0 F | 251.4 F | 236.3 F | 289.1 F | 272.5 F | 519.9 F |
+| SWE-Gen Rust | mdBook #2553 | 180.9 | **177.8** | 231.7 | 213.0 | 250.7 | 234.8 | 187.3 | 253.2 | 208.5 |
+| SWE-Gen Rust | Cargo #16585 | 395.4 | 377.0 | 426.4 | 398.9 | 416.2 | 448.2 | 354.6 | **332.2** | 362.0 |
+| SWE-Gen Rust | Tauri #13661 | Timeout | Timeout | **538.0** | Timeout | Timeout | Timeout | Timeout | Timeout | 585.2 |
+| SWE-Gen Rust | Tree-sitter #5276 | 353.6 | 286.9 | 329.2 | Refusal | Refusal | Refusal | 315.8 | **213.5** | 399.3 |
 
 Totals across the 10 tasks passed by every configuration:
 
@@ -79,16 +81,18 @@ Totals across the 10 tasks passed by every configuration:
 | JavaScript | 1316.2 s | 149 | 4,283,352 | 42,372 | 10,850 | $5.64 |
 | C++ | 1399.5 s | 156 | 3,831,035 | 43,436 | 11,699 | $5.19 |
 | Blood | 1475.7 s | 177 | 4,093,142 | 45,790 | 13,217 | $5.34 |
-| Auto | **1312.1 s** | 147 | **3,651,940** | **41,957** | 12,660 | **$5.03** |
+| Python | **1258.1 s** | 148 | **3,239,451** | **38,354** | 11,023 | **$4.53** |
+| Auto | 1312.1 s | 147 | 3,651,940 | 41,957 | 12,660 | $5.03 |
 | Codex | 1371.7 s | 196 | 7,597,882 | 44,180 | 10,201 | $7.41 |
 
 </details>
 
 ### Grading notes
 
-- **Requests #6028:** all eight patches passed both target tests; seven failed an unrelated check against a stale temp file (reproducible with the upstream test patch alone). Excluding Requests, all configurations passed 10/13 matched tasks.
+- **Requests #6028:** all nine patches passed both target tests; eight failed an unrelated check against a stale temp file (reproducible with the upstream test patch alone). Excluding Requests, all configurations passed 10/13 matched tasks.
 - **Rayon #304:** the upstream verifier passed an unchanged checkout; two Cargo paths were corrected before scoring.
-- **SymPy / Pylint / rustls:** all eight configurations missed the same grading assertions.
+- **SymPy / Pylint / rustls:** all nine configurations failed grading on these tasks.
+- **Python:** Tauri hit Harbor's 600 s agent deadline. Its partial checkout passed the verifier, but the trial counts as a timeout. Pylint's remote requirements lookup failed during grading. Replaying SWE-bench 4.0.3 on the saved log confirmed the failure (missing `get_annotation` during test collection) and matched the seven other Verified reports exactly.
 - **Verified parser replay (`29ffa7c`):** four trials in the 16-task rerun (Flask Bash and Codex, Matplotlib Blood, Pylint Blood) lost parser reports to remote environment lookups and were scored by replaying SWE-bench 4.0.3 against the saved test logs without modifying patches (recovering 3 passes and confirming 1 failure).
 
 ## DABstep

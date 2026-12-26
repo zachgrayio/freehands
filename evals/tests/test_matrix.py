@@ -26,7 +26,7 @@ class MatrixTests(IsolatedAsyncioTestCase):
         published = (*CODE_MODES, 'auto', 'codex')
         tasks = json.loads(matrix.MANIFEST.read_text())
         self.assertCountEqual(
-            [(t['task'].split('/')[1], mode) for t in tasks for mode in published],
+            [(t['task'].split('/')[1], mode) for t in tasks for mode in (*published, 'python')],
             [(r['task'], r['arm']) for r in rows('harbor-code-modes')],
         )
         data = rows('dabstep')
