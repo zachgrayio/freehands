@@ -117,12 +117,12 @@ priv fn worker_environment(vars: Vec<(str, str)>, dir: str, exe: str) -> Vec<str
     env
 }
 
-priv fn worker(p: Plugin, dir: str, seconds: u64) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn worker(p: Plugin, dir: str, session: str, seconds: u64) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let cmd = std.sys.command(p.command)
     cmd.args = p.args.clone()
     cmd.cwd = dir.clone()
     let exe = std.os.self_path() ?? fail WireError.Invalid
-    cmd.env = .Some(worker_environment(std.sys.Env.vars(), dir, exe))
+    cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, exe))
     cmd.timeout_ns = seconds * 1_000_000_000
     let options = std.sys.SpawnOptions.piped()
     options.stderr = .Null
@@ -145,7 +145,7 @@ priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Process, std.
         .Handshake => std.num.clamp(p.startup_timeout_s, 1, 60)
         .Draft => 10u64
     }
-    let child = worker(p, dir, seconds)?
+    let child = worker(p, dir, dir, seconds)?
     defer std.sys.IoChild.abort(move child)
     if purpose == .Instructions {
         let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?
@@ -159,7 +159,8 @@ priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Process, std.
     }
 }
 
-priv fn provider_cli(home: str, name: str, run_cells: bool) -> u8 needs {
+priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 needs {
+    std.sys.Clock,
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {
     let entries = registry(home)?
@@ -176,7 +177,7 @@ priv fn provider_cli(home: str, name: str, run_cells: bool) -> u8 needs {
         }
         defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
         let cwd = std.sys.Fs.resolve(dir)?
-        if run_cells { return notebook_cli(mode, cwd)? }
+        if run_cells { return notebook_cli(mode, cwd, report)? }
         for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
             if kind == .Draft && !mode.capabilities.diagnostics { continue }
             if (try probe(mode, kind, cwd)) is .Err(error) {

@@ -25,6 +25,8 @@ test "catalog sorts installed modes and never selects optional or shadowed mise 
 
 test "notebook requests are explicit and never accept host paths, env or unsupported operations" {
     assert parse(["notebook", "sql"])?.command == .Notebook
+    assert parse(["notebook", "sql", "--changes"])?.changes
+    assert (try parse(["sessions", "--changes"])) is .Err
     assert parse(["code-mode", "list"])?.command == .Providers
     assert (try parse(["notebook", "auto"])).ok() is .None
     let caps = Capabilities { persistent: true, inspect: true, stack: true, pop: true }

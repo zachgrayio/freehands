@@ -10,7 +10,7 @@ Freehands · Blood preview (read-only sessions)
   freehands code_mode list                  Read registrations without starting workers
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
-  freehands notebook NAME                   Run a JSON cell array from stdin in a temporary directory
+  freehands notebook NAME [--changes]       Run a JSON cell array from stdin in a temporary directory
 
 Use --home DIR or FREEHANDS_HOME to select the profile.
 """
@@ -25,6 +25,7 @@ priv struct Options {
     priv all: bool = false
     priv limit: u64 = 30
     priv html: bool = false
+    priv changes: bool = false
 }
 
 @derive(Copy)
@@ -45,6 +46,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
                 i += 1
             }
             "--all" => o.all = true
+            "--changes" => o.changes = true
             "--html" => o.html = true
             "--help" | "-h" => return Options { command: .Help }
             _ => words.push(arg.clone())
@@ -67,6 +69,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.command = if words[1] == "export" { .Export } else { .Check }
         o.prefix = words[2].clone()
     } else { fail Usage {} }
+    if o.changes && o.command != .Notebook { fail Usage {} }
     if o.html && o.command != .Export { fail Usage {} }
     o
 }
@@ -96,7 +99,7 @@ priv fn run(o: Options, home: str) -> u8 needs {
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
-    if o.command == .Providers || o.command == .Notebook { return provider_cli(home, o.prefix, o.command == .Notebook)? }
+    if o.command == .Providers || o.command == .Notebook { return provider_cli(home, o.prefix, o.command == .Notebook, o.changes)? }
     if o.command == .Export || o.command == .Check {
         let rows = inventory(home, .None)?
         let index = try { resolve(rows, o.prefix)? } catch {

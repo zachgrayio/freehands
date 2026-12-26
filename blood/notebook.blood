@@ -121,8 +121,8 @@ priv fn submit(mut child: std.sys.IoChild, caps: Capabilities, cell: Cell, outpu
     CellResult { completed: done, output: bytes.into_str_lossy() }
 }
 
-priv fn isolated(p: Plugin, cwd: str, cell: Cell, output: str) -> CellResult needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
-    let child = worker(p, cwd, 120)?
+priv fn isolated(p: Plugin, cwd: str, session: str, cell: Cell, output: str) -> CellResult needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    let child = worker(p, cwd, session, 120)?
     defer std.sys.IoChild.abort(move child)
     initialize(p, mut child, false)?
     submit(mut child, p.capabilities, cell, output)?
@@ -135,38 +135,63 @@ priv fn discard_worker(move slot: Option<std.sys.IoChild>) needs { std.sys.Proce
     }
 }
 
+@derive(std.Json)
+priv struct CellReport {
+    priv completed: Completed
+    priv output: str
+    priv changes: Vec<Change>
+}
+
 /// Keep one live interpreter per batch. Inspection always gets its own process.
 /// A framing/transport failure unwinds both handles; a failed cell is never replayed.
-priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { WireError, std.sys.IoError } {
+priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 needs {
+    std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc, std.sys.Clock,
+} fails { WireError, std.sys.IoError, git.Error } {
+    let cwd = std.path.join(dir, "work")
+    let session = std.path.join(dir, "session")
+    std.sys.Fs.make_dir_all(cwd)?
+    std.sys.Fs.make_dir_all(session)?
+    let capture: Option<Capture> = .None
+    if report {
+        let c = open_capture(dir, .Sha1)?
+        let _ = record_tree(mut c, "before", std.sys.Clock.wall().ns / 1_000_000_000)?
+        capture = .Some(c)
+    }
     let live: Option<std.sys.IoChild> = .None
     defer discard_worker(move live)
     let status: u8 = 0
     for i in 0..cells.len() {
         let cell = cells[i]
-        let path = std.path.join(dir, "output-$i.txt")
+        let path = std.path.join(session, "output-$i.txt")
         let result = if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
-            isolated(p, dir, cell, path)?
+            isolated(p, cwd, session, cell, path)?
         } else {
             let ready = live is .Some(_)
-            let child = live.take() ?? worker(p, dir, 120)?
+            let child = live.take() ?? worker(p, cwd, session, 120)?
             defer discard_worker(std.mem.replace(mut live, .Some(move child)))
             if !ready { initialize(p, mut child, false)? }
             submit(mut child, p.capabilities, cell, path)?
         }
         if result.completed.status != 0 { status = 1 }
-        if !std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode(result)}\n")? { break }
+        let line = if capture.take() is .Some(c) {
+            let changes = record_tree(mut c, "cell $i", std.sys.Clock.wall().ns / 1_000_000_000)?
+            capture = .Some(c)
+            std.json.encode(CellReport { completed: result.completed, output: result.output, changes })
+        } else { std.json.encode(result) }
+        if !std.sys.Stdio.write_out_or_broken_pipe("$line\n")? { break }
     }
     status
 }
 
-priv fn notebook_cli(p: Plugin, cwd: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn notebook_cli(p: Plugin, cwd: str, report: bool) -> u8 needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let raw = std.sys.Stdio.read_all_bytes(8 << 20)?
     let cells = batch(p.capabilities, raw.view_of()) ?? {
         std.sys.Stdio.eprintln("${p.name}: invalid notebook batch")
         return 2
     }
-    try { evaluate(p, cwd, cells)? } catch {
+    try { evaluate(p, cwd, cells, report)? } catch {
+        WireError.Invalid | WireError.Mismatch | WireError.Truncated | WireError.Prompt | WireError.Diagnostics | WireError.Size | WireError.Io { .. } => { std.sys.Stdio.eprintln("${p.name}: notebook protocol failure"); 1 }
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
-        _ => { std.sys.Stdio.eprintln("${p.name}: notebook protocol failure"); 1 }
+        _ => { std.sys.Stdio.eprintln("${p.name}: snapshot failed"); 1 }
     }
 }

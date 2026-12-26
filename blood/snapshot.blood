@@ -1,0 +1,145 @@
+/// Private snapshots for one fresh notebook. The object directory is a sibling
+/// of the working directory, never a project repository or a live undo store.
+namespace freehands
+
+priv const EXCLUDES: str = "node_modules/\n.venv/\nvenv/\n__pycache__/\n*.pyc\n.mypy_cache/\n.pytest_cache/\n.ruff_cache/\n.tox/\n.DS_Store\n"
+
+priv struct Capture {
+    priv store: git.object.Store
+    priv root: str
+    priv head: Option<git.Oid> = .None
+    priv large: std.Set<str> = std.Set.new()
+}
+
+priv fn open_capture(dir: str, fmt: git.ObjectFormat) -> Capture needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let objects = std.path.join(dir, "objects")
+    std.sys.Fs.make_dir_all(objects)?
+    let store = git.object.Store.open_dir(objects, fmt)?
+    Capture { store, root: std.path.join(dir, "work") }
+}
+
+/// Do not silently treat a truncated or unreadable ignore file as empty.
+priv fn load_exclusions(mut rules: walk.Ignore, dir: str, base: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, ".gitignore")
+    let file = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        _ => ?
+    }
+    if file.kind != .File { return }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20)?
+    let text = raw.into_str() ?? fail std.sys.io(.Invalid, path)
+    rules.add(base, text)
+}
+
+priv struct Scan {
+    priv rules: walk.Ignore = walk.Ignore.empty()
+    priv entries: u64 = 0
+    priv bytes: u64 = 0
+}
+
+/// Match private Git staging within a turn. New oversized files stay excluded
+/// until the next turn, while tracked files survive later ignore rules.
+priv fn capture_tree(mut c: Capture, mut scan: Scan, base: str, previous: Option<git.Oid>, depth: u64, hidden: bool) -> Option<git.Oid> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let dir = if base.is_empty() { c.root.clone() } else { std.path.join(c.root, base) }
+    if depth > 64 || std.sys.Fs.lstat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
+    let mark = scan.rules.mark()
+    defer scan.rules.rewind(mark)
+    load_exclusions(mut scan.rules, dir, base)?
+    let tracked = Map.new<str, git.object.TreeEntry>()
+    if previous is .Some(id) {
+        let prior = c.store.read_tree(id)?
+        for entry in move prior.entries { tracked.put(entry.name.clone(), move entry) }
+    }
+    let rows: Vec<git.object.TreeEntry> = []
+    for item in std.sys.Fs.list(dir)? {
+        scan.entries += 1
+        if scan.entries > 100_000 { fail std.sys.io(.Invalid, dir) }
+        let name = item.name
+        if name.eq_ignore_ascii_case(".git") { continue }
+        let rel = if base.is_empty() { name.clone() } else { "$base/$name" }
+        if c.large.contains_str(rel) { continue }
+        let path = std.path.join(dir, name)
+        let info = std.sys.Fs.lstat(path)?
+        let folder = info.kind == .Dir
+        let ignored = hidden || scan.rules.ignored(rel, if folder { .Dir } else { .File })
+        let old = tracked.get_view_str(name)
+        let known = old is .Some(e) && e.is_dir() == folder
+        if ignored && !known { continue }
+        let mode: u32 = 0
+        let oid = match info.kind {
+            .Dir => {
+                let subtree: Option<git.Oid> = if old is .Some(e) && e.is_dir() { .Some(e.oid) } else { .None }
+                mode = 0x4000
+                capture_tree(mut c, mut scan, rel, subtree, depth + 1, ignored)? ?? continue
+            }
+            .File => {
+                if !known && info.len > 1 << 20 { let _ = c.large.insert(rel); continue }
+                scan.bytes += info.len
+                if scan.bytes > 64 << 20 { fail std.sys.io(.Invalid, path) }
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, info.len)?
+                if bytes.len() != info.len { fail std.sys.io(.Invalid, path) }
+                mode = if info.mode & 0x40 != 0 { 0x81ED } else { 0x81A4 }
+                c.store.write_blob(bytes.view_of())?
+            }
+            .Symlink => {
+                mode = 0xA000
+                c.store.write_blob(std.sys.Fs.read_link(path)?)?
+            }
+            .Other => continue
+        }
+        rows.push(git.object.TreeEntry { name: name.clone(), mode, oid })
+    }
+    if rows.is_empty() && depth > 0 { return .None }
+    .Some(c.store.write_tree(move rows)?)
+}
+
+@derive(std.Json)
+priv struct Change {
+    priv path: str
+    priv status: str
+    priv patch: str
+}
+
+priv fn contents(mut store: git.object.Store, oid: Option<git.Oid>) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if oid is .Some(id) { return store.read_blob(id)? }
+    []
+}
+
+/// Patches are for display only. An omitted patch must never cause an entry
+/// to disappear, and missing content must never be mistaken for an empty blob.
+priv fn changes(mut store: git.object.Store, before: Option<git.Oid>, after: git.Oid) -> Vec<Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let files = git.diff.diff_trees(mut store, before, .Some(after), git.diff.TreeDiffOptions {})?
+    let out: Vec<Change> = []
+    let remaining: u64 = 1 << 20
+    for f in files {
+        let status = match f.kind { .Added => "A", .Deleted => "D", .Modified => "M", .TypeChanged => "T" }
+        let patch = "[patch omitted]"
+        if remaining > 0 {
+            let a = contents(mut store, f.old_oid)?
+            let b = contents(mut store, f.new_oid)?
+            if a.len() + b.len() <= 128 << 10 {
+                let raw = git.diff.format_file_patch(f.path, f.old_mode, f.new_mode, f.old_oid, f.new_oid, a.view_of(), b.view_of(), 3)
+                if raw.len() <= remaining { remaining -= raw.len(); patch = raw.into_str_lossy() }
+            }
+        }
+        out.push(Change { path: f.path.clone(), status, patch })
+    }
+    out
+}
+
+priv fn record_tree(mut c: Capture, label: str, time: i64) -> Vec<Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let before: Option<git.Oid> = .None
+    let parents: Vec<git.Oid> = []
+    if c.head is .Some(id) {
+        before = .Some(c.store.read_commit(id)?.tree)
+        parents.push(id)
+    }
+    let scan = Scan {}
+    scan.rules.add("", EXCLUDES)
+    let tree = capture_tree(mut c, mut scan, "", before, 0, false)? ?? fail git.Error.InvalidOid
+    let who = git.object.Signature { name: "freehands", email: "freehands@localhost", timestamp: time, tz_offset_min: 0 }
+    let next = c.store.write_commit(tree, parents, who, who, "$label\n")?
+    let result = changes(mut c.store, before, tree)?
+    c.head = .Some(next)
+    result
+}

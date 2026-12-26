@@ -4,7 +4,7 @@ namespace driver
 
 priv fn script(mode: str) -> str fails { std.sys.IoError } {
     let code = match mode {
-        "bash" => "echo 42"
+        "bash" => "echo 42; echo 42 > result.txt"
         "cpp" | "starlark" => "6 * 7"
         "ocaml" => "6 * 7;;"
         "sql" => "SELECT 42 AS answer, NULL AS missing;"
@@ -30,6 +30,13 @@ priv fn verify(mode: str, text: str) -> bool {
         if std.json.encode(done.get_view("status") ?? return false) != "0" { return false }
         let value = row.get_view("output") ?? return false
         let output = value.as_str() ?? return false
+        let changes = row.get_view("changes") ?? return false
+        if mode == "bash" && i == 0 {
+            let files = std.json.decode<Vec<std.json.Value>>(std.json.encode(changes)) ?? return false
+            if files.len() != 1 { return false }
+            if (files[0].get_view("path") ?? return false).as_str() != .Some("result.txt") { return false }
+            if (files[0].get_view("status") ?? return false).as_str() != .Some("A") { return false }
+        } else if mode == "bash" && std.json.encode(changes) != "[]" { return false }
         if mode == "javascript" {
             let depth = std.json.encode(done.get_view("depth") ?? return false)
             if depth != ["1", "0", "2", "2", "1"][i] { return false }
@@ -70,7 +77,7 @@ priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio, 
         cmd.args = ["--home", std.path.join(dir, "empty"), "code_mode", "check", id.clone()]
         let _ = std.sys.Process.run(cmd)?
         let request = script(id)?
-        cmd.args = ["--home", std.path.join(dir, "empty"), "notebook", id.clone()]
+        cmd.args = ["--home", std.path.join(dir, "empty"), "notebook", id.clone(), "--changes"]
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
         try { child.write_all(request)? } catch {
             std.sys.IoError { kind, path } => {

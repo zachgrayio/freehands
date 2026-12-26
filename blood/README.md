@@ -92,3 +92,21 @@ successful build of this preview. Check behavioral compatibility in particular:
   restore, finish/merge, and recovery. Display patches are **not** undo data.
 * Interactive editing, streaming timeline, rendering and OS integrations on
   Linux, macOS and Windows; actual packages, install and provider checks.
+
+### Disposable notebook snapshots
+
+`notebook NAME --changes` adds a `changes` array to each completed cell, with
+`path`, Git-style `status`, and a display `patch`. This opt-in works inside the
+new temporary `work/` only. Worker state lives under `session/`, and Git objects
+in `objects/`. All three are removed on normal exit. The host creates a baseline
+and a commit after each cell, including unsuccessful cells; it does not retry a
+cell if capture fails. This is a comparison of successive states, **not** proof
+of which process wrote a file. No project checkout or live undo history is used.
+
+The capture honors nested `.gitignore` rules and the default snapshot excludes.
+It skips new files over 1 MiB for the batch; files already captured stay tracked
+through ignore changes. The preview refuses scans beyond 64 levels, 100,000
+entries or 64 MiB of regular file data per scan. Patches over the display budget
+are marked omitted; they are not restore inputs. Nested Git repositories are
+not represented as submodule commits. Shared-workspace capture, durable undo
+and restore still require peer ownership and recovery checks.
