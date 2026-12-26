@@ -174,6 +174,9 @@ async fn worktree_report_matches_registered_roots_and_nested_session_locks() -> 
         Ok(())
     };
     git(&["init", "-q", "-b", "trunk"])?;
+    // Git for Windows often enables conversion outside the repository.
+    // Exercise the same clean CRLF checkout on every platform.
+    git(&["config", "core.autocrlf", "true"])?;
     fs::write(main.join(".gitignore"), "ignored\n")?;
     git(&["add", ".gitignore"])?;
     git(&[
@@ -233,6 +236,20 @@ async fn worktree_report_matches_registered_roots_and_nested_session_locks() -> 
     );
     assert_eq!(report.matches("· clean").count(), 2);
     drop(live);
+    assert_eq!(fs::read(linked.join(".gitignore"))?, b"ignored\r\n");
+    fs::write(linked.join(".gitignore"), b"changed\r\n")?;
+    assert_eq!(check(&["worktree"])?.matches("· dirty").count(), 1);
+    fs::write(linked.join(".gitignore"), b"ignored\r\n")?;
+    // Do not let a coarse filesystem timestamp hide the attribute change.
+    fs::File::options()
+        .write(true)
+        .open(linked.join(".gitignore"))?
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))?;
+    let attributes = main.join(".git/info/attributes");
+    fs::write(&attributes, ".gitignore -text\n")?;
+    assert_eq!(check(&["worktree"])?.matches("· dirty").count(), 1);
+    fs::write(&attributes, ".gitignore text eol=crlf\n")?;
+    assert_eq!(check(&["worktree"])?.matches("· clean").count(), 2);
     fs::write(nested.join("change"), "new file")?;
     fs::write(main.join(".gitignore"), "changed\n")?;
     git(&["add", ".gitignore"])?;

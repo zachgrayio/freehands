@@ -1,14 +1,61 @@
 /// src/workspace/worktree.rs: report only checkouts still registered with Git.
 namespace freehands
 
-priv fn worktree_dirty(tree: git.Repo) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// A raw worktree hash can differ from the index solely because Git checked
+/// text out with CRLF. Consult attributes, not `git status`/`hash-object`, so
+/// inspecting an untrusted worktree never invokes repository clean filters.
+priv fn git_policy(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.args = ["--no-optional-locks", "-c", "core.fsmonitor=false"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        let k = std.text.ascii_upper_str(key)
+        if k.is_empty() || k.contains("=") || k.starts_with("GIT_") || k == "OPENAI_API_KEY" { continue }
+        env.push("$key=$value")
+    }
+    cmd.env = .Some(move env)
+    let out = std.sys.run_bytes(cmd, 1 << 20) ?? return .None
+    if out.timed_out || out.truncated || out.status != (.Code { code: 0 }) { return .None }
+    (try out.stdout.into_str()).ok()
+}
+
+priv fn clean_crlf(tree: git.Repo, index: git.index.Index, path: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let i = index.find(path) ?? return false
+    let change = (git.diff.check_worktree_entry(tree, index, i, 0) ?? return false) ?? return false
+    if change.old_mode != change.new_mode || change.kind != .Modified || (change.old_mode & 0xf000) != 0x8000 { return false }
+    let expected = change.old_oid ?? return false
+    let file = std.path.join_in(std.path.host_flavor(), tree.root, path)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 64 << 20) ?? return false
+    let text = bytes.into_str() ?? return false
+    if !text.contains("\r\n") || text.contains("\0") { return false }
+    let normalized = text.replace("\r\n", "\n")
+    if git.Oid.hash_object(tree.object_format() ?? return false, .Blob, normalized) != expected { return false }
+    let output = git_policy(tree.root, ["check-attr", "-z", "text", "crlf", "eol", "--", path.clone()]) ?? return false
+    let fields = output.split("\0")
+    if fields.len() < 9 || fields[0] != path || fields[3] != path || fields[6] != path { return false }
+    let text_mode = if fields[2] == "unspecified" { fields[5] } else { fields[2] }
+    if text_mode == "unset" { return false }
+    if text_mode == "set" || text_mode == "input" || fields[8] == "lf" || fields[8] == "crlf" { return true }
+    if normalized.contains("\r") { return false }
+    if text_mode == "auto" { return true }
+    let mode = git_policy(tree.root, ["config", "--get", "core.autocrlf"]) ?? return false
+    setting_on(mode) || mode.trim().eq_ignore_ascii_case("input")
+}
+
+priv fn worktree_dirty(tree: git.Repo) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     // An in-progress operation can have an empty diff, e.g. after resolving
     // a merge by taking our copy. The state belongs to the individual checkout.
     for marker in ["MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer/todo"] {
         if std.sys.Fs.exists(std.path.join(tree.git_dir, marker))? { return true }
     }
     let entries = git.status.status(tree, git.status.Options {}) ?? fail std.sys.io(.Invalid, "Git status: ${tree.root}")
-    !entries.is_empty()
+    if entries.is_empty() { return false }
+    for entry in entries { if entry.xy() != " M" { return true } }
+    let index = git.index.read_with(tree.git_dir, git.index.Options.all_with_oids()) ?? return true
+    for entry in entries { if !clean_crlf(tree, index, entry.path) { return true } }
+    false
 }
 
 /// Match active_under: subdirectories and aliases count for active sessions,
@@ -27,7 +74,7 @@ priv fn active_under(home: str, root: str, rows: Vec<Meta>) -> Vec<str> needs { 
     active
 }
 
-priv fn worktree_report(home: str, cwd: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn worktree_report(home: str, cwd: str) -> str needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let repo = git.discover(cwd) ?? fail std.sys.io(.Invalid, "Not a Git repository")
     if repo.bare { fail std.sys.io(.Invalid, "Bare repository") }
     let trees = repo.worktrees()?
