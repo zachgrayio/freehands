@@ -22,6 +22,7 @@ use websocket::Socket;
 
 /// Sanitized disconnect diagnostics. Never retain the peer's free-form reason.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct WebSocketClosed(String);
 
 impl std::fmt::Display for WebSocketClosed {
@@ -34,6 +35,7 @@ impl std::error::Error for WebSocketClosed {}
 
 /// The server may have processed the request. Never replay it automatically.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct SubmissionTimeout(String);
 
 impl std::fmt::Display for SubmissionTimeout {
