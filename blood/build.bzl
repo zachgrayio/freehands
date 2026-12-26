@@ -7,10 +7,11 @@ def _build(ctx):
     args.add(ctx.attr.mode)
     args.add_all(inputs[:3])
     args.add(out)
+    args.add_all(ctx.files.crt)
     args.add_all(ctx.files.srcs)
     ctx.actions.run(
         executable = ctx.file.driver,
-        inputs = depset(inputs + ctx.files.link_tools),
+        inputs = depset(inputs + ctx.files.link_tools + ctx.files.crt),
         arguments = [args],
         outputs = [out],
         mnemonic = "BloodBuild",
@@ -26,6 +27,7 @@ blood_build = rule(
         "archive": attr.label(default = "@blood_source//file", allow_single_file = True),
         "clang": attr.label(default = ":clang", allow_single_file = True),
         "compiler": attr.label(mandatory = True, allow_single_file = True),
+        "crt": attr.label_list(allow_files = True),
         "driver": attr.label(default = ":driver", allow_single_file = True),
         "link_tools": attr.label_list(allow_files = True),
         "mode": attr.string(mandatory = True, values = ["compiler", "--dev", "--release"]),

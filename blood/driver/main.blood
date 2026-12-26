@@ -35,6 +35,17 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_JOBS=4", "BLOOD_DAEMON=0", "BLOOD_STD_STORE=0",
         "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1",
         "BLOOD_CACHE_DIR=$dir/cache"]
+    let sources: u64 = 5
+    if std.os.target() is .Windows {
+        if args.len() < 8 { fail std.sys.IoError { kind: .Invalid, path: "Windows CRT" } }
+        let support = input(args[5], manifest)?
+        let dynamic = input(args[6], manifest)?
+        let headers = input(args[7], manifest)?
+        env.push("LIB=$support;$dynamic")
+        env.push("INCLUDE=$headers")
+        env.push("BLOOD_WIN_DIRECT_LLD=off")
+        sources = 8
+    }
     if std.os.target() is .MacOs { env.push("BLOOD_DIRECT_LD=off") }
     for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }
     for key in ["PATH", "SYSTEMROOT", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"] {
@@ -56,7 +67,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     }
     let root = std.path.join(cwd, "freehands")
     std.sys.Fs.make_dir_all(root)?
-    for i in 5..args.len() {
+    for i in sources..args.len() {
         let src = input(args[i], manifest)?
         let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
         let dest = match name {

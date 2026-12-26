@@ -15,6 +15,19 @@ alias(
     actual = "@llvm//tools:clang",
 )
 
+# Clang can find Windows Kits on the agent, but not the MSVC CRT. Use the
+# same normalized x64 import libraries and headers as the C++ worker.
+CRT = [
+    "@llvm//runtimes/msvc:msvc_common_support_libraries",
+    "@llvm//runtimes/msvc:msvc_dynamic_runtime_libraries",
+    "@llvm//runtimes/msvc:msvc_vcruntime_headers_source",
+]
+
+WINDOWS_CRT = select({
+    "@platforms//os:windows": CRT,
+    "//conditions:default": [],
+})
+
 TOOLS = [":clang", "@llvm//tools:llvm-ar"] + select({
     "@platforms//os:windows": ["@llvm//tools:lld-link"],
     "//conditions:default": ["@llvm//tools:ld.lld", "@llvm//tools:ld64.lld"],
@@ -38,9 +51,9 @@ genrule(
         cd "$$work/src"
         "$$work/blood" build --dev driver.main -o "$$out"
     """,
-    cmd_bat = 'call "$(location driver/bootstrap.cmd)" "$(location :seed)" "$(location :clang)" "$@"',
+    cmd_bat = 'call "$(location driver/bootstrap.cmd)" "$(location :seed)" "$(location :clang)" "$@" ' + " ".join(['"$(location %s)"' % f for f in CRT]),
     executable = True,
-    tools = TOOLS,
+    tools = TOOLS + WINDOWS_CRT,
 )
 
 blood_build(
@@ -49,6 +62,7 @@ blood_build(
     compiler = ":seed",
     mode = "compiler",
     link_tools = TOOLS,
+    crt = WINDOWS_CRT,
 )
 
 SOURCES = glob(["*.blood"])
@@ -59,6 +73,7 @@ blood_build(
     compiler = ":compiler",
     mode = "--dev",
     link_tools = TOOLS,
+    crt = WINDOWS_CRT,
     srcs = SOURCES,
 )
 
@@ -71,7 +86,10 @@ native_binary(
 native_test(
     name = "test",
     size = "medium",
-    args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", ":host"] + SOURCES],
-    data = ["@blood_source//file", ":compiler", ":host"] + TOOLS + SOURCES,
+    args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", ":host"]] + select({
+        "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
+        "//conditions:default": [],
+    }) + ["$(rlocationpath %s)" % f for f in SOURCES],
+    data = ["@blood_source//file", ":compiler", ":host"] + TOOLS + WINDOWS_CRT + SOURCES,
     src = ":driver",
 )
