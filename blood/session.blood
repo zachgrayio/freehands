@@ -9,6 +9,8 @@ priv enum Mode { @std.Json(rename: "self") Local, Api }
 @derive(std.Json)
 priv struct Meta {
     priv id: str
+    @std.Json(omit_empty: true)
+    priv forked_from: Option<str> = .None
     priv cwd: str
     @std.Json(omit_empty: true)
     priv title: str = ""

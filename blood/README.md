@@ -254,6 +254,13 @@ server and disposable workspaces: **model tools run unsandboxed**. This is
 not yet a replacement for the production host. The preview does not support
 live peering or editor notices.
 
+Each lane retains its own persistent notebook workers across prompts. Jobs
+and turn-scoped shells still stop when the turn ends. Reopening a session
+starts fresh workers and reports lost bindings. SELF refreshes the generated
+environment and MCP hints in the saved and rollback contexts without replacing
+saved guidance. Stored mode sends corrections as deltas and retains pending
+reset notices until a clean answer.
+
 Editor `mcpServers` are literal, separate from user configuration and bound
 until the editor closes that lane. Each execute frame gets a fresh loopback
 endpoint. Idle clients are reused within that session only; cancelling an

@@ -129,6 +129,11 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             let context = solo_context(d.modes, d.home, cwd, settings) ?? fail RpcError {}
             let lane = if fresh { fresh_lane(d.home, cwd, d.options, context, settings)? } else { reopen(d.home, sid, cwd, context, settings)? }
             errdefer release_lane(move lane)
+            if !fresh && (lane.record.meta.calls > 0 || lane.record.meta.forked_from is .Some(_)) {
+                for p in d.modes.modes {
+                    if p.capabilities.persistent { lane.books.notes.push(reset_note(p)) }
+                }
+            }
             lane.instructions = reserve_servers(lane.record.dir, servers, d.modes)?
             if !servers.is_empty() {
                 let old = std.mem.replace(mut lane.pool, .Some(make_pool(servers)))

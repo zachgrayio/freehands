@@ -192,17 +192,3 @@ priv fn compact_meter(u: UsageTotals, started: u64) -> str needs { std.sys.Clock
     let elapsed = std.text.fmt_f64_fixed_ties_even(minutes, 1)
     "[harness] turn ${u.calls} | context ${u.context} tokens | total in ${u.input} (cached ${u.cached}) out ${u.output} | $elapsed min elapsed"
 }
-
-/// src/session/environment.rs. Stored history can't be rewritten. Only send
-/// the new execution hints; the saved project instructions belong to the user.
-priv fn environment_update(context: str) -> str {
-    let env = context.split("</environment>\n")[0].replace("<context>\n", "")
-    let block = "[harness] The current environment and MCP instructions replace earlier ones.\n$env</environment>\n"
-    if context.ends_with("</mcp_servers>\n</context>") {
-        let sections = context.split("<mcp_servers>")
-        block.push("<mcp_servers>")
-        let tail = sections[sections.len() - 1]
-        block.push(tail[0..tail.len() - "</context>".len()])
-    }
-    block
-}

@@ -22,8 +22,8 @@ test "compaction settings reject invalid thresholds, keys and unsafe JSON number
 }
 
 test "changed API tool refreshes environment and MCP guidance without resending workspace text" {
-    let changed = environment_update("<context>\n<environment>cwd: /repo\ntool: X</environment>\nsecret project text\n<mcp_servers>a</mcp_servers>\n</context>")
-    assert changed == "[harness] The current environment and MCP instructions replace earlier ones.\n<environment>cwd: /repo\ntool: X</environment>\n<mcp_servers>a</mcp_servers>\n"
+    let block = context_block("<context>\n<environment>cwd: /repo\ntool: X</environment>\nsecret project text\n<mcp_servers>a</mcp_servers>\n</context>") ?? fail Usage {}
+    assert environment_update(block) == "[harness] The current environment and MCP instructions replace earlier ones.\n<environment>cwd: /repo\ntool: X</environment>\n<mcp_servers>a</mcp_servers>\n"
 }
 
 test "SELF estimates visible Unicode once and verifies the complete measured prefix" {

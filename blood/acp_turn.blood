@@ -36,13 +36,11 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     let policy = model_policy(lane.record.meta.model, d.cfg)?
     let stored = lane.record.meta.mode == .Api
     if !stored { let _ = apply_edits(lane.record.dir, mut lane.prefix)? }
-    if stored && lane.record.meta.clean is .Some(_) {
-        if lane.record.meta.clean_tool != .Some(route_name(d.modes)) {
-            lane.prefix.items.push(message("developer", environment_update(lane.context)))
-        }
-    } else if lane.prefix.items.is_empty() && (stored || lane.usage.calls == 0) {
-        lane.prefix.items.push(message("developer", lane.context))
+    if begin_context(mut lane.prefix, lane.record.meta, lane.context, route_name(d.modes), lane.usage.calls) {
+        lane.socket_state.parent = .None
     }
+    for note in lane.books.notes { lane.prefix.items.push(message("developer", note)) }
+    if !stored { lane.books.notes.clear() }
     lane.prefix.items.push(message("user", prompt.text, prompt.images))
     if !stored { publish_history(lane.record.dir, mut lane.prefix)? }
     append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
@@ -50,7 +48,8 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     let conn = lane.socket.take() ?? connect_responses(d.endpoint, lane.record.meta.id)?
     errdefer http.WsConn.abort(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
-    let result = run_model(d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
+    let result = run_model(d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
+    lane.books.notes.clear()
     let previous = std.mem.replace(mut lane.socket, .Some(move conn))
     if move previous is .Some(old) { http.WsConn.abort(move old) }
     result
@@ -69,6 +68,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
     if snapshots(lane.record, jobs.env) is .Some(repo) {
         jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
     }
+    jobs.next = lane.books.next_job
     let reply = try {
         let answer = editor_turn(mut lane, mut jobs, defaults, prompt)?
         stop_reason(if answer.refused { "refusal" } else { "end_turn" })
@@ -80,6 +80,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
         ModelError.Closed { .. } => .Err(RpcError { reason: "Model connection interrupted. Check completed work before resuming." })
         _ => .Err(RpcError { reason: "Turn failed. Check Freehands credentials, model and session logs." })
     }
+    lane.books.next_job = jobs.next
+    finish_notebooks(mut lane.books, defaults.modes)
     let stopped = stopping(jobs)
     let checkpoint = jobs.checkpoint.take()
     close_jobs(move jobs)

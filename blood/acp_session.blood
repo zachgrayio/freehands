@@ -4,6 +4,7 @@ namespace freehands
 
 priv linear struct Lane {
     priv record: Recording
+    priv books: Notebooks
     priv prefix: SavedPrefix
     priv usage: UsageTotals
     priv socket_state: SocketState = SocketState {}
@@ -15,7 +16,8 @@ priv linear struct Lane {
 }
 
 priv fn release_lane(move lane: Lane) needs { std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Lane { record, socket, pool, .. } = move lane
+    let Lane { record, socket, pool, books, .. } = move lane
+    close_books(move books)
     if move pool is .Some(p) { release_pool(move p) }
     if move socket is .Some(conn) { http.WsConn.abort(move conn) }
     close_recording(move record)
@@ -74,7 +76,7 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str, settings: std.json.V
     let totals = UsageTotals { calls: m.calls, input: m.input, output: m.output, cached: m.cached, context: m.context,
         cost: m.cost, priced: if m.cost_unknown { 0u64 } else { m.calls } }
     let record = Recording { lock: move lock, journal: move journal, meta: m, dir, resumed: true }
-    Lane { record: move record, prefix, usage: totals, socket: .None, context: context.clone() }
+    Lane { record: move record, books: notebooks(), prefix, usage: totals, socket: .None, context: context.clone() }
 }
 
 priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str, settings: std.json.Value) -> Lane needs {
@@ -91,5 +93,5 @@ priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str, sett
     let prefix = SavedPrefix {}
     if record.meta.mode == .Local { publish_history(record.dir, mut prefix) ?? fail RpcError {} }
     save_meta(record, UsageTotals {}) ?? fail RpcError {}
-    Lane { record: move record, prefix, usage: UsageTotals {}, socket: .None, context: context.clone() }
+    Lane { record: move record, books: notebooks(), prefix, usage: UsageTotals {}, socket: .None, context: context.clone() }
 }

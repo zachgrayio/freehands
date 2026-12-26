@@ -1,0 +1,52 @@
+/// src/shell/notebook.rs. A session owns its persistent interpreters, while
+/// the turn owns all jobs and any turn-scoped shell. The provider order is
+/// fixed when opening the lane. Inspections never occupy a live slot.
+namespace freehands
+
+priv linear struct Notebooks {
+    priv slots: Vec<Option<Interpreter>>
+    priv notes: Vec<str> = []
+    priv next_job: u64 = 1
+}
+
+priv fn notebooks() -> Notebooks {
+    Notebooks { slots: Vec.new_linear<Option<Interpreter>>() }
+}
+
+priv fn reset_note(p: Plugin) -> str {
+    "[harness] The ${provider_label(p)} notebook was reset. Previous bindings are gone. File and process effects are unchanged."
+}
+
+priv fn close_books(move books: Notebooks) needs { std.sys.Process } {
+    let Notebooks { slots, .. } = move books
+    close_slots(move slots)
+}
+
+priv fn finish_notebooks(mut books: Notebooks, modes: Route) needs { std.sys.Process } {
+    for i in 0..books.slots.len_linear() {
+        if modes.modes[i].capabilities.persistent { continue }
+        discard_worker(books.slots.swap_remove(i) ?? continue)
+        books.slots.push_linear(.None)
+        books.slots.swap(i, books.slots.len_linear() - 1)
+    }
+}
+
+/// A notebook can exit while idle. Check before requesting new work so the
+/// model learns of the lost bindings before it constructs the next cell.
+priv fn observe_notebooks(mut books: Notebooks, modes: Route, mut jobs: Jobs, mut prefix: SavedPrefix, stored: bool) needs { std.sys.Process } {
+    for i in 0..books.slots.len_linear() {
+        let p = modes.modes[i]
+        if !p.capabilities.persistent || books.slots.view_linear()[i] is .None { continue }
+        let slot = books.slots.swap_remove(i) ?? continue
+        if move slot is .Some(worker) {
+            if (try worker.child.try_wait()) is .Ok(.Some(_)) {
+                stop_interpreter(move worker)
+                reset_jobs(mut jobs, p.name)
+                prefix.items.push(message("developer", reset_note(p)))
+                if stored { books.notes.push(reset_note(p)) }
+                books.slots.push_linear(.None)
+            } else { books.slots.push_linear(.Some(move worker)) }
+        } else { books.slots.push_linear(.None) }
+        books.slots.swap(i, books.slots.len_linear() - 1)
+    }
+}

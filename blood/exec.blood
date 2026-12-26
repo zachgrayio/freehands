@@ -93,7 +93,7 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     std.path.join(dir, "outputs/t${number}${turn}_c$i.txt")
 }
 
-priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses, std.sys.Net, std.sys.Poll,
+priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let path = output_path(r.dir, turn, i)
@@ -118,8 +118,9 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
             } else { .None }
             let timed = read ?? {
                 let start = std.sys.Clock.now()
-                let outcome = try { invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)? } catch {
+                let outcome = try { invoke_cell(mut jobs, mut books.slots, index, p, cell, seconds, r, path)? } catch {
                     ModelError.Interrupted => {
+                        if p.capabilities.persistent && cell.action != .Inspect { books.notes.push(reset_note(p)) }
                         let data = """
                         {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(cell.code)},"exit_code":124,"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(std.sys.Clock.now().saturating_sub(start).to_f64()/1e9)}}
                         """
@@ -133,7 +134,8 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
             let outcome = timed.result
             let elapsed = std.text.fmt_f64_fixed_ties_even(timed.elapsed.to_f64() / 1e9, 1)
             if outcome.reset {
-                notes.push("[harness] The ${provider_label(p)} notebook was reset. Previous bindings are gone. File and process effects are unchanged.")
+                notes.push(reset_note(p))
+                if r.meta.mode == .Api { books.notes.push(reset_note(p)) }
             }
             row.command = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
             let title = if cell.description.trim_view().is_empty() { tool_title(row.command) } else { tool_title(cell.description) }
@@ -185,7 +187,9 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     defer http.WsConn.abort(move conn)
     let usage = UsageTotals {}
     let socket_state = SocketState {}
-    let result = run_model(o, endpoint, policy, modes, mut r, mut jobs, mut prefix, mut usage, mut conn, mut socket_state, budget)?
+    let books = notebooks()
+    defer close_books(move books)
+    let result = run_model(o, endpoint, policy, modes, mut r, mut jobs, mut books, mut prefix, mut usage, mut conn, mut socket_state, budget)?
     let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
     std.sys.Stdio.write_out("$line\n")?
     // Agent::turn discards Outcome. A completed refusal is an answer, not
@@ -196,17 +200,15 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
 priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
-    mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
+    mut books: Notebooks, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
     DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let stored = r.meta.mode == .Api
     let prompt = solo_prompt(modes, r.dir, jobs.env, r.meta.mode) ?? fail ModelError.Worker
     let tools: Vec<std.json.Value> = []
-    let slots = Vec.new_linear<Option<Interpreter>>()
-    defer close_slots(move slots)
+    while books.slots.len_linear() < modes.modes.len() { books.slots.push_linear(.None) }
     for p in modes.modes {
         tools.push(tool_schema(p, modes.auto, modes.interactive)?)
-        slots.push_linear(.None)
     }
     let base: Vec<std.json.Value> = []
     if !stored { for p in modes.modes { base.push(tool_schema(p, modes.auto, modes.interactive, false)?) } }
@@ -227,6 +229,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         if prepare {
             prepare = false
             recovered = false
+            observe_notebooks(mut books, modes, mut jobs, mut prefix, stored)
             let _ = compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
         }
         let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental)
@@ -317,7 +320,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
             }
             for i in first..std.num.max(first + 1, end) {
                 let call = accepted.calls[i]
-                let output = dispatch(mut jobs, mut slots, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
+                let output = dispatch(mut jobs, mut books, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
                 if modes.interactive && !stored {
                     for j in 0..output.len() { if boundary(output, j) { chars += 1 } }
                 }

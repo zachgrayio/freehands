@@ -91,3 +91,25 @@ test "edit rollback requires a definitive first-event rejection without generati
         assert (try model_event(mut fresh, data)) is .Err(ModelError.Failed)
     }
 }
+
+test "switch refreshes both edited and rollback headers without dropping extension fields" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        let meta = metadata("/home/sessions", FIRST) ?? fail Usage {}
+        let context = "<context>\n<environment>new</environment>\nignored\n</context>"
+        let original = "<context>\n<environment>old</environment>\nsaved\n<mcp_servers>old</mcp_servers>\n</context>"
+        let edited = std.json.Value.parse(r#"{"role":"developer","content":[{"text":"<context>\n<environment>old</environment>\nchanged\n</context>","extra":7},{"text":"second"}],"extension":true}"#)?
+        let backup = std.json.Value.parse("{\"role\":\"developer\",\"content\":${std.json.encode(original)}}")?
+        let prefix = SavedPrefix { items: [edited], fallback: .Some(Fallback { items: [backup], tail: 1 }) }
+        assert begin_context(mut prefix, meta, context, "bash", 1)
+        let parts = prefix.items[0].get_view("content") ?? fail Usage {}
+        let first = parts.at_view(0) ?? fail Usage {}
+        let second = parts.at_view(1) ?? fail Usage {}
+        assert field(first, "text") == context.replace("ignored", "changed")
+        assert count(first, "extra") == .Some(7) && field(second, "text") == "second"
+        assert (prefix.items[0].get_view("extension") ?? fail Usage {}).as_bool() == .Some(true)
+        assert !begin_context(mut prefix, meta, context, "bash", 1)
+        assert rollback_edit(mut prefix)
+        assert field(prefix.items[0], "content") == context.replace("ignored", "saved")
+    }
+}
