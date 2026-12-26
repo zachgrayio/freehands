@@ -37,14 +37,15 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
         "BLOOD_CACHE_DIR=$dir/cache"]
     let sources: u64 = 5
     if std.os.target() is .Windows {
-        if args.len() < 8 { fail std.sys.IoError { kind: .Invalid, path: "Windows CRT" } }
+        if args.len() < 9 { fail std.sys.IoError { kind: .Invalid, path: "Windows CRT" } }
         let support = input(args[5], manifest)?
         let dynamic = input(args[6], manifest)?
         let headers = input(args[7], manifest)?
-        env.push("LIB=$support;$dynamic")
-        env.push("INCLUDE=$headers")
+        let sdk = input(args[8], manifest)?
+        env.push("LIB=$support;$dynamic;$sdk/ucrt/x64;$sdk/um/x64")
+        env.push("INCLUDE=$headers;$sdk/ucrt;$sdk/shared;$sdk/um")
         env.push("BLOOD_WIN_DIRECT_LLD=off")
-        sources = 8
+        sources = 9
     }
     if std.os.target() is .MacOs { env.push("BLOOD_DIRECT_LD=off") }
     for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }

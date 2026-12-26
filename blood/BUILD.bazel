@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load(":build.bzl", "blood_build")
 
 alias(
@@ -15,12 +16,27 @@ alias(
     actual = "@llvm//tools:clang",
 )
 
-# Clang can find Windows Kits on the agent, but not the MSVC CRT. Use the
-# same normalized x64 import libraries and headers as the C++ worker.
+# Giving Clang a LIB path disables Windows Kits auto-discovery. Provide both
+# the SDK and the CRT from the same toolchain that builds the C++ worker.
+copy_to_directory(
+    name = "windows_sdk",
+    srcs = ["@llvm//runtimes/msvc:winsdk_" + component for component in [
+        "shared_include",
+        "um_include",
+        "ucrt_include",
+        "um_lib",
+        "ucrt_lib",
+    ]],
+    include_external_repositories = ["**"],
+    root_paths = ["**/c/Include/*", "**/x64/c"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
 CRT = [
     "@llvm//runtimes/msvc:msvc_common_support_libraries",
     "@llvm//runtimes/msvc:msvc_dynamic_runtime_libraries",
     "@llvm//runtimes/msvc:msvc_vcruntime_headers_source",
+    ":windows_sdk",
 ]
 
 WINDOWS_CRT = select({
