@@ -1,0 +1,22 @@
+--- a/code_modes/blood/host.rs
++++ b/code_modes/blood/host.rs
+@@ -310 +310,8 @@
+ }
++
++// Benchmark only: best-case Rust count with two borrowed inputs, no packing.
++#[unsafe(no_mangle)]
++unsafe extern "C" fn fh_count(p: *const u8, n: usize, q: *const u8, m: usize) -> u64 {
++    // SAFETY: both slices are valid for this call. measure rejects empty patterns.
++    unsafe { worker::count_matches(text(p, n), text(q, m)) }.expect("nonempty") as u64
++}
+--- a/code_modes/blood/worker.blood
++++ b/code_modes/blood/worker.blood
+@@ -9,2 +9,3 @@
+     fn call(name: [u8], arg: [u8]) -> u64 = "fh_call";
++    fn count(text: [u8], pattern: [u8]) -> u64 = "fh_count";
+     fn failed() -> u64 = "fh_failed";
+@@ -31,3 +32,3 @@
+         if pattern.len == 0 { fail blood.eval.Gap { what: "$name: empty pattern" } }
+-        std.text.count(text, pattern)
++        provide { Bridge } { Bridge.count(text, pattern) }
+     }

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 
-from evals.distribution import CODE_MODES, MATRIX_TOOLS
+from evals.distribution import CODE_MODES, MATRIX_TOOLS, matrix_modes, providers
 from evals.harbor import matrix
 from evals.peerbench.matrix import commands, groups, summary
 
@@ -23,7 +23,7 @@ class MatrixTests(IsolatedAsyncioTestCase):
             with path.open() as f:
                 return list(csv.DictReader(f))
 
-        published = (*MATRIX_TOOLS, 'codex')
+        published = (*CODE_MODES, 'auto', 'codex')
         tasks = json.loads(matrix.MANIFEST.read_text())
         self.assertCountEqual(
             [(t['task'].split('/')[1], mode) for t in tasks for mode in published],
@@ -33,25 +33,35 @@ class MatrixTests(IsolatedAsyncioTestCase):
         questions = {r['task'] for r in data}
         self.assertEqual(len(questions), 9)
         self.assertCountEqual(
-            [(q, arm) for q in questions for arm in ('codex', 'freehand', 'sql', 'auto')],
+            [(q, arm) for q in questions for arm in ('codex', 'freehand', 'sql', 'bash', 'blood', 'auto')],
             [(r['task'], r['arm']) for r in data],
         )
         modes = rows('peerbench-code-modes')
         self.assertCountEqual(groups('code-modes', tools=published), [(r['case'], r['arm']) for r in modes])
         pairs = rows('peering')
+        expected_pairs = [
+            (case, tool, mode) for case, mode in groups('peering') for tool in ('ocaml', 'cpp', 'auto', 'bash', 'blood')
+        ] + [(case, 'codex', 'shared') for case, mode in groups('peering') if mode == 'peered']
         self.assertCountEqual(
-            [(case, tool, mode) for case, mode in groups('peering') for tool in ('ocaml', 'cpp', 'auto')],
+            expected_pairs,
             [(r['case'], r['tool'], 'isolated' if r['mode'] == 'unpeered' else r['mode']) for r in pairs],
         )
 
         # Both comparisons reuse the peered Chi methods trial for these modes.
-        for tool in ('cpp', 'auto'):
+        for tool in ('cpp', 'auto', 'bash', 'blood'):
             chi, = [r for r in modes if (r['case'], r['arm']) == ('methods', tool)]
             pair, = [r for r in pairs if (r['case'], r['tool'], r['mode']) == ('methods', tool, 'peered')]
             self.assertEqual(pair['score'], f"{chi['passed']}/{chi['checks']}")
             self.assertEqual(pair['reasoning'], chi['reasoning_tokens'])
             for key in ('seconds', 'calls', 'input', 'output', 'usd'):
                 self.assertEqual(pair[key], chi[key])
+
+    def test_blood_is_bundled_in_matrix_and_auto(self):
+        self.assertIn('blood', CODE_MODES)
+        self.assertIn('blood', MATRIX_TOOLS)
+        self.assertEqual(matrix_modes(Path('cli'), 'blood'), ('blood',))
+        self.assertIn('blood', matrix_modes(Path('cli')))
+        self.assertIn('blood', providers('auto'))
 
     def test_single_tool_skips_other_modes_and_codex(self):
         args = SimpleNamespace(only=['v22'], fetch=False, python_only=False, include_python=False,

@@ -7,7 +7,7 @@ import re
 import tomllib
 from pathlib import Path
 
-CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript', 'cpp')
+CODE_MODES = ('bash', 'starlark', 'ocaml', 'javascript', 'cpp', 'blood')
 # Auto is an explicit matrix arm, not another executable or a published default.
 MATRIX_TOOLS = (*CODE_MODES, 'auto')
 AUTO_PROVIDERS = (*CODE_MODES, 'sql')

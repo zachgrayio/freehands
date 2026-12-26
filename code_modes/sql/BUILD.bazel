@@ -1,6 +1,7 @@
 load("@crates//freehands_sql:data.bzl", "all_crate_deps")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("//code_modes:providers.bzl", "OPT_STRIP_RUSTC_FLAGS")
 
 # Patched duckdb-rs exposes parsed statements individually in Bazel builds.
 _BATCH_FLAGS = ["--cfg=duckdb_batch"]
@@ -10,7 +11,7 @@ rust_binary(
     srcs = ["main.rs", "tests.rs"],
     edition = "2024",
     compile_data = ["prompt.txt"],
-    rustc_flags = _BATCH_FLAGS,
+    rustc_flags = _BATCH_FLAGS + OPT_STRIP_RUSTC_FLAGS,
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + ["@duckdb//:duckdb"],
 )

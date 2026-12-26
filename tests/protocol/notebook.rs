@@ -126,6 +126,16 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
         ("ocaml", r"let x = '\π';;", false),
         ("ocaml", "1;; 2;;", false),
         ("ocaml", "let x = 3", false),
+        ("blood", r#"write("not-run", "test")"#, true),
+        ("blood", r#"shell("echo unexpected > not-run")"#, true),
+        ("blood", "let s: String = \"bad\"", false),
+        ("blood", r#"let x = "π" + )"#, false),
+        (
+            "blood",
+            "fn twice(x: u64) -> u64 { x * 2 }\nlet n = 21; twice(n)",
+            true,
+        ),
+        ("blood", "let s = \"π\"\nfn incomplete(\n", false),
         ("starlark", r#"write("not-run", "test")"#, true),
         ("starlark", "for i in range(4):\n    print(i)", true),
         ("starlark", "x = 'π' + )", false),
@@ -174,6 +184,9 @@ fn inspector_parser_reports_offsets_without_running_drafts() -> Result<()> {
                 source.get(e.start..e.end).is_some() && !e.message.is_empty(),
                 "{source}: {e:?}"
             );
+            if mode == "blood" && source.contains("String") {
+                assert!(e.message.contains("Use str"));
+            }
             if source == "let x = ;;" {
                 assert_eq!(e.start, 8);
             }
@@ -439,7 +452,11 @@ fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
     std::fs::create_dir(dir.path().join("target"))?;
     std::fs::write(dir.path().join("target/diagnostic"), "generated")?;
     std::fs::write(dir.path().join("source"), "source")?;
-    for (flags, expected) in [(&[][..], false), (&["--no-ignore"][..], true)] {
+    for (flags, expected) in [
+        (&[][..], false),
+        (&["--no-ignore"][..], true),
+        (&["--require-git"][..], true),
+    ] {
         let output = std::process::Command::new(crate::host::executable())
             .current_dir(dir.path())
             .env_remove("RIPGREP_CONFIG_PATH")
@@ -450,6 +467,56 @@ fn ripgrep_subcommand_respects_gitignore_in_exported_trees() -> Result<()> {
         assert!(output.status.success() && files.contains("source"));
         assert_eq!(files.contains("diagnostic"), expected, "{files}");
     }
+    Ok(())
+}
+
+#[test]
+fn ripgrep_subcommand_preserves_status() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("-file"), "first\nπ needle\n")?;
+    for (args, code, expected) in [
+        (&["--version"][..], 0, "ripgrep "),
+        (&["-nF", "--", "π needle", "-file"], 0, "2:π needle"),
+        (&["-P", "(?<=π )needle", "--", "-file"], 0, "π needle"),
+        (&["-q", "absent", "--", "-file"], 1, ""),
+        (&["(", "--", "-file"], 2, ""),
+    ] {
+        let output = std::process::Command::new(crate::host::executable())
+            .current_dir(dir.path())
+            .env("PATH", dir.path())
+            .env_remove("RIPGREP_CONFIG_PATH")
+            .arg("rg")
+            .args(args)
+            .output()?;
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        let text = String::from_utf8(output.stdout)?;
+        if args == ["--version"] {
+            assert!(text.starts_with(expected), "{text}");
+        } else {
+            assert_eq!(text.trim_end(), expected, "{args:?}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ripgrep_subcommand_preserves_path_bytes() -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir()?;
+    // APFS requires valid UTF-8; use a non-ASCII name without a normalization variant.
+    #[cfg(target_os = "macos")]
+    let file = std::ffi::OsStr::new("raw-π");
+    #[cfg(not(target_os = "macos"))]
+    let file = std::ffi::OsStr::from_bytes(b"raw-\xff");
+    std::fs::write(dir.path().join(file), "needle\n")?;
+    let output = std::process::Command::new(crate::host::executable())
+        .current_dir(dir.path())
+        .args(["rg", "--no-config", "-l", "needle"])
+        .arg(file)
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, [file.as_bytes(), b"\n"].concat());
     Ok(())
 }
 
@@ -1527,6 +1594,210 @@ print(status, out.strip())"#;
         .await?;
         ensure!(text.contains("1:abc"), "{text}");
     }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
+}
+
+// The first import ingests the embedded library. Exercise it via the Code
+// view rather than imposing the mock model server's per-message deadline.
+#[tokio::test]
+async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
+    let (dir, _home, mut child, mut ws) =
+        start_exec("blood", tempfile::tempdir()?, true, &[]).await?;
+    std::fs::write(dir.path().join("a file"), "first\nπ needle\n")?;
+    for (id, code, expected) in [
+        ("version", r#"run("rg --version")"#, "bgrep "),
+        (
+            "literal",
+            r##"run(r#"["rg","-nF","π needle","a file"]"#)"##,
+            "2:π needle",
+        ),
+        (
+            "miss",
+            r##"capture(r#"["rg","-q","missing","a file"]"#)"##,
+            r#"[1,""]"#,
+        ),
+        (
+            "parallel",
+            r##"parallel_capture(r#"[["rg","--version"]]"#)"##,
+            "bgrep ",
+        ),
+        ("managed", r#"wait(spawn("rg --version"))"#, "bgrep "),
+        #[cfg(unix)]
+        (
+            "bash",
+            r##"run(r#"["/bin/bash","-c","rg --version"]"#)"##,
+            "bgrep ",
+        ),
+        #[cfg(unix)]
+        (
+            "host",
+            r##"run(r#"["/bin/bash","-c","\"$FREEHANDS_EXE\" rg --version"]"#)"##,
+            "ripgrep ",
+        ),
+    ] {
+        let text = call_mode(&mut ws, "blood", id, json!({"action":"eval", "code":code})).await?;
+        ensure!(text.contains(expected), "{id}: {text}");
+    }
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn blood_embedded_library_and_typed_bindings() -> Result<()> {
+    let (_root, _listener, mut agent) = setup(Mode::Api).await;
+    agent.settings.tool = "blood".parse().expect("Blood provider");
+    let view = agent.notebook_view();
+    for code in [
+        ":import std.text.split",
+        r#"let words = std.text.split("red blue", " ")"#,
+        "words[1]",
+    ] {
+        assert_eq!(
+            agent.user_cell(code, Default::default()).await?,
+            0,
+            "{code}"
+        );
+    }
+    let state = view.shared_snapshot();
+    assert!(state.cells[2].output.contains("blue"));
+    assert!(
+        state
+            .bindings
+            .iter()
+            .any(|(_, name, ty)| name == "words" && ty == "std.Vec<str>")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session("blood").await?;
+    let path = dir.path().join("example.txt");
+    std::fs::write(&path, "before")?;
+    let edit = r#"fn edit(path: str, old: str, new: str) -> str {
+        write(path, replace_once(read(path), old, new))
+    }
+    let file = "example.txt"
+    edit(file, "before", "π")
+    read(file)"#;
+    call_mode(
+        &mut ws,
+        "blood",
+        "edit",
+        json!({"action":"eval", "code":edit, "editing":["example.txt"]}),
+    )
+    .await?;
+    assert_eq!(std::fs::read_to_string(&path)?, "π");
+    std::fs::write(&path, "after")?;
+    for (i, (action, code, expected)) in [
+        (
+            "eval",
+            concat!(
+                "let numbers = [10u64, 20u64, 30u64]\n",
+                "fn double(x: u64) -> u64 { x * 2 }\n",
+                "let answer = double(numbers[1]) + 2\n",
+                "answer",
+            ),
+            "42",
+        ),
+        ("eval", "double(numbers[0]) + answer", "62"),
+        (
+            "eval",
+            r#""$file: $answer (${answer > 0})""#,
+            "example.txt: 42 (true)",
+        ),
+        (
+            "eval",
+            r###"r##"id = "#search-index""##"###,
+            r##"id = "#search-index""##,
+        ),
+        (
+            "eval",
+            r##"parallel(r#"[["rg","\."]]"#)"##,
+            "Expected JSON argv lists",
+        ),
+        ("eval", r##"run(r#"["oops]"#)"##, "Expected JSON argv"),
+        ("eval", r#"shell("exit 17")"#, "exit 17"),
+        #[cfg(unix)]
+        (
+            "eval",
+            r##"shell(r#"v='a\b'
+printf '%s' "$v" | cat"#)"##,
+            r"a\b",
+        ),
+        #[cfg(windows)]
+        (
+            "eval",
+            r##"shell(r#"$v='a\b'
+Write-Output $v"#)"##,
+            r"a\b",
+        ),
+        ("inspect", "answer", "unbound_name"),
+        (
+            "eval",
+            "let transient = answer; answer = 0; transient / answer",
+            "division_by_zero",
+        ),
+        ("eval", "transient", "unbound_name"),
+        (
+            "eval",
+            r#"replace_once("aaa", "aa", "z")"#,
+            "multiple matches (first two at 1:1 and 1:2, line:byte)",
+        ),
+        ("eval", r#"count_matches("aaaaa", "aa") + 100u64"#, "102"),
+        (
+            "eval",
+            r#"count_matches("abc", "")"#,
+            "count_matches: empty pattern",
+        ),
+        (
+            "eval",
+            r#"replace_once("x", "", "z")"#,
+            "replace_once: empty pattern",
+        ),
+        (
+            "eval",
+            r#"replace_once("x", "y", "z")"#,
+            "replace_once: no match",
+        ),
+        ("eval", r#"replace_once("x\x00y", "\x00", "π")"#, "xπy"),
+        ("eval", r#"replace_once("πx\nπx", "x", "z")"#, "1:3 and 2:3"),
+        ("eval", "answer + 1", "43"),
+        ("eval", r#"read("example.txt")"#, "after"),
+        (
+            "eval",
+            "fn subst(s: str) -> str { replace_once(s, \"old\", \"new\") }",
+            "subst",
+        ),
+        ("eval", r##"subst(r#"$name = "old""#)"##, r#"$name = "new""#),
+        ("eval", r#"run("git --version")"#, "git version"),
+        (
+            "eval",
+            r##"parallel_capture(r#"[["git","--version"]]"#)"##,
+            "git version",
+        ),
+        ("eval", r#"let job = spawn_for("git --version", "30")"#, "1"),
+        ("eval", "wait(job)", "git version"),
+        ("eval", r#"let other = spawn("git --version")"#, "2"),
+        ("eval", "poll(other).len >= 4", "true"),
+        ("eval", "cancel(other).len", "0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = call_mode(
+            &mut ws,
+            "blood",
+            &format!("cell{i}"),
+            json!({"action":action,"code":code}),
+        )
+        .await?;
+        ensure!(output.contains(expected), "{code}: {output}");
+    }
+    assert_eq!(std::fs::read_to_string(path)?, "after");
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(child.wait().await?.success());
     Ok(())
