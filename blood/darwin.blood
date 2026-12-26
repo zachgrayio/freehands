@@ -145,14 +145,15 @@ priv fn wait_darwin_worker(pid: i32, control: bool) needs {
     let changes = std.os.KeventBatch8 { items: [std.os.Kevent64.zero(); 8] }
     let events = std.os.KeventBatch8 { items: [std.os.Kevent64.zero(); 8] }
     let flags = std.os.EV_ADD | std.os.EV_ENABLE | std.os.EV_CLEAR
-    changes.items[0] = std.os.Kevent64 { ident: pid.to_u64(), filter: -5, udata: 0, flags, fflags: 0x80000000 } // EVFILT_PROC, NOTE_EXIT
-    changes.items[1] = std.os.Kevent64 { ident: 0, filter: std.os.EVFILT_READ, udata: 0, flags }
-    changes.items[2] = std.os.Kevent64 { ident: 2, filter: std.os.EVFILT_READ, udata: 0, flags }
+    changes.items[0] = std.os.Kevent64 { ident: 0, filter: std.os.EVFILT_READ, udata: 0, flags }
+    changes.items[1] = std.os.Kevent64 { ident: 2, filter: std.os.EVFILT_READ, udata: 0, flags }
     let count = if control { 3i32 } else { 2i32 }
+    // Install NOTE_EXIT last. ESRCH can precede a waitable status; keep
+    // monitoring the lease/control descriptors and checking WNOWAIT.
+    changes.items[count.to_u64() - 1] = std.os.Kevent64 { ident: pid.to_u64(), filter: -5, udata: 0, flags, fflags: 0x80000000 }
     try { let _ = std.os.KqueueSys.kevent64_8(kq, changes, count, mut events, 0, 0, .None)? } catch {
         std.os.Errno { code } => {
-            if std.sys.peek_child_exit(pid)? is .Some(_) { return }
-            fail std.os.Errno { code }
+            if code != std.os.ESRCH && std.sys.peek_child_exit(pid)? is .None { fail std.os.Errno { code } }
         }
     }
     let wait = std.os.Timespec { sec: 0, nsec: 250_000_000 }
