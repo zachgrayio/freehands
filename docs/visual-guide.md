@@ -130,7 +130,7 @@ The three operating systems require three very different containment designs:
 
 ## Part 5: Inside the Six Code Mode Backends & Prelude Calls
 
-Every Freehands release bundles all six workers alongside `freehands` (staged by [`tools/distribution/lib.rs`](../tools/distribution/lib.rs) and discovered via `current_exe()` in [`src/shell/plugin.rs`](../src/shell/plugin.rs)). None of them require installing OCaml, Node.js, DuckDB, or a C++ compiler.
+Every Freehands release bundles all six workers alongside `freehands` (packaged by [`tools/distribution/BUILD.bazel`](../tools/distribution/BUILD.bazel) and discovered via `current_exe()` in [`src/shell/plugin.rs`](../src/shell/plugin.rs)). None of them require installing OCaml, Node.js, DuckDB, or a C++ compiler.
 
 ![Side-by-side matrix of the six bundled Freehands code mode workers: embedded runtimes, prelude execution mechanisms, checkpoint models, capabilities, and measured -c opt warm latencies](images/visual-guide/10-six-backends-matrix.png)
 
