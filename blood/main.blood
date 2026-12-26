@@ -22,6 +22,8 @@ Freehands · Blood preview
   freehands code_mode remove NAME           Remove a managed registration
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
+  freehands --auth api --tool NAME tui         Interactive session (loopback only)
+    --resume ID | -c | --continue             Reopen by prefix or continue latest here
   freehands --auth api --tool NAME acp         Serve editor requests on stdio (loopback only)
   freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback only)
     --json [--sync]                           JSON result; sync reads one ticket and holds until EOF
@@ -36,14 +38,15 @@ Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
+priv enum Command { Browse, Tui, Gui, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
 
 priv struct Options {
-    priv command: Command = .Tui
+    priv command: Command = .Browse
     priv exec: ExecOptions = ExecOptions {}
     priv home: Option<str> = .None
     priv prefix: str = ""
     priv all: bool = false
+    priv latest: bool = false
     priv limit: u64 = 30
     priv output: Option<str> = .None
     priv label: str = ""
@@ -67,7 +70,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
     if first < args.len() {
         match args[first] {
-            "exec" | "acp" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "exec" | "acp" | "tui" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
             "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()
@@ -119,7 +122,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         }
     }
     if !words.is_empty() && words[0] == "code-mode" { words[0] = "code_mode" }
-    if words.is_empty() || words == ["tui"] { o.command = .Tui }
+    if words.is_empty() { o.command = .Browse }
     else if words.len() == 2 && words[0] == "ask" && !words[1].starts_with("-") && !words[1].trim_view().is_empty() && o.port != 0 {
         o.command = .Ask
         o.prefix = words[1].clone()
@@ -198,9 +201,9 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
 
 priv fn run(o: Options, home: str) -> u8 needs { CensusSys,
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost,
 } fails { std.sys.IoError } {
-    if o.command == .Exec || o.command == .Acp { return exec_cli(o, home)? }
+    if o.command == .Exec || o.command == .Acp || o.command == .Tui { return exec_cli(o, home)? }
     if o.command == .Worktrees {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(worktree_report(home, std.sys.Fs.resolve(".")?)?)?
         return 0
@@ -262,7 +265,7 @@ priv fn run(o: Options, home: str) -> u8 needs { CensusSys,
 pub fn main() -> u8 {
     provide {
         std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
-        terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost, CensusSys,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, CensusSys,
     } {
         // Like the Rust multicall entry, pass byte arguments through before
         // parsing global flags, probing the profile or initializing workers.

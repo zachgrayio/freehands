@@ -1,10 +1,39 @@
 //! Real terminal fixture shared by the standalone TUI and ACP interop tests.
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
 };
 use tokio::{net::TcpListener, sync::mpsc};
+
+#[cfg(unix)]
+const PROBE: &str = "\x1b[?u\x1b[c";
+#[cfg(windows)]
+const PROBE: &str = "\x1b[6n";
+
+// The terminal can write its first frame before we answer the probe. Keep
+// it for the next until(), even if the PTY returns both in one read.
+fn read_probe(reader: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let marker = PROBE.as_bytes();
+    while !bytes.ends_with(marker) && reader.read_until(marker[marker.len() - 1], &mut bytes)? != 0
+    {
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn first_frame_survives_a_coalesced_or_split_probe() -> std::io::Result<()> {
+    let wire = format!("setup{PROBE}Trust this folder?");
+    for capacity in [1, PROBE.len(), wire.len()] {
+        let mut reader = BufReader::with_capacity(capacity, wire.as_bytes());
+        assert_eq!(read_probe(&mut reader)?, format!("setup{PROBE}").as_bytes());
+        let mut frame = String::new();
+        reader.read_to_string(&mut frame)?;
+        assert_eq!(frame, "Trust this folder?");
+    }
+    Ok(())
+}
 
 pub(crate) struct Terminal {
     _master: Box<dyn portable_pty::MasterPty + Send>,
@@ -159,9 +188,12 @@ pub(crate) async fn launch_terminal_env(
     );
     cmd.env_remove("FREEHANDS_BASH");
     cmd.env("FREEHANDS_TEST_PROBE", std::env::current_exe()?);
-    let mut reader = pair.master.try_clone_reader()?;
+    let mut reader = BufReader::new(pair.master.try_clone_reader()?);
     let (tx, output) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
+        if let Ok(bytes) = read_probe(&mut reader) {
+            let _ = tx.send(bytes);
+        }
         let mut buf = [0; 8192];
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
@@ -180,13 +212,13 @@ pub(crate) async fn launch_terminal_env(
     {
         // Simulate a legacy terminal: answer the device attributes request
         // without claiming support for extended keyboard events.
-        term.until("\x1b[?u\x1b[c").await;
+        term.until(PROBE).await;
         term.type_keys("\x1b[?1;2c");
     }
     #[cfg(windows)]
     {
         // ConPTY asks the terminal emulator for its initial cursor position.
-        term.until("\x1b[6n").await;
+        term.until(PROBE).await;
         term.type_keys("\x1b[1;1R");
     }
     Ok((server, term))

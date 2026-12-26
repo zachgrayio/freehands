@@ -15,12 +15,12 @@ priv fn rpc_reply(id: str, reply: Result<str, RpcError>) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,$body}\n"
 }
 
-priv fn write_editor(move lines: std.sync.Channel<str>) needs { std.sys.Stdio } {
+priv fn write_editor(move lines: std.sync.Channel<TurnEvent>) needs { std.sys.Stdio } {
     defer std.sync.Channel.release(move lines)
     defer lines.close()
     loop {
-        let line = lines.recv() ?? break
-        if !(std.sys.Stdio.write_out_or_broken_pipe(line) ?? false) { break }
+        let event = lines.recv() ?? break
+        if event is .Frame { line } && !(std.sys.Stdio.write_out_or_broken_pipe(line) ?? false) { break }
     }
 }
 

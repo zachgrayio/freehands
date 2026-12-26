@@ -79,6 +79,14 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str, settings: std.json.V
     Lane { record: move record, books: notebooks(), prefix, usage: totals, socket: .None, context: context.clone() }
 }
 
+priv fn resume_notebooks(mut lane: Lane, modes: Route) {
+    if lane.record.meta.calls > 0 || lane.record.meta.forked_from is .Some(_) {
+        for p in modes.modes {
+            if p.capabilities.persistent { lane.books.notes.push(reset_note(p)) }
+        }
+    }
+}
+
 priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str, settings: std.json.Value) -> Lane needs {
     std.sys.Random, std.sys.Clock, std.sys.Fs,
 } fails { RpcError } {

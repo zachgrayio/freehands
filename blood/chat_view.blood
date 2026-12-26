@@ -1,0 +1,72 @@
+namespace freehands
+
+priv fn chat_update(mut s: Chat, move msg: TurnEvent) -> tui.Action needs { std.sys.Clock } {
+    match move msg {
+        .Frame { .. } => return .None
+        .Text { text, thought } => {
+            if s.streaming != .Some(thought) { s.feed.push(""); s.streaming = .Some(thought) }
+            s.feed[s.feed.len() - 1].push(text)
+        }
+        .Tool { title } => { s.activity = title; s.streaming = .None }
+        .Preview { text } => s.preview = text
+        .ToolEnd { title, output } => {
+            s.activity = "Thinking"
+            s.preview = ""
+            s.feed.push(title)
+            if !output.is_empty() { s.feed.push(output) }
+        }
+        .Usage { used, size } => s.context = "$used / $size context"
+        .Finished { error, stopped } => {
+            let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
+            s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
+            s.started = .None
+            s.stopping = false
+            s.preview = ""
+            s.streaming = .None
+            s.activity = ""
+        }
+    }
+    .Redraw
+}
+
+priv fn chat_tail(text: str, width: u64, height: u64, mut rows: Vec<str>) {
+    let at = 0u64
+    while at <= text.len() {
+        let line = ui.tokens.next_wrapped_line(text, width, mut at)
+        rows.push(text[line.start..line.end].clone())
+    }
+}
+
+priv fn draw_chat(s: Chat, mut v: tui.View<TurnEvent>) {
+    if s.sid.is_empty() {
+        v.col(width: .Fill, height: .Fill) { mut v =>
+            v.text("Freehands   /   Folder trust", bold: true)
+            v.text("Trust this folder?", bold: true)
+            v.text_untrusted(s.folder.root, dim: true)
+            v.text("Tools run without a sandbox in either mode.")
+            v.text("Trust also loads the project's instructions, skills and commands.", dim: true)
+            v.text(" Y    Trust this folder")
+            v.text(" N    Skip project instructions")
+            v.text(" Esc  Exit")
+            v.text_untrusted(s.notice)
+        }
+        return
+    }
+    let width = std.num.max(1u64, v.width().to_u64().saturating_sub(1))
+    let height = v.height().to_u64()
+    let rows: Vec<str> = ["Freehands  v0.1.0", s.model.clone(), s.cwd.clone()]
+    if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
+    for item in s.feed { chat_tail(item, width, height, mut rows) }
+    if !s.preview.is_empty() { chat_tail(s.preview, width, height, mut rows) }
+    if !s.activity.is_empty() { rows.push(s.activity.clone()) }
+    if !s.notice.is_empty() { rows.push(s.notice.clone()) }
+    let draft: Vec<str> = []
+    if s.draft.is_empty() { draft.push("Ask anything") } else { chat_tail(s.draft, width, height, mut draft) }
+    let count = std.num.min(height / 2, draft.len())
+    let page = height.saturating_sub(count + 1)
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        for i in rows.len().saturating_sub(page)..rows.len() { v.text_untrusted(rows[i]) }
+        for i in draft.len()-count..draft.len() { v.text_untrusted(draft[i], dim: s.draft.is_empty()) }
+        v.text_untrusted(s.context, dim: true)
+    }
+}

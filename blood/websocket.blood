@@ -92,9 +92,9 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
         if !state.active.is_empty() && socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
         if update is .Text { .. } && socket_state.first is .None { socket_state.first = .Some(std.sys.Clock.now()) }
         if !quiet && jobs.editor is .Some(editor) {
-            if update is .Text { delta } { editor_emit(editor, text_chunk("agent_message_chunk", delta))? }
+            if update is .Text { delta } { emit_text(editor, delta, false)? }
             else if kind == "response.reasoning_summary_text.delta" {
-                editor_emit(editor, text_chunk("agent_thought_chunk", field(frame, "delta")))?
+                emit_text(editor, field(frame, "delta"), true)?
             }
         }
         match move update {

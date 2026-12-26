@@ -14,7 +14,8 @@ priv linear struct TurnTask {
     priv lane: Lane
     priv id: str
     priv done: std.sync.Sink<()>
-    priv output: std.sync.Sink<str>
+    priv output: std.sync.Sink<TurnEvent>
+    priv console: bool
     priv jobs: Jobs
     priv defaults: EditorDefaults
     priv prompt: EditorPrompt
@@ -62,7 +63,7 @@ priv fn stop_reason(reason: str) -> Result<str, RpcError> {
 priv fn run_editor_task(move task: TurnTask) -> Lane needs {
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
-    let TurnTask { lane, jobs, id, output, done, defaults, prompt } = move task
+    let TurnTask { lane, jobs, id, output, console, done, defaults, prompt } = move task
     defer std.sync.Sink.release(move done)
     defer std.sync.Sink.release(move output)
     if snapshots(lane.record, jobs.env) is .Some(repo) {
@@ -100,7 +101,10 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
         if (try finish_response(lane.record, mut lane.prefix, lane.usage)) is .Err(_) { reply = .Err(RpcError {}) }
     }
     let _ = done.send(())
-    let _ = output.send(rpc_reply(id, reply))
+    if console {
+        let error = match reply { .Err(e) => e.reason.clone(), .Ok(_) => "" }
+        let _ = output.send(.Finished { error, stopped })
+    } else { let _ = output.send(.Frame { line: rpc_reply(id, reply) }) }
     lane
 }
 
@@ -113,12 +117,12 @@ priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt
     let done = std.sync.Channel.new<()>(1)
     let stop = std.sync.Channel.new<()>(1)
     let cancel = stop.sink()
-    let updates = Updates { out: e.output.share(), sid: sid.clone(), budget }
+    let updates = Updates { console: e.console, out: e.output.share(), sid: sid.clone(), budget }
     let jobs = job_pool(.None, std.sys.Env.vars(), .Some(move stop), .Some(move updates))
     jobs.home = e.defaults.home.clone()
     if lane.pool is .Some(pool) { release_slots(std.mem.replace(mut jobs.slots, share_slots(pool.slots))) }
     let task = TurnTask { lane: move lane, id: id.clone(), jobs: move jobs, defaults: e.defaults.clone(),
-        prompt: prompt.clone(), output: e.output.share(), done: done.sink() }
+        prompt: prompt.clone(), console: e.console, output: e.output.share(), done: done.sink() }
     let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_editor_task) {
         .Ok(handle) => handle
         .Err(error) => {

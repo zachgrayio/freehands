@@ -1,6 +1,6 @@
 # Freehands in Blood — development preview
 
-The native host is **not** the release binary. Only ACP can reopen clean sessions;
+The native host is **not** the release binary. Use a disposable workspace and profile;
 `//:freehands` and the distribution targets remain the reference implementation.
 Run these from the repository root:
 
@@ -87,12 +87,26 @@ The native archive smoke test checks the pending catalog and probes each bundled
 worker before actually evaluating cells. It checks JavaScript stack depth,
 inspection isolation, and DuckDB null cells, not just exit codes.
 
-`guidance.blood` builds the exec and ACP workspace context from the saved
+`guidance.blood` builds the exec, TUI and ACP workspace context from the saved
 trust decision for the physical project root. Personal guidance is always
 considered. Only trusted projects contribute nested AGENTS.md and CLAUDE.md
 files and local skills or commands. Manual skills remain in the command
-index without advertising their bodies. The preview does not yet offer the
-interactive trust prompt or command picker.
+index without advertising their bodies. The command picker is not ported yet.
+
+### Interactive terminal
+
+With the extracted preview, a trusted loopback Responses server, and a test
+API key in `OPENAI_API_KEY`:
+
+```sh
+"$preview/freehands-blood.exe" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --tool bash tui
+```
+
+The folder trust prompt controls project guidance, **not** sandboxing. Tools
+can run arbitrary code in the selected workspace. Do not share it with other
+agents. Use Enter to submit, Ctrl+C to interrupt, `/code NAME` to switch workers
+while idle and `/quit` to exit. Reopen with `--resume PREFIX` or `-c` in the same
+folder in place of `tui`. The browser and interactive chat are separate views.
 
 ## Migration gates
 

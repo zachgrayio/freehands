@@ -17,7 +17,8 @@ priv linear struct Dispatcher {
     priv initialized: bool = false
     priv busy: Vec<ActiveTurn>
     priv ready: Vec<Lane>
-    priv output: std.sync.Sink<str>
+    priv output: std.sync.Sink<TurnEvent>
+    priv console: bool = false
 }
 
 priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
@@ -129,11 +130,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             let context = solo_context(d.modes, d.home, cwd, settings) ?? fail RpcError {}
             let lane = if fresh { fresh_lane(d.home, cwd, d.options, context, settings)? } else { reopen(d.home, sid, cwd, context, settings)? }
             errdefer release_lane(move lane)
-            if !fresh && (lane.record.meta.calls > 0 || lane.record.meta.forked_from is .Some(_)) {
-                for p in d.modes.modes {
-                    if p.capabilities.persistent { lane.books.notes.push(reset_note(p)) }
-                }
-            }
+            if !fresh { resume_notebooks(mut lane, d.modes) }
             lane.instructions = reserve_servers(lane.record.dir, servers, d.modes)?
             if !servers.is_empty() {
                 let old = std.mem.replace(mut lane.pool, .Some(make_pool(servers)))
@@ -183,7 +180,7 @@ priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, Rpc
 priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs {
     CensusSys, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
 } fails { std.sys.IoError } {
-    let lines = std.sync.Channel.new<str>(4)
+    let lines = std.sync.Channel.new<TurnEvent>(4)
     let output = lines.sink()
     let writer = match std.sys.Thread.spawn(move lines, std.sys.Thread.Options {}, write_editor) {
         .Ok(handle) => handle
@@ -203,7 +200,7 @@ priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg
     let eof = false
     loop {
         let frame = acp_line(mut bytes, mut eof) ?? break
-        if receive_editor(mut e, move frame) is .Some(reply) && e.output.send(reply) is .Err(_) { break }
+        if receive_editor(mut e, move frame) is .Some(reply) && e.output.send(.Frame { line: reply }) is .Err(_) { break }
     }
     0
 }

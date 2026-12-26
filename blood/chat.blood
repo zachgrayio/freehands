@@ -1,0 +1,274 @@
+/// src/bin/freehands/ui/chat/{startup,live}.rs. Only the input handler owns
+/// the dispatcher. Rendering and output delivery never borrow a busy lane.
+namespace freehands
+
+priv struct Chat {
+    priv cwd: str
+    priv folder: Project
+    priv resume: Option<str> = .None
+    priv sid: str = ""
+    priv model: str = ""
+    priv draft: str = ""
+    priv notice: str = ""
+    priv feed: Vec<str> = []
+    priv armed: u64 = 0
+    priv started: Option<u64> = .None
+    priv stopping: bool = false
+    priv preview: str = ""
+    priv activity: str = ""
+    priv context: str = ""
+    priv streaming: Option<bool> = .None
+}
+
+priv fn decide(home: str, root: str, trusted: bool) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
+    defer release(move lock)
+    let cfg = config(home)?
+    let projects = cfg.get("projects") ?? std.json.object().finish()
+    if !projects.is_object() && !projects.is_null() { fail provider_error("Invalid projects setting") }
+    let value = if trusted { "trusted" } else { "untrusted" }
+    let decisions = replace_key(projects, root, .Some(.Str { value }))
+    let next = replace_key(cfg, "projects", .Some(decisions))
+    std.sys.Fs.write_atomic(child_path(home, "config.json"), std.json.encode_pretty(next))?
+    next
+}
+
+/// --continue searches the exact cwd only, not sibling checkouts. Unlike a
+/// prefix lookup it falls back to a new session when no history exists.
+priv fn chat_selection(options: Options, home: str) -> Option<Meta> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if options.latest {
+        let cwd = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
+        let rows = inventory(home, .Some(cwd))?
+        for i in 0..rows.len() {
+            fill_title(mut rows[i], child_path(home, "sessions"))
+            if rows[i].calls > 0 || !rows[i].title.is_empty() { return .Some(rows[i].clone()) }
+        }
+    }
+    if options.prefix.is_empty() { return .None }
+    let rows = matching_sessions(home, .None)?
+    let index = resolve(rows, options.prefix) ?? fail provider_error("Missing or ambiguous session prefix")
+    let row = rows[index]
+    if !absolute_dir(row.cwd) || std.sys.Fs.stat(row.cwd)?.kind != .Dir { fail provider_error("Session folder unavailable") }
+    .Some(row.clone())
+}
+
+priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let d = e.defaults
+    if project(s.cwd, d.cfg).root != s.folder.root { fail provider_error("Workspace root changed") }
+    let settings = if s.folder.trusted is .None { decide(d.home, s.folder.root, trusted)? } else { d.cfg.clone() }
+    let context = solo_context(d.modes, d.home, s.cwd, settings)?
+    let lane = if s.resume is .Some(sid) {
+        let saved = reopen(d.home, sid, s.cwd, context, settings) ?? fail provider_error("Session unavailable or already open")
+        errdefer release_lane(move saved)
+        resume_notebooks(mut saved, d.modes)
+        let feed: Vec<str> = []
+        replay(saved.record.dir, |entry, _| {
+            match entry.role {
+                "user" => feed.push("› ${entry.text}")
+                "assistant" | "tool" => feed.push(entry.text.clone())
+                _ => ()
+            }
+            true
+        })?
+        feed.push("Resumed · ${saved.usage.calls} calls")
+        s.feed = feed
+        move saved
+    } else { fresh_lane(d.home, s.cwd, d.options, context, settings) ?? fail provider_error("Cannot open session") }
+    if d.options.tool.is_empty() && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None {
+        lane.record.meta.code_mode = .Some(route_name(d.modes))
+    }
+    s.folder.trusted = .Some(trusted)
+    s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
+    s.sid = lane.record.meta.id.clone()
+    e.ready.push_linear(move lane)
+    e.defaults.cfg = settings
+}
+
+priv fn switch_mode(mut e: Dispatcher, mode: str) -> str needs {
+    std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.os.Libc,
+} fails { std.sys.IoError } {
+    let old = route_name(e.defaults.modes)
+    let home = e.defaults.home
+    let options = e.defaults.options.clone()
+    options.tool = mode.clone()
+    options.providers = .None
+    let modes = route(options, e.defaults.cfg, registry(home)?)?
+    modes.interactive = true
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+    defer e.ready.push_linear(move lane)
+    let context = solo_context(modes, home, lane.record.meta.cwd, e.defaults.cfg)?
+    if old == mode { return "Code mode · $mode" }
+    update_property(lane.record.dir, "code_mode", mode)?
+    lane.record.meta.code_mode = .Some(mode.clone())
+    let books = notebooks()
+    books.notes = lane.books.notes.clone()
+    books.notes.push("[harness] Code mode changed from $old to $mode. Use the new tool and its current instructions. Previous bindings are gone. File changes remain. Do not replay previous cells.")
+    close_books(std.mem.replace(mut lane.books, move books))
+    if lane.socket.take() is .Some(conn) { http.WsConn.abort(move conn) }
+    lane.socket_state = SocketState {}
+    lane.context = context
+    e.defaults.modes = modes
+    "Code mode · $mode · live bindings reset"
+}
+
+priv fn submit_chat(mut e: Dispatcher, mut s: Chat) -> tui.Action needs {
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let text = s.draft.trim()
+    if text.is_empty() { return .None }
+    if s.started is .Some(_) {
+        s.notice = if text.starts_with("/") { "Command unavailable during a turn" } else { "Wait for this turn to finish" }
+        return .Redraw
+    }
+    if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
+    if text == "/quit" { return .Quit }
+    if text.starts_with("/code ") {
+        s.notice = switch_mode(mut e, text[6..text.len()].trim()) ?? "Code mode unavailable"
+    } else if text.starts_with("/") {
+        s.notice = "Unknown command"
+        return .Redraw
+    } else {
+        let prompt = EditorPrompt { text: text.clone(), images: [] }
+        launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return .Redraw }
+        s.feed.push("› $text")
+        s.started = .Some(std.sys.Clock.now())
+        s.activity = "Thinking"
+        s.notice = ""
+    }
+    s.draft = ""
+    .Redraw
+}
+
+priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if ev is .Paste { span } && !s.sid.is_empty() {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at {
+            let text = std.text.from_utf8_lossy(rx[at..at+size])
+            s.draft.push(text.replace("\r\n", "\n").replace("\r", "\n"))
+        }
+        return .Redraw
+    }
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && code == 113 { return .Quit }
+        if ctrl && (code == 99 || code == 67 || code == 3) {
+            if kind != terminal.KEY_PRESS { return .Redraw }
+            let now = std.sys.Clock.now()
+            if now < s.armed { return .Quit }
+            if s.started is .Some(_) && !s.stopping {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+                s.notice = "Ctrl+C twice to quit · Stopping ${s.activity}"
+            } else {
+                s.armed = now.saturating_add(3_000_000_000)
+                s.notice = "Press Ctrl+C again to quit"
+            }
+            return .Redraw
+        }
+        if s.sid.is_empty() {
+            if code == terminal.KEY_ESCAPE { return .Quit }
+            let yes = code == 121 || code == 89
+            if yes || code == 110 || code == 78 {
+                s.notice = ""
+                open_chat(mut e, mut s, yes) ?? { s.notice = "Cannot save folder trust or open session" }
+                return .Redraw
+            }
+            return .None
+        }
+        if code == terminal.KEY_ENTER {
+            if mods == 0 { return submit_chat(mut e, mut s) }
+            s.draft.push("\n")
+        } else if code == terminal.KEY_BACKSPACE && !s.draft.is_empty() {
+            let pos = std.text.floor_char_boundary(s.draft, s.draft.len() - 1)
+            s.draft = s.draft[0..pos].clone()
+        } else if code >= 32 && code <= 0x10ffff && (mods == 0 || mods == terminal.MOD_SHIFT) {
+            s.draft.push_scalar(code)
+        } else { return .None }
+        return .Redraw
+    }
+    .None
+}
+
+/// Same boundary as the ACP stdout writer. Closing the inbox before joining
+/// the turn releases a producer even when its bounded queue is full.
+priv linear struct ChatPump {
+    priv input: std.sync.Channel<TurnEvent>
+    priv output: std.sync.Sink<TurnEvent>
+    priv waker: terminal.Waker
+}
+
+priv fn pump_chat(move pump: ChatPump) needs { terminal.TermWakeSys } {
+    let ChatPump { input, output, waker } = move pump
+    defer std.sync.Sink.release(move output)
+    defer std.sync.Channel.release(move input)
+    defer input.close()
+    loop {
+        let event = input.recv() ?? break
+        if output.send(move event) is .Err(_) { break }
+        let _ = waker.wake()
+    }
+}
+
+priv fn saved_hint(home: str, sid: str, here: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    if sid.len() < 8 { return }
+    let rows = matching_sessions(home, .None) ?? return
+    let index = resolve(rows, sid) ?? return
+    fill_title(mut rows[index], child_path(home, "sessions"))
+    if rows[index].calls == 0 && rows[index].title.is_empty() { return }
+    let short = sid[0..8]
+    let key = if (try resolve(rows, short)) is .Ok(_) { short.clone() } else { sid.clone() }
+    let suffix = if here { " (or freehands -c for the latest here)" } else { "" }
+    std.sys.Stdio.eprintln("Session saved · freehands --resume $key$suffix")
+}
+
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>) -> u8 needs {
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
+    std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
+} fails { std.sys.IoError } {
+    let here = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
+    let cwd = if resume is .Some(row) { row.cwd.clone() } else { here.clone() }
+    let folder = project(cwd, defaults.cfg)
+    let home = defaults.home.clone()
+    let config = tui.RunConfig { title: "Freehands" }
+    let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<TurnEvent>(32)
+    defer std.sync.Channel.release(move inbox)
+    let lines = std.sync.Channel.new<TurnEvent>(4)
+    let output = lines.sink()
+    let pump = ChatPump { input: move lines, output: inbox.sink(), waker: wake.waker() }
+    let handle = match std.sys.Thread.spawn(move pump, std.sys.Thread.Options {}, pump_chat) {
+        .Ok(thread) => thread
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let ChatPump { input, output: sender, .. } = move arg
+            std.sync.Channel.release(move input)
+            std.sync.Sink.release(move sender)
+            std.sync.Sink.release(move output)
+            fail provider_error("Terminal event thread")
+        }
+    }
+    defer std.sys.Thread.join(move handle)
+    defaults.modes.interactive = true
+    let editor = Dispatcher { defaults, console: true, output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
+    let chat = Chat { cwd, folder }
+    if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
+    let status = {
+        defer shutdown_editor(move editor)
+        defer inbox.close()
+        if chat.folder.trusted is .Some(trusted) { open_chat(mut editor, mut chat, trusted)? }
+        tui.run(mut rt, mut chat, config, wake, inbox,
+            { mut state, mut v => draw_chat(state, mut v) },
+            { mut state, move msg => chat_update(mut state, move msg) },
+            { mut state, ev, rx => chat_keys(mut editor, mut state, ev, rx) })
+    }
+    saved_hint(home, chat.sid, here == chat.cwd)
+    if status == 0 { 0 } else { 1 }
+}

@@ -1546,3 +1546,51 @@ async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_de
     term.until("Bash ▾").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn resume_hint_reopens_history_and_saved_code_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join(".git"))?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/code starlark\r");
+    term.until("live bindings reset").await;
+    term.type_keys("first question\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(recv(&mut ws).await["tools"][0]["name"], "starlark");
+    send(&mut ws, done("first", say("EarlierAnswer"))).await;
+    term.until("Worked for").await;
+    let saved = freehands::session::browse(home.path(), None)?;
+    assert_eq!(saved.len(), 1);
+    let prefix = &saved[0].id[..8];
+    term.type_keys("/quit\r");
+    term.until(&format!("freehands --resume {prefix}")).await;
+    wait_for_exit(&mut term).await?;
+
+    for args in [vec!["--resume", prefix], vec!["-c"]] {
+        let (server, mut term) =
+            super::pty::launch_terminal(dir.path(), home.path(), &args).await?;
+        term.until("Resumed").await;
+        term.type_keys("continue here\r");
+        let mut ws = connect(&server).await?;
+        let request = recv(&mut ws).await;
+        assert_eq!(request["tools"][0]["name"], "starlark");
+        let history = self_history(&request);
+        assert!(history.iter().any(|item| {
+            item["role"] == "assistant" && item["content"][0]["text"] == "EarlierAnswer"
+        }));
+        assert_eq!(
+            history.last().expect("new prompt")["content"][0]["text"],
+            "continue here"
+        );
+        send(&mut ws, done("next", say("NextAnswer"))).await;
+        term.until("Worked for").await;
+        term.type_keys("/quit\r");
+        wait_for_exit(&mut term).await?;
+    }
+    let rows = freehands::session::browse(home.path(), None)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, saved[0].id);
+    assert_eq!(rows[0].calls, 3);
+    Ok(())
+}

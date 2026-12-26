@@ -86,6 +86,10 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "javascript_timeout_drains_job_tree_before_reuse",
         "starlark_timeout_drains_job_tree_before_reuse",
     ]] + [
+        "terminal::multiline_paste_waits_for_explicit_submit",
+        "terminal::switch_session_code_mode",
+        "terminal::triple_ctrl_c_prints_resume_command_for_interrupted_session",
+        "terminal::resume_hint_reopens_history_and_saved_code_mode",
         "notebook::ripgrep_subcommand_respects_gitignore_in_exported_trees",
         "notebook::ripgrep_subcommand_owns_flags_and_skips_agent_startup",
         "notebook::bash_ripgrep_fallback_preserves_pipes_and_arguments",

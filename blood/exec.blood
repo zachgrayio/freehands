@@ -22,6 +22,12 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             }
             "--self-continuation" | "--self-continuation=true" => e.continuation = true
             "--self-continuation=false" => e.continuation = false
+            "--resume" if o.prefix.is_empty() && !o.latest => {
+                if i == args.len() || args[i].is_empty() || args[i].starts_with("-") { fail Usage {} }
+                o.prefix = args[i].clone()
+                i += 1
+            }
+            "-c" | "--continue" if o.prefix.is_empty() && !o.latest => o.latest = true
             "--json" => e.json = true
             "--sync" => e.sync = true
             "--compaction-threshold" if e.threshold is .None => {
@@ -49,16 +55,21 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                     _ => fail Usage {}
                 }
             }
-            "exec" | "acp" if action.is_empty() => action = flag.clone()
+            "exec" | "acp" | "tui" if action.is_empty() => action = flag.clone()
             _ => {
                 if action != "exec" || !e.prompt.is_empty() || flag.starts_with("-") && flag != "-" { fail Usage {} }
                 e.prompt = flag.clone()
             }
         }
     }
+    if o.latest || !o.prefix.is_empty() {
+        if action.is_empty() { action = "tui" }
+        if action != "tui" { fail Usage {} }
+    }
     if action.is_empty() || action != "exec" && (e.sync || e.json || e.threshold is .Some(_)) { fail Usage {} }
     if e.sync && (!e.json || !e.prompt.is_empty()) { fail Usage {} }
     if action == "acp" { o.command = .Acp }
+    if action == "tui" { o.command = .Tui }
     if e.prompt.is_empty() { e.prompt = "-" }
     o.exec = e
     o
@@ -158,7 +169,8 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                     jobs.checkpoint = .Some(turn)
                 }
                 else { report = command_report(row.output, .None, .None) }
-                editor_emit(u, completed_call(tool_id, report, row.exit))?
+                if u.console { emit_live(u, .ToolEnd { title: row.text.clone(), output: row.output.clone() })? }
+                else { editor_emit(u, completed_call(tool_id, report, row.exit))? }
             }
         }
     }
@@ -284,7 +296,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         account(mut usage, policy, response)
         log_response(r, response, accepted, usage, socket_state, body.len(), !stored && !previous.is_empty())?
         if jobs.editor is .Some(u) {
-            if deltas.is_empty() && !accepted.text.trim_view().is_empty() { editor_emit(u, text_chunk("agent_message_chunk", accepted.text))? }
+            if deltas.is_empty() && !accepted.text.trim_view().is_empty() { emit_text(u, accepted.text, false)? }
             editor_usage(u, usage)?
         }
         // A charged empty reply isn't a parent. Resend the same stored
@@ -350,11 +362,16 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
     fail ModelError.Steps
 }
 
-priv fn exec_cli(options: Options, home: str) -> u8 needs { CensusSys,
+priv fn exec_cli(options: Options, home: str) -> u8 needs { CensusSys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.ExitCleanup,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
     let cfg = config(home)?
+    let resume: Option<Meta> = if options.command == .Tui { chat_selection(options, home)? } else { .None }
+    if resume is .Some(row) && o.tool.is_empty() && o.providers is .None &&
+        std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
+        o.tool = row.code_mode.clone() ?? ""
+    }
     let modes = route(o, cfg, registry(home)?)?
     if o.auth.is_empty() { o.auth = std.sys.Env.var_non_empty("OPENAI_AUTH_MODE") ?? "auto" }
     if o.auth == "chatgpt" { fail provider_error("ChatGPT requires memory=self and the default OpenAI endpoint") }
@@ -375,6 +392,10 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { CensusSys,
     if o.model.is_empty() { o.model = "gpt-6.3-astra" }
     if options.command == .Acp { return serve_editor(home, o, endpoint, cfg, modes)? }
     let _ = api_key(endpoint)?
+    if options.command == .Tui {
+        if !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
+        return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume)?
+    }
     if !o.sync && o.prompt == "-" {
         let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
         o.prompt = raw.into_str() ?? fail provider_error("Expected UTF-8")

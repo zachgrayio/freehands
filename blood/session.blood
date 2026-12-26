@@ -30,6 +30,8 @@ priv struct Meta {
     priv clean_context: Option<u64> = .None
     @std.Json(omit_empty: true)
     priv clean_tool: Option<str> = .None
+    @std.Json(omit_empty: true)
+    priv code_mode: Option<str> = .None
     priv compaction: Compaction = Compaction {}
     @std.Json(omit_empty: true)
     priv compaction_usage: Option<MeasuredInput> = .None
