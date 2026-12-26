@@ -10,7 +10,7 @@ All runs used GPT-6.3-Astra at high reasoning effort with one trial per configur
 
 ## Single-agent tasks
 
-[128 trials](../evals/results/harbor-code-modes.csv) run with [Harbor](../evals/README.md) 0.28 across eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks (4 CPUs per container, SELF mode without peering). Blood, Bash and Codex ran at commit `29ffa7c`; C++ and Auto ran on an earlier build, and Starlark, OCaml and JavaScript ran on the initial build.
+[128 trials](../evals/results/harbor-code-modes.csv) run with [Harbor](../evals/README.md) 0.28 across eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks (4 CPUs per container, SELF mode without peering). Blood, Bash and Codex ran at commit `29ffa7c`; C++ and Auto (prior 6-provider set) ran on an earlier build, and Starlark, OCaml and JavaScript ran on the initial build.
 
 ### Outcomes (all 16 tasks)
 

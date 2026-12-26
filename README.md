@@ -25,7 +25,7 @@ Additionally, we introduce a simple, low-overhead collaboration protocol that al
 
 - **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets you add a new interpreter as a standalone executable without modifying the host.
 - **[Peering](docs/peering.md)** coordinates concurrent edits through path reservations and change tracking, rejecting stale writes so agents revise plans against current files **eliminating the need for worktrees**, unless you prefer them, in which case they're fully supported.
-- **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
+- **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, Blood, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
 The architecture behind all of this is described in the [Visual Guide to Freehands](docs/visual-guide.md).
@@ -48,7 +48,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, `optional_code_modes/`, and `clang_resources/`.
 
-Every release bundles the terminal, desktop GUI and six default code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md)), plus opt-in [Blood](code_modes/blood/README.md). None require an external language runtime or compiler.
+Every release bundles the terminal, desktop GUI and all seven code modes (Bash, [Blood](code_modes/blood/README.md), C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md)). None require an external language runtime or compiler.
 
 #### Windows support
 
@@ -96,7 +96,7 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Code Modes
 
-In [Auto mode](docs/code-modes.md#auto-mode) (default), the agent chooses the right code mode for each step. Persistent modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL](code_modes/sql/README.md)) keep their own variables and helpers across turns, while [Bash](docs/images/bash.png) starts a fresh shell for each command.
+In [Auto mode](docs/code-modes.md#auto-mode) (default), the agent chooses the right code mode for each step. Persistent modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md), [Blood](code_modes/blood/README.md) and [SQL](code_modes/sql/README.md)) keep their own variables and helpers across turns, while [Bash](docs/images/bash.png) starts a fresh shell for each command.
 
 **Chat opens as a [notebook](docs/code-modes.md#inline-notebook) by default** in both the terminal and desktop app. Open a cell to inspect its code and output, use **Environment** and **Cells** in the right pane to inspect live bindings or jump to earlier steps, or choose a language from **Ask ▾** and press **Enter** to run your own cell locally without another model request. Use `/notebook` to switch to classic Chat and back without changing the agent's tools or resetting live bindings, or `/code` for a dedicated worksheet with language tabs.
 

@@ -326,7 +326,7 @@ impl Editor {
     }
     fn configured_providers(&self) -> Vec<ToolMode> {
         if self.data["auto_providers"].is_null() {
-            return ToolMode::auto_defaults().collect();
+            return ToolMode::bundled().collect();
         }
         let mut modes = Vec::new();
         if let Some(ids) = self.data["auto_providers"].as_array() {
@@ -427,9 +427,7 @@ impl Editor {
                 "Select at least one code provider"
             );
             // Opening the picker must not pin a dynamic bundled default.
-            if !target[key].is_null()
-                || self.providers != ToolMode::auto_defaults().collect::<Vec<_>>()
-            {
+            if !target[key].is_null() || self.providers != ToolMode::bundled().collect::<Vec<_>>() {
                 target[key] = json!(self.providers);
             } else {
                 self.focus = Focus::Form;

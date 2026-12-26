@@ -50,6 +50,10 @@ def _manifests(modes):
     return {"//code_modes/%s:plugin.toml" % m: m + ".toml" for m in modes}
 
 _NATIVE_MODES = MODES + ["blood"]
+BUNDLED_MODES_ENV = with_blood(
+    {"FREEHANDS_BUNDLED_MODES": ",".join(_NATIVE_MODES)},
+    {"FREEHANDS_BUNDLED_MODES": ",".join(MODES)},
+)
 WORKERS = with_blood(_workers(_NATIVE_MODES), _workers(MODES))
 MANIFESTS = with_blood(_manifests(_NATIVE_MODES).keys(), _manifests(MODES).keys())
 MANIFEST_RENAMES = with_blood(_manifests(_NATIVE_MODES), _manifests(MODES))

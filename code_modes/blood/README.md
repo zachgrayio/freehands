@@ -8,8 +8,7 @@ select `/code blood`, or launch from source:
 bazel run //:freehands -- --tool blood
 ```
 
-Blood is **not** in the default Auto list. To use it alongside other providers,
-include `blood` in [auto_providers](../../docs/code-modes.md#auto-mode).
+Blood is bundled and included in [Auto mode](../../docs/code-modes.md#auto-mode) by default on Windows x64, Linux x64 and macOS arm64.
 
 ## Cells
 
