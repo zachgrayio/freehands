@@ -3,13 +3,13 @@ namespace freehands
 test "compaction overrides inherit fixed thresholds or explicitly revert to the window" {
     let cfg = std.json.Value.parse(r#"{"compaction":{"enabled":true,"threshold_tokens":5000,"model_overrides":{"openai/m":{"threshold_tokens":4000},"openai-responses/m":{"threshold_tokens":null,"reserve_tokens":500},"openai/old":{"reserve_tokens":30}}}}"#)?
     let p = compaction_policy(cfg)?
-    assert compaction_limit(p, "m", 10000) == 9500
-    assert compaction_limit(p, "old", 10000) == 5000
-    assert compaction_limit(p, "old", 1000) == 970
-    assert compaction_limit(p, "other", 100000) == 5000
-    assert compaction_limit(p, "other", 100) == 1
+    assert compaction_budgets(p, "m", 10000).0 == .Some(9500)
+    assert compaction_budgets(p, "old", 10000).0 == .Some(5000)
+    assert compaction_budgets(p, "old", 1000).0 == .Some(970)
+    assert compaction_budgets(p, "other", 100000).0 == .Some(5000)
+    assert compaction_budgets(p, "other", 100).0 == .Some(1)
     p.enabled = false
-    assert compaction_limit(p, "old", 10000) == 9970
+    assert compaction_budgets(p, "old", 10000).0 == .Some(9970)
 }
 
 test "compaction settings reject invalid thresholds, keys and unsafe JSON numbers" {
@@ -49,4 +49,15 @@ test "SELF estimates visible Unicode once and verifies the complete measured pre
     let _ = items.pop()?
     items[0] = std.json.Value.parse(r#"{"id":"private","type":"reasoning","summary":[{"signature":"ignored","text":"猫🐾"}],"encrypted_content":"different"}"#)?
     assert context_size(context, items, usage) == 7
+}
+
+test "SELF uses fixed budgets even for unknown windows, sparse overrides inherit" {
+    let cfg = std.json.Value.parse(r#"{"compaction":{"enabled":true,"threshold_tokens":500,"reserve_tokens":100,"model_overrides":{"openai/a":{"keep_recent_tokens":9},"openai/b":{"threshold_tokens":null}}}}"#)?
+    let p = std.json.decode<Compaction>(std.json.encode(compaction_policy(cfg)?))?
+    assert compaction_budgets(p, "a", 900) == (.Some(500), 9)
+    assert compaction_budgets(p, "b", 900) == (.Some(800), 20000)
+    assert compaction_budgets(p, "c", 0) == (.Some(500), 20000)
+    assert compaction_budgets(p, "a", 400) == (.Some(300), 9)
+    p.enabled = false
+    assert compaction_budgets(p, "a", 0) == (.None, 9)
 }

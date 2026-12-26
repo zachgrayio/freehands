@@ -29,6 +29,11 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "ambiguous_failures_do_not_resubmit_or_keep_the_parent",
     ]] + [
         "compaction::full_self_checkpoint_covers_only_the_submitted_input",
+        "compaction::failed_or_cancelled_summary_preserves_history_and_concurrent_edits",
+        "compaction::only_rejected_summary_shrinks_and_temporary_rejection_repeats_it",
+        "compaction::overflow_after_tool_retries_only_request_and_only_once",
+        "compaction::overflow_with_generation_evidence_never_replays",
+        "compaction::measured_restart_isolated_accounted_archived_and_resumable",
         "stored::service_restart_does_not_replay_stored_history",
         "stored::three_empty_replies_fail_without_advancing_stored_memory",
         "stored::stored_compaction_keeps_only_server_chain_and_uses_fresh_measurements",

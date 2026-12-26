@@ -43,15 +43,18 @@ priv fn compaction_policy(cfg: std.json.Value) -> Compaction fails { std.sys.IoE
     p
 }
 
-priv fn compaction_limit(p: Compaction, model: str, window: u64) -> u64 {
+priv fn compaction_budgets(p: Compaction, model: str, window: u64) -> (Option<u64>, u64) {
+    let keep = p.keep_recent_tokens
     let reserve = p.reserve_tokens
     let fixed = p.threshold_tokens
     let custom = (try p.model_overrides.get("openai-responses/$model")).ok()
     if custom is .None { custom = (try p.model_overrides.get("openai/$model")).ok() }
     if custom is .Some(m) {
+        keep = count(m, "keep_recent_tokens") ?? keep
         reserve = count(m, "reserve_tokens") ?? reserve
         if m.get_view("threshold_tokens") is .Some(_) { fixed = count(m, "threshold_tokens") }
     }
-    let limit = std.num.max(1u64, window.saturating_sub(reserve))
-    if p.enabled { std.num.min(limit, fixed ?? limit) } else { limit }
+    let limit: Option<u64> = if window == 0 { .None } else { .Some(std.num.max(1u64, window.saturating_sub(reserve))) }
+    if p.enabled && fixed is .Some(n) { limit = .Some(std.num.min(n, limit ?? n)) }
+    (limit, keep)
 }

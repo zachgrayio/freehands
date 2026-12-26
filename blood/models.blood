@@ -109,6 +109,9 @@ priv struct EditorBudget {
     priv fallback: bool
     priv compact_threshold: u64
     priv proactive: bool = false
+    priv window: u64 = 0
+    priv limit: Option<u64> = .None
+    priv keep: u64 = 20_000
 }
 
 priv fn editor_budget(meta: Meta, window: Option<u64>, cfg: std.json.Value) -> EditorBudget {
@@ -124,11 +127,16 @@ priv fn editor_budget(meta: Meta, window: Option<u64>, cfg: std.json.Value) -> E
     if known is .None { known = count(spec, "context_window") }
     let size = known ?? 272_000u64
     let working = count(local, "working_context_window") ?? count(spec, "working_context_window") ?? 0u64
-    let limit = std.num.min(compaction_limit(meta.compaction, model, size), count(spec, "max_input_tokens") ?? size)
-    let compact_threshold = std.num.min(limit, count(local, "auto_compact_tokens") ?? limit)
+    // The fallback size is a display default, never evidence of a SELF limit.
+    let window_size = if meta.mode == .Local { known ?? 0 } else { size }
+    let (limit, keep) = compaction_budgets(meta.compaction, model, window_size)
+    if limit is .Some(n) && count(spec, "max_input_tokens") is .Some(cap) { limit = .Some(std.num.min(cap, n)) }
+    let auto = count(local, "auto_compact_tokens")
+    if auto is .Some(n) { limit = .Some(std.num.min(n, limit ?? n)) }
+    let compact_threshold = limit ?? size
     let show = meta.mode == .Local && working > 0 && working < compact_threshold
     EditorBudget { size: if show { working } else { size }, working: show, fallback: meta.mode == .Local && known is .None, compact_threshold,
-        proactive: meta.compaction.enabled || count(local, "auto_compact_tokens") is .Some(_) }
+        window: window_size, limit, keep, proactive: meta.compaction.enabled || auto is .Some(_) }
 }
 
 priv fn editor_meter(u: UsageTotals, budget: EditorBudget, started: u64, chars: u64) -> str needs { std.sys.Clock } {

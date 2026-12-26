@@ -276,6 +276,13 @@ not the tools. Quota failures and ambiguous disconnects are not replayed.
 Only SELF can replay after a service restart (1012/1013) during generation;
 explicit pre-generation transient rejections have a separate retry budget.
 
+SELF uses measured input only when the saved transcript prefix and request
+schema still match. On a threshold or clean first-frame overflow the host can
+summarize older complete groups without tools or visible assistant output.
+Successful compaction archives the original bytes in `outputs/compaction-*.json`
+and keeps the prior recovery history until the next accepted response. Summary
+requests contribute to billing, not to the active context meter or step limit.
+
 Both ACP and `exec` check SELF edits after tools. User and developer appends
 follow the entire pending exchange. Invalid call/output pairs produce the
 reference warning. Until the model accepts an edit, `last_good.json` retains

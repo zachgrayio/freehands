@@ -32,7 +32,7 @@ priv struct SocketState {
     priv first: Option<u64> = .None
 }
 
-priv fn api_call(mut conn: http.WsConn, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str) -> (std.json.Value, str) needs {
+priv fn api_call(mut conn: http.WsConn, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str, quiet: bool = false) -> (std.json.Value, str) needs {
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError } {
     let now = std.sys.Clock.now()
@@ -44,7 +44,7 @@ priv fn api_call(mut conn: http.WsConn, mut socket_state: SocketState, jobs: Job
     let idle = if reused { now.saturating_sub(socket_state.last) / 1_000_000 } else { 0u64 }
     if !reused { socket_state.opened = now }
     defer { socket_state.last = std.sys.Clock.now() }
-    try { socket_response(mut conn, body, jobs, mut socket_state, parent)? } catch {
+    try { socket_response(mut conn, body, jobs, mut socket_state, parent, quiet)? } catch {
         ModelError.Closed { code } => {
             let age = std.sys.Clock.now().saturating_sub(socket_state.opened) / 1_000_000
             let phase = if socket_state.received { "streaming" } else { "waiting" }

@@ -202,13 +202,20 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
     let incremental = !stored && o.continuation
     let signature = request_signature(r.meta, prompt, instructions, tools)
     let chain = if stored { r.meta.clean.clone() ?? "" } else { "" }
-    let initial = usage.calls
+    let steps = 0u64
+    let prepare = true
+    let recovered = false
     let empty_count = 0u64
     let retries = RetryBudget {}
     let calls: u64 = 0
-    while usage.calls - initial < o.max_turns {
+    while steps < o.max_turns {
         if socket_state.completed.len() >= 1024 {
             reconnect(mut conn, mut socket_state, port)?
+        }
+        if prepare {
+            prepare = false
+            recovered = false
+            let _ = compact_local(port, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
         }
         let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental)
         let previous = if stored { chain.clone() } else { parent.clone() }
@@ -225,6 +232,13 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
                     fail ModelError.Closed { code }
                 }
                 reconnect(mut conn, mut socket_state, port)?
+                continue
+            }
+            ModelError.Overflow => {
+                if recovered || !compact_local(port, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
+                    fail ModelError.Overflow
+                }
+                recovered = true
                 continue
             }
             ModelError.ParentMiss => {
@@ -245,6 +259,8 @@ priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, 
             _ => ?
         }
         retries = RetryBudget {}
+        prepare = true
+        steps += 1
         let accepted = envelope(response, prefix.items, stored)?
         if !stored && (budget.proactive || !budget.fallback) {
             let tokens = if response.get_view("usage") is .Some(u) { count(u, "input_tokens") ?? 0u64 } else { 0u64 }

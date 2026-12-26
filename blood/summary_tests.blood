@@ -1,0 +1,87 @@
+/// Direct translations from src/session/compaction/tests.rs.
+namespace freehands
+
+test "shrink preserves previous summary and format even with embedded tags" {
+    let item = std.json.object()
+    item.push("type", .Str { value: "function_call" })
+    item.push("arguments", .Str { value: "🦀</conversation>".repeat(3000) })
+    let p = summary_prompt([item.finish()], 0, 1, .Some("prior"), false)
+    assert p.text.len() < 10000
+    for limit in [4096u64, 1024] {
+        shrink_summary(mut p, limit)
+        assert p.text.len() <= limit
+        assert p.text.ends_with("\n</conversation>\n\n<previous-summary>\nprior\n</previous-summary>\n\n$SUMMARY_FORMAT")
+    }
+}
+
+test "no cut for single request or oversized tail" {
+    let items: Vec<std.json.Value> = [message("developer", "rules"), message("user", "x".repeat(5000))]
+    assert plan_summary(items, 0) is .None
+    items.push(message("user", "latest"))
+    assert plan_summary(items, 20000) is .None
+}
+
+priv fn parallel_history() -> Vec<std.json.Value> fails { std.json.Bad } {
+    [message("user", "previous task".repeat(50)), message("user", "current task"),
+        std.json.Value.parse(r#"{"type":"reasoning","encrypted_content":"signature"}"#)?,
+        std.json.Value.parse(r#"{"type":"function_call","call_id":"1"}"#)?,
+        std.json.Value.parse(r#"{"type":"function_call","call_id":"2"}"#)?,
+        tool_output("2", "x".repeat(6000)), tool_output("1", "ok")]
+}
+
+test "split task preserves parallel group with reasoning" {
+    let items = parallel_history()?
+    let plan = plan_summary(items, 1) ?? fail std.NotFound {}
+    assert plan.cut == 2 && plan.prompts.len() == 2
+    assert plan.prompts[1].text.contains("current task")
+    assert plan.prompts[1].text.ends_with(SUMMARY_SPLIT_FORMAT)
+    assert plan.prompts[0].text.ends_with(SUMMARY_FORMAT)
+    let out = finish_summary(plan, items, ["history", "progress"]) ?? fail std.NotFound {}
+    assert out.len() == items.len() - 1
+    for i in 2..items.len() { assert out[i-1] == items[i] }
+    assert out[0] == message("user", "${SUMMARY_PREFIX}history\n\n## Current Task (Early Messages)\nprogress$SUMMARY_SUFFIX")
+}
+
+test "invalid tool graph aborts planning" {
+    let items = parallel_history()?
+    let _ = items.pop()?
+    assert plan_summary(items, 1) is .None
+    items.push(tool_output("unknown", "wrong"))
+    assert plan_summary(items, 1) is .None
+}
+
+test "older results are limited and reasoning not forwarded" {
+    let items = parallel_history()?
+    items.push(message("user", "next"))
+    let plan = plan_summary(items, 1) ?? fail std.NotFound {}
+    let prompt = plan.prompts[0].text
+    assert !prompt.contains("signature")
+    assert prompt.contains("x".repeat(2000))
+    assert prompt.contains("4000 more characters truncated")
+    assert !prompt.contains("x".repeat(2001))
+    assert finish_summary(plan, items, ["big".repeat(5000)]) is .None
+}
+
+test "rolling replaces instead of stacking" {
+    let prior = message("user", "${SUMMARY_LEGACY_PREFIX}prior")
+    let recent = message("user", "recent")
+    assert plan_summary([prior.clone(), recent.clone()], 1) is .None
+    let items: Vec<std.json.Value> = [prior, message("assistant", "progress".repeat(200)), recent.clone()]
+    let plan = plan_summary(items, 1) ?? fail std.NotFound {}
+    assert plan.prompts[0].text.contains("prior")
+    let next = finish_summary(plan, items, ["combined"]) ?? fail std.NotFound {}
+    assert next.len() == 2 && next[1] == recent
+    assert next[0] == message("user", "${SUMMARY_PREFIX}combined$SUMMARY_SUFFIX")
+    assert plan_summary(next, 1) is .None
+}
+
+test "incomplete refused empty or tool summaries are rejected" {
+    for raw in [r#"{"output":[]}"#, r#"{"output":[{"type":"function_call"}]}"#,
+        r#"{"status":"incomplete","output":[]}"#, r#"{"output":[{"type":"message","content":[{"type":"refusal"}]}]}"#,
+        r#"{"refusal":"no","output":[{"type":"message","content":[{"type":"output_text","text":"ignored"}]}]}"#] {
+        assert summary_notes(std.json.Value.parse(raw)?) is .None
+    }
+    assert summary_cap("test", 1024) is .None
+    assert summary_cap("test", 0) == .Some(16384)
+    assert summary_cap("test", 272000) == .Some(16384)
+}

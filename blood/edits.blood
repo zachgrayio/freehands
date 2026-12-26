@@ -48,6 +48,13 @@ priv fn adopt_edit(mut prefix: SavedPrefix, bytes: [u8]) -> Edit {
     let tail = edited.len()
     append_from(mut edited, prefix.items, through)
     if !paired(edited) { return .Invalid }
+    install_edit(mut prefix, move edited, through, tail)
+    prefix.edits += 1
+    .Loaded
+}
+
+/// Rolling summaries and user edits share exactly one original rollback base.
+priv fn install_edit(mut prefix: SavedPrefix, move edited: Vec<std.json.Value>, through: u64, tail: u64) {
     let old = std.mem.replace(mut prefix.items, move edited)
     old.truncate(through)
     let original = if prefix.fallback.take() is .Some(prior) {
@@ -57,8 +64,6 @@ priv fn adopt_edit(mut prefix: SavedPrefix, bytes: [u8]) -> Edit {
     } else { move old }
     prefix.fallback = .Some(Fallback { items: move original, tail })
     prefix.saved = tail
-    prefix.edits += 1
-    .Loaded
 }
 
 priv fn apply_edits(dir: str, mut prefix: SavedPrefix) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -5,7 +5,7 @@ namespace freehands
 @derive(Show, Eq, Copy)
 priv enum ModelError {
     Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
-    Rejected { status: u16, after: u64 }, ParentMiss, Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
+    Rejected { status: u16, after: u64 }, ParentMiss, Overflow, Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
 }
 
 priv struct StreamState {
@@ -119,20 +119,45 @@ priv fn local_response(port: u16, body: str) -> (std.json.Value, bool) needs {
 
 /// src/agent/transport: a plain, initial input rejection is not a generation.
 /// Context overflow belongs to compaction, never to transcript rollback.
+priv fn rejection_message(event: std.json.Value) -> str {
+    let message = ""
+    if event.get_view("error") is .Some(e) {
+        if field(e, "code") == "context_length_exceeded" { return "context_length_exceeded" }
+        message = field(e, "message")
+    }
+    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) {
+        if field(e, "code") == "context_length_exceeded" { return "context_length_exceeded" }
+        if message.is_empty() { message = field(e, "message") }
+    }
+    if field(event, "code") == "context_length_exceeded" { return "context_length_exceeded" }
+    if message.is_empty() { field(event, "message") } else { message }
+}
+
 priv fn edit_rejection(event: std.json.Value) -> Option<u16> {
     let status = count(event, "status") ?? return .None
     if status != 400 && status != 422 { return .None }
-    if !no_generation(event) { return .None }
-    let error = event.get_view("error") ?? event
-    let message = field(error, "message")
-    if field(error, "code") == "context_length_exceeded" || field(event, "code") == "context_length_exceeded" { return .None }
-    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(err) {
-        if field(err, "code") == "context_length_exceeded" { return .None }
-        if message.is_empty() { message = field(err, "message") }
-    }
-    if message.is_empty() { message = field(event, "message") }
-    if context_overflow(message) { return .None }
+    if !no_generation(event) || context_overflow(rejection_message(event)) { return .None }
     .Some(status.to_u16())
+}
+
+/// Only a structured response.failed overflow can override a response ID.
+/// The caller separately requires that this be the first frame on the request.
+priv fn overflow_rejection(event: std.json.Value, assigned: bool) -> bool {
+    if !no_generation(event) { return false }
+    let status = count(event, "status") ?? 400u64
+    if status < 400 || status >= 500 || status == 401 || status == 403 || status == 429 { return false }
+    if assigned {
+        if field(event, "type") != "response.failed" { return false }
+        let r = event.get_view("response") ?? return false
+        let error = r.get_view("error") ?? return false
+        return field(error, "code") == "context_length_exceeded"
+    }
+    let message = rejection_message(event)
+    if status == 413 {
+        let text = std.text.ascii_lower_str(message).replace("_", " ")
+        return !text.contains("rate limit") && !text.contains("too many requests") && !text.contains("throttl")
+    }
+    context_overflow(message)
 }
 
 priv fn context_overflow(message: str) -> bool {

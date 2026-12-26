@@ -1,0 +1,123 @@
+/// src/agent/summary.rs. Standalone requests share the authenticated
+/// transport but never its parent, tools, streamed UI or visible context.
+namespace freehands
+
+priv fn summary_body(meta: Meta, prompt: str, cap: u64) -> str {
+    let item = message("user", prompt)
+    """
+    {"type":"response.create","stream_id":"main","store":false,"include":["reasoning.encrypted_content"],
+     "prompt_cache_key":${std.json.encode(meta.id)},"model":${std.json.encode(meta.model)},
+     "instructions":${std.json.encode(SUMMARY_INSTRUCTIONS)},"reasoning":{"effort":${std.json.encode(meta.effort)}},
+     "tools":[],"parallel_tool_calls":true,"max_output_tokens":$cap,"input":[${std.json.encode(item)}]}
+    """
+}
+
+priv fn summarize(port: u16, window: u64, policy: ModelPolicy, jobs: Jobs, r: Recording, mut usage: UsageTotals,
+    mut conn: http.WsConn, mut state: SocketState, mut source: SummaryPrompt) -> Option<str> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process,
+} fails { ModelError, std.sys.IoError } {
+    let limit = if window == 0 { 256u64 << 10 } else { std.num.min(window.saturating_sub(1400).saturating_mul(2), 1 << 20) }
+    limit = std.num.max(limit, 1024)
+    let reductions = 0u64
+    let retries = RetryBudget {}
+    let start = std.sys.Clock.now()
+    loop {
+        shrink_summary(mut source, limit)
+        let cap = summary_cap(source.text, window) ?? return .None
+        let body = summary_body(r.meta, source.text, cap)
+        let (response, _) = try { api_call(mut conn, mut state, jobs, r, body, "", true)? } catch {
+            ModelError.Interrupted => fail ModelError.Interrupted
+            ModelError.Rejected { after, .. } => {
+                let retry = wait_retry(mut retries, jobs, true, after)?
+                reconnect(mut conn, mut state, port)?
+                if !retry { return .None }
+                continue
+            }
+            ModelError.Overflow => {
+                reconnect(mut conn, mut state, port)?
+                if source.text.len() <= 2048 || source.text.len() / 2 >= limit || reductions >= 3 { return .None }
+                reductions += 1
+                limit = source.text.len() / 2
+                continue
+            }
+            _ => { reconnect(mut conn, mut state, port)?; return .None }
+        }
+        // Billed even for empty or refused notes. The summary's own input is
+        // unrelated to how much of the active context the user has consumed.
+        let context = usage.context
+        account(mut usage, policy, response)
+        usage.context = context
+        let raw = (try response.get("usage")).ok()
+        let cost = if usage.priced == usage.calls { std.json.encode(usage.cost) } else { "null" }
+        let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
+        let data = """
+        {"request_bytes":${body.len()},"model":${std.json.encode(r.meta.model)},"usage":${std.json.encode(raw)},"cost_usd":$cost,"duration_s":${std.json.encode(elapsed)}}
+        """
+        event_row(r.dir, "compaction_usage", data.trim())?
+        return summary_notes(response)
+    }
+}
+
+/// Validate the exact bytes checked out by this turn, archive those bytes,
+/// then recheck both documents before replacing either. Never archive a
+/// concurrent editor's content as if it were the input we summarized.
+priv fn commit_summary(mut r: Recording, mut prefix: SavedPrefix, usage: UsageTotals, move next: Vec<std.json.Value>) -> Option<str> needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random,
+} fails { std.sys.IoError } {
+    if prefix.saved != prefix.items.len() { return .None }
+    let bytes = checkpoint(r.dir, "transcript.json") ?? return .None
+    let raw = bytes ?? return .None
+    if prefix.live != .Some(std.crypto.sha256(raw.view_of())) { return .None }
+    let outputs = std.path.join(r.dir, "outputs")
+    if std.sys.Fs.lstat(outputs)?.kind != .Dir { return .None }
+    let uuid = std.Uuid.v4() ?? return .None
+    let archive = std.path.join(outputs, "compaction-${uuid.text()}.json")
+    std.sys.Fs.write_atomic(archive, raw.view_of())?
+    if fingerprint(r.dir, "transcript.json")? != prefix.live { return .None }
+    let tail = next.len()
+    let through = prefix.saved
+    install_edit(mut prefix, move next, through, tail)
+    r.meta.compaction_usage = .None
+    finish_response(r, mut prefix, usage)?
+    .Some(archive)
+}
+
+priv fn compact_local(port: u16, budget: EditorBudget, context: LocalContext, policy: ModelPolicy, jobs: Jobs,
+    mut r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut state: SocketState,
+    forced: bool) -> bool needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process,
+} fails { ModelError, std.sys.IoError } {
+    if r.meta.mode != .Local || !forced && budget.limit is .None { return false }
+    let size = context_size(context, prefix.items, r.meta.compaction_usage)
+    if !forced && size <= (budget.limit ?? 0) { return false }
+    let plan = plan_summary(prefix.items, budget.keep) ?? return false
+    let reason = if forced { "overflow" } else if budget.proactive { "threshold" } else { "fallback" }
+    event_row(r.dir, "compaction_start", "{\"reason\":\"$reason\",\"tokens_before\":$size}")?
+    state.parent = .None
+    if forced { reconnect(mut conn, mut state, port)? }
+    let notes: Vec<str> = []
+    let failure = "Summary did not complete"
+    for i in 0..plan.prompts.len() {
+        let text = summarize(port, budget.window, policy, jobs, r, mut usage, mut conn, mut state, mut plan.prompts[i])? ?? break
+        notes.push(text)
+    }
+    if stopping(jobs) { fail ModelError.Interrupted }
+    if notes.len() == plan.prompts.len() {
+        failure = "Summary did not reduce context"
+        if finish_summary(plan, prefix.items, move notes) is .Some(next) {
+            failure = "Transcript changed during compaction"
+            if commit_summary(mut r, mut prefix, usage, move next)? is .Some(path) {
+                let after = context_size(context, prefix.items, .None)
+                let data = """
+                {"archive":${std.json.encode(path)},"reason":"$reason","tokens_before":$size,"estimated_tokens_after":$after}
+                """
+                event_row(r.dir, "compaction", data.trim())?
+                return true
+            }
+        }
+    }
+    let _ = apply_edits(r.dir, mut prefix)?
+    event_row(r.dir, "compaction_failed", "{\"reason\":\"$reason\",\"error\":\"$failure\"}")?
+    save_meta(r, usage)?
+    false
+}
